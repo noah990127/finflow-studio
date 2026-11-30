@@ -102,6 +102,26 @@ class OfficeSessionServiceTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void historicalSessionPinsContentAndCannotEditEvenWhenEditRequested() {
+        try (var ignored = ActorContext.bind("test-office-history")) {
+            var project = projects.create("历史预览", "历史版本保持只读");
+            var first = new MockMultipartFile("file", "history.docx", "application/octet-stream", "first".getBytes(StandardCharsets.UTF_8));
+            var resource = knowledge.upload(project.id(), null, first);
+            knowledge.upload(project.id(), resource.id(), new MockMultipartFile("file", "history.docx", "application/octet-stream", "second".getBytes(StandardCharsets.UTF_8)));
+            var session = office.createFileSession(resource.id(), "edit", 1);
+            var doc = (java.util.Map<String, Object>) session.config().get("document");
+            var editor = (java.util.Map<String, Object>) session.config().get("editorConfig");
+            assertThat(doc.get("key")).isEqualTo(resource.id() + "-v1");
+            assertThat(editor.get("mode")).isEqualTo("view");
+            var token = queryValue(URI.create((String) doc.get("url")), "token");
+            assertThat(office.fileContent(resource.id(), 1, token).path()).hasContent("first");
+            assertThat(knowledge.get(resource.id()).currentVersion()).isEqualTo(2);
+            assertThatThrownBy(() -> office.createFileSession(resource.id(), "view", 99)).isInstanceOf(RuntimeException.class);
+        }
+    }
+
     private String queryValue(URI uri, String name) {
         return Arrays.stream(uri.getRawQuery().split("&"))
                 .map(part -> part.split("=", 2))

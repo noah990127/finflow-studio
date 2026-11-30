@@ -12,5 +12,5 @@ test('overview no longer fetches or writes manual review state', () => {
   const source = readFileSync(new URL('../src/components/AgentWorkOverview.vue', import.meta.url), 'utf8')
   for (const obsolete of ['listArtifactReviews', 'reviewArtifact', '标记已检查', '待检查', 'isReviewed', 'reviewBlocked']) assert.ok(!source.includes(obsolete), obsolete)
   assert.ok(source.includes('selected.stale'))
-  assert.ok(source.includes('ResourceWorkbench compact'))
+  assert.match(source, /<ResourceWorkbench[^>]+\bcompact\b/)
 })

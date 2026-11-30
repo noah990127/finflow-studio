@@ -121,6 +121,24 @@ public class AssistantService {
 
     @Transactional
     public MessageResponse sendMessage(String sessionId, MessageRequest request) {
+        getSession(sessionId); projects.get(request.projectId());
+        jdbc.sql("select id from assistant_session where id=:id for update").param("id",sessionId).query(String.class).single();
+        var key=request.requestId();
+        if(key==null)return createMessage(sessionId,request);
+        if(!key.matches("[A-Za-z0-9-]{1,64}"))throw new IllegalArgumentException("请求编号无效");
+        var fingerprint=HashSupport.sha256(objectMapper.writeValueAsString(request));
+        var receipt=jdbc.sql("select request_hash,response_json from assistant_request_receipt where session_id=:session and request_id=:key")
+            .param("session",sessionId).param("key",key).query((rs,n)->List.of(rs.getString(1),rs.getString(2))).optional();
+        if(receipt.isPresent()) {
+            if(!receipt.get().get(0).equals(fingerprint))throw new IllegalArgumentException("同一请求编号的内容不一致，请重新提交修改后的需求");
+            return objectMapper.readValue(receipt.get().get(1),MessageResponse.class);
+        }
+        var response=createMessage(sessionId,request);
+        jdbc.sql("insert into assistant_request_receipt(session_id,request_id,request_hash,response_json,created_at) values(:session,:key,:hash,:response,:now)")
+            .param("session",sessionId).param("key",key).param("hash",fingerprint).param("response",objectMapper.writeValueAsString(response)).param("now",Instant.now()).update();
+        return response;
+    }
+    private MessageResponse createMessage(String sessionId, MessageRequest request) {
         jdbc.sql("select id from assistant_session where id = :id for update").param("id", sessionId).query(String.class).single();
         var session = getSession(sessionId);
         projects.get(request.projectId());

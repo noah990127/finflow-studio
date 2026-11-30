@@ -15,6 +15,7 @@ export function workStages(work: AgentWork): WorkStage[] {
 }
 
 export function workStatus(work: AgentWork): string {
+  if (['FAILED', 'CANCELED'].includes(work.status) && work.result?.workStatus === 'BROWSER_PARTIAL') return 'PARTIAL'
   if (['FAILED', 'CANCELED', 'ROLLED_BACK', 'WAITING_CONFIRMATION'].includes(work.status)) return work.status
   if (work.stages.some(s => s.status === 'WAITING_INPUT')) return 'WAITING_INPUT'
   if (work.stages.some(s => s.status === 'STALE')) return 'STALE'
@@ -40,7 +41,7 @@ export function feedbackContext(work: AgentWork, stage: WorkStage, refs: Artifac
 export const workStatusLabels: Record<string, string> = {
   QUEUED: '等待处理', PENDING: '尚未开始', RUNNING: '进行中', SUCCEEDED: '执行完成',
   WAITING_INPUT: '需要你的输入', WAITING_CONFIRMATION: '等待授权', FAILED: '未完成',
-  CANCELED: '已停止', ROLLED_BACK: '已撤回', STALE: '需要更新', INCOMPLETE: '仍有未完成工序',
+  PARTIAL: '部分完成', CANCELED: '已停止', ROLLED_BACK: '已撤回', STALE: '需要更新', INCOMPLETE: '仍有未完成工序',
   CANCEL_REQUESTED: '正在中止',
 }
 

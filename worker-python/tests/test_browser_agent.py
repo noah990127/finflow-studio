@@ -378,6 +378,8 @@ async def test_official_a2a_http_contract_and_owner_isolation(setup, monkeypatch
     transport = httpx.ASGITransport(app=service.app)
     headers = {"Authorization": "Bearer " + "test-service-token-" * 3, "X-Finflow-Owner": "alice"}
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        health = (await client.get("/health")).json()
+        assert "archived-replay-v1" in health["capabilities"]
         assert (await client.post("/", json={})).status_code == 403
         async def rpc(method, params, actor="alice"):
             response = await client.post("/", headers={**headers, "X-Finflow-Owner": actor},
@@ -406,3 +408,99 @@ async def test_official_a2a_http_contract_and_owner_isolation(setup, monkeypatch
         assert runtime.calls == 1
         canceled = await rpc("tasks/cancel", {"id": task_id})
         assert canceled["result"]["status"]["state"] == "canceled", canceled
+
+
+@pytest.mark.asyncio
+async def test_initial_navigation_failure_reaches_task_without_running_workflow(setup, monkeypatch):
+    from app.browser_agent.navigation import navigate_entry
+    from unittest.mock import AsyncMock
+    store, executor, runtime = setup
+    calls = []
+    class Event:
+        def __await__(self):
+            async def ready(): return self
+            return ready().__await__()
+        async def event_result(self, **kwargs):
+            raise RuntimeError('Navigation failed: net::ERR_CONNECTION_CLOSED secret')
+    def dispatch(event):
+        calls.append(event)
+        return Event()
+    monkeypatch.setattr('app.browser_agent.navigation._RETRY_DELAYS', (0, 0))
+    workflow = AsyncMock()
+    async def run(spec, workspace, progress, human):
+        await navigate_entry(SimpleNamespace(event_bus=SimpleNamespace(dispatch=dispatch)), spec.url, progress)
+        await workflow()
+    runtime.run = run
+    task = await start(executor, 'AUTO')
+    failed = await wait_state(store, task.id, TaskState.failed)
+    assert failed.metadata['failureCode'] == 'INITIAL_NAVIGATION_FAILED'
+    text = failed.status.message.parts[0].root.text
+    assert 'example.com' in text and '连接被关闭' in text and '已尝试 3 次' in text
+    assert 'secret' not in text
+    assert len(calls) == 3
+    workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_after_write_does_not_restart_runtime(setup):
+    store, executor, runtime = setup
+    writes = []
+    async def run(spec, workspace, progress, human):
+        writes.append('submitted')
+        raise RuntimeError('Navigation failed: net::ERR_CONNECTION_CLOSED')
+    runtime.run = run
+    task = await start(executor, 'AUTO')
+    failed = await wait_state(store, task.id, TaskState.failed)
+    assert writes == ['submitted']
+    assert failed.metadata['failureCode'] == 'RuntimeError'
+    assert '不要重复提交' in failed.status.message.parts[0].root.text
+    assert '尚未执行' not in failed.status.message.parts[0].root.text
+
+
+@pytest.mark.asyncio
+async def test_partial_result_keeps_files_without_publishing_procedure(setup):
+    store, executor, runtime = setup
+    async def run(spec, workspace, progress, human):
+        return {"text": "3 of 10 verified", "partial": True, "failureCode": "OUTCOME_NOT_VERIFIED",
+                "procedureState": "NOT_GENERATED", "files": [{"name": "partial.md", "mimeType": "text/markdown", "bytes": "IyBSZXBvcnQ="}]}
+    runtime.run = run
+    task = await start(executor)
+    failed = await wait_state(store, task.id, TaskState.failed)
+    assert failed.metadata['partialResults'] is True
+    assert failed.metadata['procedureState'] == 'NOT_GENERATED'
+    assert any(a.name == 'partial.md' for a in failed.artifacts)
+    assert '部分完成' in failed.status.message.parts[0].root.text
+
+
+@pytest.mark.asyncio
+async def test_legacy_latest_read_only_replay_uses_same_task_fresh_recovery(setup):
+    from app.browser_agent.procedure import ENGINE,digest
+    store,executor,runtime=setup
+    source='11111111-1111-1111-1111-111111111111'
+    actions=[{'workflow_click':{'effect':'read','operation':'open_first','index':1}}]
+    body={'version':2,'engine':ENGINE,'url':'https://example.com','goal':'Read latest items and produce summary',
+          'allowed_domains':[],'approval_mode':'AUTO','history':{'history':[{'model_output':{'action':[a]},'state':{'url':'https://example.com'}} for a in actions]},
+          'effects':{'writeOperations':[]},'toolVersions':{'workflow_click':1},'bindings':[]}
+    bundle={**body,'hash':digest(body),'parameters':{}}
+    calls=[]
+    async def run(spec,workspace,progress,human,replay=None):
+        calls.append((spec.read_only_recovery,replay,spec.goal))
+        return {'text':'fresh result','files':[{'name':'report.md','mimeType':'text/markdown','bytes':'ZnJlc2g='}],'procedureState':'RECOVERY_SUCCEEDED'}
+    runtime.run=run
+    queue=Queue();await executor.execute(request(approved=True,requestKey='adaptive',browserGoal={'url':'https://example.com','goal':'repeat',
+                'replay_source':source,'replay_hash':bundle['hash'],'replay_bundle':bundle}),queue)
+    task=await wait_state(store,queue.events[-1].id,TaskState.completed)
+    assert calls==[(True,None,body['goal'])]
+    assert task.metadata['adaptiveRecovery'] is True and task.metadata['procedureState']=='RECOVERY_SUCCEEDED'
+    assert task.metadata['executionProgress']['submissionState']=='NOT_STARTED'
+
+
+def test_read_only_recovery_never_allows_external_writes_or_destructive_controls():
+    from app.browser_agent.read_only_recovery import is_read_only_bundle,check_click,requires_current_selection
+    b={'version':2,'effects':{'writeOperations':[]},'goal':'latest items','history':{'history':[{'model_output':{'action':[{'workflow_click':{'effect':'read'}}]}}]}}
+    assert is_read_only_bundle(b) and requires_current_selection(b)
+    b['history']['history'][0]['model_output']['action'][0]['workflow_click']['effect']='write'
+    assert not is_read_only_bundle(b) and not requires_current_selection(b)
+    with pytest.raises(ValueError):check_click(SimpleNamespace(attributes={'aria-label':'删除'}),'open','read')
+    with pytest.raises(ValueError):check_click(SimpleNamespace(attributes={'aria-label':'Next'}),'open','write')
+    check_click(SimpleNamespace(attributes={'aria-label':'Next'}),'next_item','read')

@@ -14,6 +14,7 @@ dependencies = [
   "pydantic-settings>=2.10,<3.0",
   "httpx>=0.28,<1.0",
   "PyYAML>=6.0.2,<7",
+  "jsonschema>=4.25,<5",
   "jieba>=0.42.1,<1.0",
   "python-multipart>=0.0.20,<1.0",
   "pypdf>=6.0,<7.0",

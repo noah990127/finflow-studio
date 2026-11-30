@@ -68,10 +68,15 @@ public class OfficeSessionService {
     }
 
     public SessionResponse createFileSession(String resourceId, String mode) {
+        return createFileSession(resourceId, mode, null);
+    }
+
+    public SessionResponse createFileSession(String resourceId, String mode, Integer requestedVersion) {
         var file = knowledge.get(resourceId);
         if (file.sizeBytes() > maxEditorFileBytes) return fileTooLarge(resourceId, file.sizeBytes());
-        var version = file.currentVersion();
-        return createSession(resourceId, file.name(), file.currentVersion(),
+        var version = requestedVersion == null ? file.currentVersion() : requestedVersion;
+        if (requestedVersion != null) { knowledge.filePath(resourceId, version); mode = "view"; }
+        return createSession(resourceId, file.name(), version,
                 contentUrl("files", resourceId, version),
                 callbackUrl("files", resourceId, version),
                 resourceId, mode);
@@ -106,10 +111,15 @@ public class OfficeSessionService {
     }
 
     public SessionResponse createDeliverableSession(String resourceId, String mode) {
+        return createDeliverableSession(resourceId, mode, null);
+    }
+
+    public SessionResponse createDeliverableSession(String resourceId, String mode, Integer requestedVersion) {
         var item = deliverables.get(resourceId);
         var extension = item.format().equalsIgnoreCase("mermaid") ? "mmd" : item.format().toLowerCase(Locale.ROOT);
         if (extension.equals("mmd")) throw new IllegalArgumentException("Mermaid 请使用文本编辑器，不通过 ONLYOFFICE 编辑");
-        var version = item.currentVersion();
+        var version = requestedVersion == null ? item.currentVersion() : requestedVersion;
+        if (requestedVersion != null) { deliverables.path(resourceId, version); mode = "view"; }
         return createSession(resourceId, item.name() + "." + extension, version,
                 contentUrl("deliverables", resourceId, version),
                 callbackUrl("deliverables", resourceId, version),

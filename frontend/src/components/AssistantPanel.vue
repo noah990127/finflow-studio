@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useDraft } from '../composables/useDraft'
+import { toRef } from 'vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Activity, AlertCircle, ArrowDown, ArrowUp, Bot, BrainCircuit, Check, CheckCircle2,
-  ChevronDown, ChevronRight, Circle, Clock3, FileOutput, History, ListChecks, LoaderCircle,
-  MessageSquarePlus, PanelRightClose, Radio, RotateCcw, Search, ShieldCheck,
-  Sparkles, Square, Zap,
+  Activity, AlertCircle, Bot, BrainCircuit, CheckCircle2,
+  ChevronDown, ChevronRight, FileOutput, History, ListChecks,
+  MessageSquarePlus, PanelRightClose, RotateCcw, Search, ShieldCheck,
+  Sparkles, Zap,
 } from 'lucide-vue-next'
 import { useAssistantStore } from '../stores/assistant'
 import { api, type AssistantMessage, type Project } from '../api/client'
@@ -14,13 +16,81 @@ import BrowserAuthorizations from './BrowserAuthorizations.vue'
 import BrowserTaskHandoff from './BrowserTaskHandoff.vue'
 import BrowserAgentTasks from './BrowserAgentTasks.vue'
 import AssistantRichText from './AssistantRichText.vue'
-import { createComposerKeyboard } from '../domain/composerKeyboard'
+import AgentMessage from './AgentMessage.vue'
+import AgentComposer from './AgentComposer.vue'
+import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
+import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
-const props = defineProps<{ project: Project | null }>()
+const props = defineProps<{ project: Project | null; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
+const emit = defineEmits<{ workCreated: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string] }>()
+const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
+const sharedTurns = ref<WorkConversationTurn[]>([])
+let sharedRequest = '', submittedText = ''
+let sharedHistoryGeneration = 0
+const sharedRuns = computed(() => [...(props.shareState?.fixed.runs ?? [])].filter(r => r.actor === props.shareState?.viewer && !sharedTurns.value.some(t => t.runId === r.id)).reverse())
+function turnRun(turn: WorkConversationTurn) { return props.shareState?.fixed.runs.find(r => r.id === turn.runId) }
+function turnReply(turn: WorkConversationTurn) {
+  const run = turnRun(turn)
+  if (run?.status === 'SUCCEEDED') return '本轮处理已结束，请在工作区查看业务进展和成果。'
+  if (run?.status === 'FAILED') return run.error || '本轮未完成，已保留之前的成果。'
+  if (run?.status === 'CANCELED') return '本轮已中止，未自动重新执行。'
+  return turn.reply
+}
+async function loadSharedTurns() {
+  const id = props.shareState?.id
+  if (!id) return
+  const generation = ++sharedHistoryGeneration
+  try { const turns = await workSharing.messages(id); if (props.shareState?.id === id && generation === sharedHistoryGeneration) sharedTurns.value = turns }
+  catch (e) { if (props.shareState?.id === id && generation === sharedHistoryGeneration) sharedError.value = e instanceof Error ? e.message : '对话读取失败' }
+}
+watch(() => props.shareState, () => { void loadSharedTurns() }, { immediate: true })
+function sharedArtifact(run: WorkShareState['fixed']['runs'][number]) { return run.businessStages?.at(-1)?.outputs.find(o => o.role === 'PRIMARY') }
+const activeSharedRun = computed(() => props.shareState?.fixed.runs.find(r => ['QUEUED', 'RUNNING', 'WAITING_INPUT', 'CANCEL_REQUESTED'].includes(r.status)))
+const canStopShared = computed(() => !!activeSharedRun.value && (props.shareState?.permission === 'OWNER' || activeSharedRun.value.actor === props.shareState?.viewer))
+watch(() => props.shareState?.id, () => { sharedHistoryGeneration++; sharedInput.value = ''; sharedError.value = ''; sharedRequest = ''; sharedTurns.value = []; sharedBusy.value = false; void loadSharedTurns() })
+async function sendShared() {
+  const state = props.shareState, text = sharedInput.value.trim()
+  if (!state || !text || sharedBusy.value || sharedTurns.value.some(t => t.status === 'PENDING')) return
+  sharedBusy.value = true; sharedError.value = ''
+  if (!sharedRequest || submittedText !== text) { sharedRequest = crypto.randomUUID(); submittedText = text }
+  try {
+    const turn = await workSharing.converse(state.id, text, sharedRequest)
+    if (props.shareState?.id !== state.id) return
+    sharedHistoryGeneration++
+    sharedRequest = ''; if (turn.status !== 'FAILED' && sharedInput.value.trim() === text) sharedInput.value = ''
+    sharedTurns.value = [...sharedTurns.value.filter(t => t.id !== turn.id), turn]
+    emit('sharedUpdated')
+  }
+  catch (e) { if (props.shareState?.id === state.id) sharedError.value = e instanceof Error ? e.message : '提交失败' }
+  finally { if (props.shareState?.id === state.id) sharedBusy.value = false }
+}
+async function stopShared() {
+  if (!props.shareState || !activeSharedRun.value || !canStopShared.value) return
+  try { await workSharing.cancel(props.shareState.id, activeSharedRun.value.id); emit('sharedUpdated') }
+  catch (e) { sharedError.value = e instanceof Error ? e.message : '中止失败' }
+}
+function focusShared() { void nextTick(() => composer.value?.focus()) }
 const assistant = useAssistantStore()
-const conversation = ref<HTMLElement | null>(null)
-const composer = ref<HTMLTextAreaElement | null>(null)
+useDraft(() => `assistant:${assistant.sessionProjectId}:${assistant.sessionId}`, toRef(assistant, 'input'))
+const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
+const creatingWork = ref(false)
+async function createWork() {
+  if (!props.project || props.shared || creatingWork.value || controlsLocked.value || assistant.canInterrupt || assistant.stopping) return
+  const projectId = props.project.id, previousSession = assistant.sessionId
+  creatingWork.value = true
+  try {
+    await assistant.createNewSession(projectId)
+    if (props.project?.id !== projectId || props.shared || assistant.sessionId === previousSession) return
+    assistant.setWorkbenchContext('project-home', props.project.name)
+    emit('workCreated', assistant.sessionId)
+    creatingWork.value = false
+    await nextTick()
+    composer.value?.focus()
+  } catch (e) { assistant.error = e instanceof Error ? e.message : '新工作流创建失败，请重试' }
+  finally { creatingWork.value = false }
+}
+const conversation = ref<InstanceType<typeof AgentConversation> | null>(null)
 const showEvents = ref(false)
 const hasBrowserAgentTasks = ref(false)
 const browserAgentActive = ref(false)
@@ -44,11 +114,8 @@ async function stopCurrentTask() {
   finally { stoppingAll.value = false }
 }
 const historyExpanded = ref(false)
-const followingLatest = ref(true)
-const unseenActivityCount = ref(0)
 const now = ref(Date.now())
 let clockTimer: number | undefined
-let conversationObserver: MutationObserver | undefined
 
 type HistoryTurn = { id: string; user?: AssistantMessage; assistant: AssistantMessage[] }
 
@@ -81,7 +148,7 @@ const taskState = computed(() => {
   if (assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus === 'REVIEW_ONLY') return { code: 'completed', label: '已核对资料', detail: '本轮未执行新的操作' }
   if (assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus === 'DELEGATED') return { code: 'waiting', label: '网页操作', detail: '执行状态与需要你处理的事项显示在输入框上方' }
   if (assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus === 'WAITING_INPUT') return { code: 'waiting', label: '需要你的输入', detail: assistant.run.resultSummary }
-  if (assistant.run?.status === 'SUCCEEDED') return { code: 'completed', label: '本轮已完成', detail: '' }
+  if (assistant.run?.status === 'SUCCEEDED') return { code: 'completed', label: '本轮处理已结束', detail: '' }
   if (waitingConfirmation.value) return { code: 'waiting', label: '等待确认', detail: assistant.run?.resultSummary || '确认后会继续修改工作台' }
   if (assistant.run?.status === 'QUEUED') return { code: 'running', label: '准备执行', detail: assistant.progressLabel }
   if (assistant.streaming || assistant.busy) return { code: 'running', label: assistant.plan ? '正在执行' : '正在分析', detail: assistant.progressLabel }
@@ -90,9 +157,9 @@ const taskState = computed(() => {
 })
 const latestActivity = computed(() => assistant.timeline.at(-1))
 const liveReply = computed(() => assistant.timeline.findLast(item => item.eventType === 'agent.message')?.detail || '')
-const showJumpToLatest = computed(() => !followingLatest.value && (running.value || unseenActivityCount.value > 0))
+
 const activeStep = computed(() => assistant.plan?.steps.find(step => stepState(step.order) === 'running'))
-const streamHealthLabel = computed(() => assistant.eventConnection === 'live' ? '实时' : assistant.eventConnection === 'reconnecting' ? '正在重连' : '连接中')
+
 const elapsedLabel = computed(() => {
   return assistantElapsed(now.value, assistant.run, assistant.timeline, assistant.interruptedAt, waitingConfirmation.value)
 })
@@ -162,166 +229,100 @@ function clock(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
-const composerKeyboard = createComposerKeyboard(send)
-function resizeComposer() {
-  const element = composer.value
-  if (!element) return
-  element.style.height = 'auto'
-  element.style.height = `${Math.min(element.scrollHeight, 160)}px`
-}
-function handleConversationScroll(event: Event) {
-  const element = conversation.value
-  if (!element || event.target !== element) return
-  followingLatest.value = element.scrollHeight - element.clientHeight - element.scrollTop <= 56
-  if (followingLatest.value) unseenActivityCount.value = 0
-}
-function handleConversationWheel(event: WheelEvent) {
-  if (event.deltaY < 0) followingLatest.value = false
-}
-async function scrollToLatest(force = false) {
-  if (!force && !followingLatest.value) return
-  await nextTick()
-  window.requestAnimationFrame(() => {
-    const element = conversation.value
-    if (!element || (!force && !followingLatest.value)) return
-    element.scrollTop = element.scrollHeight
-    followingLatest.value = true
-    unseenActivityCount.value = 0
-  })
-}
-function jumpToLatest() {
-  followingLatest.value = true
-  void scrollToLatest(true)
-}
-function toggleActivities() {
-  showEvents.value = !showEvents.value
-  if (showEvents.value) followingLatest.value = false
-}
-
-watch(() => assistant.input, () => nextTick(resizeComposer))
-watch(() => assistant.open, open => { if (open) void scrollToLatest(true) })
-watch(() => assistant.timeline.at(-1)?.id, (id, previous) => {
-  if (id && previous && !followingLatest.value) unseenActivityCount.value += 1
-})
-watch(() => [assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, assistant.assistantMessage,
-  assistant.history.length, assistant.run?.status, assistant.run?.currentStep,
-  assistant.plan?.steps.length], () => scrollToLatest(), { flush: 'post' })
-watch(() => assistant.currentRequest, (request, previous) => {
-  showEvents.value = false
-  unseenActivityCount.value = 0
-  if (request && request !== previous) {
-    followingLatest.value = true
-    void scrollToLatest(true)
-  }
-})
-watch(() => assistant.sessionId, () => {
-  followingLatest.value = true
-  unseenActivityCount.value = 0
-  void scrollToLatest(true)
-})
-watch(() => props.project?.id, projectId => {
+function toggleActivities() { showEvents.value = !showEvents.value }
+watch(() => assistant.open, open => { if (open) void conversation.value?.latest(true) })
+watch(() => assistant.currentRequest, () => { showEvents.value = false })
+watch(() => props.shared ? undefined : props.project?.id, projectId => {
   if (projectId) void assistant.ensureSession(projectId)
 }, { immediate: true })
 onMounted(() => {
+  window.addEventListener('finflow:focus-shared-input', focusShared)
+  window.addEventListener('finflow:focus-agent-input', focusShared)
   clockTimer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  if (conversation.value) {
-    conversationObserver = new MutationObserver(() => {
-      if ((running.value || waitingConfirmation.value || hasBrowserAgentTasks.value) && followingLatest.value) void scrollToLatest()
-    })
-    conversationObserver.observe(conversation.value, { childList: true, subtree: true, characterData: true })
-  }
-  resizeComposer()
-  void scrollToLatest(true)
+
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('finflow:focus-shared-input', focusShared)
+  window.removeEventListener('finflow:focus-agent-input', focusShared)
   if (clockTimer !== undefined) window.clearInterval(clockTimer)
-  conversationObserver?.disconnect()
 })
 </script>
 
 <template>
-  <button v-if="!assistant.open" class="assistant-launcher" type="button" title="打开 AI 助手" @click="assistant.open = true"><Sparkles :size="19" /></button>
-
-  <aside v-else class="assistant-drawer assistant-codex-panel" aria-label="AI 助手">
-    <header class="assistant-header">
+  <button v-if="!assistant.open" class="assistant-launcher" type="button" title="打开 AI 助手" @click="assistant.open = true"><Sparkles :size="19"/></button>
+  <aside v-show="assistant.open" class="assistant-drawer assistant-codex-panel agent-panel-restored" aria-label="AI 助手">
+    <header class="assistant-header" :class="{ 'assistant-header-shared': shared }">
       <div class="assistant-heading-row">
         <div>
           <div class="assistant-title"><Bot :size="18" /> Agent</div>
-          <p><span></span>{{ props.project?.name ?? '个人工作台' }}<i>/</i>{{ contextLabel }}</p>
+          <p :title="shared ? sharedTitle : `${props.project?.name ?? ''} / ${contextLabel}`"><span class="assistant-context-status"></span><span class="assistant-context-label">{{ shared ? sharedTitle : `${props.project?.name ?? ''} / ${contextLabel}` }}</span></p>
         </div>
         <div class="assistant-header-actions">
-          <div class="assistant-mode-switch" role="group" aria-label="Agent 执行模式">
+          <div v-if="!shared" class="assistant-mode-switch" role="group" aria-label="Agent 执行模式">
             <button type="button" :class="{ active: displayedExecutionMode === 'AUTO' }" :disabled="controlsLocked" title="浏览器在本次任务范围内自动操作，包括发送和提交；登录等必要操作仍会提醒" @click="assistant.setExecutionMode('AUTO')"><Zap :size="13" />自动执行</button>
             <button type="button" :class="{ active: displayedExecutionMode === 'APPROVAL' }" :disabled="controlsLocked" title="修改前确认；浏览器自动准备，在对外提交前确认内容" @click="assistant.setExecutionMode('APPROVAL')"><ShieldCheck :size="13" />逐步确认</button>
           </div>
           <button class="icon-button assistant-collapse-button" type="button" title="收起助手" @click="assistant.open = false"><PanelRightClose :size="18" /></button>
         </div>
       </div>
-      <div class="assistant-control-row">
-        <label class="assistant-session-switcher">
+      <div v-if="!shared" class="assistant-control-row">
+        <label v-if="!shared" class="assistant-session-switcher">
           <History :size="14" />
           <select :value="assistant.sessionId" :disabled="controlsLocked" aria-label="历史对话" @change="switchSession">
             <option v-for="session in assistant.sessions" :key="session.id" :value="session.id">{{ session.title }} · {{ clock(session.updatedAt) }}</option>
           </select>
-          <button type="button" title="新建对话（当前项目作为初始上下文）" aria-label="新建对话" :disabled="controlsLocked || !props.project" @click="props.project && assistant.createNewSession(props.project.id)"><MessageSquarePlus :size="15" /></button>
+          <button type="button" title="新建工作流（当前项目）" aria-label="新建工作流" :disabled="creatingWork || controlsLocked || assistant.canInterrupt || assistant.stopping || !project" @click="createWork"><MessageSquarePlus :size="15" /></button>
         </label>
-        <AssistantModelSettings :session-id="assistant.sessionId" :disabled="controlsLocked || waitingConfirmation || assistant.stopping" />
+        <AssistantModelSettings v-if="!shared" :session-id="assistant.sessionId" :disabled="controlsLocked || waitingConfirmation || assistant.stopping" />
         <BrowserAuthorizations />
       </div>
     </header>
 
-    <div ref="conversation" class="assistant-body assistant-conversation" @scroll.passive="handleConversationScroll" @wheel.passive="handleConversationWheel">
+    <template v-if="shared">
+      <AgentConversation :reset-key="shareState?.id" :update-key="[shareState?.fixed.runs, sharedTurns, sharedBusy]">
+        <section v-if="!sharedRuns.length && !sharedTurns.length && !sharedBusy" class="assistant-empty"><span><Sparkles :size="21"/></span><strong>有什么需要我帮忙？</strong></section>
+        <section v-for="run in sharedRuns" :key="run.id" class="assistant-history-group">
+          <AgentMessage v-if="run.inputText" role="user" :author="run.actor === shareState?.viewer ? '你' : run.actor" :content="run.inputText" :time="clock(run.createdAt)"/>
+          <AgentMessage role="assistant" :active="['QUEUED', 'RUNNING'].includes(run.status)" :error="run.status === 'FAILED'" :status="({QUEUED: '准备执行', RUNNING: '正在处理', SUCCEEDED: '已完成', FAILED: '未完成', CANCELED: '已中止', CANCEL_REQUESTED: '正在中止'} as Record<string, string>)[run.status] || run.status" :content="run.error || (run.status === 'SUCCEEDED' ? '本轮已完成，产物已更新到工序中。' : run.stages.find(s => s.status === 'RUNNING')?.title || '')"><template v-if="sharedArtifact(run)" #actions><button @click="emit('openSharedArtifact', sharedArtifact(run)!.resourceId)"><FileOutput :size="14"/>查看产物</button></template></AgentMessage>
+        </section>
+        <section v-for="turn in sharedTurns" :key="turn.id" class="assistant-history-group">
+          <AgentMessage role="user" :content="turn.text" :time="clock(turn.createdAt)"/>
+          <AgentMessage role="assistant" :content="turnReply(turn)" :active="turn.status === 'PENDING' || ['QUEUED', 'RUNNING'].includes(turnRun(turn)?.status ?? '')" :error="turn.status === 'FAILED' || turnRun(turn)?.status === 'FAILED'" :status="turn.status === 'PENDING' ? '正在理解你的要求' : turnRun(turn) ? ({ QUEUED: '准备处理', RUNNING: '正在处理', SUCCEEDED: '已完成', FAILED: '未完成', CANCELED: '已中止', WAITING_INPUT: '需要你的输入', CANCEL_REQUESTED: '正在中止' } as Record<string, string>)[turnRun(turn)!.status] : undefined">
+            <template v-if="turnRun(turn) && sharedArtifact(turnRun(turn)!)" #actions><button @click="emit('openSharedArtifact', sharedArtifact(turnRun(turn)!)!.resourceId)"><FileOutput :size="14"/>查看本轮成果</button></template>
+          </AgentMessage>
+        </section>
+        <AgentMessage v-if="sharedBusy && !sharedTurns.some(t => t.status === 'PENDING')" role="assistant" active status="正在理解你的要求"/>
+      </AgentConversation>
+      <p v-if="sharedError || shareState?.outdated" class="assistant-error" role="alert">{{ sharedError || '工序有新版本，请创建者更新分享后继续。' }}</p>
+      <AgentComposer ref="composer" v-model="sharedInput" allow-while-running :disabled="sharedBusy || sharedTurns.some(t => t.status === 'PENDING')" :running="canStopShared" :context-label="sharedTitle" @send="sendShared" @stop="stopShared"/>
+    </template>
+    <template v-else>
+    <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
       <section v-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
-        <span><Sparkles :size="21" /></span>
-        <strong>今天想完成什么？</strong>
-        <p>Agent 会结合当前项目选择能力，执行过程会实时出现在这里。</p>
+        <span><Sparkles :size="21"/></span>
+        <strong>今天想完成什么？</strong><p class="first-work-guide">先在项目中添加资料，再说明希望得到的结果。提交后可查看工作进展，成果会保存在工作区。</p>
         <div class="prompt-suggestions">
-          <button type="button" @click="assistant.input = '梳理当前项目的内容，并告诉我还缺什么'">梳理当前项目</button>
-          <button type="button" @click="assistant.input = '根据当前项目的资料编排一条分析工作流'">编排分析流程</button>
-          <button type="button" @click="assistant.input = '打开当前项目的工作流并检查是否完整'">检查工作流</button>
+          <button type="button" @click="assistant.input = '梳理当前项目的内容，列出已有资料、缺失信息和可以开始的任务。先不要执行外部操作。'">梳理项目资料</button>
+          <button type="button" @click="assistant.input = '根据我上传的资料生成一页摘要，注明关键结论的来源；资料不足时先说明缺什么。'">生成资料摘要</button>
+          <button type="button" @click="assistant.input = '检查我上传的表格，汇总主要指标，标记缺失值和异常值，并说明统计口径。'">检查数据表格</button>
         </div>
       </section>
 
       <button v-if="historyTurns.length > 2" class="text-button" @click="historyExpanded = !historyExpanded">{{ historyExpanded ? '收起较早对话' : `查看较早的 ${historyTurns.length - 2} 轮对话` }}</button>
       <section v-for="turn in (historyExpanded ? historyTurns : historyTurns.slice(-2))" :key="turn.id" class="assistant-history-group">
-        <article v-if="turn.user" class="assistant-history-turn" data-role="user">
-          <div class="assistant-turn-label">你 <time>{{ clock(turn.user.createdAt) }}</time></div>
-          <p>{{ turn.user.content }}</p>
-        </article>
-        <article v-if="lastAssistant(turn)" class="assistant-history-turn" data-role="assistant">
-          <div class="assistant-agent-avatar"><Sparkles :size="13" /></div>
-          <div class="assistant-turn-label">Agent <time>{{ clock(lastAssistant(turn)!.createdAt) }}</time></div>
+        <AgentMessage v-if="turn.user" role="user" :time="clock(turn.user.createdAt)" :content="turn.user.content"/>
+        <AgentMessage v-if="lastAssistant(turn)" role="assistant" :time="clock(lastAssistant(turn)!.createdAt)">
           <details v-if="earlierAssistant(turn).length" class="assistant-history-plan">
             <summary>查看当时计划</summary>
             <AssistantRichText v-for="message in earlierAssistant(turn)" :key="message.id" :content="message.content" />
           </details>
           <AssistantRichText :content="lastAssistant(turn)!.content" />
           <BrowserAgentTasks :session-id="assistant.sessionId || ''" :items="historicalBrowserTasks(turn)" />
-        </article>
+        </AgentMessage>
       </section>
+      <AgentMessage v-if="assistant.currentRequest" role="user" :content="assistant.currentRequest"/>
 
-        <article v-if="assistant.currentRequest" class="assistant-user-turn">
-          <div class="assistant-turn-label">你</div>
-          <p>{{ assistant.currentRequest }}</p>
-        </article>
-
-        <article v-show="assistant.currentRequest || hasBrowserAgentTasks || waitingConfirmation" class="assistant-agent-turn" :data-state="taskState.code">
-          <div class="assistant-agent-avatar"><Sparkles :size="13" /></div>
-          <div class="assistant-turn-label">
-            Agent
-            <span v-if="assistant.run?.result?.workStatus !== 'DELEGATED'" class="assistant-stream-health" :data-state="assistant.eventConnection"><Radio :size="10" />{{ streamHealthLabel }}</span>
-            <time v-if="assistant.run?.result?.workStatus !== 'DELEGATED'" class="assistant-elapsed"><Clock3 :size="12" />{{ elapsedLabel }}</time>
-          </div>
-
-          <div v-if="!hasBrowserAgentTasks || assistant.run?.result?.workStatus !== 'DELEGATED'" class="assistant-run-state" aria-live="polite">
-            <LoaderCircle v-if="taskState.code === 'running'" :size="16" class="assistant-spinner" />
-            <CheckCircle2 v-else-if="taskState.code === 'completed'" :size="16" />
-            <AlertCircle v-else-if="taskState.code === 'failed' || taskState.code === 'canceled'" :size="16" />
-            <Circle v-else :size="14" />
-            <strong>{{ taskState.label }}</strong>
-            <span v-if="taskState.detail && !liveReply">{{ businessText(taskState.detail) }}</span>
-          </div>
-
+      <AgentMessage v-show="assistant.currentRequest || hasBrowserAgentTasks || waitingConfirmation" role="assistant" :status="assistant.run?.result?.workStatus === 'DELEGATED' ? '' : taskState.label" :active="taskState.code === 'running'" :error="taskState.code === 'failed'" :time="running || assistant.busy || waitingConfirmation ? elapsedLabel : undefined">
           <div v-if="running && liveReply" class="assistant-live-reply" aria-live="polite" aria-atomic="false">
             <AssistantRichText :content="liveReply" />
             <span class="assistant-live-cursor" aria-hidden="true"></span>
@@ -359,6 +360,9 @@ onBeforeUnmount(() => {
             <button class="secondary-button" type="button" @click="assistant.rollback"><RotateCcw :size="15" />撤销本次操作</button>
           </div>
       <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="browserTasks = $event" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
+      </AgentMessage>
+    </AgentConversation>
+    <div class="agent-interaction-dock">
       <BrowserTaskHandoff v-if="!hasBrowserAgentTasks" :session-id="assistant.sessionId || ''" :locked="controlsLocked || assistant.stopping" :waiting="taskState.code === 'waiting'" @continue="continueBrowserTask" />
       <div v-if="waitingConfirmation" class="assistant-confirm-inline" role="region" aria-label="待确认操作">
         <ShieldCheck :size="18" /><p><strong>需要你的确认</strong><span>{{ businessText(taskState.detail, '确认后执行待授权操作') }}</span></p>
@@ -366,26 +370,12 @@ onBeforeUnmount(() => {
         <p v-if="assistant.error" class="assistant-confirm-error">{{ businessError(assistant.error) }}</p>
         <details v-if="pendingApprovalSteps.length" class="assistant-approval-scope" open>
           <summary>本次确认范围</summary>
-          <span v-if="hasDomainAuthorization">网站授权保存到当前账号，30天内复用，可随时撤销</span>
-          <label v-else-if="hasBrowserAuthorization"><input v-model="rememberBrowserAuthorization" type="checkbox" /> 记住相同目标与范围，30天内有效；修改内容须重新确认</label>
+          <label v-if="hasBrowserAuthorization && !hasDomainAuthorization"><input v-model="rememberBrowserAuthorization" type="checkbox" /> 记住相同目标与范围，30天内有效；修改内容须重新确认</label>
           <pre v-for="step in pendingApprovalSteps" :key="step.id">{{ step.description }}</pre>
         </details>
       </div>
-        </article>
     </div>
-
-    <button v-if="showJumpToLatest" class="assistant-jump-latest" type="button" title="恢复自动跟随" @click="jumpToLatest">
-      <ArrowDown :size="15" />{{ unseenActivityCount ? `${unseenActivityCount} 条新进展` : '回到最新' }}
-    </button>
-
-    <footer class="assistant-composer">
-      <div class="assistant-context-chip"><span></span>{{ contextLabel }}</div>
-      <div class="assistant-composer-box">
-        <textarea ref="composer" v-model="assistant.input" rows="1" placeholder="向 Agent 交代任务或继续追问" @keydown="composerKeyboard.keydown" @compositionstart="composerKeyboard.compositionStart" @compositionend="composerKeyboard.compositionEnd" @blur="composerKeyboard.blur"></textarea>
-        <button v-if="assistant.canInterrupt || browserAgentActive || assistant.stopping || stoppingAll" class="send-button stop" type="button" :title="assistant.stopping || stoppingAll ? '正在中断' : '中断当前任务'" :disabled="assistant.stopping || stoppingAll" @click="stopCurrentTask"><LoaderCircle v-if="assistant.stopping || stoppingAll" :size="14" class="assistant-spinner" /><Square v-else :size="14" /></button>
-        <button v-else class="send-button" type="button" title="发送" :disabled="controlsLocked || assistant.stopping || !assistant.input.trim()" @click="send"><ArrowUp :size="18" /></button>
-      </div>
-      <p><span>{{ displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认' }}</span><i>·</i> Enter 发送 <i>·</i> Shift+Enter 换行</p>
-    </footer>
+    <AgentComposer :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+    </template>
   </aside>
 </template>

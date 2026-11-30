@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "type": "tasks",
+  "title": "客户服务平台 · 项目计划（模拟）",
+  "tasks": [
+    {
+      "id": "P1",
+      "title": "客户服务平台上线",
+      "owner": "林悦",
+      "status": "进行中",
+      "start": "2026-11-23",
+      "end": "2026-12-04",
+      "progress": 55
+    },
+    {
+      "id": "T1",
+      "parentId": "P1",
+      "title": "需求与范围确认",
+      "owner": "王敏",
+      "status": "已完成",
+      "start": "2026-11-23",
+      "end": "2026-11-24",
+      "progress": 100
+    },
+    {
+      "id": "T2",
+      "parentId": "P1",
+      "title": "开发与联调",
+      "owner": "张工",
+      "status": "进行中",
+      "start": "2026-11-24",
+      "end": "2026-11-30",
+      "progress": 65
+    },
+    {
+      "id": "T21",
+      "parentId": "T2",
+      "title": "12个业务接口联调",
+      "owner": "张工",
+      "status": "已完成",
+      "start": "2026-11-24",
+      "end": "2026-11-26",
+      "progress": 100
+    },
+    {
+      "id": "T22",
+      "parentId": "T2",
+      "title": "批量导入问题修复",
+      "owner": "陈工",
+      "status": "受阻",
+      "start": "2026-11-25",
+      "end": "2026-11-28",
+      "progress": 40
+    },
+    {
+      "id": "T3",
+      "parentId": "P1",
+      "title": "灰度发布与回滚预案",
+      "owner": "张工",
+      "status": "待开始",
+      "start": "2026-11-30",
+      "end": "2026-12-02",
+      "progress": 0
+    },
+    {
+      "id": "T4",
+      "parentId": "P1",
+      "title": "客服培训与验收",
+      "owner": "待明确",
+      "status": "待明确",
+      "start": "2026-12-02",
+      "end": "2026-12-04",
+      "progress": 0
+    }
+  ]
+}

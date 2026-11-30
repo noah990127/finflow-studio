@@ -65,13 +65,17 @@ public class WorkerClient {
     }
 
     public Map<String, Object> fixedWorkModel(String operation, Object request) {
+        return fixedWorkModel(operation, request, Duration.ofMinutes(10));
+    }
+
+    public Map<String, Object> fixedWorkModel(String operation, Object request, Duration timeout) {
         if (!List.of("snapshot", "execute").contains(operation)) throw new IllegalArgumentException("Invalid operation");
         var result = client.post().uri("/v1/fixed-work/model-" + operation)
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(request).retrieve()
                 .onStatus(status -> status.isError(), response -> response.bodyToMono(String.class)
                         .map(body -> new IllegalStateException(workerError(response.statusCode().value(), body))))
                 .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
-                .timeout(Duration.ofMinutes(10)).block();
+                .timeout(timeout).block();
         if (result == null) throw new IllegalStateException("固定模型执行无返回结果");
         return result;
     }

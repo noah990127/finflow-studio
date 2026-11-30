@@ -37,4 +37,4 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   done
 fi
 
-echo "FinBTP Studio local services have been stopped."
+echo "Nexus studio local services have been stopped."

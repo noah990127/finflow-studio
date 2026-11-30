@@ -182,4 +182,25 @@ class FixedToolExecutorTest {
                 .hasMessageContaining("请调整检索范围或关键词");
         verifyNoInteractions(files,docs);
     }
+
+    @Test void browserReplayReturnsActualFilesAndKeepsDescriptionOnlyInExecutionRecord() {
+        var files = mock(KnowledgeService.class);
+        var browser = mock(BrowserAgentService.class);
+        var executor = new FixedToolExecutor(mock(WorkerClient.class), files, mock(DeliverableService.class), json);
+        org.springframework.test.util.ReflectionTestUtils.setField(executor, "browserAgent", browser);
+        var log = mock(com.finflow.studio.knowledge.KnowledgeModels.FileResourceResponse.class);
+        when(log.id()).thenReturn("log"); when(log.name()).thenReturn("浏览器执行记录.md"); when(log.currentVersion()).thenReturn(1);
+        when(files.importBytes(eq("project"), eq("浏览器执行记录.md"), eq("text/markdown"), any(byte[].class))).thenReturn(log);
+        var actual = new FixedWorkService.Bound("actual", 1, "hot_list.md", "FILE");
+        when(browser.replayResult(anyString(), anyString(), anyMap(), anyString(), anyString(), any(), any()))
+                .thenReturn(new BrowserAgentService.ReplayResult("Execution summary", List.of(actual)), new BrowserAgentService.ReplayResult("Action completed without file", List.of()));
+        var definition = step("{\"tool\":\"browser.replay\",\"version\":1,\"arguments\":{\"sourceTask\":\"11111111-1111-1111-1111-111111111111\",\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"parameters\":{}}}");
+        var result = executor.execute("project", definition, Map.of(), () -> {}, "session", "run");
+        assertThat(result.resourceId()).isEqualTo("actual");
+        assertThat(result.deliverables()).containsExactly(actual);
+        assertThat(result.executionRecord().resourceId()).isEqualTo("log");
+        var noFile = executor.execute("project", definition, Map.of(), () -> {}, "session", "run2");
+        assertThat(noFile.visibleOutputs()).isEmpty();
+        assertThat(noFile.executionRecord().resourceId()).isEqualTo("log");
+    }
 }

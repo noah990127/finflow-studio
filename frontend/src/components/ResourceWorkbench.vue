@@ -8,15 +8,21 @@ import DiagramPreview from './DiagramPreview.vue'
 import OfficeEditor from './OfficeEditor.vue'
 import CitationAnchor from './CitationAnchor.vue'
 import NativeDocument from './NativeDocument.vue'
+import PresentationView from './presentations/PresentationView.vue'
 import ResearchReader from './ResearchReader.vue'
 import { isNativeDocument } from '../domain/nativeDocument'
+import { workSharing } from '../api/workSharing'
+import type { ResultTableView } from '../domain/workResults'
 
 const InteractiveFinancialReport = defineAsyncComponent(() => import('./InteractiveFinancialReport.vue'))
 
-const props = defineProps<{ resource: WorkspaceResource; location?: string; compact?: boolean }>()
+const props = defineProps<{ resource: WorkspaceResource; requestedVersion?: number; location?: string; compact?: boolean; shareId?: string; tableView?: ResultTableView }>()
 const emit = defineEmits<{ useAsInput: [resource: WorkspaceResource]; manageData: []; deleteResource: [resource: WorkspaceResource]; openSource: [citation: CitationSource]; resourcesChanged: []; documentState: [state: { dirty: boolean; version: number; loading: boolean }] }>()
-const loading = ref(false), error = ref(''), editing = ref(false), officeFallback = ref(false), officePrompt = ref(false), csv = ref<CsvPreview | null>(null), document = ref<DocumentPreview | null>(null)
+const loading = ref(false), error = ref(''), editing = ref(false), officeFallback = ref(false), officeFailure = ref(''), officePrompt = ref(false), csv = ref<CsvPreview | null>(null), document = ref<DocumentPreview | null>(null)
 const spreadsheet = ref<SpreadsheetPreview | null>(null), spreadsheetSheet = ref(''), spreadsheetPage = ref(0)
+const showTechnicalColumns = ref(false)
+const hasTechnicalColumns = computed(() => props.tableView?.sheet === spreadsheet.value?.sheetName && props.tableView?.hiddenColumns.some(name => spreadsheet.value?.columns.includes(name)))
+const displayedColumns = computed(() => (spreadsheet.value?.columns ?? []).map((name, index) => ({ name, index })).filter(c => showTechnicalColumns.value || !hasTechnicalColumns.value || !props.tableView?.hiddenColumns.includes(c.name)))
 const spreadsheetCursors = ref<Array<string | undefined>>([undefined])
 const conversionLoading = ref(false), conversionError = ref(''), conversionResult = ref<SpreadsheetCsvConversion | null>(null)
 const convertedDataMode = ref(false), convertedPart = ref(1), csvPage = ref(0)
@@ -25,7 +31,7 @@ let conversionPollTimer = 0
 const downloadLoading = ref(false), downloadMessage = ref('')
 async function openDocumentReference(href: string) {
   try {
-    const project = await api.getProjectWorkspace(props.resource.projectId)
+    const project = props.shareId ? await workSharing.state(props.shareId) : await api.getProjectWorkspace(props.resource.projectId)
     const name = decodeURIComponent(href.replace(/^resource:/, '').split('#')[0]!.split('/').at(-1) ?? '')
     const matches = project.resources.filter(r => r.id === name || r.name === name)
     if (matches.length !== 1) { downloadMessage.value = matches.length ? '存在同名文件，请从资料列表选择' : '引用文件未找到，请检查名称或重新添加来源'; return }
@@ -47,6 +53,9 @@ const connectionPasswordVisible = ref(false)
 const catalogSearch = ref(''), expandedSchemas = ref<string[]>([]), selectedTable = ref<DatabaseTable | null>(null)
 const connectionDraft = ref({ name: '', sourceType: 'POSTGRESQL', connectionText: '', jdbcUrl: '', host: '', port: '5432', database: '', parameters: '', username: '', secretRef: '', method: 'GET', format: 'json', body: '' })
 const extension = computed(() => props.resource.name.includes('.') ? props.resource.name.split('.').pop()?.toLowerCase() ?? '' : props.resource.mediaType.toLowerCase())
+const isPresentation = computed(() => props.resource.name.endsWith('.view.json') || ['mmd','mermaid','html'].includes(extension.value))
+const previewVersion = computed(() => props.requestedVersion ?? props.resource.currentVersion)
+const presentationUrl = computed(() => props.shareId ? workSharing.download(props.shareId,props.resource.id,previewVersion.value) : `/api/${sourceKind.value}/${props.resource.id}/download?version=${previewVersion.value}`)
 const isConnection = computed(() => ['DATABASE_CONNECTION', 'API_CONNECTION'].includes(props.resource.resourceType))
 const isWebUrl = computed(() => props.resource.resourceType === 'WEB_URL')
 const isTabularPreview = computed(() => props.resource.resourceType === 'DATASET' || ['csv', 'tsv', 'parquet'].includes(extension.value) || props.resource.mediaType.toLowerCase() === 'application/vnd.apache.parquet')
@@ -58,7 +67,7 @@ const isNative = computed(() => isNativeDocument(props.resource.name, props.reso
 const deliverableFormat = computed(() => props.resource.mediaType.toLowerCase())
 const isFinancialReport = computed(() => props.resource.resourceType === 'DELIVERABLE' && deliverableFormat.value === 'financial_report')
 const isHtmlSlides = computed(() => props.resource.resourceType === 'DELIVERABLE' && deliverableFormat.value === 'html_slides')
-const isEditable = computed(() => props.resource.resourceType === 'DATASET' || ['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'ppt', 'pptx', 'odp', 'pdf'].includes(extension.value))
+const isEditable = computed(() => !props.requestedVersion && (props.resource.resourceType === 'DATASET' || ['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'ppt', 'pptx', 'odp', 'pdf'].includes(extension.value)))
 const isOfficeDocument = computed(() => props.resource.resourceType !== 'DATASET' && ['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'xlsm', 'ods', 'ppt', 'pptx', 'odp'].includes(extension.value))
 const diagramType = computed<'mermaid' | 'excalidraw' | null>(() => ['mmd', 'mermaid'].includes(extension.value) ? 'mermaid' : extension.value === 'excalidraw' ? 'excalidraw' : null)
 const diagramSource = computed(() => document.value?.pages.flatMap(page => page.blocks.filter(block => block.type === 'text').map(block => block.text)).join('\n') ?? '')
@@ -71,6 +80,8 @@ const filteredSchemas = computed(() => {
 })
 
 async function load() {
+  if (isPresentation.value) { loading.value = false; error.value = ''; return }
+  if(props.shareId && !isNative.value && !isPaginatedSpreadsheet.value && !isOfficeDocument.value) { error.value = '此共享文件暂仅支持下载'; loading.value = false; return }
   csv.value = null; document.value = null; spreadsheet.value = null; connection.value = null; connectionPreview.value = null; catalog.value = null; selectedTable.value = null; error.value = ''; connectionMessage.value = ''; connectionMessageError.value = false
   if (isConnection.value) {
     loading.value = true
@@ -138,9 +149,9 @@ async function changeConvertedPart() {
 async function loadSpreadsheet(cursor?: string) {
   loading.value = true; error.value = ''
   try {
-    spreadsheet.value = await api.previewSpreadsheet(props.resource.id, spreadsheetSheet.value || undefined, cursor)
+    spreadsheet.value = props.shareId ? await workSharing.spreadsheet(props.shareId, props.resource.id, spreadsheetSheet.value || undefined, cursor, props.requestedVersion) : await api.previewSpreadsheet(props.resource.id, spreadsheetSheet.value || undefined, cursor, props.requestedVersion)
     spreadsheetSheet.value = spreadsheet.value.sheetName
-    if (spreadsheetAccess.value === 'CONVERT' && !conversionResult.value) {
+    if (!props.shareId && !props.requestedVersion && spreadsheetAccess.value === 'CONVERT' && !conversionResult.value) {
       try {
         const existing = await api.getSpreadsheetCsvConversion(props.resource.id)
         if (existing.status === 'SUCCEEDED') conversionResult.value = existing
@@ -250,8 +261,8 @@ async function checkWebEmbedding() {
 }
 async function loadCitations() {
   citations.value = []; citationError.value = ''
-  if (props.resource.resourceType !== 'DELIVERABLE') return
-  try { citations.value = await api.getDeliverableCitations(props.resource.id, props.resource.currentVersion) }
+  if (props.shareId || props.resource.resourceType !== 'DELIVERABLE') return
+  try { citations.value = await api.getDeliverableCitations(props.resource.id, previewVersion.value) }
   catch (reason) { citationError.value = reason instanceof Error ? reason.message : '引用信息没有加载成功' }
 }
 
@@ -333,7 +344,7 @@ async function saveConnection() {
   } catch (reason) { connectionMessageError.value = true; connectionMessage.value = reason instanceof Error ? reason.message : '连接信息没有保存' }
   finally { connectionSaving.value = false }
 }
-watch(() => props.resource.id, () => {
+watch(() => [props.resource.id, props.requestedVersion], () => {
   stopConversionPolling()
   conversionLoading.value = false
   conversionError.value = ''
@@ -349,14 +360,15 @@ watch(() => props.resource.id, () => {
   webEmbedOverride.value = false
   webPreview.value = null
   citationsOpen.value = false
-  spreadsheetSheet.value = ''
+  spreadsheetSheet.value = props.tableView?.sheet ?? ''
+  showTechnicalColumns.value = false
   spreadsheetPage.value = 0
   spreadsheetCursors.value = [undefined]
   load()
   loadCitations()
 }, { immediate: true })
 watch(editing, value => { if (!value) load() })
-function officeUnavailable(mode: 'view' | 'edit') { if (mode === 'view') officeFallback.value = true }
+function officeUnavailable(mode: 'view' | 'edit', message: string) { if (mode === 'view') { officeFallback.value = true; officeFailure.value = message } }
 function defaultPreviewQuery(item: DataConnection) {
   const configured = item.options.previewQuery || item.options.query || ''
   return configured === '已配置' ? '' : configured
@@ -391,9 +403,9 @@ async function previewData() {
 </script>
 
 <template>
-  <section class="resource-workbench" :class="{ 'has-office-prompt': officePrompt, 'native-workbench': isNative }">
-    <header v-if="!(compact && isNative)" class="resource-toolbar">
-      <div><span>{{ resource.group === 'DATA' ? '数据' : resource.group === 'OUTPUT' ? '输出件' : '资料' }}</span><strong>{{ resource.name }}</strong><small v-if="location" class="resource-location">{{ location }}</small></div>
+  <section class="resource-workbench" :class="{ 'has-office-prompt': officePrompt, 'native-workbench': isNative, 'presentation-workbench': isPresentation }">
+    <header v-if="!shareId && !requestedVersion && !(compact && (isNative || isPresentation))" class="resource-toolbar">
+      <div><span v-if="!isPresentation">{{ resource.group === 'DATA' ? '数据' : resource.group === 'OUTPUT' ? '输出件' : '资料' }}</span><strong>{{ isPresentation ? '业务视图' : resource.name }}</strong><small v-if="location && !isPresentation" class="resource-location">{{ location }}</small></div>
       <nav>
         <div v-if="isEditable" class="view-mode-switch"><button type="button" :class="{ active: !editing }" title="查看" @click="useLargeDataMode"><Eye :size="15"/></button><button type="button" :class="{ active: editing }" :title="spreadsheetAccess === 'CONVERT' ? '转换为 CSV 后使用' : '在线编辑'" @click="requestOnlineEdit"><FilePenLine :size="15"/></button></div>
         <button class="secondary-button" type="button" @click="$emit('useAsInput', resource)"><Plus :size="15"/>用于当前工作</button>
@@ -403,6 +415,7 @@ async function previewData() {
         <button v-if="!isNative" class="icon-button" type="button" title="刷新内容" @click="load"><RefreshCw :size="17"/></button>
       </nav>
     </header>
+    <header v-if="shareId && !isNative && !compact" class="resource-toolbar"><strong>{{ isPresentation ? "业务视图" : resource.name }}</strong><a :href="workSharing.download(shareId, resource.id, requestedVersion)"><Download :size="16"/>下载</a></header>
     <aside v-if="downloadMessage" class="resource-download-message"><span>{{ downloadMessage }}</span><button type="button" title="关闭" @click="downloadMessage = ''"><X :size="14"/></button></aside>
     <aside v-if="officePrompt" class="spreadsheet-office-prompt">
       <AlertTriangle :size="19"/>
@@ -416,7 +429,7 @@ async function previewData() {
     </aside>
 
     <div v-if="loading" class="resource-state"><LoaderCircle class="spin" :size="22"/>正在打开内容</div>
-    <div v-else-if="error" class="resource-state error"><FileText :size="24"/><strong>暂时无法显示</strong><p>{{ error }}</p></div>
+    <div v-else-if="error" class="resource-state error"><FileText :size="24"/><strong>预览暂时无法显示</strong><p>{{ error }}</p><button class="text-button" @click="load">重新加载预览</button><a v-if="!isConnection" :href="presentationUrl">下载原文件</a></div>
     <section v-else-if="isConnection && connection" class="connection-detail-workbench">
       <header class="connection-summary">
         <div class="connection-mark"><Braces v-if="connection.sourceType === 'HTTP_API'" :size="21"/><Database v-else :size="21"/></div>
@@ -494,20 +507,22 @@ async function previewData() {
         <footer><button class="secondary-button" type="button" @click="loadWebPreview(true)"><RefreshCw :size="14"/>读取最新正文</button><a :href="resource.url" target="_blank" rel="noopener noreferrer">查看官方原文<ExternalLink :size="13"/></a></footer>
       </article>
     </section>
+    <PresentationView v-else-if="isPresentation" :url="presentationUrl" :name="resource.name"/>
     <ResearchReader v-else-if="document?.kind === 'research'" :document="document" />
     <section v-else-if="convertedDataMode && csv" class="spreadsheet-pager csv-pager">
       <header><div><strong>转换数据</strong><span v-if="csv.rows.length">第 {{ csv.rowOffset + 1 }} - {{ csv.rowOffset + csv.rows.length }} 行 · 当前分片共 {{ (conversionResult?.parts.find(part => part.sequenceNumber === convertedPart)?.rowCount ?? 0).toLocaleString() }} 行</span><span v-else>暂无数据</span><small>这是当前文件内部的数据副本，原 Excel 未改变</small></div><label v-if="(conversionResult?.parts.length ?? 0) > 1"><span>工作表 / 分片</span><select v-model.number="convertedPart" @change="changeConvertedPart"><option v-for="part in conversionResult?.parts ?? []" :key="part.sequenceNumber" :value="part.sequenceNumber">{{ part.sheetName }} · 第 {{ part.partNumber }} 段</option></select></label><button class="secondary-button" type="button" @click="useLargeDataMode">查看原 Excel</button></header>
       <div class="inline-csv"><table><thead><tr><th class="row-number">#</th><th v-for="(column, index) in csv.columns" :key="`${column}-${index}`">{{ column || `第 ${index + 1} 列` }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in csv.rows" :key="rowIndex"><td class="row-number">{{ csv.rowOffset + rowIndex + 1 }}</td><td v-for="(_, columnIndex) in csv.columns" :key="columnIndex" :title="row[columnIndex]">{{ row[columnIndex] }}</td></tr></tbody></table></div>
       <footer><span>每页最多 100 行，仅加载当前页</span><div><button class="icon-button" type="button" title="上一页" :disabled="csvPage === 0 || loading" @click="previousCsvPage"><ChevronLeft :size="18"/></button><span>第 {{ csvPage + 1 }} / {{ Math.max(1, Math.ceil((conversionResult?.parts.find(part => part.sequenceNumber === convertedPart)?.rowCount ?? csv.rows.length) / 100)) }} 页</span><button class="icon-button" type="button" title="下一页" :disabled="!csv.hasMore || loading" @click="nextCsvPage"><ChevronRight :size="18"/></button></div></footer>
     </section>
-    <NativeDocument v-else-if="isNative" :key="resource.id" :resource-id="resource.id" :project-id="resource.projectId" :kind="resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files'" @saved="emit('resourcesChanged')" @state="emit('documentState', $event)" @open-reference="openDocumentReference"><template v-if="compact" #actions><button title="用于当前工作" aria-label="用于当前工作" @click="emit('useAsInput', resource)"><Plus :size="16"/></button><button title="删除文件及历史版本" aria-label="删除文件及历史版本" @click="emit('deleteResource', resource)"><Trash2 :size="16"/></button></template></NativeDocument>
+    <NativeDocument :share-id="shareId" v-else-if="isNative" :key="resource.id" :resource-id="resource.id" :project-id="resource.projectId" :kind="resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files'" @saved="emit('resourcesChanged')" @state="emit('documentState', $event)" @open-reference="openDocumentReference"><template v-if="compact && !shareId" #actions><button title="用于当前工作" aria-label="用于当前工作" @click="emit('useAsInput', resource)"><Plus :size="16"/></button><button title="删除文件及历史版本" aria-label="删除文件及历史版本" @click="emit('deleteResource', resource)"><Trash2 :size="16"/></button></template></NativeDocument>
     <section v-else-if="isPaginatedSpreadsheet && !editing && spreadsheet" class="spreadsheet-pager">
       <header><div><strong>{{ spreadsheetAccess === 'CONVERT' ? '大型表格预览' : '数据预览' }}</strong><span v-if="spreadsheet.rows.length">第 {{ spreadsheet.rowOffset + 1 }} - {{ spreadsheet.rowOffset + spreadsheet.rows.length }} 行 · 共 {{ spreadsheet.totalRows.toLocaleString() }} 行</span><span v-else>暂无数据</span><small v-if="spreadsheetAccess === 'CONVERT'">当前仅分页预览；需要加工时可使用转换后的数据副本</small></div><div class="spreadsheet-header-actions"><label><span>工作表</span><select v-model="spreadsheetSheet" @change="changeSpreadsheetSheet"><option v-for="sheet in spreadsheet.sheets" :key="sheet" :value="sheet">{{ sheet }}</option></select></label><button v-if="conversionResult?.status === 'SUCCEEDED'" class="secondary-button" type="button" @click="openConvertedData">查看转换数据</button></div></header>
-      <div class="inline-csv"><table><thead><tr><th class="row-number">#</th><th v-for="(column, index) in spreadsheet.columns" :key="`${column}-${index}`">{{ column || `第 ${index + 1} 列` }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in spreadsheet.rows" :key="rowIndex"><td class="row-number">{{ spreadsheet.rowOffset + rowIndex + 1 }}</td><td v-for="(_, columnIndex) in spreadsheet.columns" :key="columnIndex" :title="row[columnIndex]">{{ row[columnIndex] }}</td></tr></tbody></table></div>
-      <footer><span>每页 {{ spreadsheet.pageSize }} 行，仅加载当前页</span><div><button class="icon-button" type="button" title="上一页" :disabled="spreadsheetPage === 0 || loading" @click="previousSpreadsheetPage"><ChevronLeft :size="18"/></button><span>第 {{ spreadsheetPage + 1 }} / {{ Math.max(1, spreadsheet.totalPages) }} 页</span><button class="icon-button" type="button" title="下一页" :disabled="!spreadsheet.hasMore || loading" @click="nextSpreadsheetPage"><ChevronRight :size="18"/></button></div></footer>
+      <div class="inline-csv"><table><thead><tr><th class="row-number">#</th><th v-for="column in displayedColumns" :key="column.index">{{ column.name || `第 ${column.index + 1} 列` }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in spreadsheet.rows" :key="rowIndex"><td class="row-number">{{ spreadsheet.rowOffset + rowIndex + 1 }}</td><td v-for="column in displayedColumns" :key="column.index" :title="row[column.index]">{{ row[column.index] }}</td></tr></tbody></table></div>
+      <footer><span>每页 {{ spreadsheet.pageSize }} 行，仅加载当前页</span><div><button v-if="hasTechnicalColumns" class="icon-button" :title="showTechnicalColumns ? '隐藏技术列' : '显示技术列'" :aria-pressed="showTechnicalColumns" @click="showTechnicalColumns = !showTechnicalColumns"><EyeOff v-if="showTechnicalColumns" :size="16"/><Eye v-else :size="16"/></button><button class="icon-button" type="button" title="上一页" :disabled="spreadsheetPage === 0 || loading" @click="previousSpreadsheetPage"><ChevronLeft :size="18"/></button><span>第 {{ spreadsheetPage + 1 }} / {{ Math.max(1, spreadsheet.totalPages) }} 页</span><button class="icon-button" type="button" title="下一页" :disabled="!spreadsheet.hasMore || loading" @click="nextSpreadsheetPage"><ChevronRight :size="18"/></button></div></footer>
     </section>
-    <iframe v-else-if="isOfficeDocument && !editing && officeFallback" class="inline-pdf" :src="renderedOfficePreviewUrl(officeKind === 'deliverables' ? 'deliverables' : 'files', resource.id, resource.currentVersion)" :title="resource.name"></iframe>
-    <OfficeEditor v-else-if="isOfficeDocument" :key="`${resource.id}-${resource.currentVersion}-${editing ? 'edit' : 'view'}`" :resource-id="resource.id" :kind="officeKind" :mode="editing ? 'edit' : 'view'" @unavailable="officeUnavailable" />
+    <div v-else-if="shareId && isOfficeDocument && officeFallback" class="resource-state"><p>在线文档暂时无法打开：{{officeFailure}}</p><a :href="workSharing.download(shareId,resource.id,previewVersion)">下载原文件</a></div>
+    <iframe v-else-if="isOfficeDocument && !editing && officeFallback" class="inline-pdf" :src="renderedOfficePreviewUrl(officeKind === 'deliverables' ? 'deliverables' : 'files', resource.id, previewVersion)" :title="resource.name"></iframe>
+    <OfficeEditor :requested-version="requestedVersion" :share-id="shareId" v-else-if="isOfficeDocument" :key="`${resource.id}-${previewVersion}-${editing ? 'edit' : 'view'}`" :resource-id="resource.id" :kind="officeKind" :mode="editing ? 'edit' : 'view'" @unavailable="officeUnavailable" />
     <OfficeEditor v-else-if="editing && isEditable" :key="`${resource.id}-${resource.currentVersion}-edit`" :resource-id="resource.id" :kind="officeKind" mode="edit" />
     <img v-else-if="isRasterImage" :src="`${inlineContentUrl(resource.id)}?version=${resource.currentVersion}`" :alt="resource.name" style="display:block;max-width:100%;height:auto;object-fit:contain" @error="error = '图片加载失败，请重新打开或下载原文件'" />
     <iframe v-else-if="isPdf" class="inline-pdf" :src="resource.resourceType === 'DELIVERABLE' ? deliverableContentUrl(resource.id) : inlineContentUrl(resource.id)" :title="resource.name"></iframe>
@@ -523,3 +538,7 @@ async function previewData() {
     <div v-else class="resource-state"><FileText :size="24"/><strong>文件已经就绪</strong><p>可下载原文件，或把它加入主工作流继续处理。</p></div>
   </section>
 </template>
+
+<style scoped>
+.resource-workbench.presentation-workbench{background:#fff;min-width:0}.presentation-workbench>.resource-toolbar{padding:12px 24px}.presentation-workbench>.resource-toolbar>div>strong{font-size:14px;font-weight:500}
+</style>

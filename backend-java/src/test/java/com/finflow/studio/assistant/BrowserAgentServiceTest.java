@@ -14,6 +14,132 @@ import static org.assertj.core.api.Assertions.*;
 class BrowserAgentServiceTest {
     BrowserAgentService service;
     JdbcClient jdbc;
+    @Test void repairedReportReplacesOnlyObsoletePlatformNoticeAndPreservesBusinessEvidence() {
+        String body = "已发送，收件人与发送时间见原记录。";
+        String corrected = BrowserAgentService.retainedSummary("【平台核验】本次网页操作已完成，但可重放工序尚未固化：旧错误\n\n" + body);
+        assertThat(corrected).contains("固定工序已保存", "尚未验证重跑", body).doesNotContain("旧错误", "尚未固化");
+        assertThat(BrowserAgentService.retainedSummary(body)).isEqualTo(body);
+        assertThat(BrowserAgentService.retainedSummary(corrected)).isEqualTo(corrected);
+    }
+    @Test void archivedFinalizationIsNonblockingAnd422IsPersistedWithoutEndlessRequests() throws Exception {
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at) values('plan','session-1','ctx','goal','',1,'hash','READ_ONLY','SUCCEEDED','[]',current_timestamp,current_timestamp)").update();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values('step-1','plan',1,'browser.delegate','WRITE','task','','{}','READ_ONLY',false,'SUCCEEDED')").update();
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                .param("result", new ObjectMapper().writeValueAsString(Map.of("id","task-1","status",Map.of("state","completed"),"metadata",Map.of("procedureError","old failure", "procedureCompilerRevision", "final-flow-v3", "procedureState", "NEEDS_REVIEW")))).update();
+        var code = new java.util.concurrent.atomic.AtomicInteger(202);
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/procedures/export", exchange -> {
+            requests.incrementAndGet();
+            var body = (code.get()==202 ? "{\"status\":\"finalizing\"}" : "{\"error\":\"missing receipt\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(code.get(),body.length);
+            try(var out=exchange.getResponseBody()){out.write(body);}
+        });
+        server.start();
+        try(var actor=ActorContext.bind("alice")) {
+            var client=new BrowserAgentService(jdbc,new ObjectMapper(),new AssistantEventService(jdbc,new ObjectMapper()),"http://127.0.0.1:"+server.getAddress().getPort(),"test-token-".repeat(4));
+            org.springframework.test.util.ReflectionTestUtils.setField(client,"knowledge",org.mockito.Mockito.mock(com.finflow.studio.knowledge.KnowledgeService.class));
+            assertThat(client.status("task-1")).containsEntry("procedureState","FINALIZING").doesNotContainKey("procedureIssue");
+            code.set(422);
+            assertThat(client.status("task-1")).containsEntry("procedureState","NEEDS_REVIEW").containsEntry("procedureIssue","missing receipt");
+            var previous=requests.get();client.status("task-1");assertThat(requests.get()).isEqualTo(previous);
+            code.set(202);
+            assertThat(client.control("task-1","finalize",0)).containsEntry("procedureState","FINALIZING").doesNotContainKey("procedureIssue");
+        } finally {server.stop(0);}
+    }
+    @Test void reconciliationRejectsOtherOwnersAndUnsuccessfulTasks() {
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                .param("result", new ObjectMapper().writeValueAsString(Map.of("status",Map.of("state","failed")))).update();
+        try (var actor = ActorContext.bind("bob")) {
+            assertThatThrownBy(() -> service.reconcile("task-1", List.of("a","b"))).isInstanceOf(RuntimeException.class);
+        }
+        try (var actor = ActorContext.bind("alice")) {
+            assertThatThrownBy(() -> service.reconcile("task-1", List.of("a","b"))).hasMessageContaining("尚未成功完成");
+        }
+    }
+
+    @Test void finalizationRejectsOtherOwnersAndUnsuccessfulTasksBeforeAnyExport() {
+        try (var actor = ActorContext.bind("bob")) {
+            assertThatThrownBy(() -> service.control("task-1", "finalize", 0)).hasMessageContaining("不存在");
+        }
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                .param("result", new ObjectMapper().writeValueAsString(Map.of("status", Map.of("state", "failed")))).update();
+        try (var actor = ActorContext.bind("alice")) {
+            var blocked = service.control("task-1", "finalize", 0);
+            assertThat(blocked).containsEntry("procedureState", "NEEDS_REVIEW");
+            assertThat(((Map<?, ?>) blocked.get("repairAssessment")).get("code")).isEqualTo("SOURCE_UNSUCCESSFUL");
+        }
+    }
+
+    @Test void partialSourceReturnsActionableDiagnosisWithoutExportAndSurvivesStatusProjection() {
+        var receipt = Map.of("parts", List.of(Map.of("text", "已读取5条，第4至8条缺少原文")));
+        var task = new LinkedHashMap<String, Object>();
+        task.put("status", Map.of("state", "failed", "message", receipt));
+        task.put("metadata", Map.of("partialResults", true));
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                .param("result", new ObjectMapper().writeValueAsString(task)).update();
+        try (var actor = ActorContext.bind("alice")) {
+            for (int i=0; i<2; i++) {
+                var result = service.control("task-1", "finalize", 0);
+                assertThat(result).containsEntry("procedureState", "NEEDS_REVIEW").containsEntry("procedureRetryable", false);
+                var assessment = (Map<String, Object>) result.get("repairAssessment");
+                assertThat(assessment).containsEntry("code", "SOURCE_PARTIAL")
+                        .containsEntry("canFinalize", false).containsEntry("sourceResult", receipt);
+                assertThat(result).doesNotContainKey("savedProcedure");
+            }
+        }
+        BrowserAgentService.projectProcedureStatus(task);
+        assertThat((Map<String, Object>) task.get("repairAssessment")).containsEntry("businessState", "PARTIAL");
+    }
+
+    @Test void finalizationAndPublicationHaveSeparateStatesFromBrowserSuccess() {
+        var task = new LinkedHashMap<String, Object>();
+        task.put("status", Map.of("state", "completed"));
+        task.put("metadata", Map.of("procedureState", "FINALIZING"));
+        BrowserAgentService.projectProcedureStatus(task);
+        assertThat(task).containsEntry("procedureState", "FINALIZING");
+        task.put("metadata", Map.of("procedure", Map.of("validation", Map.of("replay", "not_tested"))));
+        task.put("savedProcedure", Map.of("definitionId", "new-final-flow"));
+        BrowserAgentService.projectProcedureStatus(task);
+        assertThat(task).containsEntry("procedureState", "PUBLISHED");
+        task.put("metadata", Map.of("procedureError", "缺少实际发送凭据"));
+        BrowserAgentService.projectProcedureStatus(task);
+        assertThat(task).containsEntry("procedureState", "NEEDS_REVIEW").containsEntry("procedureIssue", "缺少实际发送凭据");
+    }
+    @Test void replayRejectsOldServiceBeforeSubmittingTask() throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var body = new java.util.concurrent.atomic.AtomicReference<>("{\"status\":\"ok\"}");
+        server.createContext("/health", exchange -> {
+            var bytes = body.get().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var out = exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try {
+            var client = new BrowserAgentService(jdbc, new ObjectMapper(), null,
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "test-token-".repeat(4));
+            assertThatThrownBy(client::requireArchivedReplay).hasMessageContaining("版本过旧");
+            body.set("{\"status\":\"ok\",\"capabilities\":[\"archived-replay-v1\"]}");
+            assertThatCode(client::requireArchivedReplay).doesNotThrowAnyException();
+        } finally { server.stop(0); }
+    }
+    @Test void pageValidationFailureCannotBePublishedAsSuccess() throws Exception {
+        var code=new java.util.concurrent.atomic.AtomicInteger(422);
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/procedures/validate",exchange->{
+            var response=(code.get()==422?"{\"error\":\"第5步页面依赖不成立\"}":"{\"status\":\"passed\",\"revision\":\"page-sequence-v1\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(code.get(),response.length);
+            try(var out=exchange.getResponseBody()){out.write(response);}
+        });server.start();
+        try(var actor=ActorContext.bind("alice")) {
+            var client=new BrowserAgentService(jdbc,new ObjectMapper(),null,"http://127.0.0.1:"+server.getAddress().getPort(),"test-token-".repeat(4));
+            assertThatThrownBy(()->client.validateBundle(Map.of())).hasMessageContaining("第5步页面依赖");
+            code.set(200);assertThatCode(()->client.validateBundle(Map.of())).doesNotThrowAnyException();
+            code.set(404);assertThatThrownBy(()->client.validateBundle(Map.of())).hasMessageContaining("阻止发布和执行");
+        } finally {server.stop(0);}
+    }
     @BeforeEach void setup() {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(ds);

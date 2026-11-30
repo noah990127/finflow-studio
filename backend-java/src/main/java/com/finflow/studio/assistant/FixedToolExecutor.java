@@ -20,6 +20,16 @@ public class FixedToolExecutor {
     private BrowserAgentService browserAgent;
     @org.springframework.beans.factory.annotation.Autowired
     private FixedInteractionService interactions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkbookTool workbook;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessService business;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessConnections connections;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessSourcePull sourcePull;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessCatalog catalog;
     public FixedToolExecutor(WorkerClient worker, KnowledgeService knowledge, DeliverableService deliverables, ObjectMapper json) {
         this.worker = worker; this.knowledge = knowledge; this.deliverables = deliverables; this.json = json;
     }
@@ -31,13 +41,57 @@ public class FixedToolExecutor {
 
     @SuppressWarnings("unchecked")
     public FixedWorkService.Bound execute(String project, FixedWorkDefinition.Step step, Map<String, String> inputs, Runnable check, String session, String run) {
+        return execute(project,step,inputs,check,session,run,Map.of(),com.finflow.studio.auth.ActorContext.current());
+    }
+    @SuppressWarnings("unchecked")
+    public FixedWorkService.Bound execute(String project, FixedWorkDefinition.Step step, Map<String, String> inputs, Runnable check, String session, String run, Map<String,FixedWorkService.Bound> bound, String actor) {
         var call = FixedToolCall.parse(json, step);
         var args = (Map<String, Object>) FixedToolCall.bind(call.arguments(), inputs, json);
         call.validateArguments(args);
         check.run();
+        if (com.finflow.studio.business.BusinessComponents.find(call.tool()).isPresent()) {
+            var key = Objects.toString(args.get("key"), "");
+            Object result = switch(call.tool()) {
+                case "catalog.read" -> catalog.read(project);
+                case "catalog.organize", "catalog.configure" -> catalog.save(project,json.convertValue(args,com.finflow.studio.business.BusinessCatalog.Save.class));
+                case "source.pull" -> sourcePull.pull(project,key,Objects.toString(args.get("connectionKey")));
+                case "external.read" -> connections.read(project,key,Objects.toString(args.get("recordId")));
+                case "external.update" -> {
+                    var body=new LinkedHashMap<>(args);body.remove("key");
+                    var operation=connections.update(project,key,json.convertValue(body,com.finflow.studio.business.BusinessConnections.Update.class));
+                    if(!operation.status().equals("VERIFIED"))throw new IllegalStateException("外部操作尚未核实："+operation.status()+"；请在业务资料的连接记录中核对，禁止重复提交");
+                    yield operation;
+                }
+                case "external.verify" -> {
+                    var operation=connections.verify(project,key,Objects.toString(args.get("operationId")));
+                    if(!operation.status().equals("VERIFIED"))throw new IllegalStateException("外部结果仍待核验，不会重提");
+                    yield operation;
+                }
+                case "object.define" -> business.create(project,json.convertValue(args,com.finflow.studio.business.BusinessService.Create.class));
+                case "object.read" -> business.read(project,key,null);
+                case "object.commit" -> {
+                    var body=new LinkedHashMap<>(args);body.remove("key");
+                    yield business.commit(project,key,json.convertValue(body,com.finflow.studio.business.BusinessService.Commit.class),run);
+                }
+                case "object.view" -> business.view(project,key,Objects.toString(args.get("viewId")),json.convertValue(args.get("version"),Integer.class));
+                case "source.define" -> business.createCollection(project,key,Objects.toString(args.get("title")));
+                case "source.append" -> business.append(project,key,json.convertValue(args.get("record"),com.finflow.studio.business.BusinessService.Append.class));
+                case "source.pending" -> {
+                    var items=business.revisions(project,key,Objects.toString(args.get("objectKey")),Objects.toString(args.get("consumerKey")));
+                    yield Map.of("items",items,"revisionIds",items.stream().map(com.finflow.studio.business.BusinessService.Revision::id).toList());
+                }
+                default -> throw new IllegalArgumentException("未知业务组件");
+            };
+            check.run();
+            var name=step.outputName();
+            if(call.tool().equals("object.view")&&!name.endsWith(".view.json"))name+=".view.json";
+            var file=knowledge.importBytes(project,name,"application/json",json.writeValueAsString(result).getBytes(StandardCharsets.UTF_8));
+            return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
+        }
+        if("table.update".equals(call.tool())) return workbook.apply(project,bound.get(args.get("input")),args,actor,check);
         if ("browser.replay".equals(call.tool())) {
             if (session.isBlank() || run.isBlank()) throw new IllegalArgumentException("浏览器重放缺少执行上下文");
-            var report = browserAgent.replay(args.get("sourceTask").toString(), args.get("hash").toString(),
+            var result = browserAgent.replayResult(args.get("sourceTask").toString(), args.get("hash").toString(),
                     (Map<String, Object>)args.get("parameters"), session, run + ":" + step.id(), check, task -> {
                         var status = (Map<?, ?>)task.get("status");
                         var meta = task.get("metadata") instanceof Map<?, ?> value ? value : Map.of();
@@ -51,8 +105,9 @@ public class FixedToolExecutor {
                                 meta.get("interaction") instanceof Map<?, ?> pending ? Objects.toString(pending.get("kind"), "INPUT") : "INPUT"));
                     });
             check.run();
-            var file = knowledge.importBytes(project, step.outputName(), "text/markdown", report.getBytes(StandardCharsets.UTF_8));
-            return new FixedWorkService.Bound(file.id(), file.currentVersion(), file.name(), "FILE");
+            var file = knowledge.importBytes(project, "浏览器执行记录.md", "text/markdown", result.summary().getBytes(StandardCharsets.UTF_8));
+            return FixedWorkService.Bound.browserOutput(result.files(),
+                    new FixedWorkService.Bound(file.id(), file.currentVersion(), file.name(), "FILE"));
         }
         if ("browser.run".equals(call.tool())) {
             var result = worker.browser("run", args);
@@ -71,6 +126,13 @@ public class FixedToolExecutor {
             if (result.get("screenshotBase64") instanceof String screenshot && !screenshot.isBlank())
                 knowledge.importBytes(project, name + "-页面凭证" + suffix + ".png", "image/png", Base64.getDecoder().decode(screenshot));
             return new FixedWorkService.Bound(output.id(), output.currentVersion(), output.name(), "FILE");
+        }
+        if ("presentation.render".equals(call.tool())) {
+            var content = json.writeValueAsString(args.get("document"));
+            if (content.length() > 2000000) throw new IllegalArgumentException("成果视图超过2MB");
+            var name = step.outputName().endsWith(".view.json") ? step.outputName() : step.outputName() + ".view.json";
+            var file = knowledge.importBytes(project, name, "application/json", content.getBytes(StandardCharsets.UTF_8));
+            return new FixedWorkService.Bound(file.id(), file.currentVersion(), file.name(), "FILE");
         }
         if ("document.render".equals(call.tool())) {
             if (!(args.get("document") instanceof Map<?, ?> document)) throw new IllegalArgumentException("文档输入必须是包含sections的JSON对象");

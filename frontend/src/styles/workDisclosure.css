@@ -1,0 +1,56 @@
+/* Shared secondary disclosure rows on the work page. */
+.work-disclosure {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--font-caption, 12px);
+  line-height: 1.6;
+}
+
+.work-disclosure > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 36px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 0;
+  color: #627895;
+  font: inherit;
+  font-weight: 400;
+  list-style: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.work-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.work-disclosure > summary::before {
+  content: '';
+  flex: 0 0 5px;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(-45deg);
+}
+
+.work-disclosure[open] {
+  padding-bottom: 8px;
+}
+
+.work-disclosure[open] > summary {
+  margin-bottom: 8px;
+}
+
+.work-disclosure[open] > summary::before {
+  transform: translateY(-3px) rotate(45deg);
+}
+
+.work-disclosure > summary:focus-visible {
+  outline: 2px solid #236dcc;
+  outline-offset: 2px;
+  border-radius: 3px;
+}

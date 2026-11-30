@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "type": "mermaid",
+  "title": "项目交付流程",
+  "content": "flowchart LR\n A[需求确认] --> B[开发联调] --> C[灰度发布] --> D[培训验收]"
+}

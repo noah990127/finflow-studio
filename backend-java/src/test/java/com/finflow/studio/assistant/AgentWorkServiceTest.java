@@ -51,6 +51,35 @@ class AgentWorkServiceTest {
         return id;
     }
 
+    @Test void agentCanFinalizeOriginalTaskOnceAndPollWithoutDelegatingAgain() {
+        var project = projects.create("固化工具测试", "");
+        var run = seed(project.id());
+        var mock = org.mockito.Mockito.mock(BrowserAgentService.class);
+        var pending = Map.<String, Object>of("id", "original-task", "procedureState", "FINALIZING");
+        org.mockito.Mockito.when(mock.control("original-task", "finalize", 0)).thenReturn(pending);
+        org.mockito.Mockito.when(mock.status("original-task")).thenReturn(pending);
+        org.springframework.test.util.ReflectionTestUtils.setField(execution, "browserAgent", mock);
+        try {
+            var request = Map.<String, Object>of("tool", "browser.finalize", "arguments", Map.of("task_id", "original-task"));
+            assertThat(execution.callContinuousTool(run, "test-token", request)).containsEntry("success", true).containsEntry("output", pending);
+            assertThat(execution.callContinuousTool(run, "test-token", request)).containsEntry("output", pending);
+            org.mockito.Mockito.verify(mock, org.mockito.Mockito.times(1)).control("original-task", "finalize", 0);
+            org.mockito.Mockito.verify(mock, org.mockito.Mockito.times(1)).status("original-task");
+            org.mockito.Mockito.verifyNoMoreInteractions(mock);
+            assertThat(jdbc.sql("select effects_json from assistant_run where id=:id").param("id", run).query(String.class).single())
+                    .contains("browserFinalizationTask", "original-task");
+            org.mockito.Mockito.when(mock.status("original-task")).thenReturn(Map.of("procedureState", "PUBLISHED", "savedProcedure", Map.of("definitionId", "definition")));
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution, "finishRun", execution.get(run),
+                    "model claims completion", new java.util.LinkedHashMap<String, Object>(Map.of("browserFinalizationTask", "original-task")));
+            assertThat(jdbc.sql("select result_summary from assistant_run where id=:id").param("id", run).query(String.class).single())
+                    .contains("固定工序已整理并发布").doesNotContain("model claims completion");
+            assertThat(jdbc.sql("select effects_json from assistant_run where id=:id").param("id", run).query(String.class).single())
+                    .contains("FINALIZED");
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(execution, "browserAgent", browserAgent);
+        }
+    }
+
     @Test void persistsBusinessStagesAndListsOnlyTheCurrentProject() {
         var p = projects.create("工序测试", ""); var other = projects.create("另一项目", "");
         var run = seed(p.id());
@@ -73,13 +102,28 @@ class AgentWorkServiceTest {
         var taskId = UUID.randomUUID().toString(); var step = UUID.randomUUID().toString();
         jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values(:id,:plan,1,'browser.delegate','WRITE','浏览器','','{}','READ_ONLY',false,'SUCCEEDED')")
                 .param("id", step).param("plan", run).update();
-        var task = Map.of("id", taskId, "status", Map.of("state", "completed"), "metadata", Map.of("procedureError", "需要整理动作", "procedureState", "NEEDS_REVIEW"),
+        var task = Map.of("id", taskId, "status", Map.of("state", "completed"), "metadata", Map.of("procedureError", "需要整理动作", "procedureState", "NEEDS_REVIEW", "procedureArchiveRevision", "final-flow-v5"),
                 "artifacts", List.of(Map.of("parts", List.of(Map.of("file", Map.of("name", "report.md", "mimeType", "text/markdown", "bytes", "IyBSZXBvcnQ="))))));
         jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,:owner,:session,:result)")
                 .param("id", taskId).param("step", step).param("owner", ActorContext.current()).param("session", session).param("result", json.writeValueAsString(task)).update();
         var first = browserAgent.status(taskId);
         assertThat(first).doesNotContainKey("archiveIssue");
         assertThat((List<?>) first.get("archivedResources")).hasSize(1);
+        var delivered = (AgentWorkService.ResourceRef) ((List<?>) first.get("archivedResources")).getFirst();
+        assertThat(delivered.role()).isEqualTo("PRIMARY");
+        var report = files.upload(project.id(), null, new MockMultipartFile("file", "execution.md", "text/markdown", "Execution description".getBytes()));
+        jdbc.sql("insert into browser_procedure_artifact(task_id,script_resource_id,parameters_resource_id,result_resource_id,content_hash) values(:task,:file,:file,:file,'hash')")
+                .param("task", taskId).param("file", report.id()).update();
+        jdbc.sql("update assistant_run set status='SUCCEEDED',effects_json=:effects where id=:id")
+                .param("id", run).param("effects", json.writeValueAsString(Map.of("workStatus", "DELEGATED", "browserAgentTask", Map.of("id", taskId)))).update();
+        var original = new AgentWorkService.Stage("browser", "Report", "SUCCEEDED", "", "", List.of(), List.of(
+                new AgentWorkService.ResourceRef(report.id(), 1, "PRIMARY"), new AgentWorkService.ResourceRef(delivered.resourceId(), 1, "SUPPORTING")));
+        jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run", run).param("stages", json.writeValueAsString(List.of(original))).update();
+        var projected = works.list(project.id()).getFirst().stages().getFirst().outputs();
+        assertThat(projected.stream().filter(o -> "PRIMARY".equals(o.role())).toList()).containsExactly(delivered);
+        assertThat(projected.stream().filter(o -> report.id().equals(o.resourceId())).findFirst().orElseThrow().role()).isEqualTo("INTERNAL");
+        assertThat(files.get(report.id()).currentVersion()).isEqualTo(1);
+
         assertThat(browserAgent.status(taskId).get("archivedResources")).isEqualTo(first.get("archivedResources"));
         assertThat(jdbc.sql("select count(*) from browser_task_artifact where task_id=:id").param("id", taskId).query(Integer.class).single()).isEqualTo(1);
         assertThat(first).containsEntry("procedureState", "NEEDS_REVIEW").doesNotContainKey("savedProcedure");
@@ -161,5 +205,29 @@ class AgentWorkServiceTest {
         var response = execution.callContinuousTool(run, "test-token", Map.of("tool", "project.delete", "arguments", Map.of("project_id", p.id())));
         assertThat(response.get("failureType")).isEqualTo("AUTHORIZATION");
         assertThat(projects.get(p.id()).id()).isEqualTo(p.id());
+    }
+
+    @Test void replayArtifactsAreArchivedUsingFixedRunContextWithoutAnotherBrowserRequest() throws Exception {
+        var project = projects.create("重跑成果归档", ""); var source = seed(project.id());
+        var session = jdbc.sql("select session_id from assistant_run where id=:id").param("id", source).query(String.class).single();
+        var definition = UUID.randomUUID().toString(); var run = UUID.randomUUID().toString(); var task = UUID.randomUUID().toString();
+        jdbc.sql("insert into fixed_work_definition(id,project_id,session_id,source_run_id,version,definition_json,content_hash,created_at) values(:id,:project,:session,:source,1,'{}','hash',CURRENT_TIMESTAMP)")
+                .param("id", definition).param("project", project.id()).param("session", session).param("source", source).update();
+        jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,created_at) values(:id,:definition,:session,:id,'SUCCEEDED','{}','[]',CURRENT_TIMESTAMP)")
+                .param("id", run).param("definition", definition).param("session", session).update();
+        var content = "# Actual output";
+        var encoded = java.util.Base64.getEncoder().encodeToString(content.getBytes());
+        var parts = List.of(Map.of("file", Map.of("name", "actual.md", "bytes", encoded, "mimeType", "text/markdown")),
+                Map.of("file", Map.of("name", "table.csv", "bytes", encoded)), Map.of("file", Map.of("name", "browser-procedure.json", "bytes", encoded)));
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,:owner,:session,:result)")
+                .param("id", task).param("step", run + ":browser").param("owner", ActorContext.current()).param("session", session)
+                .param("result", json.writeValueAsString(Map.of("status", Map.of("state", "completed"), "artifacts", List.of(Map.of("parts", parts))))).update();
+        var outputs = browserAgent.archivedTaskFiles(task);
+        assertThat(outputs).extracting(FixedWorkService.Bound::name).containsExactly("actual.md", "table.csv");
+        assertThat(java.nio.file.Files.readString(files.filePath(outputs.getFirst().resourceId(), 1))).isEqualTo(content);
+        assertThat(browserAgent.archivedTaskFiles(task)).isEqualTo(outputs);
+        try (var ignored = ActorContext.bind("other-owner")) {
+            assertThatThrownBy(() -> browserAgent.archivedTaskFiles(task)).hasMessageContaining("不存在");
+        }
     }
 }

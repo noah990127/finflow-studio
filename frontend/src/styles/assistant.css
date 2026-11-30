@@ -1,4 +1,6 @@
 /* Agent conversation and public activity stream. */
+.agent-panel-restored { display: flex; flex-direction: column; background: #fff; }
+.agent-panel-restored .assistant-header { flex-shrink: 0; }
 .project-shell.assistant-open,
 .project-shell.workflow-mode.assistant-open {
   grid-template-columns: 250px minmax(540px, 1fr) 430px;
@@ -18,10 +20,17 @@
 .assistant-codex-panel .assistant-header {
   min-height: 108px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
   align-content: center;
   gap: 10px;
   padding: 12px 14px;
   border-bottom-color: #dfe6ee;
+}
+
+.assistant-codex-panel .assistant-header-shared {
+  min-height: 68px;
+  gap: 0;
 }
 
 .assistant-heading-row,
@@ -59,7 +68,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.assistant-codex-panel .assistant-header p span { flex: 0 0 6px; }
+.assistant-codex-panel .assistant-header p .assistant-context-status { flex: 0 0 6px; }
+.assistant-codex-panel .assistant-header p .assistant-context-label {
+  width: auto;
+  height: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 0;
+  background: none;
+}
 .assistant-codex-panel .assistant-header p i { color: #a9b3bf; font-style: normal; }
 
 .assistant-session-switcher {
@@ -307,18 +325,25 @@
 .assistant-tool-row code { display: block; margin-top: 5px; color: #8291a2; font-size: 11px; overflow-wrap: anywhere; }
 .assistant-tool-row > small { font-size: 11px; }
 
-.assistant-confirm-inline { grid-template-columns: 18px minmax(0, 1fr) auto; padding: 6px 0; border: 0; border-radius: 0; background: transparent; color: var(--text-body); }
+.assistant-confirm-inline { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: start; column-gap: 10px; row-gap: 10px; margin: 0; padding: 16px 18px; border: 0; border-radius: 0; background: transparent; color: var(--text-body); line-height: 1.6; }
+.assistant-confirm-inline > svg { margin-top: 2px; color: #60788d; }
 .assistant-confirm-inline p strong { font-size: 12px; }
 .assistant-confirm-inline p span { margin-top: 3px; font-size: 11px; }
 .assistant-confirm-inline .primary-button { min-height: 34px; padding-inline: 11px; font-size: 11px; }
 .assistant-confirm-inline .assistant-confirm-error { grid-column: 2 / -1; margin-top: 2px; color: #8a5a16; font-size: 11px; line-height: 1.45; }
 .assistant-composer .assistant-confirm-inline { margin: 0 0 10px; }
 .assistant-confirm-inline > p { min-width: 0; overflow-wrap: anywhere; }
-.assistant-confirm-inline > button { white-space: nowrap; }
+.assistant-confirm-inline > button { align-self: start; white-space: nowrap; }
 .assistant-confirm-inline .approval-action { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: 0; height: 28px; min-height: 28px; padding: 0 9px; border: 1px solid #b9ccc3; border-radius: 4px; background: #f5faf7; color: #235c43; font-size: 12px; cursor: pointer; }
 .assistant-confirm-inline .approval-action:disabled { opacity: .5; cursor: wait; }
-.assistant-approval-scope { grid-column: 1 / -1; min-width: 0; max-height: min(180px, 24dvh); overflow: auto; font-size: 11px; }
-.assistant-approval-scope pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-body); }
+.assistant-approval-scope { grid-column: 2 / -1; min-width: 0; max-height: min(180px, 24dvh); overflow: auto; font-size: 12px; line-height: 1.65; }
+.assistant-approval-scope > summary { width: fit-content; color: #64788d; cursor: pointer; font-size: 11px; }
+.assistant-approval-scope > summary:focus-visible { outline: 2px solid #3479c7; outline-offset: 2px; border-radius: 2px; }
+.assistant-approval-scope > label { display: flex; align-items: baseline; gap: 6px; margin-top: 8px; color: #64788d; font-size: 11px; }
+.assistant-approval-scope pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--text-body); }
+@media (max-width: 480px) {
+  .assistant-confirm-inline { padding: 12px 14px; column-gap: 8px; }
+}
 .assistant-codex-panel > * { min-width: 0; }
 .assistant-codex-panel pre, .assistant-codex-panel code { overflow-wrap: anywhere; white-space: pre-wrap; }
 
@@ -495,7 +520,6 @@
 .project-shell .agent-work-heading small { display: none; }
 .project-shell .agent-work-heading p { margin: 4px 0; color: #536273; }
 .project-shell .agent-work-heading details { margin: 8px 0; }
-.project-shell .agent-work-overview .business-stages { padding: 14px 0; }
 .project-shell .agent-work-overview .business-stage-title { margin-top: 16px; }
 .project-shell .stage-resource-preview { height: min(850px, 80dvh); min-height: 320px; overflow: hidden; }
 .project-shell .stage-resource-preview .resource-workbench { height: 100%; overflow: hidden; }
@@ -523,7 +547,42 @@
 .native-document .load-images { width: auto; padding: 8px; height: auto; }
 .native-rendered img { max-width: 100%; height: auto; }
 .el-message-box__message { white-space: pre-wrap; max-height: 55vh; overflow: auto; overflow-wrap: anywhere; }
-.agent-work-overview .business-stages small, .agent-work-overview .stage-input small { color: #536273; font-size: 12px; }
+.project-main.shared-work-mode { grid-template-rows: 56px minmax(0, 1fr); }
+.project-main.shared-work-mode.has-notice { grid-template-rows: 56px auto minmax(0, 1fr); }
+.project-main.shared-work-mode .project-stage { overflow: auto; }
+.source-preview-topbar { min-width: 0; gap: 8px; }
+.source-preview-topbar > div { flex: 1; min-width: 0; }
+.source-preview-topbar strong, .source-preview-topbar small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-preview-topbar > button { flex-shrink: 0; }
+.source-preview-back { width: 30px; height: 30px; color: #64748b; }
+.source-preview-back:hover { color: #236dcc; background: #edf4fe; }
+.shared-selection .work-navigator article > button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; padding: 7px 9px; }
+.shared-selection .work-navigator article > button > span { min-width: 0; }
+.shared-selection .work-navigator article > button > small { margin: 0; flex-shrink: 0; }
+.shared-selection .work-navigator { max-height: min(300px, 40dvh); margin: 0 10px; padding-bottom: 12px; border-bottom: 0; }
+.shared-selection .work-navigator > header { grid-template-columns: 18px auto minmax(0, 1fr); gap: 6px; padding: 0 8px; color: #718096; }
+.shared-selection .work-navigator > header strong,
+.shared-selection .source-hub-header strong { font-size: 12px; font-weight: 500; }
+.shared-selection .work-navigator > header span { margin-left: 2px; font-size: 11px; }
+.shared-selection .work-search { width: 100%; height: 32px; margin: 8px 0; padding: 6px 9px; border-color: #e2e7ee; background: #fafbfd; font-size: 12px; }
+.shared-selection .work-navigator article > button > span { font-weight: 500; }
+.shared-selection .work-navigator article > button > small { color: #8290a2; font-size: 10px; }
+.shared-selection .work-navigator article:hover { background: #f3f6fa; }
+.shared-selection .work-navigator article.active { background: #edf4fe; }
+.shared-selection .work-navigator article.active > button { color: #2368b8; }
+.shared-selection .source-hub { gap: 2px; padding: 8px 10px 12px; background: #fff; }
+.shared-selection .source-hub > .source-hub-header { min-height: 32px; padding: 0 8px; }
+.shared-selection .source-hub-header > div { gap: 6px; color: #718096; }
+.shared-selection .source-hub-header span { min-width: 0; margin-left: 2px; font-size: 11px; }
+.shared-selection .source-list > button { min-height: 36px; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 7px 9px; border-radius: 4px; cursor: pointer; }
+.shared-selection .source-icon { width: 18px; height: 20px; border: 0; border-radius: 0; color: #71849b; background: transparent; }
+.shared-selection .source-copy { display: flex; align-items: center; gap: 8px; }
+.shared-selection .source-copy strong { flex: 1; min-width: 0; font-weight: 400; font-size: 12px; }
+.shared-selection .source-copy small { flex-shrink: 0; color: #8a97a8; font-size: 10px; font-variant-numeric: tabular-nums; }
+.shared-selection .work-navigator button:focus-visible,
+.shared-selection .source-list > button:focus-visible { outline: 2px solid #5796df; outline-offset: -2px; }
+.agent-interaction-dock { flex-shrink: 0; max-height: 42dvh; overflow: auto; }
+.agent-work-overview .stage-input small { color: #536273; font-size: 12px; }
 .agent-work-overview .stage-resource-preview { height: min(850px, 80vh); min-height: 480px; }
 .stage-resource-preview .resource-toolbar > div { display: none; }
 .stage-resource-preview .resource-toolbar { justify-content: flex-end; }

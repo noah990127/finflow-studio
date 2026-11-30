@@ -71,6 +71,20 @@ def dispatch(bridge, message):
         try:
             value = bridge.call(params.get("name"), params.get("arguments", {}))
             return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
+        except httpx.HTTPStatusError as error:
+            # Forward the gateway's public error contract, never raw response
+            # bodies, request URLs, headers or authentication tokens.
+            detail = {"success": False, "status": error.response.status_code,
+                      "message": "平台请求失败，未确认操作成功；不要自动重复提交。"}
+            try:
+                body = error.response.json()
+                if isinstance(body, dict):
+                    for key in ('code', 'message'):
+                        if isinstance(body.get(key), str):
+                            detail[key] = body[key][:2000]
+            except ValueError:
+                pass
+            return {"isError": True, "content": [{"type": "text", "text": json.dumps(detail, ensure_ascii=False)}]}
         except (ValueError, httpx.HTTPError):
             return {"isError": True, "content": [{"type": "text", "text": "Platform call failed. Check arguments and platform availability; do not assume the operation succeeded."}]}
     raise ValueError("Unsupported method")

@@ -7,9 +7,22 @@ import org.springframework.web.bind.annotation.*;
 public class FixedWorkController {
     private final FixedWorkService works;
     public FixedWorkController(FixedWorkService works) { this.works = works; }
+    @PutMapping
+    FixedWorkService.Definition publish(@PathVariable String projectId, @PathVariable String sessionId, @RequestBody java.util.Map<String,Object> request) {
+        return works.publishDefinition(projectId,sessionId,request);
+    }
     @GetMapping
     FixedWorkService.State state(@PathVariable String projectId, @PathVariable String sessionId) {
         return works.state(projectId, sessionId);
+    }
+    @GetMapping("/preflight")
+    FixedWorkService.Preflight preflight(@PathVariable String projectId, @PathVariable String sessionId) {
+        return works.preflight(projectId, sessionId);
+    }
+    @PostMapping("/check-repair")
+    FixedWorkService.RepairResult checkAndRepair(@PathVariable String projectId, @PathVariable String sessionId,
+                                                @RequestBody FixedWorkService.RepairRequest request) {
+        return works.checkAndRepair(projectId,sessionId,request);
     }
     @PostMapping("/runs")
     FixedWorkService.Run start(@PathVariable String projectId, @PathVariable String sessionId, @RequestBody FixedWorkService.Start request) {
@@ -23,9 +36,17 @@ public class FixedWorkController {
     void cancel(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
         works.cancel(projectId, sessionId, runId);
     }
+    @PostMapping("/runs/{runId}/resume")
+    FixedWorkService.Run resume(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId, @RequestBody FixedWorkService.Resume request) {
+        return works.resume(projectId,sessionId,runId,request);
+    }
     @GetMapping("/runs/{runId}/details")
     java.util.Map<String, Object> details(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
         return works.executionDetails(projectId, sessionId, runId);
+    }
+    @GetMapping("/runs/{runId}/progress")
+    java.util.List<java.util.Map<String,Object>> progress(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
+        return works.executionProgress(projectId, sessionId, runId);
     }
     public record InteractionRequest(String taskId, int promptId) { }
     @PostMapping("/runs/{runId}/interaction/{action}")

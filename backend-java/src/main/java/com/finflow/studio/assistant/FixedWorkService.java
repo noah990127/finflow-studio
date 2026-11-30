@@ -36,9 +36,41 @@ public class FixedWorkService {
     private final AssistantModelSettings models;
     private final TaskExecutor executor;
     private final TransactionTemplate tx;
+    private volatile boolean queueReady;
+    @org.springframework.beans.factory.annotation.Value("${finflow.fixed-work.max-run-seconds:1800}")
+    private long maxRunSeconds = 1800;
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.fixed-work.watchdog-ms:5000}")
+    public void stopOverdueRuns() {
+        if (!queueReady) return;
+        var cutoff=Instant.now().minusSeconds(Math.max(1,maxRunSeconds));
+        var overdue=jdbc.sql("select id from fixed_work_run where status='RUNNING' and started_at<:cutoff").param("cutoff",cutoff).query(String.class).list();
+        for (var id:overdue) {
+            // Retain the reservation until the execution thread has actually stopped.
+            int changed=jdbc.sql("update fixed_work_run set status='CANCEL_REQUESTED',error='执行超过时间上限，正在停止；已保存成果保留，外部提交结果需要核验' where id=:id and status='RUNNING'").param("id",id).update();
+            var thread=threads.get(id); if(changed>0 && thread!=null) thread.interrupt();
+        }
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionCapacity capacity;
+    @org.springframework.beans.factory.annotation.Autowired
+    private FixedWorkQuality quality;
     private final Map<String, Thread> threads = new ConcurrentHashMap<>();
     @org.springframework.beans.factory.annotation.Autowired
     private FixedToolExecutor tools;
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private BrowserAgentService browserAgent;
+
+    private void validateBrowserReferences(FixedWorkDefinition definition, String session) {
+        for (var step : definition.steps()) if ("TOOL".equals(step.kind())) {
+            var call = FixedToolCall.parse(json,step);
+            if ("browser.replay".equals(call.tool())) {
+                if (!(call.arguments().get("sourceTask") instanceof String source) || !(call.arguments().get("hash") instanceof String hash))
+                    throw new IllegalArgumentException("浏览器实现必须引用固定来源和版本");
+                browserAgent.validateReference(source,hash,session);
+            }
+        }
+    }
     @org.springframework.beans.factory.annotation.Autowired
     private TechnicalArtifactService artifacts;
     @org.springframework.beans.factory.annotation.Autowired
@@ -53,15 +85,200 @@ public class FixedWorkService {
         this.worker = worker; this.models = models; this.executor = executor; this.tx = tx;
     }
     public record Definition(String id, int version, String hash, boolean verified, FixedWorkDefinition implementation, Instant createdAt) { }
-    public record Bound(String resourceId, int version, String name, String type) { }
+    public record Bound(String resourceId, int version, String name, String type,
+                        List<Bound> deliverables, Bound executionRecord) {
+        public Bound(String resourceId, int version, String name, String type) {
+            this(resourceId, version, name, type, null, null);
+        }
+        // Null preserves ordinary/legacy output semantics; empty means no delivered file.
+        public List<Bound> visibleOutputs() { return deliverables == null ? List.of(this) : deliverables; }
+        static Bound browserOutput(List<Bound> files, Bound record) {
+            var primary = files.isEmpty() ? record : files.getFirst();
+            return new Bound(primary.resourceId(), primary.version(), primary.name(), primary.type(), List.copyOf(files), record);
+        }
+    }
     public record StageResult(String id, String title, String status, List<Bound> inputs, Bound output, String error) { }
     @org.springframework.beans.factory.annotation.Autowired
     private FixedInteractionService interactions;
     public record Run(String id, String definitionId, String status, Map<String, Bound> snapshot,
                       List<StageResult> stages, String error, Instant createdAt, List<AgentWorkService.Stage> businessStages,
-                      FixedInteractionService.Interaction interaction) { }
-    public record State(Definition definition, List<Run> runs, List<TechnicalArtifactService.Artifact> artifacts) { }
+                      FixedInteractionService.Interaction interaction, String actor, String inputText, String shareId, String parentRunId, int queuePosition, FixedWorkQuality.Report quality, boolean canResume, String resumeBlockedReason, String requestId) { }
+    public record Preparation(String state, String message, String sourceTaskId, String sourceGoal) { }
+    public record State(Definition definition, List<Run> runs, List<TechnicalArtifactService.Artifact> artifacts, Preparation preparation) {
+        public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts) { this(definition,runs,artifacts,null); }
+    }
     public record Start(String definitionId, String requestId) { }
+    public record PreflightIssue(String stepId, String title, String message) { }
+    public record Preflight(boolean ready, String definitionId, List<PreflightIssue> issues) { }
+    public Preflight preflight(String project, String session) {
+        authorize(project, session);
+        var definition = latestDefinition(project, session);
+        if (definition == null) return new Preflight(false, "", List.of(new PreflightIssue("", "流程尚未就绪", "请先在对话中完成流程整理并保存")));
+        var issues = new ArrayList<PreflightIssue>();
+        try { definition.implementation().validate(); validateBrowserReferences(definition.implementation(), session); assertNoUnverifiedSubmission(session); }
+        catch (RuntimeException e) { issues.add(new PreflightIssue("", "执行条件", Objects.toString(e.getMessage(), "条件检查未通过"))); }
+        var previous = runs(project, session).stream().filter(run -> run.definitionId().equals(definition.id())).toList();
+        for (var step : definition.implementation().steps()) for (var input : step.inputs()) {
+            if (input.resourceId() == null || input.resourceId().isBlank()) continue;
+            try {
+                String resource = input.resourceId();
+                if (input.previousOutput() != null && !input.previousOutput().isBlank())
+                    resource = previous.stream().flatMap(run -> run.stages().stream()).filter(stage -> stage.id().equals(input.previousOutput()) && "SUCCEEDED".equals(stage.status()) && stage.output()!=null)
+                            .map(stage -> stage.output().resourceId()).findFirst().orElse(resource);
+                inspectInput(step, bind(project, resource));
+            } catch (Exception e) { issues.add(new PreflightIssue(step.id(), step.title(), Objects.toString(e.getMessage(), "输入资料暂不可用"))); }
+        }
+        return new Preflight(issues.isEmpty(), definition.id(), issues);
+    }
+    public record RepairRequest(String expectedDefinitionId) { }
+    public record RepairResult(boolean ready, String definitionId, String message, List<String> repaired,
+                               List<PreflightIssue> issues, String nextAction, String sourceTaskId, String sourceGoal) { }
+    // Bounded lock stripes serialize repair clicks without retaining one lock per work.
+    private final java.util.concurrent.locks.ReentrantLock[] repairLocks = java.util.stream.IntStream.range(0,64)
+            .mapToObj(i -> new java.util.concurrent.locks.ReentrantLock()).toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+
+    /** Diagnose and repair only implementation metadata; never replay business actions or fabricate a receipt. */
+    public RepairResult checkAndRepair(String project, String session, RepairRequest request) {
+        authorize(project, session);
+        var mutex = repairLocks[Math.floorMod(session.hashCode(), repairLocks.length)];
+        if (!mutex.tryLock()) throw new IllegalStateException("正在检查修复，请稍候查看结果");
+        try {
+            var current = latestDefinition(project,session);
+            if (!Objects.equals(request == null ? null : request.expectedDefinitionId(), current == null ? "" : current.id()))
+                throw new IllegalStateException("流程已更新，请刷新后检查当前版本");
+            if (active(session) || jdbc.sql("select count(*) from assistant_run where session_id=:session and status in ('QUEUED','RUNNING','WAITING_CONFIRMATION')")
+                    .param("session",session).query(Integer.class).single()>0)
+                throw new IllegalStateException("当前任务仍在处理，请完成或停止后再检查修复");
+            if (current == null) return recoverMissingDefinition(project, session);
+            var repaired = new ArrayList<String>();
+            var failures = new ArrayList<PreflightIssue>();
+            // Refresh archived execution evidence. This never opens a new browser task or submits anything.
+            for (var run : runs(project,session).stream().filter(r -> Set.of("FAILED","CANCELED").contains(r.status())).limit(5).toList()) {
+                try { browserAgent.executionProgress(session,run.id()); }
+                catch (RuntimeException unavailable) { failures.add(new PreflightIssue("","执行记录","暂时无法读取完整的浏览器执行记录")); }
+            }
+            var checkedSources = new HashSet<String>();
+            for (var step : current.implementation().steps()) {
+                if (!"TOOL".equals(step.kind())) continue;
+                try {
+                    var call=FixedToolCall.parse(json,step);
+                    if (!"browser.replay".equals(call.tool())) continue;
+                    var source=Objects.toString(call.arguments().get("sourceTask"));
+                    if (!checkedSources.add(source)) continue;
+                    try { browserAgent.validateReference(source,Objects.toString(call.arguments().get("hash")),session); }
+                    catch (IllegalArgumentException invalidPages) {
+                        current=browserAgent.repairPages(source,current.id());
+                        repaired.add("已修复「"+step.title()+"」的页面定位和依赖关系");
+                    }
+                } catch (RuntimeException failure) {
+                    failures.add(new PreflightIssue(step.id(),step.title(),Objects.toString(failure.getMessage(),"流程检查未完成")));
+                }
+            }
+            var checked=preflight(project,session);
+            failures.addAll(checked.issues());
+            var issues=failures.stream().distinct().toList();
+            var ready=checked.ready() && issues.isEmpty();
+            var message=ready ? (repaired.isEmpty() ? "执行条件检查通过，历史执行结果保持不变。" : "已修复流程，执行条件检查通过。")
+                    : issues.stream().anyMatch(i -> i.message().contains("尚未核实"))
+                    ? "尚未找到上次提交的可靠回执，已保留成果并阻止重复提交。将由 Agent 继续排查。"
+                    : "系统检查发现仍有问题，将由 Agent 结合执行记录继续排查修复。";
+            return new RepairResult(ready,checked.definitionId(),message,List.copyOf(repaired),issues, ready ? "READY" : "REPAIR_WITH_AGENT", "", "");
+        } finally { mutex.unlock(); }
+    }
+
+    private java.util.Optional<String[]> originalBrowserSource(String session) {
+        return jdbc.sql("""
+                select b.task_id,b.last_result,p.goal,b.reconciled,b.reconciliation_error from browser_agent_task b
+                join assistant_plan_step s on s.id=b.step_id
+                join assistant_plan p on p.id=s.plan_id and p.session_id=b.session_id
+                where b.session_id=:session and b.owner_id=:owner
+                order by b.created_at desc,b.task_id desc limit 1
+                """).param("session",session).param("owner",ActorContext.current())
+                .query((rs,n) -> new String[]{rs.getString(1),rs.getString(2),rs.getString(3),String.valueOf(rs.getBoolean(4)),rs.getString(5)}).optional();
+    }
+    private Preparation preparation(String session) {
+        var source=originalBrowserSource(session);
+        if (source.isEmpty()) return new Preparation("NOT_READY","工序尚未形成可执行版本，已有成果会保留。", "", "");
+        var row=source.get();Map<String,Object> task=json.readValue(row[1],new tools.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        var status=task.get("status") instanceof Map<?,?> m?m:Map.of();
+        var meta=task.get("metadata") instanceof Map<?,?> m?m:Map.of();
+        String state=Objects.toString(status.get("state"),"");
+        if ("completed".equals(state)) {
+            String procedure=Objects.toString(meta.get("procedureState"),"");
+            if ("true".equals(row[3]) && row[4]!=null && !row[4].isBlank())
+                return new Preparation("BLOCKED",row[4].replaceFirst("^STATIC_VALIDATION: ",""),row[0],row[2]);
+            if ("NEEDS_REVIEW".equals(procedure) && meta.get("procedureArchiveRevision")!=null)
+                return new Preparation("BLOCKED",Objects.toString(meta.get("procedureError"),"自动整理未通过校验，已有业务成果保留。"),row[0],row[2]);
+            return new Preparation("FINALIZING","业务已完成，系统正在自动保存可重复执行的工序。",row[0],row[2]);
+        }
+        if (Set.of("failed","canceled","rejected").contains(state)) {
+            var progress=meta.get("executionProgress") instanceof Map<?,?> m?m:Map.of();
+            String submission=Objects.toString(meta.containsKey("sourceSubmissionState")?meta.get("sourceSubmissionState"):progress.get("submissionState"),"UNKNOWN");
+            boolean canContinue="NOT_STARTED".equals(submission);
+            return new Preparation(canContinue?"CONTINUE_BUSINESS":"VERIFY_SOURCE",canContinue?
+                    "原业务尚未完成，已有成果保留；可继续处理缺失内容。":"原任务未完成，请查看执行结果后继续业务。",row[0],row[2]);
+        }
+        return new Preparation("BUILDING","系统正在执行并同步构建工序。",row[0],row[2]);
+    }
+    private RepairResult recoverMissingDefinition(String project, String session) {
+        var source=originalBrowserSource(session);
+        if (source.isEmpty()) return recovery("REPAIR_WITH_AGENT", "", "", "尚无可执行流程，请 Agent 根据已有资料整理。", "流程尚未就绪");
+        var row = source.get();
+        Map<String,Object> task = json.readValue(row[1],new tools.jackson.core.type.TypeReference<Map<String,Object>>() {});
+        var status = task.get("status") instanceof Map<?,?> m ? m : Map.of();
+        var metadata = task.get("metadata") instanceof Map<?,?> m ? m : Map.of();
+        var state = Objects.toString(status.get("state"), "unknown");
+        if (Set.of("failed","canceled","rejected").contains(state)) {
+            var progress = metadata.get("executionProgress") instanceof Map<?,?> m ? m : Map.of();
+            var submission = Objects.toString(metadata.containsKey("sourceSubmissionState") ? metadata.get("sourceSubmissionState") : progress.get("submissionState"), "UNKNOWN");
+            if ("UNKNOWN".equals(submission)) submission = browserAgent.sourceSubmissionState(row[0],session);
+            boolean noSubmission = "NOT_STARTED".equals(submission);
+            String message = Boolean.TRUE.equals(metadata.get("partialResults"))
+                    ? "原任务部分完成，已有成果已保留。仅整理记录无法补齐缺失的业务结果。"
+                    : "原任务未成功完成，现有记录不足以验证完整流程。";
+            return recovery(noSubmission ? "CONTINUE_BUSINESS" : "VERIFY_SOURCE",row[0],row[2],message + (noSubmission
+                    ? "可继续处理缺失内容，完成后自动整理工序。" : "请先核对原执行结果，避免重复提交。"), "业务结果未完成");
+        }
+        if (!"completed".equals(state)) return recovery("WAIT_SOURCE",row[0],row[2],"原任务尚未结束，请在对话中继续或等待处理。", "原任务仍在处理");
+        try {
+            // A running compiler is polled, not restarted. Only a completed source may be archived.
+            var result = "FINALIZING".equals(metadata.get("procedureState"))
+                    ? browserAgent.status(row[0]) : browserAgent.control(row[0],"finalize",0);
+            var definition = latestDefinition(project,session);
+            if (definition != null) {
+                var check=preflight(project,session);
+                return new RepairResult(check.ready(),check.definitionId(),check.ready()?"固定流程已保存，可以执行。":"流程已保存，但执行条件仍需检查。",
+                        List.of("已关联原任务固定流程"),check.issues(),check.ready()?"READY":"REPAIR_WITH_AGENT",row[0],row[2]);
+            }
+            if ("FINALIZING".equals(result.get("procedureState"))) return recovery("WAIT_ARCHIVE",row[0],row[2],"业务操作已完成，正在整理固定工序。请等待整理结果。", "正在整理");
+            String detail=Objects.toString(result.getOrDefault("procedureIssue",result.getOrDefault("procedureError","固定流程尚未发布")));
+            return recovery(Boolean.TRUE.equals(result.get("procedureRetryable"))?"RETRY_ARCHIVE":"REVIEW_ARCHIVE",row[0],row[2],detail,"固化未完成");
+        } catch (RuntimeException failure) {
+            return recovery("RETRY_ARCHIVE",row[0],row[2],"整理服务暂不可用："+Objects.toString(failure.getMessage(),"请稍后重试"),"固化服务异常");
+        }
+    }
+    private RepairResult recovery(String action,String source,String goal,String message,String title) {
+        return new RepairResult(false,"",message,List.of(),List.of(new PreflightIssue("",title,message)),action,source,goal);
+    }
+
+    private void inspectInput(FixedWorkDefinition.Step step, Bound input) throws java.io.IOException {
+        var path = "DELIVERABLE".equals(input.type()) ? deliverables.path(input.resourceId(),input.version()) : knowledge.filePath(input.resourceId(),input.version());
+        if (!Files.isRegularFile(path) || !Files.isReadable(path)) throw new IllegalArgumentException("输入文件不可用：" + input.name());
+        if ("SQL".equals(step.kind())) return;
+        if (!input.name().toLowerCase(Locale.ROOT).matches(".*\\.(xlsx|md|markdown|txt|csv|json|jsonl|xml|html)$"))
+            throw new IllegalArgumentException("请先将资料转换为可读取的文本或表格：" + input.name());
+        if (!input.name().toLowerCase(Locale.ROOT).endsWith(".xlsx") && Files.size(path)>2_000_000)
+            throw new IllegalArgumentException("输入文本超过2MB，请先拆分或提取所需内容：" + input.name());
+    }
+    private void inspectSnapshot(FixedWorkDefinition definition, Map<String,Bound> snapshot) {
+        for (var step : definition.steps()) for (var input : step.inputs()) {
+            var bound=snapshot.get(step.id()+"/"+input.alias());
+            if (bound == null) continue;
+            try { inspectInput(step,bound); }
+            catch (Exception e) { throw new IllegalArgumentException("步骤「"+step.title()+"」执行前检查未通过："+Objects.toString(e.getMessage(),"资料不可用"),e); }
+        }
+    }
+
 
     private void authorize(String project, String session) {
         projects.get(project);
@@ -80,7 +297,24 @@ public class FixedWorkService {
     public State state(String project, String session) {
         authorize(project, session);
         var definition = latestDefinition(project, session);
-        return new State(definition, runs(project, session), definition == null ? List.of() : artifacts.list("DEFINITION", definition.id()));
+        var history = new ArrayList<>(runs(project, session, 130));
+        for (var id : unresolvedSubmissionRuns(session)) if (history.stream().noneMatch(run -> run.id().equals(id))) history.add(getRun(project, session, id));
+        return new State(definition, history, definition == null ? List.of() : artifacts.list("DEFINITION", definition.id()), definition == null ? preparation(session) : null);
+    }
+    List<AgentWorkService.Work> publishedWorks(String project) {
+        projects.get(project);
+        var resources=workspace.get(project).resources();
+        return jdbc.sql("select distinct d.session_id from fixed_work_definition d join assistant_session s on s.id=d.session_id where d.project_id=:project and s.default_user_id=:actor")
+                .param("project",project).param("actor",ActorContext.current()).query(String.class).list().stream().map(session -> {
+                    var d=latestDefinition(project,session);
+                    var steps=d.implementation().steps().stream().map(s -> new StageResult(s.id(),s.title(),"PENDING",
+                            s.inputs().stream().filter(i -> i.resourceId()!=null && !i.resourceId().isBlank()).map(i -> resources.stream().filter(r->r.id().equals(i.resourceId())).findFirst()
+                                    .map(r->new Bound(r.id(),r.currentVersion(),r.name(),"DELIVERABLE".equals(r.resourceType())?"DELIVERABLE":"FILE"))
+                                    .orElseGet(()->new Bound(i.resourceId(),1,"资料不可用","FILE"))).toList(),null,"")).toList();
+                    var work=new AgentWorkService.Work(d.id(),session,d.implementation().title(),"PENDING","",d.implementation().title(),d.createdAt(),
+                            BusinessWorkProjection.project(d.implementation(),steps),Map.of());
+                    return overlay(project,work);
+                }).toList();
     }
 
     public Map<String, Object> executionDetails(String project, String session, String runId) {
@@ -92,34 +326,58 @@ public class FixedWorkService {
 
     /** Persist the already executed browser implementation without replaying its side effects. */
     public Definition retainBrowser(String sourceRun, String taskId, String hash, String parametersId) {
+        return retainBrowser(sourceRun,taskId,hash,parametersId,List.of());
+    }
+    public Definition retainBrowser(String sourceRun, String taskId, String hash, String parametersId,List<String> groupedIds) {
         var project = projectForRun(sourceRun);
         var session = jdbc.sql("select session_id from assistant_run where id=:id").param("id", sourceRun).query(String.class).single();
         authorize(project, session);
         return tx.execute(status -> {
             lock(session);
             var current = latestDefinition(project, session);
+            // A task publishes once, including after restart or when an older task
+            // is polled again. New completed browser tasks append immutable versions.
+            var existing = jdbc.sql("select id from fixed_work_definition where session_id=:session and project_id=:project and definition_json like :task order by version desc")
+                    .param("session", session).param("project", project).param("task", "%" + taskId + "%").query(String.class).list();
+            for (var definitionId : existing) {
+                var saved = definition(project, session, definitionId);
+                if (saved.implementation().steps().stream().anyMatch(s -> s.code().contains(taskId))) return saved;
+            }
             if (current != null) {
-                if (current.implementation().steps().stream().anyMatch(s -> s.code().contains(taskId))) return current;
-                throw new IllegalStateException("当前工作已有其他实现；浏览器脚本已保留，请通过Agent明确合并，不覆盖原工序");
+                if (current.implementation().steps().size() != 1
+                        || !"TOOL".equals(current.implementation().steps().getFirst().kind())
+                        || !"browser.replay".equals(FixedToolCall.parse(json, current.implementation().steps().getFirst()).tool()))
+                    throw new IllegalStateException("浏览器记录已保存，自动关联受阻：当前工作包含其他技术步骤，不能替换其实现");
+                var newer = jdbc.sql("select count(*) from fixed_work_definition d join assistant_run r on r.id=d.source_run_id where d.id=:definition and r.created_at > (select created_at from assistant_run where id=:run)")
+                        .param("definition", current.id()).param("run", sourceRun).query(Integer.class).single();
+                if (newer > 0) throw new IllegalStateException("已有更新的工序版本，旧任务记录已保留，不覆盖新版本");
             }
             var code = json.writeValueAsString(Map.of("tool", "browser.replay", "version", 1, "arguments",
                     Map.of("sourceTask", taskId, "hash", hash, "parameters", Map.of("$input", "parameters", "as", "json"))));
             var recorded = jdbc.sql("select stages_json from agent_work where run_id=:run").param("run",sourceRun).query(String.class).optional().orElse("[]");
             var stages = json.readValue(recorded, AgentWorkService.Stage[].class);
-            if (stages.length > 1) throw new IllegalStateException("浏览器实现尚未映射到各业务工序，请明确技术步骤归属后发布；不会把全部操作挂到最后一道工序");
+            boolean grouped=stages.length>1 && Arrays.stream(stages).map(AgentWorkService.Stage::id).toList().equals(groupedIds);
+            if (stages.length>1 && !grouped) throw new IllegalStateException("浏览器实现缺少原任务的业务工序绑定，不能自动关联无关工序");
             var title = stages.length == 0 ? "执行浏览器操作" : stages[stages.length-1].title();
             var step = new FixedWorkDefinition.Step("browser", title, "TOOL", code, "浏览器执行结果.md",
                     List.of(new FixedWorkDefinition.Input("parameters", parametersId, null, null)));
-            var implementation = new FixedWorkDefinition(title, List.of(step), Map.of(),
-                    List.of(new FixedWorkDefinition.BusinessStage("browser", title, "按已固化操作处理本轮输入",
-                            "核对本轮页面实际结果", List.of("browser"), List.of(new FixedWorkDefinition.Outcome("browser", "PRIMARY")))));
+            var groups=new ArrayList<FixedWorkDefinition.BusinessStage>();
+            if (grouped) for (int index=0;index<stages.length;index++) {
+                var stage=stages[index];boolean last=index==stages.length-1;
+                groups.add(new FixedWorkDefinition.BusinessStage(stage.id(),stage.title(),stage.title(),"核对同一次浏览器执行的阶段与最终成果",List.of("browser"),
+                        last?List.of(new FixedWorkDefinition.Outcome("browser","PRIMARY")):List.of(),true));
+            } else groups.add(new FixedWorkDefinition.BusinessStage(stages.length == 0 ? "browser" : stages[0].id(),title,"按已固化操作处理本轮输入",
+                    "核对本轮页面实际结果",List.of("browser"),List.of(new FixedWorkDefinition.Outcome("browser","PRIMARY"))));
+            var implementation = new FixedWorkDefinition(title,List.of(step),Map.of(),groups);
             implementation.validate(); FixedToolCall.parse(json, step);
+            validateBrowserReferences(implementation, session);
             var id = UUID.randomUUID().toString(); var now = Instant.now(); var encoded = json.writeValueAsString(implementation);
+            int version = current == null ? 1 : current.version() + 1;
             artifacts.archiveDefinition(project, id, encoded, HashSupport.sha256(encoded));
-            jdbc.sql("insert into fixed_work_definition(id,project_id,session_id,source_run_id,version,definition_json,content_hash,verified,created_at) values(:id,:project,:session,:run,1,:definition,:hash,false,:now)")
+            jdbc.sql("insert into fixed_work_definition(id,project_id,session_id,source_run_id,version,definition_json,content_hash,verified,created_at) values(:id,:project,:session,:run,:version,:definition,:hash,false,:now)")
                     .param("id", id).param("project", project).param("session", session).param("run", sourceRun)
-                    .param("definition", encoded).param("hash", HashSupport.sha256(encoded)).param("now", now).update();
-            return new Definition(id, 1, HashSupport.sha256(encoded), false, implementation, now);
+                    .param("version", version).param("definition", encoded).param("hash", HashSupport.sha256(encoded)).param("now", now).update();
+            return new Definition(id, version, HashSupport.sha256(encoded), false, implementation, now);
         });
     }
     AgentWorkService.Work overlay(String project, AgentWorkService.Work work) {
@@ -128,6 +386,11 @@ public class FixedWorkService {
         var stages = latest.businessStages();
         return new AgentWorkService.Work(work.id(), work.sessionId(), work.goal(), latest.status(), latest.error(), work.title(),
                 work.createdAt(), stages, Map.of("fixedRunId", latest.id(), "definitionId", latest.definitionId()));
+    }
+    public List<Map<String,Object>> executionProgress(String project, String session, String run) {
+        authorize(project, session);
+        getRun(project, session, run); // Enforce project/session/run ownership before reading task evidence.
+        return browserAgent.executionProgress(session, run);
     }
     public Definition definition(String project, String session, String id) {
         authorize(project, session);
@@ -162,16 +425,37 @@ public class FixedWorkService {
             stages = stages.stream().map(s -> s.id().equals(waiting.stepId()) && "RUNNING".equals(s.status())
                     ? new StageResult(s.id(), s.title(), "WAITING_INPUT", s.inputs(), s.output(), "") : s).toList();
         } else if (!"RUNNING".equals(status)) interaction = null;
+        var definition = json.readValue(implementation, FixedWorkDefinition.class);
+        var runId = rs.getString("id");
+        var sessionId = rs.getString("session_id");
+        stages = stages.stream().map(stage -> {
+            if (stage.output() == null || stage.output().deliverables() != null) return stage;
+            var step = definition.steps().stream().filter(s -> s.id().equals(stage.id())).findFirst().orElse(null);
+            if (step == null || !"TOOL".equals(step.kind()) || !"browser.replay".equals(FixedToolCall.parse(json, step).tool())) return stage;
+            var taskId = jdbc.sql("select task_id from browser_agent_task where step_id=:step and session_id=:session and owner_id=:owner order by created_at desc limit 1")
+                    .param("step", runId + ":" + stage.id()).param("session", sessionId).param("owner", ActorContext.current()).query(String.class).optional();
+            var files = taskId.map(browserAgent::archivedTaskFiles).orElse(List.of());
+            return new StageResult(stage.id(), stage.title(), stage.status(), stage.inputs(), Bound.browserOutput(files, stage.output()), stage.error());
+        }).toList();
+        String blocked = resumeBlocked(definition, stages, status, runId, sessionId);
+        int position = "QUEUED".equals(status) ? jdbc.sql("select count(*) from fixed_work_run where session_id=:session and status in ('QUEUED','RUNNING','CANCEL_REQUESTED') and (created_at<:created or (created_at=:created and id<=:id))")
+                .param("session",rs.getString("session_id")).param("created",rs.getTimestamp("created_at").toInstant()).param("id",rs.getString("id")).query(Integer.class).single() : 0;
         return new Run(rs.getString("id"), rs.getString("definition_id"), status,
                 readSnapshot(rs.getString("snapshot_json")), stages,
                 rs.getString("error"), rs.getTimestamp("created_at").toInstant(),
-                BusinessWorkProjection.project(json.readValue(implementation, FixedWorkDefinition.class), stages), interaction);
+                BusinessWorkProjection.project(json.readValue(implementation, FixedWorkDefinition.class), stages), interaction,
+                rs.getString("actor_id"), rs.getString("input_text"), rs.getString("share_id"), rs.getString("parent_run_id"), position,
+                json.readValue(rs.getString("quality_json"), FixedWorkQuality.Report.class), blocked.isEmpty(), blocked, rs.getString("request_id"));
     }
     public void controlInteraction(String project, String session, String runId, String taskId, int promptId, String action) {
         authorize(project, session);
         if (!"WAITING_INPUT".equals(getRun(project, session, runId).status()))
             throw new IllegalStateException("本轮没有待处理事项，请刷新状态");
         interactions.control(runId, taskId, promptId, action);
+    }
+    public Run authorizedRun(String project, String session, String id) {
+        authorize(project, session);
+        return getRun(project, session, id);
     }
     private Run getRun(String project, String session, String id) {
         return jdbc.sql("select r.* from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id where r.id=:id and r.session_id=:session and d.project_id=:project")
@@ -192,10 +476,21 @@ public class FixedWorkService {
                 where r.id=:id and r.status='RUNNING'
                 """).param("id", sourceRun).query((rs, i) -> List.of(rs.getString(1), rs.getString(2))).single();
         var session = context.get(0); var project = projectForRun(sourceRun);
+        return publishDefinition(project, session, sourceRun, arguments);
+    }
+    public Definition publishDefinition(String project, String session, Map<String, Object> arguments) {
+        return publishDefinition(project, session, null, arguments);
+    }
+    private Definition publishDefinition(String project, String session, String sourceRun, Map<String, Object> arguments) {
         authorize(project, session);
         var proposal = json.convertValue(arguments.get("implementation"), FixedWorkDefinition.class);
         if (proposal == null) throw new IllegalArgumentException("缺少实现定义");
         proposal.validate();
+        validateBrowserReferences(proposal, session);
+        for (var rule : proposal.checks()) if ("JSON_EQUALS".equals(rule.type())) {
+            try { if (json.readTree(rule.expected()) == null) throw new IllegalArgumentException(); }
+            catch (RuntimeException invalid) { throw new IllegalArgumentException("JSON_EQUALS的预期值必须是合法JSON", invalid); }
+        }
         for (var step : proposal.steps()) if ("TOOL".equals(step.kind())) {
             try {
                 var call = FixedToolCall.parse(json, step);
@@ -211,18 +506,23 @@ public class FixedWorkService {
         }
         var model = proposal.steps().stream().anyMatch(s -> "PROMPT".equals(s.kind()))
                 ? worker.fixedWorkModel("snapshot", modelRequest(session)) : Map.<String, Object>of();
-        var definition = new FixedWorkDefinition(proposal.title(), proposal.steps(), model, proposal.businessStages());
+        var definition = new FixedWorkDefinition(proposal.title(), proposal.steps(), model, proposal.businessStages(), proposal.results(), proposal.inputGuide(), proposal.checks());
         // Validate project ownership now and again when binding current versions for each run.
         for (var step : definition.steps()) for (var input : step.inputs())
             if (input.resourceId() != null && !input.resourceId().isBlank()) bind(project, input.resourceId());
         var encoded = json.writeValueAsString(definition); var hash = HashSupport.sha256(encoded);
         return tx.execute(status -> {
             lock(session);
-            var stillRunning = jdbc.sql("select status from assistant_run where id=:id for update").param("id", sourceRun).query(String.class).single();
-            if (!"RUNNING".equals(stillRunning)) throw new IllegalStateException("原任务已结束，不能发布实现");
+            if (sourceRun != null) {
+                var stillRunning = jdbc.sql("select status from assistant_run where id=:id for update").param("id", sourceRun).query(String.class).single();
+                if (!"RUNNING".equals(stillRunning)) throw new IllegalStateException("原任务已结束，不能发布实现");
+            } else if (jdbc.sql("select count(*) from assistant_run where session_id=:id and status in ('QUEUED','RUNNING','WAITING_CONFIRMATION')").param("id",session).query(Integer.class).single()>0)
+                throw new IllegalStateException("Agent正在修改工作，请等待结束");
             if (active(session)) throw new IllegalStateException("固定实现正在执行，请先中止再修改");
             var current = latestDefinition(project, session);
-            if (current != null && current.hash().equals(hash)) return current;
+            if (current != null && current.hash().equals(hash) && (sourceRun == null || jdbc.sql(
+                    "select count(*) from fixed_work_definition where id=:id and source_run_id=:run")
+                    .param("id", current.id()).param("run", sourceRun).query(Integer.class).single() > 0)) return current;
             int expected = arguments.get("expected_version") instanceof Number n ? n.intValue() : 0;
             if (expected != (current == null ? 0 : current.version())) throw new IllegalStateException("实现版本已变化，请重新读取后修改");
             var id = UUID.randomUUID().toString(); var now = Instant.now(); int version = expected + 1;
@@ -244,6 +544,9 @@ public class FixedWorkService {
                     return Objects.toString(effects.get("currentProjectId"), Objects.toString(effects.get("createdProjectId"), rs.getString(2)));
                 }).single();
     }
+    static class UnpublishedWork extends IllegalStateException {
+        UnpublishedWork() { super("工作成果已保存，正在自动补齐可重复执行的工序版本"); }
+    }
     void requirePublished(String runId) {
         var recorded = json.readValue(jdbc.sql("select effects_json from assistant_run where id=:id").param("id", runId).query(String.class).single(), Map.class);
         var published = Objects.toString(recorded.get("fixedImplementationId"), "");
@@ -257,7 +560,7 @@ public class FixedWorkService {
         }
         if (jdbc.sql("select count(*) from fixed_work_definition where source_run_id=:id")
                 .param("id", runId).query(Integer.class).single() == 0 && published.isBlank())
-            throw new IllegalStateException("产物已保存，但本轮尚未固化可重复执行的工序；请继续保存固定工具调用及输入绑定，不能报告工作全部完成");
+            throw new UnpublishedWork();
     }
     private Map<String, Object> modelRequest(String session) {
         var config = models.resolve(session);
@@ -267,8 +570,35 @@ public class FixedWorkService {
         return jdbc.sql("select count(*) from fixed_work_run where session_id=:id and status in ('QUEUED','RUNNING','CANCEL_REQUESTED')")
                 .param("id", session).query(Integer.class).single() > 0;
     }
+    public Run startAutomation(String project, String session, Start request) {
+        return start(project,session,request,"");
+    }
     public Run start(String project, String session, Start request) {
-        return start(project, session, request, "");
+        return repeat(project, session, request, ActorContext.current(), null);
+    }
+    Run repeat(String project, String session, Start request, String initiator, String share) {
+        if (request == null || request.requestId() == null || !request.requestId().matches("[A-Za-z0-9-]{1,64}"))
+            throw new IllegalArgumentException("执行请求编号无效");
+        authorize(project, session);
+        return tx.execute(status -> {
+            lock(session);
+            var previous = runs(project, session).stream()
+                    .filter(r -> r.actor().equals(initiator) && r.definitionId().equals(request.definitionId())
+                            && (share == null || share.equals(r.shareId()))).findFirst().orElse(null);
+            var overrides = new LinkedHashMap<String, String>();
+            var definition = latestDefinition(project, session);
+            if (previous != null && definition != null && !previous.inputText().isBlank()) {
+                for (var step : definition.implementation().steps()) for (var input : step.inputs()) {
+                    if (input.resourceId() == null || input.resourceId().isBlank()
+                            || (input.previousOutput() != null && !input.previousOutput().isBlank())) continue;
+                    var bound = previous.snapshot().get(step.id() + "/" + input.alias());
+                    if (bound != null && !input.resourceId().equals(bound.resourceId()))
+                        overrides.put(input.resourceId(), bound.resourceId());
+                }
+            }
+            return start(project, session, request, "", overrides, initiator,
+                    previous == null ? "" : previous.inputText(), share == null ? "" : share);
+        });
     }
     Run startForAgent(String sourceRun) {
         var session = jdbc.sql("select session_id from assistant_run where id=:id and status='RUNNING'")
@@ -281,6 +611,24 @@ public class FixedWorkService {
         return start(project, session, new Start(definition.id(), requestId), sourceRun);
     }
     private Run start(String project, String session, Start request, String sourceRun) {
+        return start(project,session,request,sourceRun,Map.of(),ActorContext.current(),"","");
+    }
+    Run submitInput(String project, String session, Start request, String inputResource, String text, String actor, String share) {
+        authorize(project,session);
+        if (text == null || text.isBlank() || text.length()>60000) throw new IllegalArgumentException("请输入1到60000字");
+        return tx.execute(status -> {
+            lock(session);
+            var existing=jdbc.sql("select id from fixed_work_run where session_id=:session and request_id=:request and actor_id=:actor and share_id=:share")
+                    .param("session",session).param("request",request.requestId()).param("actor",actor).param("share",share).query(String.class).optional().map(id->getRun(project,session,id));
+            if(existing.isPresent()) { if(!existing.get().inputText().equals(text)) throw new IllegalArgumentException("重复请求内容不一致"); return existing.get(); }
+
+            var definition=latestDefinition(project,session);
+            if(definition==null || !definition.id().equals(request.definitionId()))throw new IllegalStateException("工序版本已变化，请创建者更新分享后继续");
+            var file=knowledge.importBytes(project,"本轮输入.md","text/markdown",text.getBytes(StandardCharsets.UTF_8));
+            return start(project,session,request,"",Map.of(inputResource,file.id()),actor,text,share);
+        });
+    }
+    private Run start(String project, String session, Start request, String sourceRun, Map<String,String> overrides, String initiator, String inputText, String share) {
         authorize(project, session);
         if (request == null || request.requestId() == null || !request.requestId().matches("[A-Za-z0-9-]{1,64}"))
             throw new IllegalArgumentException("执行请求编号无效");
@@ -290,7 +638,10 @@ public class FixedWorkService {
             var existing = jdbc.sql("select id from fixed_work_run where session_id=:session and request_id=:request")
                     .param("session", session).param("request", request.requestId()).query(String.class).optional();
             if (existing.isPresent()) return existing.get();
-            if (active(session)) throw new IllegalStateException("工作正在执行，请等待或中止");
+            assertNoUnverifiedSubmission(session);
+            capacity.admit(initiator);
+            if (jdbc.sql("select count(*) from fixed_work_run where session_id=:id and status='QUEUED'").param("id", session).query(Integer.class).single() >= 100)
+                throw new IllegalStateException("待处理提交已达100条，请稍后再提交");
             if (!sourceRun.isBlank() && jdbc.sql("select count(*) from assistant_run where id=:run and session_id=:session and status='RUNNING'")
                     .param("run", sourceRun).param("session", session).query(Integer.class).single() != 1)
                 throw new IllegalStateException("原任务已结束，不能启动执行");
@@ -302,6 +653,7 @@ public class FixedWorkService {
             // Explicit compatibility migration before dispatch; existing archives are never replaced.
             artifacts.archiveDefinition(project, definition.id(), encoded, definition.hash());
             var executable = artifacts.loadDefinition(definition.id(), definition.hash());
+            validateBrowserReferences(executable, session);
             var snapshot = new LinkedHashMap<String, Bound>();
             var previous = runs(project, session).stream().filter(r -> r.definitionId().equals(definition.id())).toList();
             var boundResources = new HashMap<String, Bound>();
@@ -311,19 +663,27 @@ public class FixedWorkService {
                 if (input.previousOutput() != null && !input.previousOutput().isBlank())
                     id = previous.stream().flatMap(r -> r.stages().stream()).filter(s -> s.id().equals(input.previousOutput()) && s.output() != null)
                             .map(s -> s.output().resourceId()).findFirst().orElse(id);
+                id = overrides.getOrDefault(id,id);
                 snapshot.put(step.id() + "/" + input.alias(), boundResources.computeIfAbsent(id, key -> bind(project, key)));
             }
+            inspectSnapshot(executable, snapshot);
             var stages = executable.steps().stream().map(s -> new StageResult(s.id(), s.title(), "PENDING", List.of(), null, "")).toList();
             var id = UUID.randomUUID().toString();
             jdbc.sql("""
-                    insert into fixed_work_run(id, definition_id, session_id, request_id, status, snapshot_json, stages_json, error, created_at)
-                    values (:id,:definition,:session,:request,'QUEUED',:snapshot,:stages,'',:now)
+                    insert into fixed_work_run(id, definition_id, session_id, request_id, status, snapshot_json, stages_json, error, created_at, actor_id, input_text, share_id)
+                    values (:id,:definition,:session,:request,'QUEUED',:snapshot,:stages,'',:now,:actor,:input,:share)
                     """).param("id", id).param("definition", definition.id()).param("session", session).param("request", request.requestId())
-                    .param("snapshot", json.writeValueAsString(snapshot)).param("stages", json.writeValueAsString(stages)).param("now", Instant.now()).update();
+                    .param("snapshot", json.writeValueAsString(snapshot)).param("stages", json.writeValueAsString(stages)).param("now", Instant.now())
+                    .param("actor",initiator).param("input",inputText).param("share",share).update();
+            jdbc.sql("update fixed_work_run set quality_json=:quality where id=:id")
+                    .param("quality", json.writeValueAsString(quality.report(executable, List.of()))).param("id", id).update();
             return id;
         });
         // The conditional QUEUED->RUNNING transition makes retries and duplicate scheduling harmless.
-        executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, started)));
+        var dispatch=(Runnable) () -> executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, started)));
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){dispatch.run();}});
+        else dispatch.run();
         return getRun(project, session, started);
     }
     private Bound bind(String project, String id) {
@@ -338,6 +698,8 @@ public class FixedWorkService {
         tx.executeWithoutResult(status -> {
             lock(session);
             getRun(project, session, id);
+            jdbc.sql("update fixed_work_run set status='CANCELED',finished_at=:now where id=:id and session_id=:session and status='QUEUED'")
+                    .param("id",id).param("session",session).param("now",Instant.now()).update();
             var changed = jdbc.sql("update fixed_work_run set status='CANCEL_REQUESTED' where id=:id and session_id=:session and status in ('QUEUED','RUNNING')")
                     .param("id", id).param("session", session).update();
         });
@@ -345,14 +707,19 @@ public class FixedWorkService {
         if (thread != null) thread.interrupt();
     }
     private void check(String id) {
+        if(jdbc.sql("select count(*) from fixed_work_run r join work_share s on s.id=r.share_id where r.id=:id and r.actor_id<>s.owner_id and not exists(select 1 from work_share_grant g where g.share_id=s.id and g.username=r.actor_id and g.permission='RUN')").param("id",id).query(Integer.class).single()>0)
+            throw new CancellationException("执行授权已撤销");
         if (Thread.currentThread().isInterrupted() || !"RUNNING".equals(jdbc.sql("select status from fixed_work_run where id=:id")
                 .param("id", id).query(String.class).single())) throw new CancellationException("执行已中止");
     }
     private void execute(String project, String session, String id) {
         if (threads.putIfAbsent(id, Thread.currentThread()) != null) return;
         boolean dispatched = false;
+        var capacityActor = getRun(project,session,id).actor();
+        if (capacityActor == null || capacityActor.isBlank()) capacityActor = ActorContext.current();
+        if (!capacity.acquire("fixed", capacityActor)) { threads.remove(id, Thread.currentThread()); return; }
         try {
-            int changed = jdbc.sql("update fixed_work_run set status='RUNNING' where id=:id and status='QUEUED'").param("id", id).update();
+            int changed = claim(project, session, id) ? 1 : 0;
             if (changed == 0) {
                 jdbc.sql("update fixed_work_run set status='CANCELED', finished_at=:now where id=:id and status='CANCEL_REQUESTED'")
                         .param("id", id).param("now", Instant.now()).update();
@@ -363,10 +730,12 @@ public class FixedWorkService {
             var hash = jdbc.sql("select content_hash from fixed_work_definition where id=:id").param("id", run.definitionId()).query(String.class).single();
             var implementation = artifacts.loadDefinition(run.definitionId(), hash);
             var stages = new ArrayList<>(run.stages());
+            var checks = new ArrayList<>(run.quality().checks());
             try {
                 for (int index = 0; index < implementation.steps().size(); index++) {
                     check(id);
                     var step = implementation.steps().get(index);
+                    if ("SUCCEEDED".equals(stages.get(index).status())) continue;
                     var inputs = new LinkedHashMap<String, Bound>();
                     for (var input : step.inputs()) {
                         var bound = input.stepId() == null || input.stepId().isBlank() ? run.snapshot().get(step.id() + "/" + input.alias())
@@ -389,11 +758,12 @@ public class FixedWorkService {
                     } else if ("TOOL".equals(step.kind())) {
                         var texts = new LinkedHashMap<String, String>();
                         for (var entry : inputs.entrySet()) texts.put(entry.getKey(), readText(entry.getValue()));
-                        output = tools.execute(project, step, texts, () -> check(id), session, id);
+                        output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor());
                     } else {
                         var texts = new LinkedHashMap<String, String>();
                         for (var entry : inputs.entrySet()) texts.put(entry.getKey(), readText(entry.getValue()));
                         var request = modelRequest(session);
+                        if(!run.shareId().isBlank()) texts.put("_execution",json.writeValueAsString(Map.of("actor",run.actor(),"runId",run.id())));
                         request.put("snapshot", implementation.modelSnapshot()); request.put("prompt", step.code()); request.put("inputs", texts);
                         var content = Objects.toString(worker.fixedWorkModel("execute", request).get("content"), "");
                         check(id);
@@ -403,20 +773,39 @@ public class FixedWorkService {
                     // Keep already-produced outputs visible even if cancellation arrived during a tool call.
                     stages.set(index, new StageResult(step.id(), step.title(), "SUCCEEDED", List.copyOf(inputs.values()), output, ""));
                     journal.complete(id, step.id(), output);
-                    saveStages(id, stages); check(id);
+                    saveStages(id, stages);
+                    checks.removeIf(c -> c.stepId().equals(step.id()));
+                    var evaluated = quality.evaluate(implementation, step.id(), output);
+                    checks.addAll(evaluated);
+                    jdbc.sql("update fixed_work_run set quality_json=:quality where id=:id")
+                            .param("quality",json.writeValueAsString(quality.report(implementation,checks))).param("id",id).update();
+                    if (evaluated.stream().anyMatch(c -> !c.passed())) {
+                        String reason = evaluated.stream().filter(c -> !c.passed()).map(FixedWorkQuality.Check::message).findFirst().orElse("成果检查未通过");
+                        stages.set(index, new StageResult(step.id(),step.title(),"FAILED",List.copyOf(inputs.values()),output,reason));
+                        throw new IllegalStateException("成果验收未通过：" + reason);
+                    }
+                    check(id);
                 }
                 if (BusinessWorkProjection.project(implementation, stages).stream().anyMatch(s -> !"SUCCEEDED".equals(s.status())))
                     throw new IllegalStateException("业务工序主要成果不完整，不能报告执行完成");
                 tx.executeWithoutResult(status -> {
                     int done = jdbc.sql("update fixed_work_run set status='SUCCEEDED', finished_at=:now where id=:id and status='RUNNING'")
                             .param("id", id).param("now", Instant.now()).update();
-                    if (done == 1) jdbc.sql("update fixed_work_definition set verified=true where id=:id").param("id", run.definitionId()).update();
+                    if (done == 1) {
+                        var adapted=jdbc.sql("select last_result from browser_agent_task where session_id=:session and step_id like :prefix")
+                                .param("session",session).param("prefix",id+":%").query(String.class).list().stream().anyMatch(raw -> {
+                                    var task=json.readValue(raw,Map.class);
+                                    return task.get("metadata") instanceof Map<?,?> meta && Boolean.TRUE.equals(meta.get("adaptiveRecovery"));
+                                });
+                        if (!adapted) jdbc.sql("update fixed_work_definition set verified=true where id=:id").param("id",run.definitionId()).update();
+                    }
                 });
             } catch (Exception failure) {
                 Thread.interrupted();
                 var current = jdbc.sql("select status from fixed_work_run where id=:id").param("id", id).query(String.class).single();
                 boolean canceled = "CANCEL_REQUESTED".equals(current) || failure instanceof CancellationException;
-                String message = canceled ? "执行已中止；已完成的产物保留" : Objects.toString(failure.getMessage(), "执行失败");
+                String stoppedReason=jdbc.sql("select error from fixed_work_run where id=:id").param("id",id).query(String.class).single();
+                String message = canceled ? (stoppedReason.startsWith("执行超过时间上限") ? "执行超时已停止；已保存成果保留，外部提交结果需要核验" : "执行已中止；已完成的产物保留") : Objects.toString(failure.getMessage(), "执行失败");
                 for (int i = 0; i < stages.size(); i++) {
                     var stage = stages.get(i);
                     if ("RUNNING".equals(stage.status())) stages.set(i, new StageResult(stage.id(), stage.title(), canceled ? "CANCELED" : "FAILED", stage.inputs(), stage.output(), message));
@@ -440,6 +829,7 @@ public class FixedWorkService {
             catch (RuntimeException archiveError) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).error("Execution journal archive failed for {}", id, archiveError);
             }
+            capacity.release("fixed", capacityActor);
             threads.remove(id, Thread.currentThread()); Thread.interrupted();
             jdbc.sql("update fixed_work_run set status='CANCELED', finished_at=:now where id=:id and status='CANCEL_REQUESTED'")
                     .param("now", Instant.now()).param("id", id).update();
@@ -448,7 +838,166 @@ public class FixedWorkService {
     private void saveStages(String id, List<StageResult> stages) {
         jdbc.sql("update fixed_work_run set stages_json=:stages where id=:id").param("stages", json.writeValueAsString(stages)).param("id", id).update();
     }
+
+    private boolean safeToRepeat(FixedWorkDefinition.Step step) {
+        if (!"TOOL".equals(step.kind())) return true;
+        return Set.of("research.discover","research.fetch","research.collect","document.render","presentation.render",
+                "catalog.read","object.read","object.view","source.pending","external.read","external.verify").contains(FixedToolCall.parse(json,step).tool());
+    }
+    private String resumeBlocked(FixedWorkDefinition definition, List<StageResult> stages, String status,String runId,String session) {
+        if (!Set.of("FAILED","CANCELED").contains(status)) return "仅已结束的失败或中止任务可以恢复";
+        if (stages.stream().allMatch(s -> "SUCCEEDED".equals(s.status()))) return "所有步骤已完成，请检查成果或重新执行";
+        for (int i=0; i<stages.size(); i++) {
+            var stage=stages.get(i);
+            if (!("CANCELED".equals(stage.status()) && stage.error().isBlank()) && !Set.of("PENDING","SUCCEEDED").contains(stage.status()) && !safeToRepeat(definition.steps().get(i)) && !browserNotSubmitted(definition.steps().get(i),runId,session))
+                return "步骤「"+stage.title()+"」可能已经写入或提交，请先核验结果，不能自动重放";
+        }
+        return "";
+    }
+    private boolean browserNotSubmitted(FixedWorkDefinition.Step step,String runId,String session) {
+        if (!"TOOL".equals(step.kind()) || !"browser.replay".equals(FixedToolCall.parse(json,step).tool())) return false;
+        var snapshot=jdbc.sql("select last_result from browser_agent_task where session_id=:session and step_id=:step and owner_id=:owner")
+                .param("session",session).param("step",runId+":"+step.id()).param("owner",ActorContext.current()).query(String.class).optional();
+        if(snapshot.isEmpty()) return false;
+        var task=json.readValue(snapshot.get(),Map.class);
+        var metadata=task.get("metadata") instanceof Map<?,?> m?m:Map.of();
+        var progress=metadata.get("executionProgress") instanceof Map<?,?> m?m:Map.of();
+        var taskStatus=task.get("status") instanceof Map<?,?> m?m:Map.of();
+        return Set.of("failed","canceled","rejected").contains(Objects.toString(taskStatus.get("state"),""))
+                && "NOT_STARTED".equals(progress.get("submissionState"));
+    }
+
+    public record Resume(String requestId) { }
+    public Run resume(String project, String session, String parentId, Resume request) {
+        authorize(project,session);
+        if(request==null || request.requestId()==null || !request.requestId().matches("[A-Za-z0-9-]{1,64}")) throw new IllegalArgumentException("恢复请求编号无效");
+        String actor=ActorContext.current();
+        String child=tx.execute(status->{
+            lock(session);
+            var parent=getRun(project,session,parentId);
+            var existing=jdbc.sql("select id,parent_run_id from fixed_work_run where session_id=:session and request_id=:key")
+                    .param("session",session).param("key",request.requestId()).query((r,n)->List.of(r.getString(1),r.getString(2))).optional();
+            if(existing.isPresent()) {
+                if(!parentId.equals(existing.get().get(1))) throw new IllegalArgumentException("恢复请求编号与原执行不一致");
+                return existing.get().get(0);
+            }
+            if(threads.containsKey(parentId)) throw new IllegalStateException("原执行仍在收尾，请稍后恢复");
+            if(!parent.canResume()) throw new IllegalStateException(parent.resumeBlockedReason());
+            if(active(session)) throw new IllegalStateException("请等待当前队列完成后恢复，避免使用过期台账");
+            if(jdbc.sql("select count(*) from fixed_work_run where parent_run_id=:parent").param("parent",parentId).query(Integer.class).single()>0)
+                throw new IllegalStateException("此执行已恢复，请从最新恢复记录继续");
+            if(!latestDefinition(project,session).id().equals(parent.definitionId())) throw new IllegalStateException("工序已更新，请使用新版本重新执行");
+            var definition=definition(project,session,parent.definitionId());
+            var writes=writeResources(definition.implementation(),parent.snapshot());
+            for(var resource:writes) {
+                if(resource.startsWith("@")) continue;
+                var expected=parent.stages().stream().filter(s->s.output()!=null && resource.equals(s.output().resourceId()))
+                        .map(StageResult::output).reduce((a,b)->b).orElseGet(()->parent.snapshot().values().stream().filter(b->resource.equals(b.resourceId())).findFirst().orElseThrow());
+                if(bind(project,resource).version()!=expected.version()) throw new IllegalStateException("台账已被更新，请重新执行；恢复不会覆盖新版本");
+            }
+            for(var stage:parent.stages()) if("SUCCEEDED".equals(stage.status())) {
+                if(stage.output()==null) throw new IllegalStateException("已完成步骤缺少产物，不能恢复");
+                var path="DELIVERABLE".equals(stage.output().type()) ? deliverables.path(stage.output().resourceId(),stage.output().version()) : knowledge.filePath(stage.output().resourceId(),stage.output().version());
+                if(!Files.isRegularFile(path)) throw new IllegalStateException("已完成产物已不可用，不能恢复");
+            }
+            var stages=parent.stages().stream().map(s->"SUCCEEDED".equals(s.status())?s:new StageResult(s.id(),s.title(),"PENDING",List.of(),null,"")).toList();
+            var passed=parent.quality().checks().stream().filter(c->stages.stream().anyMatch(s->s.id().equals(c.stepId())&&"SUCCEEDED".equals(s.status()))).toList();
+            String id=UUID.randomUUID().toString();
+            jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,error,created_at,actor_id,input_text,share_id,parent_run_id,quality_json) values(:id,:definition,:session,:key,'QUEUED',:snapshot,:stages,'',:now,:actor,:input,:share,:parent,:quality)")
+                    .param("id",id).param("definition",parent.definitionId()).param("session",session).param("key",request.requestId())
+                    .param("snapshot",json.writeValueAsString(parent.snapshot())).param("stages",json.writeValueAsString(stages)).param("now",Instant.now())
+                    .param("actor",parent.actor()).param("input",parent.inputText()).param("share",parent.shareId()).param("parent",parentId)
+                    .param("quality",json.writeValueAsString(quality.report(definition.implementation(),passed))).update();
+            return id;
+        });
+        executor.execute(()->ActorContext.runAs(actor,()->execute(project,session,child)));
+        return getRun(project,session,child);
+    }
+    /** Conservative reservations: writers reserve their source resources until the run ends. */
+    private Set<String> writeResources(FixedWorkDefinition definition, Map<String,Bound> snapshot) {
+        var writes=new HashSet<String>();
+        for(var step:definition.steps()) if(!safeToRepeat(step)) {
+            snapshot.values().forEach(b->writes.add(b.resourceId()));
+            var tool=FixedToolCall.parse(json,step).tool();
+            if(!"table.update".equals(tool)) writes.add("@external-or-business-write");
+        }
+        return writes;
+    }
+    void assertNoUnverifiedSubmission(String session) {
+        if (!unresolvedSubmissionRuns(session).isEmpty())
+            throw new IllegalStateException("此前浏览器执行的提交结果尚未核实，请先在对应执行记录中核验结果，再开始新一轮；本次未重新执行");
+    }
+    private Set<String> unresolvedSubmissionRuns(String session) {
+        var unresolved = new LinkedHashSet<String>();
+        var tasks=jdbc.sql("select r.id,b.last_result from fixed_work_run r join browser_agent_task b on b.session_id=r.session_id and b.step_id like concat(r.id,':%') where r.session_id=:session and r.status in ('FAILED','CANCELED')")
+            .param("session",session).query((rs,i)->List.of(rs.getString(1),rs.getString(2))).list();
+        for(var row:tasks) {
+            var task=json.readValue(row.get(1),Map.class);
+            var metadata=task.get("metadata") instanceof Map<?,?> m?m:Map.of();
+            var progress=metadata.get("executionProgress") instanceof Map<?,?> m?m:Map.of();
+            var taskStatus=task.get("status") instanceof Map<?,?> m?m:Map.of();
+            if(Set.of("completed","failed","canceled","rejected").contains(Objects.toString(taskStatus.get("state"),""))
+                    && ("NOT_STARTED".equals(progress.get("submissionState")) || "VERIFIED".equals(progress.get("verificationState")))) continue;
+            var review=jdbc.sql("select outcome from execution_review where run_id=:id and kind='VERIFICATION' order by created_at desc,id desc limit 1")
+                .param("id",row.get(0)).query(String.class).optional().orElse("UNKNOWN");
+            if(!Set.of("CONFIRMED","NOT_CONFIRMED").contains(review)) unresolved.add(row.get(0));
+        }
+        return unresolved;
+    }
+
+    private boolean claim(String project,String session,String id) {
+        return Boolean.TRUE.equals(tx.execute(status->{
+            // Match submit/publish lock order: session first, then project. Serialize claims, not execution.
+            lock(session);
+            jdbc.sql("select id from project where id=:id for update").param("id",project).query(String.class).single();
+            var run=getRun(project,session,id);
+            if(!"QUEUED".equals(run.status())) return false;
+            assertNoUnverifiedSubmission(session);
+            if(jdbc.sql("select count(*) from fixed_work_run where session_id=:session and id<>:id and status in ('RUNNING','CANCEL_REQUESTED')")
+                    .param("session",session).param("id",id).query(Integer.class).single()>0) return false;
+            var current=definition(project,session,run.definitionId());
+            var writes=writeResources(current.implementation(),run.snapshot());
+            var others=jdbc.sql("select r.* from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id where d.project_id=:project and r.id<>:id and r.status in ('QUEUED','RUNNING','CANCEL_REQUESTED') order by r.created_at,r.id")
+                    .param("project",project).param("id",id).query((r,n)->Map.of("id",r.getString("id"),"session",r.getString("session_id"),"definition",r.getString("definition_id"),"status",r.getString("status"),"snapshot",r.getString("snapshot_json"),"created",r.getTimestamp("created_at").toInstant())).list();
+            for(var other:others) {
+                boolean older=((Instant)other.get("created")).isBefore(run.createdAt()) || (other.get("created").equals(run.createdAt()) && other.get("id").toString().compareTo(id)<0);
+                if("QUEUED".equals(other.get("status")) && !older) continue;
+                if(session.equals(other.get("session"))) return false;
+                var impl=jdbc.sql("select definition_json from fixed_work_definition where id=:id").param("id",other.get("definition")).query(String.class).single();
+                if(!Collections.disjoint(writes,writeResources(json.readValue(impl,FixedWorkDefinition.class),readSnapshot(other.get("snapshot").toString())))) return false;
+            }
+            authorize(project,session);
+            // User input stays pinned. A fresh queued writer reads the latest shared workbook before inference.
+            var snapshot=new LinkedHashMap<>(run.snapshot());
+            if(run.parentRunId().isBlank()) {
+                var finished=jdbc.sql("select r.* from fixed_work_run r where r.session_id=:session and r.definition_id=:definition and r.status in ('SUCCEEDED','FAILED','CANCELED') order by r.created_at desc,r.id desc limit 30")
+                        .param("session",session).param("definition",run.definitionId()).query(this::mapRun).list();
+                for(var step:current.implementation().steps()) for(var input:step.inputs()) {
+                    if(input.previousOutput()==null || input.previousOutput().isBlank()) continue;
+                    finished.stream().flatMap(r->r.stages().stream()).filter(stage->stage.id().equals(input.previousOutput()) && "SUCCEEDED".equals(stage.status()) && stage.output()!=null)
+                            .map(StageResult::output).findFirst().ifPresent(bound->snapshot.put(step.id()+"/"+input.alias(),bind(project,bound.resourceId())));
+                }
+            }
+            if(run.parentRunId().isBlank()) for(var e:snapshot.entrySet())
+                if(writes.contains(e.getValue().resourceId()) && e.getValue().name().toLowerCase(Locale.ROOT).endsWith(".xlsx")) e.setValue(bind(project,e.getValue().resourceId()));
+            inspectSnapshot(current.implementation(), snapshot);
+            return jdbc.sql("update fixed_work_run set status='RUNNING',started_at=:started,snapshot_json=:snapshot where id=:id and status='QUEUED'")
+                    .param("snapshot",json.writeValueAsString(snapshot)).param("started",Instant.now()).param("id",id).update()==1;
+        }));
+    }
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.fixed-work.queue-poll-ms:1000}")
+    public void dispatchQueued() {
+        if(!queueReady) return;
+        var queued=jdbc.sql("select r.id,r.session_id,d.project_id,p.owner_id from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id join project p on p.id=d.project_id where r.status='QUEUED' and not exists(select 1 from fixed_work_run active where active.session_id=r.session_id and active.status in ('RUNNING','CANCEL_REQUESTED')) and not exists(select 1 from fixed_work_run earlier where earlier.session_id=r.session_id and earlier.status='QUEUED' and (earlier.created_at<r.created_at or (earlier.created_at=r.created_at and earlier.id<r.id))) order by r.created_at,r.id limit 100")
+                .query((r,n)->List.of(r.getString(1),r.getString(2),r.getString(3),r.getString(4))).list();
+        for(var item:queued) if(!threads.containsKey(item.get(0))) {
+            try { executor.execute(()->ActorContext.runAs(item.get(3),()->execute(item.get(2),item.get(1),item.get(0)))); }
+            catch(org.springframework.core.task.TaskRejectedException busy) { break; }
+        }
+    }
+
     private String readText(Bound input) throws java.io.IOException {
+        if(input.name().toLowerCase(Locale.ROOT).endsWith(".xlsx")) return WorkbookTool.readJson(knowledge.filePath(input.resourceId(),input.version()),json);
         if (!input.name().toLowerCase(Locale.ROOT).matches(".*\\.(md|markdown|txt|csv|json|jsonl|xml|html)$"))
             throw new IllegalArgumentException("模型输入请先转换为文本文件：" + input.name());
         var path = "DELIVERABLE".equals(input.type()) ? deliverables.path(input.resourceId(), input.version()) : knowledge.filePath(input.resourceId(), input.version());
@@ -457,7 +1006,14 @@ public class FixedWorkService {
     }
     @EventListener(ApplicationReadyEvent.class)
     public void recoverInterruptedRuns() {
-        jdbc.sql("update fixed_work_run set status='FAILED', error='服务重启中断执行；未自动重跑，请检查已保存产物后重新开始', finished_at=:now where status in ('RUNNING','QUEUED','CANCEL_REQUESTED')")
-                .param("now", Instant.now()).update();
+        var interrupted=jdbc.sql("select id,stages_json from fixed_work_run where status in ('RUNNING','CANCEL_REQUESTED')").query((rs,n)->List.of(rs.getString(1),rs.getString(2))).list();
+        for(var row:interrupted) {
+            var stages=Arrays.stream(json.readValue(row.get(1),StageResult[].class)).map(stage -> "RUNNING".equals(stage.status()) || "WAITING_INPUT".equals(stage.status())
+                ? new StageResult(stage.id(),stage.title(),"FAILED",stage.inputs(),stage.output(),"服务重启中断，请核验已保存成果和外部提交结果") : stage).toList();
+            jdbc.sql("update fixed_work_run set status='FAILED',stages_json=:stages,error='服务重启中断执行；未自动重跑，请检查已保存产物后重新开始',finished_at=:now where id=:id and status in ('RUNNING','CANCEL_REQUESTED')")
+                .param("stages",json.writeValueAsString(stages)).param("now",Instant.now()).param("id",row.get(0)).update();
+        }
+        jdbc.sql("update technical_step_execution set status='NEEDS_VERIFICATION',error='服务重启，需核验执行结果',finished_at=:now where status='DISPATCHING'").param("now",Instant.now()).update();
+        queueReady = true;
     }
 }

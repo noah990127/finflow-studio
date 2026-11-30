@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import java.util.Map;
+import java.util.Objects;
 
 /** Retries persistence only; never dispatches a tool or repeats external side effects. */
 @Service
@@ -19,7 +20,11 @@ public class TechnicalArchiveReconciler {
     }
     @Scheduled(initialDelayString = "${finflow.execution.reconcile-initial-delay-ms:60000}", fixedDelayString = "${finflow.execution.reconcile-delay-ms:15000}")
     public void reconcile() {
-        jdbc.sql("select task_id,owner_id from browser_agent_task where reconciled=false order by coalesce(reconciliation_checked_at,created_at) limit 20")
+        jdbc.sql("""
+                select b.task_id,b.owner_id from browser_agent_task b
+                where b.reconciled=false
+                order by coalesce(b.reconciliation_checked_at,b.created_at) limit 20
+                """)
                 .query((rs, row) -> new String[]{rs.getString(1), rs.getString(2)}).list()
                 .forEach(row -> ActorContext.runAs(row[1], () -> reconcileBrowser(row[0])));
         jdbc.sql("""
@@ -43,12 +48,20 @@ public class TechnicalArchiveReconciler {
     void reconcileBrowser(String id) {
         try {
             var task = browsers.status(id);
-            if (task.containsKey("archiveIssue") || task.containsKey("procedureError"))
-                throw new IllegalStateException(task.getOrDefault("archiveIssue", task.get("procedureError")).toString());
+            if (task.containsKey("archiveIssue") || Boolean.TRUE.equals(task.get("procedureRetryable")))
+                throw new IllegalStateException(Objects.toString(task.getOrDefault("archiveIssue", task.get("procedureError")), "归档待重试"));
             if (task.get("status") instanceof Map<?, ?> status &&
                     java.util.Set.of("completed", "failed", "canceled", "rejected").contains(status.get("state"))) {
-                jdbc.sql("update browser_agent_task set reconciled=true,reconciliation_error='' where task_id=:id")
-                        .param("id", id).update();
+                var procedure = java.util.Objects.toString(task.get("procedureState"), "");
+                // A completed browser action is not a completed archive. Keep following
+                // asynchronous compilation and publication even when the UI is closed.
+                boolean finished = !"completed".equals(status.get("state"))
+                        || java.util.Set.of("PUBLISHED", "REPLAY_SUCCEEDED", "RECOVERY_SUCCEEDED").contains(procedure);
+                boolean blocked = "NEEDS_REVIEW".equals(procedure);
+                jdbc.sql("update browser_agent_task set reconciled=:done,reconciliation_error=:error where task_id=:id")
+                        .param("id", id).param("done", finished || blocked)
+                        .param("error", blocked ? (Boolean.TRUE.equals(task.get("procedureValidationBlocked")) ? "STATIC_VALIDATION: " : "")
+                                + java.util.Objects.toString(task.get("procedureIssue"), "自动固化受阻") : "").update();
             }
         } catch (RuntimeException error) {
             jdbc.sql("update browser_agent_task set reconciliation_error=:error where task_id=:id")

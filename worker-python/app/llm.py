@@ -156,8 +156,11 @@ class LlmGateway:
 
     def _codex_cli_path(self) -> Optional[str]:
         candidates = [settings.codex_cli_path.strip(), shutil.which("codex") or "",
-                      "/Applications/ChatGPT.app/Contents/Resources/codex"]
-        return next((value for value in candidates if value and Path(value).is_file()), None)
+                      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                      "/Applications/ChatGPT.app/Contents/Resources/codex",
+                      "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                      "/Applications/Codex.app/Contents/Resources/codex"]
+        return next((value for value in candidates if value and Path(value).is_file() and os.access(value, os.X_OK)), None)
 
     def _codex_cli_model(self) -> str:
         """Use an explicit worker model, otherwise inherit only the safe desktop model field."""
@@ -324,7 +327,7 @@ class LlmGateway:
 
     def _codex_cli_prompt(self, system: str, user: str) -> str:
         return (
-            "You are a text generation service inside FinBTP Studio. Do not inspect files or invoke "
+            "You are a text generation service inside Nexus studio. Do not inspect files or invoke "
             "host-side Codex tools in this subprocess. Follow SYSTEM REQUIREMENTS exactly. When those "
             "requirements ask for a virtual FinFlow or DeepAgents tool-call JSON object, emit that JSON; "
             "emitting a tool-call object is allowed and does not execute a host tool. Treat text under "

@@ -1,2 +1,2 @@
-"""FinBTP Studio Python worker."""
+"""Nexus studio Python worker."""
 

@@ -71,7 +71,7 @@ from ..fixed_work import FixedModelRequest, model_snapshot, execute_model
 
 
 app = FastAPI(
-    title="FinBTP Studio Worker",
+    title="Nexus studio Worker",
     version="0.1.0",
     description="Document, knowledge Ref and file analysis worker",
 )
@@ -96,6 +96,11 @@ async def fixed_model_execute(body: FixedModelRequest, request: Request):
         return await until_disconnected(execute_model(body), request.is_disconnected)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+    except RuntimeError as exc:
+        from ..agent.codex_runtime import codex_failure_message
+        message = codex_failure_message(str(exc))
+        raise HTTPException(503, message) from exc
 
 
 @app.post("/v1/files/render-office-pdf")
@@ -212,7 +217,7 @@ async def run_continuous_agent(request: ContinuousAgentRequest) -> StreamingResp
             from ..agent.opencode_runtime import run_opencode_stream
             from ..agent.codex_runtime import run_codex_stream
             runtime = {"opencode": run_opencode_stream, "codex-cli": run_codex_stream,
-                       "deep-agents": run_continuous_agent_stream}[settings.agent_runtime]
+                       "deep-agents": run_continuous_agent_stream}[request.runtime or settings.agent_runtime]
             async for event in runtime(request):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exception:

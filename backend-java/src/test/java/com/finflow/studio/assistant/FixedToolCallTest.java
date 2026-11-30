@@ -7,6 +7,34 @@ import static org.assertj.core.api.Assertions.*;
 
 class FixedToolCallTest {
     final ObjectMapper json = new ObjectMapper();
+    @Test void categoryConfigurationHasExplicitFixedProjectCategories() {
+        var args=Map.<String,Object>of("expectedVersion",0,"categories",List.of(Map.of("id","sales","title","销售资料")),"rules",List.of());
+        var step=new FixedWorkDefinition.Step("configure","分类","TOOL",json.writeValueAsString(new FixedToolCall("catalog.configure",1,args)),"分类.json",List.of());
+        assertThat(FixedToolCall.parse(json,step).tool()).isEqualTo("catalog.configure");
+        var dynamic=new HashMap<String,Object>(args);dynamic.put("categories",Map.of("$input","data","as","json"));
+        var bad=new FixedWorkDefinition.Step("configure","分类","TOOL",json.writeValueAsString(new FixedToolCall("catalog.configure",1,dynamic)),"分类.json",List.of(new FixedWorkDefinition.Input("data","file",null,null)));
+        assertThatThrownBy(()->FixedToolCall.parse(json,bad)).isInstanceOf(IllegalArgumentException.class);
+    }
+    @Test void catalogToolsHaveExplicitArgumentsAndFixedGroupingRules() {
+        var read=new FixedWorkDefinition.Step("read","分类","TOOL",json.writeValueAsString(new FixedToolCall("catalog.read",1,Map.of())),"分类.json",List.of());
+        assertThat(FixedToolCall.parse(json,read).tool()).isEqualTo("catalog.read");
+        var args=new HashMap<String,Object>();args.put("expectedVersion",0);args.put("rules",List.of());
+        var save=new FixedWorkDefinition.Step("save","整理","TOOL",json.writeValueAsString(new FixedToolCall("catalog.organize",1,args)),"结果.json",List.of());
+        assertThat(FixedToolCall.parse(json,save).tool()).isEqualTo("catalog.organize");
+        args.put("rules",Map.of("$input","data","as","json"));
+        var dynamic=new FixedWorkDefinition.Step("save","整理","TOOL",json.writeValueAsString(new FixedToolCall("catalog.organize",1,args)),"结果.json",List.of(new FixedWorkDefinition.Input("data","file",null,null)));
+        assertThatThrownBy(()->FixedToolCall.parse(json,dynamic)).hasMessageContaining("必须固化");
+    }
+    @Test void presentationSupportsBoundDataButRejectsUnknownFormats() {
+        var step = new FixedWorkDefinition.Step("view","任务视图","TOOL",
+                json.writeValueAsString(new FixedToolCall("presentation.render",1,Map.of("document",Map.of("$input","data","as","json")))),
+                "tasks.view.json",List.of(new FixedWorkDefinition.Input("data","file",null,null)));
+        var call = FixedToolCall.parse(json,step);
+        assertThatCode(()->call.validateArguments(Map.of("document",Map.of("version",1,"type","tasks","title","任务","tasks",List.of())))).doesNotThrowAnyException();
+        assertThatThrownBy(()->call.validateArguments(Map.of("document",Map.of("version",1,"type","script","title","x")))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->call.validateArguments(Map.of("document",Map.of("version",1,"type","chart","title","x")))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void browserReplayLocksSourceAndHashButAllowsStructuredInputs() {
         var args = new HashMap<String,Object>(Map.of("sourceTask", UUID.randomUUID().toString(), "hash", "a".repeat(64),
                 "parameters", Map.of("$input", "params", "as", "json")));

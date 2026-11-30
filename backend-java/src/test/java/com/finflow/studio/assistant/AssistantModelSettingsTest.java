@@ -36,6 +36,21 @@ class AssistantModelSettingsTest {
     private String session() { return assistant.createSession(projects.create("模型测试", "").id(), "模型测试").id(); }
     private AssistantModelSettings.Update custom() { return new AssistantModelSettings.Update("CUSTOM", "https://model.example/v1/chat/completions", "test-model", "test-private-key"); }
 
+    @Test void continuousWorkDefaultsToCodexAndSwitchesPerSessionWithoutApiCredentials() {
+        var id=session();var other=session();
+        assertThat(settings.runtime(id)).isEqualTo("codex-cli");
+        settings.save(id,new AssistantModelSettings.Update("OPENCODE",null,null,null));
+        assertThat(settings.get(id).mode()).isEqualTo("OPENCODE");
+        assertThat(settings.runtime(other)).isEqualTo("codex-cli");
+        var request=planner.continuousRequest("解释当前工作","project-home",AssistantPlanner.WorkspaceContext.empty(),id,"AUTO","run","http://localhost","token",false,0,TacitAgentTask.OTHER);
+        assertThat(request).containsEntry("runtime","opencode").doesNotContainKey("model_config");
+        settings.save(id,new AssistantModelSettings.Update("CODEX",null,null,null));
+        assertThat(settings.runtime(id)).isEqualTo("codex-cli");
+        settings.save(id,custom());
+        var legacy=planner.continuousRequest("解释当前工作","project-home",AssistantPlanner.WorkspaceContext.empty(),id,"AUTO","run","http://localhost","token",false,0,TacitAgentTask.OTHER);
+        assertThat(legacy).containsEntry("runtime","codex-cli").doesNotContainKey("model_config");
+    }
+
     @Test void defaultsStayUnchangedAndSecretsAreEncryptedAndNeverReturned() throws Exception {
         var id = session();
         assertThat(settings.resolve(id)).isEmpty();

@@ -1,0 +1,106 @@
+"""Repair page dependencies using successful receipts only. No browser or model calls."""
+import copy
+from types import SimpleNamespace
+from .procedure import digest, entry_url, bind_procedure
+from .page_dependencies import PageDependencyError, validate_pages
+from .finalization import evidence, REVISION
+from .procedure_v2 import author_procedure
+
+
+def restore_recorded_navigation(steps, records, initial_url):
+    """Restore a unique successful navigation/redirect chain, without browser calls."""
+    steps = copy.deepcopy(steps)
+    added = []
+    attempts = set()
+    for _ in range(160):
+        try:
+            validate_pages({'history': steps}, initial_url)
+            return steps, added
+        except PageDependencyError as error:
+            if '前序步骤未打开' not in str(error):
+                raise
+            chains = {}
+            entries = list(records.items())
+            for index, (key, record) in enumerate(entries):
+                if record['failed'] or record['tool'] != 'navigate':
+                    continue
+                # Query/session-bearing URLs cannot be restored into a reusable script.
+                from urllib.parse import urlsplit
+                if urlsplit(record['args'].get('url', '')).query:
+                    continue
+                chain = [(key, record)]
+                current = entry_url(record.get('pageContext', {}).get('afterUrl') or record['args'].get('url', ''))
+                for next_key, following in entries[index + 1:]:
+                    if current == error.expected:
+                        break
+                    if following['failed'] or following['tool'] != 'wait' or following['state']['url'] != current:
+                        break
+                    chain.append((next_key, following))
+                    current = entry_url(following.get('pageContext', {}).get('afterUrl') or current)
+                if current == error.expected:
+                    identity = digest([(item['tool'], item['args'], item.get('pageContext', {})) for _, item in chain])
+                    chains[identity] = chain
+            if len(chains) != 1:
+                raise ValueError(str(error) + '；原记录中没有唯一、完整的导航凭据，不能自动补造') from None
+            chain = next(iter(chains.values()))
+            marker = (error.step, tuple(key for key, _ in chain))
+            if marker in attempts or len(steps) + len(chain) > 160:
+                raise ValueError('页面依赖无法根据现有凭据补齐，已停止重复整理')
+            attempts.add(marker)
+            restored = [{'_source': key, 'model_output': {'action': [{item['tool']: copy.deepcopy(item['args'])}]},
+                         'state': copy.deepcopy(item['state']), 'pageContext': copy.deepcopy(item.get('pageContext', {}))}
+                        for key, item in chain]
+            steps[error.step:error.step] = restored
+            added.extend(key for key, _ in chain)
+    raise ValueError('页面依赖修复超过上限')
+
+
+def repair_pages(bundle, history, outcomes=None):
+    if bundle.get('hash') != digest({k: v for k, v in bundle.items() if k not in {'hash', 'parameters'}}):
+        raise ValueError('原脚本校验值不匹配')
+    provenance = bundle.get('provenance', {})
+    if provenance.get('sourceHistoryHash') != digest(history):
+        raise ValueError('原始成功记录与脚本不匹配，不能补造页面步骤')
+    records, writes = evidence(history, outcomes)
+    steps = copy.deepcopy(bundle['history']['history'])
+    for binding in bundle['bindings']:
+        steps[binding['step']]['model_output']['action'][binding['action']][binding.get('tool', 'input')][binding['field']] = bundle['parameters'][binding['parameter']]
+    sources = iter(provenance.get('retainedActions', []))
+    reviews = set(provenance.get('completedReviews', []))
+    aligned = provenance.get('stepSources')
+    if aligned is not None and len(aligned) != len(steps):
+        raise ValueError('原脚本步骤来源数量不匹配')
+    for index, step in enumerate(steps):
+        name, args = next(iter(step['model_output']['action'][0].items()))
+        generated = name == 'workflow_render' and args.get('name') in reviews
+        source = aligned[index] if aligned is not None else ('' if generated else next(sources, None))
+        if source is None:
+            raise ValueError('原脚本步骤来源不完整，需重新整理草稿')
+        if source:
+            record = records.get(source)
+            if not record or record['failed'] or record['tool'] != name and not (name == 'workflow_query' and record['tool'] == 'navigate'):
+                raise ValueError('原脚本页面操作与成功凭据不匹配')
+            if name == 'workflow_query' and record['tool'] == 'navigate':
+                from .query_binding import public_query_target
+                if (public_query_target(record['args']['url']) != (args.get('base_url'), args.get('query_key'))
+                        or bool(record['args'].get('new_tab', False)) != bool(args.get('new_tab', False))):
+                    raise ValueError('绑定搜索地址与原成功凭据不匹配')
+            if record.get('pageContext'):
+                step['pageContext'] = copy.deepcopy(record['pageContext'])
+        step['_source'] = source
+    if aligned is None and next(sources, None) is not None:
+        raise ValueError('原脚本步骤来源数量不匹配')
+    steps, added = restore_recorded_navigation(steps, records, bundle['url'])
+    goal = SimpleNamespace(url=bundle['url'], goal=bundle['goal'], allowed_domains=bundle['allowed_domains'],
+                           approval_mode=bundle.get('approval_mode', 'CONFIRM'),business_stages=bundle.get('business_stages',[]))
+    repaired = author_procedure(steps, goal, digest(history))
+    # All existing actions remain in place; only successful navigation receipts
+    # were inserted. In particular writes, inputs and review content are unchanged.
+    repaired['provenance'] = {**copy.deepcopy(provenance), 'method': 'page_dependency_repair',
+        'repairedFromHash': bundle['hash'], 'restoredNavigationSources': added, 'stepSources': [step.get('_source', '') for step in steps]}
+    repaired['compilerRevision'] = REVISION
+    repaired['validation']['sourceExecution'] = 'succeeded'
+    if 'model' in bundle: repaired['model'] = copy.deepcopy(bundle['model'])
+    repaired['hash'] = digest({k:v for k,v in repaired.items() if k not in {'hash','parameters'}})
+    bind_procedure(repaired, repaired['parameters'])
+    return repaired

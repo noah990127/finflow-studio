@@ -1,3 +1,4 @@
+import { pendingRequest, clearPendingRequest } from '../domain/localDraft'
 import { defineStore } from 'pinia'
 import { api, type AssistantEvent, type AssistantMessage, type AssistantSession, type ContextSnapshot, type Plan, type Run, type Selection } from '../api/client'
 import { useProjectsStore } from './projects'
@@ -145,6 +146,10 @@ export const useAssistantStore = defineStore('assistant', {
     },
     async ensureSession(projectId: string) {
       if (!projectId) return
+      if (this.sessionId && this.sessionProjectId !== projectId) {
+        if (this.canInterrupt) throw new Error('请先完成或中止当前项目的工作，再切换项目')
+        this.resetForProject(projectId)
+      }
       this.sessionProjectTarget = projectId
       if (this.sessionId) {
         if (!this.run || !['QUEUED', 'RUNNING', 'WAITING_CONFIRMATION'].includes(this.run.status)) {
@@ -155,11 +160,11 @@ export const useAssistantStore = defineStore('assistant', {
         return
       }
       const sequence = ++sessionLoadSequence
-      const sessions = await api.listAssistantSessions()
+      const sessions = (await api.listAssistantSessions()).filter(session => session.projectId === projectId)
       if (sequence !== sessionLoadSequence || this.sessionProjectTarget !== projectId) return
       this.sessions = sessions
-      this.sessionsProjectId = 'global'
-      const storageKey = 'finflow.assistant.session.global'
+      this.sessionsProjectId = projectId
+      const storageKey = `finflow.assistant.session.${projectId}`
       const storedId = localStorage.getItem(storageKey) ?? ''
       let session = sessions.find(item => item.id === storedId) ?? sessions[0] ?? null
       if (!session) session = await api.createSession(projectId)
@@ -176,7 +181,7 @@ export const useAssistantStore = defineStore('assistant', {
       const session = await api.createSession(projectId, `新对话 ${stamp}`)
       if (sequence !== sessionLoadSequence || this.sessionProjectTarget !== projectId) return
       this.sessions.unshift(session)
-      this.sessionsProjectId = 'global'
+      this.sessionsProjectId = projectId
       await this.activateSession(session, projectId, sequence)
     },
     async switchSession(sessionId: string) {
@@ -194,7 +199,7 @@ export const useAssistantStore = defineStore('assistant', {
       eventSessionId = ''
       this.sessionId = session.id
       this.sessionProjectId = expectedProjectId
-      localStorage.setItem('finflow.assistant.session.global', session.id)
+      localStorage.setItem(`finflow.assistant.session.${expectedProjectId}`, session.id)
       this.currentRequest = ''
       this.assistantMessage = ''
       this.plan = null
@@ -525,10 +530,12 @@ export const useAssistantStore = defineStore('assistant', {
         }
       } catch { /* the normal run poll remains authoritative */ }
     },
-    async send(projectId: string, requestText = this.input) {
-      const text = requestText.trim()
+    async send(projectId: string, requestText?: string) {
+      const text = (requestText ?? this.input).trim()
       if (!text || this.busy || this.stopping || (this.run && ['QUEUED', 'RUNNING', 'WAITING_CONFIRMATION'].includes(this.run.status))) return
-      const requestId = crypto.randomUUID()
+      const requestSlot = `assistant:${projectId}`
+      const requestId = pendingRequest(requestSlot, JSON.stringify({ text, mode: this.executionMode, selection: this.selection, page: this.pageContext }))
+      let acknowledged = false
       this.activeRequestId = requestId
       this.projectSyncSequence += 1
       this.activeTaskProjectId = projectId
@@ -560,6 +567,7 @@ export const useAssistantStore = defineStore('assistant', {
         if (this.interrupted) return
         const response = await api.sendMessage(this.sessionId, projectId, text, this.pageContext, this.selection ?? undefined, this.executionMode, requestId)
         if (this.activeRequestId !== requestId) return
+        acknowledged = true; clearPendingRequest(requestSlot)
         this.assistantMessage = response.assistantMessage
         this.plan = response.plan
         this.context = response.context
@@ -581,6 +589,7 @@ export const useAssistantStore = defineStore('assistant', {
         if (this.run) await this.watchRun()
       } catch (error) {
         if (this.activeRequestId !== requestId || this.interrupted) return
+        if (!acknowledged && !this.input) this.input = text
         this.error = error instanceof Error ? error.message : '助手暂时没有完成请求'
         this.progressLabel = '本次任务未完成'
         this.progress = 100
@@ -619,7 +628,13 @@ export const useAssistantStore = defineStore('assistant', {
       const runId = this.run.id
       const requestId = this.activeRequestId
       for (let attempt = 0; attempt < 1200; attempt += 1) {
-        const updated = await api.getRun(runId)
+        let updated: Run
+        try { updated = await api.getRun(runId); if (this.activeRequestId === requestId) { this.error = ''; this.eventConnection = 'live' } }
+        catch {
+          if (this.activeRequestId !== requestId || this.interrupted) return
+          this.eventConnection = 'reconnecting'; this.progressLabel = '连接暂时中断，正在恢复执行状态；请勿重复提交。'
+          await new Promise(resolve => window.setTimeout(resolve, 2000)); continue
+        }
         if (this.activeRequestId !== requestId || this.run?.id !== runId || this.interrupted) return
         this.run = updated
         const createdProjectId = typeof updated.result?.createdProjectId === 'string' ? updated.result.createdProjectId : ''
@@ -678,7 +693,8 @@ export const useAssistantStore = defineStore('assistant', {
           this.plan = await api.getAssistantPlan(this.plan.id)
         } else if (this.sessionId && this.activeRequestId) {
           await api.interruptAssistantRequest(this.sessionId, this.activeRequestId)
-          if (this.run) this.run = await api.getRun(this.run.id)
+          const refreshedRun = this.run as Run | null
+          if (refreshedRun) this.run = await api.getRun(refreshedRun.id)
           if (this.run && this.run.status !== 'CANCELED') return
         }
         this.interrupted = true

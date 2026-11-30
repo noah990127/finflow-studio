@@ -63,3 +63,15 @@ def test_same_sql_recomputes_changed_and_unchanged_data_through_http():
     assert run(b'amount\n10\n40\n').json()['rows'] == [{'total': 50}]
     assert run(b'amount\n10\n40\n').json()['rows'] == [{'total': 50}]
     assert run(b'wrong_column\n10\n').status_code >= 400
+
+def test_fixed_model_runtime_failure_returns_actionable_safe_error(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.api.app import app
+    async def unavailable(*args):
+        raise RuntimeError("Codex CLI exceeded retry limit 429 Too Many Requests sk-private")
+    monkeypatch.setattr("app.api.app.execute_model", unavailable)
+    with TestClient(app) as client:
+        response = client.post("/v1/fixed-work/model-execute", json={"prompt":"test","snapshot":{}})
+    assert response.status_code == 503
+    assert "429" in response.json()["detail"]
+    assert "sk-private" not in response.text

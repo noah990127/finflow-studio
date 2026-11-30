@@ -21,8 +21,8 @@ public class OfficeController {
 
     @PostMapping("/files/{resourceId}/session")
     public SessionResponse createFile(@PathVariable String resourceId,
-                                      @RequestParam(defaultValue = "edit") String mode) {
-        return office.createFileSession(resourceId, mode);
+                                      @RequestParam(defaultValue = "edit") String mode, @RequestParam(required = false) Integer version) {
+        return office.createFileSession(resourceId, mode, version);
     }
 
     @PostMapping("/extract-jobs/{resourceId}/session")
@@ -33,8 +33,8 @@ public class OfficeController {
 
     @PostMapping("/deliverables/{resourceId}/session")
     public SessionResponse createDeliverable(@PathVariable String resourceId,
-                                             @RequestParam(defaultValue = "edit") String mode) {
-        return office.createDeliverableSession(resourceId, mode);
+                                             @RequestParam(defaultValue = "edit") String mode, @RequestParam(required = false) Integer version) {
+        return office.createDeliverableSession(resourceId, mode, version);
     }
 
     @GetMapping("/files/{resourceId}/content")

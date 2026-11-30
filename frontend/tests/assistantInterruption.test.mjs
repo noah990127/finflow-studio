@@ -96,11 +96,11 @@ function store() {
   return value
 }
 
-test('switching projects keeps the same global conversation and only updates its context', async () => {
+test('switching projects restores a project-scoped conversation without reusing another workflow', async () => {
   localValues.clear()
   const state = createStore()
   const globalSession = { id: 'session-global', projectId: 'project-a', title: '全局对话', status: 'ACTIVE', createdAt: '', updatedAt: '' }
-  api.listAssistantSessions = async () => [globalSession]
+  api.listAssistantSessions = async () => [globalSession, { ...globalSession, id: 'session-b', projectId: 'project-b' }]
   api.listAssistantMessages = async () => []
   api.listAssistantEvents = async () => []
 
@@ -109,13 +109,13 @@ test('switching projects keeps the same global conversation and only updates its
 
   assert.equal(state.sessionProjectTarget, 'project-b')
   assert.equal(state.sessionProjectId, 'project-b')
-  assert.equal(state.sessionId, 'session-global')
-  assert.deepEqual(state.sessions.map(item => item.id), ['session-global'])
+  assert.equal(state.sessionId, 'session-b')
+  assert.deepEqual(state.sessions.map(item => item.id), ['session-b'])
 })
 
-test('global history is shared while a new conversation starts with the visible project as context', async () => {
+test('a project can create multiple independent work conversations and preserve the previous one', async () => {
   localValues.clear()
-  localValues.set('finflow.assistant.session.global', 'session-old')
+  localValues.set('finflow.assistant.session.project-a', 'session-old')
   const state = createStore()
   api.listAssistantSessions = async () => [
     { id: 'session-new', projectId: 'project-a', title: '新对话', status: 'ACTIVE', createdAt: '', updatedAt: '' },
@@ -126,16 +126,19 @@ test('global history is shared while a new conversation starts with the visible 
   const createdIn = []
   api.createSession = async projectId => {
     createdIn.push(projectId)
-    return { id: `created-${projectId}`, projectId, title: '新对话', status: 'ACTIVE', createdAt: '', updatedAt: '' }
+    return { id: `created-${projectId}-${createdIn.length}`, projectId, title: '新对话', status: 'ACTIVE', createdAt: '', updatedAt: '' }
   }
 
   await state.ensureSession('project-a')
   assert.equal(state.sessionId, 'session-old')
-  await state.ensureSession('project-b')
+  await state.createNewSession('project-a')
+  assert.equal(state.sessionId, 'created-project-a-1')
+  await state.createNewSession('project-a')
+  assert.equal(state.sessionId, 'created-project-a-2')
+  assert.deepEqual(createdIn, ['project-a', 'project-a'])
+  assert.equal(state.sessions.length, 4)
+  await state.switchSession('session-old')
   assert.equal(state.sessionId, 'session-old')
-  await state.createNewSession('project-b')
-  assert.equal(state.sessionId, 'created-project-b')
-  assert.deepEqual(createdIn, ['project-b'])
 })
 
 test('completed writes publish one workspace update and late writes still refresh after interruption', () => {

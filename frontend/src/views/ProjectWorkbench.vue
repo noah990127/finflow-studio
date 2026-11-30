@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import AccountSettings from '../components/AccountSettings.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Check, ListChecks } from 'lucide-vue-next'
+import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, Files, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
+import BusinessWorkspace from '../components/BusinessWorkspace.vue'
+import ProjectLibrary from '../components/ProjectLibrary.vue'
+import LibraryEntryView from '../components/LibraryEntryView.vue'
+import { readableName, type CatalogEntry } from '../domain/resourceCatalog'
 import AssistantPanel from '../components/AssistantPanel.vue'
 import AgentWorkOverview from '../components/AgentWorkOverview.vue'
 import { workStatus, workStatusLabels } from '../domain/agentWork'
@@ -17,15 +22,78 @@ import TacitWorkspace from './TacitWorkspace.vue'
 import { useProjectsStore } from '../stores/projects'
 import { useAssistantStore } from '../stores/assistant'
 import { ElMessageBox } from 'element-plus'
+import { workSharing, type WorkShareState, type WorkShareLink } from '../api/workSharing'
 
-type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'tacit'; resource?: WorkspaceResource }
+type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'tacit' | 'business' | 'library'; entry?: CatalogEntry; resource?: WorkspaceResource }
 type UiRoot = 'DATA' | 'KNOWLEDGE' | 'OUTPUT'
 type SourceFilter = 'ALL' | 'FILE' | 'DATABASE' | 'API' | 'WEB' | 'OUTPUT'
 type PasteFormat = 'AUTO' | 'CSV' | 'TSV' | 'MARKDOWN_TABLE' | 'JSON' | 'TEXT'
-const props = defineProps<{ project: Project | null; loading: boolean; error: string; account: string }>()
+const props = defineProps<{ project: Project | null; loading: boolean; error: string; account: string; admin?: boolean }>()
+const accountSettingsOpen = ref(false)
 const emit = defineEmits<{ logout: [] }>()
 const projectStore = useProjectsStore()
 const works = ref<AgentWork[]>([]), selectedWorkId = ref('')
+const sharedLinks = ref<WorkShareLink[]>([]), sharedState = ref<WorkShareState | null>(null)
+const sharedSelection = ref<string | null>(null), sharedSourceId = ref('')
+const sharedRouteLoading = ref(window.location.hash.startsWith('#/work-share'))
+const sharedActive = computed(() => !!sharedSelection.value)
+const currentProjectName = computed(() => sharedActive.value ? sharedState.value?.project.name ?? '共享项目' : props.project?.name)
+const sharedProjects = computed(() => [...new Map(sharedLinks.value.map(s => [s.projectId, { ...s, flowCount: sharedLinks.value.filter(f => f.projectId === s.projectId).length }])).values()])
+const receivedProjects = computed(() => sharedProjects.value.filter(s => s.permission !== 'OWNER' && !projectStore.projects.some(p => p.id === s.projectId)))
+function sharedLabel(item?:WorkShareLink){return item?.permission==='OWNER'?'我共享':item?.sharedBy?`${item.sharedBy}共享`:'共享给我'}
+const currentSharedLabel = computed(() => sharedLabel(sharedLinks.value.find(s => s.id === sharedSelection.value)))
+const sharedFlows = computed(() => sharedLinks.value.filter(f => f.projectId === (sharedState.value?.project.id ?? props.project?.id) && (sharedActive.value || f.permission !== 'OWNER')))
+const showPersonalWork = computed(() => !sharedActive.value)
+const sharedResources = computed(() => {
+  const state = sharedState.value
+  if (!state) return []
+  const internal = internalResourceIds(state.fixed.artifacts?.map(a => a.resourceId) ?? [], [state.work])
+  for (const run of state.fixed.runs) for (const stage of run.businessStages ?? []) for (const output of stage.outputs) if (output.role === 'INTERNAL') internal.add(output.resourceId)
+  const current = new Set(state.work.stages.flatMap(stage => [...stage.inputs, ...stage.outputs]).map(r => r.resourceId))
+  return state.resources.filter(r => current.has(r.id) && !internal.has(r.id))
+})
+const sharedSource = computed(() => sharedState.value?.resources.find(r => r.id === sharedSourceId.value))
+let sharedRouteGeneration = 0, sharedTimer: ReturnType<typeof setTimeout> | undefined
+function openSharedFlow(id: string) {
+  if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再切换工作'; return }
+  projectManagerOpen.value = false
+  window.location.hash = `/work-share/${id}`
+}
+function leaveSharedWork() {
+  sharedRouteGeneration++; clearTimeout(sharedTimer); sharedSelection.value = null; sharedState.value = null; sharedSourceId.value = ''
+  sharedRouteLoading.value = false
+  if (window.location.hash.startsWith('#/work-share')) history.replaceState(null, '', `${location.pathname}${location.search}#/`)
+  if (props.project) void loadWorkspace()
+}
+async function refreshSharedState() {
+  clearTimeout(sharedTimer)
+  const id = sharedSelection.value, version = sharedRouteGeneration
+  if (!id) return
+  try {
+    const state = await workSharing.state(id)
+    if (version === sharedRouteGeneration) { sharedState.value = state; notice.value = '' }
+  } catch (e) { if (version === sharedRouteGeneration) notice.value = e instanceof Error ? e.message : '共享工作同步失败' }
+  finally { if (version === sharedRouteGeneration) sharedTimer = setTimeout(refreshSharedState, 2500) }
+}
+async function syncSharedRoute() {
+  const parts = window.location.hash.split('/'); const version = ++sharedRouteGeneration
+  clearTimeout(sharedTimer)
+  if (parts[1] !== 'work-share') { sharedRouteLoading.value = false; sharedSelection.value = null; sharedState.value = null; sharedSourceId.value = ''; return }
+  if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再切换工作'; return }
+  sharedRouteLoading.value = true
+  try {
+    const state = await workSharing.state(parts[2])
+    if (version !== sharedRouteGeneration) return
+    sharedLinks.value = await workSharing.list()
+    if (version !== sharedRouteGeneration) return
+    sharedState.value = state; sharedSelection.value = state.id
+    sharedSourceId.value = ''; activeTabId.value = 'home'; assistant.open = true; focusMode.value = false
+    projectManagerOpen.value = false; navigationOpen.value = false
+    sharedTimer = setTimeout(refreshSharedState, 2500)
+  } catch (e) { if (version === sharedRouteGeneration) { leaveSharedWork(); notice.value = `无法打开该共享工作，已返回你的工作台。${e instanceof Error ? e.message : ''}` } }
+  finally { if (version === sharedRouteGeneration) sharedRouteLoading.value = false }
+}
+function showSharedSource(id: string) { sharedSourceId.value = id; navigationOpen.value = false }
 const workSearch = ref(''), focusMode = ref(false), navigationOpen = ref(false)
 const bulkMode = ref(false), selectedResources = ref<string[]>([]), deletingResources = ref(false)
 const bulkMoving = ref(false), movingBusy = ref(false)
@@ -63,6 +131,7 @@ async function selectWork(id: string) {
   const projectId = props.project.id
   if (assistant.canInterrupt && assistant.sessionId !== id) { notice.value = '请先完成或停止当前助手任务，再切换工作'; return }
   try {
+    leaveSharedWork()
     await assistant.ensureSession(props.project.id)
     await assistant.switchSession(id)
     if (props.project?.id !== projectId) return
@@ -71,11 +140,22 @@ async function selectWork(id: string) {
     assistant.setWorkbenchContext('work', works.value.find(w => w.sessionId === id)?.goal ?? '当前工作')
   } catch (e) { notice.value = e instanceof Error ? e.message : '工作未能打开' }
 }
+const startingAgentWork = ref(false)
 async function startAgentWork() {
-  if (!props.project || assistant.canInterrupt) return
-  selectedWorkId.value = '__new__'
-  assistant.open = false
-  activeTabId.value = 'home'
+  if (!props.project || assistant.canInterrupt || startingAgentWork.value) return
+  const projectId = props.project.id
+  startingAgentWork.value = true
+  try {
+    leaveSharedWork()
+    await assistant.createNewSession(projectId)
+    if (props.project?.id !== projectId) return
+    selectedWorkId.value = assistant.sessionId
+    assistant.open = true; activeTabId.value = 'home'
+    assistant.setWorkbenchContext('project-home', props.project.name)
+    await nextTick()
+    window.dispatchEvent(new Event('finflow:focus-agent-input'))
+  } catch (e) { notice.value = e instanceof Error ? e.message : '工作未能创建' }
+  finally { startingAgentWork.value = false }
 }
 const assistant = useAssistantStore()
 const SIDEBAR_WIDTH_KEY = 'finflow:resource-sidebar-width'
@@ -84,6 +164,12 @@ let sidebarOrigin = 0
 const workspace = ref<ProjectWorkspace | null>(null), search = ref(''), notice = ref(''), loadingWorkspace = ref(false)
 const sourceFilter = ref<SourceFilter>('ALL'), sourceDropActive = ref(false)
 const showInternalFiles = ref(false)
+const libraryRef = ref<InstanceType<typeof ProjectLibrary>>()
+const businessSection = ref<'objects'|'connections'>('objects')
+function openLibraryEntry(entry:CatalogEntry){ openTab({id:`library-${entry.key}`,title:entry.title,kind:'library',entry}); navigationOpen.value=false }
+function refreshOpenCatalogEntries(entries:CatalogEntry[]){for(const tab of tabs.value){if(!tab.entry)continue;const current=entries.find(e=>e.key===tab.entry?.key);if(current){tab.entry=current;tab.title=current.title}}}
+function openConnections(){ businessSection.value='connections'; activeTabId.value='business'; navigationOpen.value=false }
+async function refreshLibrary(){await loadWorkspace();await libraryRef.value?.refresh()}
 const internalFiles = computed(() => internalResourceIds(workspace.value?.internalResourceIds, works.value))
 watch(() => props.project?.id, () => { showInternalFiles.value = false })
 watch(showInternalFiles, () => { selectedResources.value = [] })
@@ -93,7 +179,7 @@ const folderFormOpen = ref(false), folderEditingId = ref(''), folderName = ref('
 const movingResource = ref<WorkspaceResource | null>(null), targetFolderId = ref('')
 const expandedRoots = ref<Record<UiRoot, boolean>>({ DATA: true, KNOWLEDGE: true, OUTPUT: true })
 const expandedBuckets = ref<Record<string, boolean>>({ connections: true, urls: true, uploaded: false, extracts: false, knowledge: true, outputs: true })
-const tabs = ref<Tab[]>([{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }]), activeTabId = ref('home')
+const tabs = ref<Tab[]>([{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]), activeTabId = ref('home')
 const uploadInput = ref<HTMLInputElement | null>(null)
 const addPanelOpen = ref(false), addPanelMode = ref<'choose' | 'connection' | 'url' | 'paste'>('choose'), addTargetRoot = ref<UiRoot>('DATA'), addTargetFolderId = ref<string | undefined>(), addTargetBucket = ref('')
 const uploadAccept = ref(''), savingContent = ref(false)
@@ -264,7 +350,7 @@ function resourceLocator(item: WorkspaceResource) {
   const updated = new Date(item.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
   return `${resourcePath(item)} · 第 ${item.currentVersion} 版 · ${updated}${duplicateResourceName(item) ? ` · 编号 ${shortResourceId(item.id)}` : ''}`
 }
-function resourceTabTitle(item: WorkspaceResource) { return duplicateResourceName(item) ? `${item.name} · ${shortResourceId(item.id)}` : item.name }
+function resourceTabTitle(item: WorkspaceResource) { return duplicateResourceName(item) ? `${readableName(item.name)} · ${shortResourceId(item.id)}` : readableName(item.name) }
 function openSourceAdd() { openAdd('DATA') }
 function startSourceUpload() {
   uploadAccept.value = '.csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg'
@@ -273,7 +359,7 @@ function startSourceUpload() {
 function openTab(tab: Tab) {
   const existing = tabs.value.find(item => item.id === tab.id)
   if (!existing) tabs.value.push(tab)
-  else if (tab.resource) existing.resource = tab.resource
+  else { if(tab.resource) existing.resource = tab.resource; if(tab.entry) existing.entry=tab.entry; existing.title=tab.title }
   activeTabId.value = tab.id
 }
 function openResource(resource: WorkspaceResource) {
@@ -355,7 +441,7 @@ async function savePastedContent() {
     addPanelOpen.value = false; await loadWorkspace()
     if (addTargetFolderId.value) {
       const resource = workspace.value?.resources.find(item => item.id === imported.resource.id)
-      if (resource) { await api.moveWorkspaceResource(props.project.id, resource, addTargetFolderId.value); await loadWorkspace() }
+      if (resource) { await api.moveWorkspaceResource(uploadProject, resource, uploadFolder); await loadWorkspace() }
     }
     const resource = workspace.value?.resources.find(item => item.id === imported.resource.id)
     notice.value = pastePreview.value.structured ? '外部结果已核对并加入数据' : '外部结果已作为资料加入项目'
@@ -425,7 +511,7 @@ async function saveUrl() {
     await api.saveProjectWorkflow(props.project.id, { name: workflow.name, description: workflow.description, nodes: [...workflow.nodes, node], edges: workflow.edges, executionMode: workflow.executionMode, schedule: workflow.schedule, expectedVersion: workflow.currentVersion })
     addPanelOpen.value = false; await loadWorkspace()
     const resource = workspace.value?.resources.find(item => item.id === id)
-    if (resource && addTargetFolderId.value) { await api.moveWorkspaceResource(props.project.id, resource, addTargetFolderId.value); await loadWorkspace() }
+    if (resource && addTargetFolderId.value) { await api.moveWorkspaceResource(uploadProject, resource, uploadFolder); await loadWorkspace() }
     notice.value = '网站地址已加入资料'; if (resource) openResource(workspace.value?.resources.find(item => item.id === id) ?? resource)
   } catch (reason) { notice.value = reason instanceof Error ? reason.message : '网站地址没有保存' }
   finally { savingContent.value = false }
@@ -469,6 +555,7 @@ async function moveResource() {
 }
 async function openProjectManager() {
   projectManagerOpen.value = true
+  try { sharedLinks.value = await workSharing.list() } catch { /* Keep existing project navigation available. */ }
   const results = await Promise.all(projectStore.projects.map(async project => { try { const item = await api.getProjectWorkspace(project.id); return [project.id, { resources: item.resources.length }] as const } catch { return [project.id, { resources: 0 }] as const } }))
   projectStats.value = Object.fromEntries(results)
 }
@@ -476,16 +563,16 @@ function newProject() { editingProjectId.value = ''; projectName.value = ''; pro
 function editProject(project: Project) { editingProjectId.value = project.id; projectName.value = project.name; projectDescription.value = project.description; projectFormOpen.value = true }
 async function deleteProject(project: Project) {
   if (!await confirmAction(`删除项目“${project.name}”？项目将从个人空间移除。`)) return
-  try { await projectStore.delete(project.id); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }]; activeTabId.value = 'home' }
+  try { await projectStore.delete(project.id); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有删除' }
 }
 async function saveProject() {
   if (!projectName.value.trim()) { notice.value = '请填写项目名称'; return }
   savingProject.value = true
-  try { if (editingProjectId.value) await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value); else await projectStore.create(projectName.value, projectDescription.value); projectFormOpen.value = false; projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }]; activeTabId.value = 'home' }
+  try { if (editingProjectId.value) await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value); else { await projectStore.create(projectName.value, projectDescription.value); leaveSharedWork() } projectFormOpen.value = false; projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有保存' } finally { savingProject.value = false }
 }
-function selectProject(project: Project) { projectStore.select(project); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }]; activeTabId.value = 'home' }
+function selectProject(project: Project) { leaveSharedWork(); projectStore.select(project); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
 function closeTab(tab: Tab) {
   if (tab.id === 'home') return
   const index = tabs.value.findIndex(item => item.id === tab.id)
@@ -497,23 +584,26 @@ async function uploadFiles(files: File[]) {
   if (uploadingFiles.value) { notice.value = '上一批文件还在上传，请稍候'; return }
   const validationError = uploadSelectionError(files)
   if (validationError) { notice.value = validationError; if (uploadInput.value) uploadInput.value.value = ''; return }
+  const uploadProject = props.project.id, uploadFolder = addTargetFolderId.value
   uploadingFiles.value = true
-  const uploaded = []
+  const uploaded: Awaited<ReturnType<typeof api.uploadFile>>[] = []
   try {
     for (const [index, file] of files.entries()) {
       notice.value = `正在上传 ${index + 1}/${files.length}：${file.name}`
-      uploaded.push(await api.uploadFile(props.project.id, file))
+      uploaded.push(await api.uploadFile(uploadProject, file, undefined, percent => { notice.value = percent < 100 ? `正在上传 ${index + 1}/${files.length}：${file.name} · ${percent}%` : `文件已传输，正在保存和解析：${file.name}` }))
     }
+    if (props.project?.id !== uploadProject) return
     await loadWorkspace()
-    if (addTargetFolderId.value) {
-      for (const file of uploaded) { const resource = workspace.value?.resources.find(item => item.id === file.id); if (resource) await api.moveWorkspaceResource(props.project.id, resource, addTargetFolderId.value) }
+    if (uploadFolder) {
+      for (const file of uploaded) { const resource = workspace.value?.resources.find(item => item.id === file.id); if (resource) await api.moveWorkspaceResource(uploadProject, resource, uploadFolder) }
       await loadWorkspace()
     }
     notice.value = files.length === 1 ? '文件已加入项目' : `${files.length} 个文件已加入项目`
     const resource = workspace.value?.resources.find(item => item.id === uploaded[0]?.id); if (resource && uploaded.length === 1) openResource(resource)
   }
   catch (reason) {
-    if (uploaded.length) await loadWorkspace()
+    if (props.project?.id !== uploadProject) return
+    await loadWorkspace()
     const detail = reason instanceof Error ? reason.message : '文件没有上传'
     notice.value = uploaded.length ? `已上传 ${uploaded.length}/${files.length} 个文件，后续上传停止：${detail}` : detail
   }
@@ -615,6 +705,9 @@ function handleAssistantAction(event: Event) {
   void applyAssistantAction((event as CustomEvent<AssistantWorkbenchAction>).detail)
 }
 onMounted(() => {
+  window.addEventListener('hashchange', syncSharedRoute)
+  void workSharing.list().then(items => { sharedLinks.value = items }).catch(() => {})
+  void syncSharedRoute()
   restoreSidebarWidth()
   assistant.open = true
   window.addEventListener('resize', restoreSidebarWidth)
@@ -623,6 +716,9 @@ onMounted(() => {
   window.addEventListener('finflow:assistant-action', handleAssistantAction)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', syncSharedRoute)
+  clearTimeout(sharedTimer)
+  sharedRouteGeneration++
   stopSidebarResize()
   window.removeEventListener('resize', restoreSidebarWidth)
   window.removeEventListener('dragend', resetSourceDropState, true)
@@ -641,46 +737,60 @@ watch(() => props.project?.id, (id, previousId) => {
     workspace.value = null
     works.value = []; selectedWorkId.value = ''
     loadingWorkspace.value = Boolean(id)
-    tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }]
+    tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]
     activeTabId.value = 'home'
   }
   void loadWorkspace(id)
 }, { immediate: true })
 watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) => {
-  if (!loading && !projectId) projectManagerOpen.value = true
+  if (!loading && !projectId && !window.location.hash.startsWith('#/work-share')) projectManagerOpen.value = true
 }, { immediate: true })
 </script>
 
 <template>
-  <div class="project-shell" :class="{ 'assistant-open': assistant.open, 'sidebar-resizing': resizingSidebar, 'focus-mode': focusMode, 'navigation-open': navigationOpen }" :style="{ '--resource-sidebar-width': `${sidebarWidth}px` }">
+  <AccountSettings v-if="accountSettingsOpen" :username="account" :admin="admin" @close="accountSettingsOpen = false"/>
+  <div class="project-shell" :class="{ 'assistant-open': assistant.open, 'sidebar-resizing': resizingSidebar, 'focus-mode': focusMode, 'navigation-open': navigationOpen, 'shared-selection': sharedActive }" :style="{ '--resource-sidebar-width': `${sidebarWidth}px` }">
     <aside class="resource-sidebar">
-      <div class="workbench-brand"><span>F</span><div><strong>FinBTP Studio</strong><small>{{ account }}</small></div><button class="workbench-logout" type="button" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button></div>
-      <button class="project-switcher" type="button" @click="openProjectManager"><div><small>当前项目</small><strong>{{ project?.name ?? '正在打开' }}</strong></div><ChevronDown :size="15"/></button>
-      <section class="work-navigator"><input v-model="workSearch" class="work-search" aria-label="搜索工作" placeholder="搜索工作"><header><Files :size="15"/><strong>我的工作</strong><span>{{ works.length }}</span><button type="button" title="开始一项工作" :disabled="assistant.canInterrupt" @click="startAgentWork"><Plus :size="13"/>开始工作</button></header><div><article v-for="item in visibleWorks" :key="item.id" :class="{ active: activeTabId === 'home' && (selectedWorkId === item.sessionId || !selectedWorkId && works[0]?.id === item.id) }"><button type="button" @click="selectWork(item.sessionId)"><span :title="item.goal">{{ item.title || item.stages.at(-1)?.title || '未命名工作' }}</span><small>{{ workStatusLabels[workStatus(item)] ?? item.status }}</small></button></article></div></section>
-      <section class="source-hub" :class="{ 'drop-active': sourceDropActive }" @dragenter.prevent="updateSourceDropState" @dragover.prevent="updateSourceDropState" @dragleave="leaveSourceDropArea" @drop.prevent="dropSource">
-        <header class="source-hub-header"><div><Database :size="16"/><strong>来源</strong><span>{{ sourceResources.length }}</span></div><div><button v-if="internalFiles.size" type="button" :title="showInternalFiles ? '收起内部文件' : `显示内部文件（${internalFiles.size}）`" :aria-label="showInternalFiles ? '收起内部文件' : '显示内部文件'" :aria-pressed="showInternalFiles" :disabled="deletingResources" @click="showInternalFiles = !showInternalFiles"><EyeOff v-if="showInternalFiles" :size="15"/><Eye v-else :size="15"/></button><button type="button" :title="bulkMode ? '结束选择' : '批量管理'" :aria-label="bulkMode ? '结束选择' : '批量管理'" :aria-pressed="bulkMode" :disabled="deletingResources || movingBusy" @click="bulkMode = !bulkMode; selectedResources = []"><X v-if="bulkMode" :size="15"/><ListChecks v-else :size="15"/></button><button type="button" title="添加来源" aria-label="添加来源" @click="openSourceAdd"><Plus :size="15"/></button></div></header>
-        <button v-if="!workspace?.resources.length || sourceDropActive || uploadingFiles" class="source-drop-zone" type="button" :disabled="uploadingFiles" @click="startSourceUpload"><Upload :size="16"/><span><strong>{{ uploadingFiles ? '正在上传文件' : '拖入文件，可一次选择多个' }}</strong><small>最多 {{ MAX_UPLOAD_FILES }} 个 · 单个 {{ formatUploadSize(MAX_UPLOAD_FILE_BYTES) }} · 合计 {{ formatUploadSize(MAX_UPLOAD_SELECTION_BYTES) }}</small><small>也可点击选择文件，或直接拖入网址</small></span></button>
-        <label class="source-search"><Search :size="15"/><input v-model="search" placeholder="搜索来源"></label>
-        <nav class="source-filters" aria-label="来源类型"><button v-for="filter in sourceFilters" :key="filter.id" type="button" :class="{ active: sourceFilter === filter.id }" @click="sourceFilter = filter.id">{{ filter.label }}</button></nav>
-        <div v-if="bulkMode" class="bulk-toolbar" aria-label="批量操作"><label><input type="checkbox" aria-label="全选当前筛选" :checked="sourceResources.length > 0 && sourceResources.every(r => selectedResources.includes(r.id))" :indeterminate="sourceResources.some(r => selectedResources.includes(r.id)) && !sourceResources.every(r => selectedResources.includes(r.id))" :disabled="deletingResources || movingBusy || !sourceResources.length" @change="selectedResources = ($event.target as HTMLInputElement).checked ? [...new Set([...selectedResources, ...sourceResources.map(r => r.id)])] : selectedResources.filter(id => !sourceResources.some(r => r.id === id))">{{ deletingResources ? '正在删除…' : `已选 ${selectedResources.length} 项` }}</label><button class="danger" type="button" title="删除所选来源" aria-label="删除所选来源" :disabled="!selectedResources.length || deletingResources || movingBusy" @click="deleteSelectedResources"><Trash2 :size="16"/></button></div><div class="source-list">
-          <button v-for="item in sourceResources" :key="item.id" draggable="true" type="button" :class="{ active: activeTab?.resource?.id === item.id }" :title="`${item.name}\n${resourceLocator(item)}`" @dragstart="dragResource($event, item)" @click="chooseResource(item)" :aria-pressed="bulkMode ? selectedResources.includes(item.id) : undefined">
-            <span class="source-icon"><span v-if="bulkMode" class="selection-box" :class="{ selected: selectedResources.includes(item.id) }" aria-hidden="true"><Check v-if="selectedResources.includes(item.id)" :size="12"/></span><component v-else :is="iconFor(item)" :size="16"/></span><span class="source-copy"><strong>{{ item.name }}</strong><small>{{ internalFiles.has(item.id) ? '内部文件' : works.some(w => w.stages.some(s => s.outputs.some(o => o.resourceId === item.id))) ? '工序产物' : sourceTypeLabel(item) }} · {{ resourceLocator(item) }}</small></span><i :class="{ ready: ['READY', 'COMPLETED', 'SUCCEEDED', 'VERIFIED'].includes(item.status) }" :title="resourceStatus(item)"></i>
+      <div class="workbench-brand"><span>N</span><div><strong>Nexus studio</strong><button class="text-button" title="账号与隐私" @click="accountSettingsOpen = true">{{ account }}</button></div><button class="workbench-logout" type="button" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button></div>
+      <button class="project-switcher" type="button" @click="openProjectManager"><div><small>当前项目</small><strong>{{ currentProjectName ?? '正在打开' }}</strong><span v-if="sharedActive" class="shared-origin" :title="currentSharedLabel"><UsersRound :size="12"/><span>{{ currentSharedLabel }}</span></span></div><ChevronDown :size="15"/></button>
+      <section class="work-navigator"><input v-model="workSearch" class="work-search" aria-label="搜索工作" placeholder="搜索工作"><header><Files :size="15"/><strong>我的工作</strong><span>{{ (showPersonalWork ? works.length : 0) + sharedFlows.length }}</span><button v-if="!sharedActive" type="button" title="在此项目新建独立工作流" :disabled="assistant.canInterrupt" @click="startAgentWork"><Plus :size="13"/>新工作流</button></header><div><article v-for="item in sharedFlows.filter(item => item.title.includes(workSearch))" :key="item.id" :class="{ active: sharedSelection === item.id }"><button type="button" @click="openSharedFlow(item.id)"><span>{{ item.title }}</span><small class="shared-work-label" :title="sharedLabel(item)"><UsersRound :size="11"/><span>{{ sharedLabel(item) }}</span></small></button></article><article v-for="item in showPersonalWork ? visibleWorks : []" :key="item.id" :class="{ active: !sharedActive && activeTabId === 'home' && (selectedWorkId === item.sessionId || !selectedWorkId && works[0]?.id === item.id) }"><button type="button" @click="selectWork(item.sessionId)"><span :title="item.goal">{{ item.title || item.stages.at(-1)?.title || '未命名工作' }}</span><small>{{ workStatusLabels[workStatus(item)] ?? item.status }}</small></button></article></div></section>
+      <section v-if="sharedActive" class="source-hub">
+        <header class="source-hub-header"><div><Database :size="15"/><strong>来源</strong><span>{{ sharedResources.length }}</span></div></header>
+        <div class="source-list">
+          <button v-for="resource in sharedResources" :key="resource.id" type="button"
+            :class="{ active: sharedSourceId === resource.id }" :aria-current="sharedSourceId === resource.id ? 'true' : undefined"
+            :title="`${resource.name} · 第 ${resource.currentVersion} 版`" @click="showSharedSource(resource.id)">
+            <span class="source-icon"><component :is="iconFor(resource)" :size="17"/></span>
+            <span class="source-copy"><strong>{{ resource.name }}</strong><small>v{{ resource.currentVersion }}</small></span>
           </button>
-          <div v-if="!sourceResources.length" class="source-empty"><Search :size="19"/><strong>没有匹配的来源</strong><span>调整筛选条件，或添加新的文件和连接。</span></div>
         </div>
       </section>
+      <ProjectLibrary v-else-if="project" ref="libraryRef" :project-id="project.id" :resources="workspace?.resources??[]" :works="works" :internal="internalFiles" :active-key="activeTab?.entry?.key" @open="openLibraryEntry" @updated="refreshOpenCatalogEntries" @resource="openResource" @add="openSourceAdd" @connections="openConnections" @manage="bulkMode=true; selectedResources=[]" @dragenter.prevent="updateSourceDropState" @dragover.prevent="updateSourceDropState" @dragleave="leaveSourceDropArea" @drop.prevent="dropSource"/>
+      <button v-if="!sharedActive&&(sourceDropActive||uploadingFiles)" class="source-drop-zone" type="button" :disabled="uploadingFiles" @click="startSourceUpload"><Upload :size="16"/><span>{{uploadingFiles?'正在上传文件':'松开添加资料'}}</span></button>
+      <Teleport to="body"><div v-if="bulkMode" class="library-file-manager-mask" @click.self="!deletingResources&&(bulkMode=false)"><section class="library-file-manager" role="dialog" aria-modal="true" aria-label="管理原始文件"><header><strong>管理原始文件</strong><button type="button" :disabled="deletingResources" @click="bulkMode=false"><X :size="18"/></button></header><p>这里包含全部文件。删除会影响引用它们的工序，请谨慎选择。</p><div><label v-for="r in workspace?.resources??[]" :key="r.id"><input v-model="selectedResources" type="checkbox" :value="r.id" :disabled="deletingResources"/><span>{{r.name}}<small>{{resourceLocator(r)}}</small></span></label></div><footer><span>已选 {{selectedResources.length}} 项</span><button :disabled="!selectedResources.length||deletingResources" @click="deleteSelectedResources">{{deletingResources?'删除中…':'删除所选文件'}}</button></footer></section></div></Teleport>
       <input ref="uploadInput" hidden multiple type="file" :accept="uploadAccept" @change="upload">
     </aside>
     <div class="resource-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整左侧来源区宽度" :aria-valuenow="sidebarWidth" aria-valuemin="220" aria-valuemax="440" tabindex="0" title="拖动调整宽度，双击恢复默认" @pointerdown="startSidebarResize" @dblclick="resetSidebarWidth" @keydown.left.prevent="resizeSidebar(sidebarWidth - 20)" @keydown.right.prevent="resizeSidebar(sidebarWidth + 20)" @keydown.home.prevent="resizeSidebar(220)" @keydown.end.prevent="resizeSidebar(440)"><span></span></div>
 
-    <main class="project-main" :class="{ 'has-notice': !!notice }">
-      <header class="project-topbar"><button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button><div><strong>{{ activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace">正在同步项目内容</small><small v-else>{{ project?.name }}</small></div><button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button></header>
-      <nav class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind === 'data' || tab.kind === 'resource'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
+    <main class="project-main" :class="{ 'has-notice': !!notice, 'shared-work-mode': sharedActive }">
+      <header class="project-topbar" :class="{ 'source-preview-topbar': sharedActive && sharedSource }">
+        <button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
+        <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
+        <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
+        <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
+      </header>
+      <nav v-if="!sharedActive" class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id; if(tab.kind==='business') businessSection='objects'"><span>{{ tab.title }}</span><X v-if="tab.kind === 'data' || tab.kind === 'resource' || tab.kind === 'library'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
       <section class="project-stage">
-        <div v-if="loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
+        <template v-if="sharedState">
+          <ResourceWorkbench v-if="sharedSource" :key="`${sharedSource.id}-${sharedSource.currentVersion}`" :resource="sharedSource" :share-id="sharedState.id" />
+          <AgentWorkOverview v-else :key="sharedState.id" :project="sharedState.project" :resources="sharedState.resources" :shared="sharedState" :work-id="sharedState.work.sessionId" @open-resource="showSharedSource" @resources-changed="refreshSharedState" />
+        </template>
+        <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
         <div v-else-if="error" class="resource-state error">{{ error }}</div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :resources="workspace?.resources ?? []" :work-id="selectedWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
+        <LibraryEntryView v-else-if="activeTab?.kind === 'library' && activeTab.entry && project" :entry="activeTab.entry" :project-id="project.id" :works="works" @changed="refreshLibrary" @use-as-input="useAsInput" @delete-resource="deleteResource" @open-source="openCitationSource"/>
+        <BusinessWorkspace v-else-if="activeTab?.kind === 'business' && project" :key="project.id+businessSection" :project-id="project.id" :works="works" :initial-section="businessSection" :legacy-connections="(workspace?.resources??[]).filter(r=>['DATABASE_CONNECTION','API_CONNECTION'].includes(r.resourceType))" @open-resource="openResource" />
         <TacitWorkspace v-else-if="activeTab?.kind === 'tacit' && project" :key="project.id" :project-id="project.id" :resources="workspace?.resources ?? []" @upload="startSourceUpload" />
         <DataView v-else-if="activeTab?.kind === 'data'" :project="project" />
         <ResourceWorkbench v-else-if="activeTab?.resource && activeTab.resource.resourceType !== 'WEB_URL'" :key="`${activeTab.resource.id}-${activeTab.resource.currentVersion}`" :resource="activeTab.resource" :location="resourceLocator(activeTab.resource)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
@@ -689,7 +799,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :project="project" />
+    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @work-created="selectedWorkId = $event; activeTabId = 'home'" />
     <div v-if="addPanelOpen" class="project-form-backdrop" @click.self="addPanelOpen = false"><section class="project-form-panel add-content-panel" :class="{ 'paste-content-panel': addPanelMode === 'paste' }"><header><div><strong>{{ addPanelMode === 'choose' ? '添加来源' : addPanelMode === 'url' ? '添加网站地址' : addPanelMode === 'paste' ? '粘贴外部结果' : connectionForm.sourceType === 'HTTP_API' ? '接入数据服务' : '连接数据库' }}</strong><small v-if="addPanelMode === 'choose'">文件、数据库、API、网页和外部助手结果都可以作为来源</small><small v-else-if="addPanelMode === 'paste'">先识别结构并核对，再加入项目</small></div><button class="icon-button" type="button" title="关闭" @click="addPanelOpen = false"><X :size="17"/></button></header>
       <div v-if="addPanelMode === 'choose'" class="add-source-list"><p>新增资料将保存到项目。需要用于某项工作时，请选择文件并交给该工作的助手。</p>
         <button type="button" @click="chooseAdd('upload-data')"><FileSpreadsheet :size="19"/><span><strong>上传数据文件</strong><small>CSV、Excel、Parquet 等结构化数据</small></span><ChevronRight :size="15"/></button>
@@ -725,10 +835,33 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
       <footer v-if="addPanelMode !== 'choose'"><button class="secondary-button" type="button" :disabled="savingContent" @click="addPanelMode = 'choose'">返回</button><template v-if="addPanelMode === 'paste'"><button v-if="!pastePreview" class="primary-button" type="button" :disabled="savingContent" @click="previewPastedContent">{{ savingContent ? '正在识别' : '预览并检查' }}</button><button v-else class="primary-button" type="button" :disabled="savingContent" @click="savePastedContent">{{ savingContent ? '正在加入' : '确认无误，加入项目' }}</button></template><button v-else class="primary-button" type="button" :disabled="savingContent" @click="addPanelMode === 'url' ? saveUrl() : saveConnection()">{{ savingContent ? (addPanelMode === 'connection' ? '正在验证连接' : '正在保存') : '保存' }}</button></footer>
     </section></div>
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="projectManagerOpen = false">
-      <section class="project-manager-panel"><header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>管理个人项目和工作流空间</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header><div class="project-manager-toolbar"><span>{{ projectStore.projects.length }} 个项目</span><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div><div class="project-list"><article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === project?.id }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ projectStats[item.id]?.resources ?? 0 }} 项内容</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article></div></section>
+      <section class="project-manager-panel">
+        <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header>
+        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
+        <div class="project-groups">
+         <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
+         <p v-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
+         <div v-else class="project-list">
+          <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ projectStats[item.id]?.resources ?? 0 }} 项内容</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>
+         </div></section>
+         <section v-if="receivedProjects.length" aria-label="共享给我"><h3><UsersRound :size="14"/>共享给我<span>{{receivedProjects.length}}</span></h3>
+          <div class="project-list">
+           <article v-for="item in receivedProjects" :key="item.projectId" class="shared-project-card" :class="{ active: sharedActive && sharedState?.project.id === item.projectId }"><button class="project-card-main" type="button" @click="openSharedFlow(item.id)"><span class="project-card-icon shared"><UsersRound :size="20"/></span><span><strong :title="item.projectName">{{ item.projectName }}</strong><span class="shared-origin" :title="sharedLabel(item)"><UsersRound :size="12"/><span>{{sharedLabel(item)}}</span></span><small>{{item.flowCount}} 个工作流</small></span></button></article>
+          </div>
+         </section>
+        </div>
+      </section>
     </div>
     <div v-if="projectFormOpen" class="project-form-backdrop" @click.self="projectFormOpen = false"><section class="project-form-panel"><header><strong>{{ editingProjectId ? '编辑项目' : '新建项目' }}</strong><button class="icon-button" type="button" title="关闭" @click="projectFormOpen = false"><X :size="17"/></button></header><div class="form-stack"><label><span>项目名称</span><input v-model="projectName" maxlength="200" autofocus placeholder="例如：年度预算分析"></label><label><span>项目说明</span><textarea v-model="projectDescription" rows="4" maxlength="2000" placeholder="这个项目准备完成什么工作"></textarea></label></div><footer><button class="secondary-button" type="button" @click="projectFormOpen = false">取消</button><button class="primary-button" type="button" :disabled="savingProject" @click="saveProject">{{ savingProject ? '正在保存' : '保存项目' }}</button></footer></section></div>
     <div v-if="folderFormOpen" class="project-form-backdrop" @click.self="folderFormOpen = false"><section class="project-form-panel compact-panel"><header><strong>{{ folderEditingId ? '重命名目录' : '新建目录' }}</strong><button class="icon-button" type="button" title="关闭" @click="folderFormOpen = false"><X :size="17"/></button></header><div class="form-stack"><label><span>目录名称</span><input v-model="folderName" maxlength="200" autofocus placeholder="例如：月度盘点资料" @keydown.enter="saveFolder"></label><label v-if="!folderEditingId"><span>所在分类</span><select v-model="folderRoot"><option v-for="root in treeRoots" :key="root.id" :value="root.id">{{ root.label }}</option></select></label></div><footer><button class="secondary-button" type="button" @click="folderFormOpen = false">取消</button><button class="primary-button" type="button" @click="saveFolder">保存</button></footer></section></div>
-    <div v-if="movingResource" class="project-form-backdrop" @click.self="movingResource = null"><section class="project-form-panel compact-panel"><header><div><strong>移动内容</strong><small>{{ bulkMoving ? `已选择 ${selectedResources.length} 项` : movingResource.name }}</small></div><button class="icon-button" type="button" title="关闭" @click="movingResource = null"><X :size="17"/></button></header><div class="form-stack"><label><span>目标目录</span><select v-model="targetFolderId"><option value="">{{ treeRoots.find(item => item.id === movingResource?.rootKind)?.label }}（根目录）</option><option v-for="folder in moveFolderOptions" :key="folder.id" :value="folder.id">{{ folder.label }}</option></select></label><p v-if="moveFolderOptions.length === 0" class="form-help">这个分类下还没有自定义目录，可以先在左侧点击 + 创建。</p></div><footer><button class="secondary-button" type="button" @click="movingResource = null">取消</button><button class="primary-button" type="button"  :disabled="movingBusy" @click="moveResource">{{ movingBusy ? '正在移动' : '移动' }}</button></footer></section></div>
+    <div v-if="movingResource" class="project-form-backdrop" @click.self="movingResource = null"><section class="project-form-panel compact-panel"><header><div><strong>移动内容</strong><small>{{ bulkMoving ? `已选择 ${selectedResources.length} 项` : movingResource.name }}</small></div><button class="icon-button" type="button" title="关闭" @click="movingResource = null"><X :size="17"/></button></header><div class="form-stack"><label><span>目标目录</span><select v-model="targetFolderId"><option value="">{{ treeRoots.find(item => storageRoot(item.id) === movingResource?.rootKind)?.label }}（根目录）</option><option v-for="folder in moveFolderOptions" :key="folder.id" :value="folder.id">{{ folder.label }}</option></select></label><p v-if="moveFolderOptions.length === 0" class="form-help">这个分类下还没有自定义目录，可以先在左侧点击 + 创建。</p></div><footer><button class="secondary-button" type="button" @click="movingResource = null">取消</button><button class="primary-button" type="button"  :disabled="movingBusy" @click="moveResource">{{ movingBusy ? '正在移动' : '移动' }}</button></footer></section></div>
   </div>
 </template>
+
+<style scoped>
+.project-manager-backdrop{z-index:1100}.project-form-backdrop{z-index:1110}
+
+.project-groups{min-height:0;overflow:auto;padding:16px 18px 20px}.project-groups>section+section{margin-top:22px}.project-groups h3{display:flex;align-items:center;gap:7px;margin:0 0 10px;color:#5d7086;font-size:12px;font-weight:500}.project-groups h3>span{color:#8b9bad;font-size:11px}.project-groups .project-list{padding:0;overflow:visible}.project-group-empty{margin:0;padding:8px 0;color:#8b9bad;font-size:12px}.project-list .shared-project-card{grid-template-columns:minmax(0,1fr)}.project-card-icon.shared{background:#edf5f2;color:#408474}.shared-origin{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;color:#548477}.shared-origin>svg,.shared-work-label>svg{flex-shrink:0}.shared-origin>span,.shared-work-label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-switcher .shared-origin{margin-top:6px}.shared-work-label{display:flex;align-items:center;gap:4px;max-width:42%;min-width:0;color:#548477}.project-groups .project-card-main strong{white-space:normal;overflow-wrap:anywhere;line-height:1.5}@media(max-width:600px){.project-groups .project-list{grid-template-columns:minmax(0,1fr)}}
+
+.library-file-manager-mask{position:fixed;inset:0;z-index:2900;background:#172b4d44;display:grid;place-items:center;padding:20px}.library-file-manager{background:white;border-radius:10px;padding:22px;width:680px;max-width:100%;box-sizing:border-box;color:#415974}.library-file-manager header,.library-file-manager footer{display:flex;align-items:center;justify-content:space-between;gap:15px}.library-file-manager p{font-size:12px;color:#7a8da5}.library-file-manager>div{max-height:55vh;overflow:auto;margin:14px 0}.library-file-manager label{display:flex;gap:10px;padding:10px 0;font-size:13px;overflow-wrap:anywhere}.library-file-manager small{display:block;color:#8b9bae;margin-top:5px}.library-file-manager button{border:1px solid #dce4ed;background:white;padding:6px 10px;border-radius:5px;cursor:pointer}.library-file-manager footer button{color:#ae4848}.library-file-manager button:disabled{opacity:.5}
+</style>

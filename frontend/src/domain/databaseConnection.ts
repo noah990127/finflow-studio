@@ -46,7 +46,7 @@ function parseKeyValue(value: string, fallback: DatabaseSourceType): ParsedDatab
   const entries = [...value.matchAll(/(?:^|\s)(host|port|dbname|database|user|username|password|pwd|sslmode)=([^\s]+)/gi)]
   if (!entries.length || !entries.some(item => item[1].toLowerCase() === 'host')) return null
   const fields = Object.fromEntries(entries.map(item => [item[1].toLowerCase(), item[2].replace(/^['"]|['"]$/g, '')]))
-  const sourceType = fallback === 'MYSQL' || fallback === 'OPENGAUSS' || fallback === 'GAUSS_DWS' ? fallback : 'POSTGRESQL'
+  const sourceType: DatabaseSourceType = fallback === 'MYSQL' || fallback === 'OPENGAUSS' || fallback === 'GAUSS_DWS' ? fallback : 'POSTGRESQL'
   const port = fields.port || defaultDatabasePort(sourceType)
   const database = fields.dbname || fields.database || ''
   const parameters = fields.sslmode ? `sslmode=${encodeURIComponent(fields.sslmode)}` : ''

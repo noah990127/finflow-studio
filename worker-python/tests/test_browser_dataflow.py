@@ -195,3 +195,99 @@ async def test_model_transform_uses_bound_inputs_and_fixed_prompt():
     assert values.values['summary'] == 'Summary'
     prompt = str(llm.ainvoke.call_args)
     assert 'source material' in prompt and 'Summarise input without adding facts' in prompt
+
+
+def test_successful_conditions_survive_freeze_and_binding():
+    h = history()
+    args = {'index':1, 'operation':'dismiss_notice', 'effect':'read', 'when_visible':'关闭公告', 'unless_visible':'邮件正文'}
+    h['history'].insert(0, step('workflow_click', args))
+    bundle = freeze(h)
+    assert bundle['toolVersions']['workflow_click'] == 2
+    bound = bind_procedure(bundle, {'audience':'Another recipient'})
+    click = bound['history'][0]['model_output']['action'][0]['workflow_click']
+    assert click['when_visible'] == '关闭公告'
+    assert click['unless_visible'] == '邮件正文'
+    assert bundle['validation']['replay'] == 'not_tested'
+    h['history'][0]['model_output']['action'][0]['workflow_click']['effect'] = 'write'
+    h['history'][0]['result'][0]['metadata']['executedAction']['workflow_click']['effect'] = 'write'
+    with pytest.raises(ValueError, match='不能跳过'):
+        freeze(h)
+
+
+@pytest.mark.asyncio
+async def test_destination_ready_skips_navigation_without_dispatch():
+    tools = Registry()
+    tools.registry = SimpleNamespace(create_action_model=lambda: lambda **kwargs: kwargs)
+    tools.act = AsyncMock(return_value=SimpleNamespace(error=None))
+    browser = SimpleNamespace(get_browser_state_summary=AsyncMock(return_value=SimpleNamespace(
+        dom_state=SimpleNamespace(selector_map={2: SimpleNamespace(attributes={'aria-label':'邮件正文'})}))))
+    register(tools, browser, object(), AsyncMock(), [], 'AUTO')
+    result = await tools.actions['workflow_click'](1, 'open_editor', 'read', unless_visible='邮件正文')
+    assert result.metadata['conditionSkipped']
+    tools.act.assert_not_awaited()
+    result = await tools.actions['workflow_click'](1, 'send', 'write', unless_visible='邮件正文')
+    assert result.error
+    tools.act.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tab_recovery_keeps_exact_current_page_and_never_guesses_other_tabs():
+    tools = Registry()
+    tools.registry = SimpleNamespace(create_action_model=lambda: lambda **kwargs: kwargs)
+    tools.act = AsyncMock(return_value=SimpleNamespace(error=None))
+    url = 'https://example.com/report'
+    current = SimpleNamespace(target_id='tab-current', url=url)
+    duplicate = SimpleNamespace(target_id='tab-second', url=url + '?view=other')
+    browser = SimpleNamespace(agent_focus_target_id=current.target_id, get_tabs=AsyncMock(return_value=[current, duplicate]))
+    register(tools, browser, object(), AsyncMock(), [])
+    result = await tools.actions['workflow_tab'](url)
+    assert not result.error
+    tools.act.assert_not_awaited()
+    browser.agent_focus_target_id = 'unrelated'
+    with pytest.raises(ValueError, match='多个'):
+        await tools.actions['workflow_tab'](url)
+    browser.get_tabs.return_value = []
+    with pytest.raises(ValueError, match='不存在'):
+        await tools.actions['workflow_tab'](url)
+    tools.act.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bound_query_executes_with_current_values_and_encoded_term():
+    from urllib.parse import parse_qs, urlsplit
+    for term in ('first topic', '新标题 & 参数=1'):
+        tools=Registry()
+        tools.registry=SimpleNamespace(create_action_model=lambda: lambda **kwargs: kwargs)
+        tools.act=AsyncMock(return_value=SimpleNamespace(error=None))
+        register(tools, object(), object(), AsyncMock(), [])
+        await tools.actions['workflow_input']('term',term)
+        await tools.actions['workflow_query']('https://example.org/search','q','{"source":"term"}')
+        navigation=tools.act.await_args.args[0]['navigate']
+        assert parse_qs(urlsplit(navigation['url']).query)=={'q':[term]}
+        assert urlsplit(navigation['url']).hostname=='example.org'
+        with pytest.raises(ValueError,match='固定 HTTP'):
+            await tools.actions['workflow_query']('https://example.org/search?token=secret','q','{"source":"term"}')
+        assert tools.act.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_bound_query_uses_current_extracted_list_item():
+    from urllib.parse import parse_qs, urlsplit
+    contract={'type':'object','properties':{'items':{'type':'array','minItems':2,'items':{
+        'type':'object','properties':{'title':{'type':'string'}},'required':['title']}}},'required':['items']}
+    ref={'source':'list','path':['items',1,'title']}
+    for title in ['Yesterday item','Current item']:
+        tools=Registry()
+        tools.registry=SimpleNamespace(create_action_model=lambda: lambda **kwargs: kwargs)
+        tools.act=AsyncMock(return_value=SimpleNamespace(error=None))
+        browser=SimpleNamespace(get_browser_state_summary=AsyncMock(return_value=SimpleNamespace(
+            dom_state=SimpleNamespace(llm_representation=lambda:'local list'))),take_screenshot=AsyncMock(return_value=None))
+        llm=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(completion=StructuredPage(
+            json_value=json.dumps({'items':[{'title':'first'},{'title':title}]})))))
+        register(tools,browser,llm,AsyncMock(),[])
+        await tools.actions['workflow_extract']('list','Read two current items',json.dumps(contract))
+        await tools.actions['workflow_query']('https://example.org/search','q',json.dumps(ref))
+        assert parse_qs(urlsplit(tools.act.await_args.args[0]['navigate']['url']).query)=={'q':[title]}
+        with pytest.raises(ValueError):
+            await tools.actions['workflow_query']('https://example.org/search','q',json.dumps({'source':'list','path':['items',2,'title']}))
+        assert tools.act.await_count==1

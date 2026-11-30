@@ -29,6 +29,10 @@ public class AssistantModelSettings {
         return new Settings(value.mode(), value.url(), value.model(), !value.encrypted().isBlank());
     }
 
+    public String runtime(String sessionId) {
+        return "OPENCODE".equals(saved(sessionId).mode()) ? "opencode" : "codex-cli";
+    }
+
     public Map<String, String> resolve(String sessionId) {
         var value = saved(sessionId);
         if (!"CUSTOM".equals(value.mode())) return Map.of();
@@ -47,11 +51,13 @@ public class AssistantModelSettings {
                 Integer.class, sessionId);
         var runs = jdbc.queryForObject("select count(*) from assistant_run where session_id = ? and status in ('QUEUED', 'RUNNING', 'WAITING_CONFIRMATION')", Integer.class, sessionId);
         if ((active != null && active > 0) || (runs != null && runs > 0)) throw new IllegalStateException("请先完成或中断当前任务，再切换模型");
+        var fixedRuns = jdbc.queryForObject("select count(*) from fixed_work_run where session_id = ? and status in ('QUEUED','RUNNING','WAITING_INPUT','CANCEL_REQUESTED')", Integer.class, sessionId);
+        if (fixedRuns != null && fixedRuns > 0) throw new IllegalStateException("请先完成或中断当前任务，再切换运行方式");
         var old = saved(sessionId);
         Saved value;
-        if ("DEFAULT".equals(update.mode())) value = new Saved("DEFAULT", old.url(), old.model(), old.encrypted());
+        if (java.util.Set.of("DEFAULT", "CODEX", "OPENCODE").contains(update.mode())) value = new Saved(update.mode(), old.url(), old.model(), old.encrypted());
         else if ("CUSTOM".equals(update.mode())) value = validate(sessionId, update);
-        else throw new IllegalArgumentException("请选择默认模型或自定义模型");
+        else throw new IllegalArgumentException("请选择 Codex CLI 或 OpenCode CLI");
         jdbc.update("delete from assistant_model_settings where session_id = ?", sessionId);
         jdbc.update("insert into assistant_model_settings(session_id, mode, base_url, model, encrypted_key) values (?, ?, ?, ?, ?)",
                 sessionId, value.mode(), value.url(), value.model(), value.encrypted());

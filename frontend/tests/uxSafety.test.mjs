@@ -14,9 +14,9 @@ test('a changed stage output opens the exact referenced version and keeps the cu
 test('historical documents cannot save or restore current drafts', () => {
   const doc = source('components/NativeDocument.vue')
   assert.match(doc, /restore && !props.requestedVersion/)
-  assert.match(doc, /!dirty.value \|\| props.requestedVersion\) return/)
-  assert.match(doc, /!version.value \|\| props.requestedVersion\) return/)
-  assert.match(doc, /if \(!props.requestedVersion\) sessionStorage.removeItem\(draftKey\)/)
+  assert.match(doc, /!dirty.value \|\| props.requestedVersion \|\| props.shareId\) return/)
+  assert.match(doc, /!version.value \|\| props.requestedVersion \|\| props.shareId\) return/)
+  assert.match(doc, /if \(!props.requestedVersion && !props.shareId\) sessionStorage.removeItem\(draftKey\)/)
 })
 test('work navigation verifies session binding before sending resource context', () => {
   const work = source('views/ProjectWorkbench.vue')

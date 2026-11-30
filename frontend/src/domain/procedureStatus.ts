@@ -1,9 +1,12 @@
 export function procedureLabel(state?: string): string {
   switch (state) {
-    case 'PUBLISHED': return '工序已固化'
-    case 'READY': return '实现已保存 · 待关联工序'
+    case 'FINALIZING': return '正在总结并固化最终流程'
+    case 'PUBLISHED': return '已固化 · 重跑待验证'
+    case 'READY': return '正在保存工序版本'
+    case 'ARCHIVE_PENDING': return '工序归档待恢复'
     case 'REPLAY_SUCCEEDED': return '固定工序执行成功'
-    case 'NEEDS_REVIEW': return '尚未固化 · 需整理实现'
+    case 'RECOVERY_SUCCEEDED': return '已按原业务目标恢复执行'
+    case 'NEEDS_REVIEW': return '自动固化受阻 · 查看原因'
     default: return '尚未生成固定工序'
   }
 }

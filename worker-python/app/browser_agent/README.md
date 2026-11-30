@@ -1,6 +1,6 @@
 # Browser Agent
 
-独立的 browser-use Agent，通过官方 `a2a-sdk` 提供 JSON-RPC A2A 接口。平台不实现 DOM 定位、富文本编辑或点击循环。主 Agent 只使用 `browser.delegate` 和 `browser.task_status`。
+独立的 browser-use Agent，通过官方 `a2a-sdk` 提供 JSON-RPC A2A 接口。平台不实现 DOM 定位、富文本编辑或点击循环。主 Agent 使用 `browser.delegate`、`browser.task_status` 和 `browser.finalize`。
 
 ## 运行
 
@@ -55,7 +55,7 @@ A2A运行态暂存在内存；重启不恢复正在运行的任务，不自动�
 
 界面模拟回归：从根目录运行 `worker-python/.venv312/bin/python scripts/verify-fixed-interaction-ui.py`，验证不依赖对话框的继续入口、精确待办绑定和桌面/移动布局；不会调用真实网站。
 
-成功任务经 `procedure.py` 分派固化。旧版 v1 保持兼容，只绑定 `input.text`；新版 v2 由 `procedure_v2.py` 编译显式数据流，保存引擎/工具版本、原生匹配信息、输出契约、绑定、审批模式及 SHA-256。新任务不向规划模型开放无来源的直接填写工具，填写和点击适配器仍调用原生 browser-use。
+成功任务先由 `finalization.py` 自动总结最终路径，再由 `procedure_v2.py` 校验并固化。旧版 v1 保持兼容，只绑定 `input.text`；新版 v2 保存引擎/工具版本、原生匹配信息、输出契约、绑定、审批模式及 SHA-256。新任务不向规划模型开放无来源的直接填写工具，填写和点击适配器仍调用原生 browser-use。
 
 ### 通用数据流 v2
 
@@ -64,16 +64,20 @@ A2A运行态暂存在内存；重启不恢复正在运行的任务，不自动�
 - `workflow_extract` 用固定提示词与 JSON Schema 提取当前页面数据；`workflow_transform` 用固定提示词处理绑定的数据，例如分类、总结、报告。两者只读且没有工具调用或重新规划权限，不替代已有 SQL/脚本执行器。
 - `workflow_render` 使用 Python 标准库 Template 的 `${name}` 占位符。绑定采用 `{"source":"outputName","path":["field",0]}`，不执行表达式、Python 或 JavaScript。
 - `workflow_fill` 将当前输出填入原生定位的字段；`workflow_click`/`workflow_keys` 声明 read/write 和稳定操作标识。同一运行的同一 write 标识不会重复派发。
-- `workflow_tab` 通过不含会话参数的 URL 匹配标签页；匹配多个或缺失时失败，不复用旧 tab ID。
+- `workflow_tab` 通过不含会话参数的 URL 匹配标签页；当前标签页已在精确目标 URL 时沿用当前页；否则仅在唯一匹配时切换。目标缺失或歧义时给出不同的恢复提示，不复用旧 tab ID。
 - `workflow_navigate` 支持绑定本轮网址，仍受浏览器域名授权限制，禁止在 URL 中嵌入凭证。
 - `workflow_review` 展示本轮完整内容；CONFIRM 提交前核对数据版本，数据变更后重新确认；AUTO 沿用已有执行策略。
 - `workflow_artifact` 导出绑定的 Markdown、文本或 JSON。PPT/其他文档继续使用平台现有固定文档渲染工具，不在浏览器服务复制实现。
 
 `dataflow.py` 不依赖浏览器驱动，使用 jsonschema 做契约校验。发布时检查引用顺序、必填字段、索引保证、模板变量、输出类型、工具版本和副作用声明；运行时再验证真实值与大小。记录实际派发动作，部分批次只保留有凭据的已执行前缀，未执行尾部不进入脚本。只读提取失败可以排除；结果不明的写入不能自动清除。任意历史轨迹不会被猜测为正确数据流。
 
-无法固化时保留非执行型 `*.candidate.json`，仅含步骤摘要和拒绝原因，不把截图、正文或输入值复制进去。旧金价/邮件等记录缺少来源关系时仍需重新整理，不能自动假定正文引用了哪个页面字段。该版本未提供任意旧轨迹的自动语义修复，也不支持循环/条件分支编译。
+无法固化时保留非执行型 `*.candidate.json`，仅含步骤摘要和拒绝原因。自动整理模型可以修正数据处理步骤和绑定，但页面操作必须引用成功执行凭据，不能新增、删除、复制或重排已完成的对外操作。静态校验错误最多反馈三轮，只修改流程定义，不重新执行业务；缺少凭据或结果不明的写入仍会停止发布。不支持任意循环编译。
 
-执行状态与固化状态分离：`NEEDS_REVIEW`、`READY`、`PUBLISHED`、`REPLAY_SUCCEEDED`。成功操作仍是 completed；页面单行显示未固化原因，可展开技术详情。首次发布标记静态校验通过、首次执行成功、重跑未验证，绝不为验证自动重复发送或删除。
+执行状态与固化状态分离：`FINALIZING`、`NEEDS_REVIEW`、`READY`、`PUBLISHED`、`REPLAY_SUCCEEDED`。自动整理后的新定义标记静态校验通过、来源执行成功、新定义首次执行和重跑均未验证；不伪造回放成功，不为验证重复发送或删除。保存原始历史、来源哈希、步骤来源与整理总结，支持追溯。
+
+已有完成记录通过 `/procedures/export` 在后台整理：首次返回 202 和 `finalizing`，同账号同任务合并请求，后续状态轮询读取归档结果并自动关联固定工序。模型推理不阻塞页面请求，也不会打开网页。文件与任务均检查归属；服务重启后可恢复中断的整理。发布前除了数据契约校验，也通过 SDK 原生历史解析器加载检查。
+
+整理失败时保留具体原因；技术详情中的“重新整理固定工序”只重试整理，不重放业务。修正轮次携带上一版草稿和精确校验反馈，工具类型受限，不通过笼统错误反复从头生成。用户明确要求发送前确认时，即使原任务使用 AUTO，整理后的流程也保留确认要求。
 
 平台在读取成功任务时归档脚本、可编辑输入文件、可读结果，并关联到原业务工序；脚本标记为 INTERNAL，只在技术详情中展示。首次归档自动发布 `browser.replay` 固定工具实现；已有其他实现时保留产物并提示合并，不覆盖原实现。重复读取不会重复创建资源或版本。历史成功任务可由后端在校验用户归属后调用内部 `/procedures/export` 补归档，无需重发邮件等对外操作。
 
@@ -84,6 +88,8 @@ A2A运行态暂存在内存；重启不恢复正在运行的任务，不自动�
 ## 验证
 
 通用绑定与固化测试：`tests/test_browser_dataflow.py`。本地原生浏览器回放验证：从根目录运行 `worker-python/.venv-browser-agent/bin/python scripts/verify-browser-dataflow.py`；首次录制与重放分别使用不同数据，断言页面回执和 Markdown 都变化，不访问外部站点。该脚本的提取模型是替身，DOM 操作和匹配使用真实 browser-use。
+
+自动整理测试：`tests/test_browser_finalization.py` 覆盖失败探索与废弃草稿剔除、校验反馈修正、新数据绑定、未执行尾部排除、写入凭据约束以及后台去重和账号隔离。设置 `FINALIZE_WITH_MODEL=1` 运行上述本地浏览器脚本时，使用配置的真实模型总结记录，再以新数据原生回放；页面数据提取仍为替身，浏览器交互和最终流程整理是真实执行。
 
 真实模型验证：`worker-python/.venv-browser-agent/bin/python scripts/verify-browser-flow-agent.py`，读取本地模型配置，只访问临时本地库存页。自然语言生成 v2 工序后，更换用户抬头和页面库存，再通过完整运行时重放并核验。成功结果记录在 `.run/browser-flow-agent-result.json`。此验证不代替 QQ 邮箱等真实站点兼容性测试，不会发送邮件。
 
@@ -96,3 +102,51 @@ A2A运行态暂存在内存；重启不恢复正在运行的任务，不自动�
 2026-11-19 已使用 DeepSeek V4 Flash 通过上述真实回归。macOS 自动化配置使用 `--use-mock-keychain`，避免启动时访问登录钥匙串；本地 CDP 连接强制绕过环境代理，外部模型请求保留代理配置。
 
 登录恢复真实浏览器回归：在根目录运行 `worker-python/.venv-browser-agent/bin/python scripts/verify-browser-login-recovery.py`。脚本自动启动本地登录站点，验证跨浏览器启动保留登录、登录失效暂停、未登录点击继续仍等待、原生重放不重复前序动作；不调用模型、不访问邮箱。单元测试另包含 `tests/test_browser_recovery.py`。
+
+### Conditional successful steps
+
+Read-only `workflow_click` actions can record `when_visible` (run only while an
+exact visible element label exists) and `unless_visible` (skip when a destination
+label already exists). Matching uses current interactive DOM labels/text, not
+substring matches against historical page content. Conditions are evaluated before
+historical element matching, so an absent popup closer does not block replay.
+Unavailable DOM evidence stops the condition check. External write actions cannot
+use these conditions and are never inferred to have succeeded by a skipped click.
+
+The compiler preserves conditions from successful dispatched actions and marks
+conditional click contracts as tool version 2. Older artifacts remain compatible;
+no conditions are invented for old records. A saved procedure is still replay
+unverified until a replay succeeds. Existing final outcome verification remains
+required; a conditional skip is not proof of submission. Tests cover popup presence
+changes, an already-open destination, preserved conditions through freezing and
+binding, and rejection of conditional external writes.
+
+### 固化失败的恢复
+
+业务 Agent 可以通过 `browser.finalize(task_id)` 对已完成的原任务重新总结记录，工具不会委派或执行网页操作。同一 Agent 轮次的重复调用只查询进度，不重复启动整理。`FINALIZING` 表示后台整理中；仅 `savedProcedure.definitionId` 证明关联发布成功，脚本附件不能代替固定实现，发布也不代表已通过重跑验证。
+
+CONFIRM 流程由编译器补全遗漏的确认环节：从当前输入与页面填写绑定生成预览，每次重跑动态取值；数据生成或字段填写变化后重新确认。已有显式预览一并保留。缺少可绑定内容仍拒绝固化；未知操作、改变目标、缺少成功凭据等校验保持不变。此阶段只生成后续执行所用的确认步骤，不会模拟用户批准或触发发送。
+
+### 首次导航的网络故障
+
+启动任务后、执行任何工作流动作前，首次打开入口页面遇到连接关闭、连接重置、网络变化或连接超时，最多额外重试两次，分别等待 1 秒、2 秒。每次使用新的原生导航事件，只重试入口页面，不重新执行整个任务。证书、访问策略、DNS、代理及未知错误立即停止，取消任务会中断等待。
+
+失败使用 `INITIAL_NAVIGATION_FAILED`，提示目标域名、已识别的网络原因、尝试次数和“本轮尚未执行后续流程或发送操作”。提示不含 URL 查询参数或原始异常。后续点击、发送、固定工序回放和结果核验失败不进入此重试逻辑；此前已完成任务的结果不改变。验证：`tests/test_browser_navigation.py` 和 `tests/test_browser_agent.py`。
+
+### 页面依赖发布门禁
+
+`page-sequence-v1` 校验按顺序推演入口页面、导航、标签页替换/新建和切换。读取来源必须是当前页或已打开的唯一页面；填写、点击、键盘操作必须在对应页面执行。点击引发的跳转仅接受原始成功记录中的后续页面凭据，不能用下一步骤希望访问的页面代替证据。遗漏导航、替换后丢失的页面和歧义标签页会产生具体步骤错误。
+
+检查覆盖自动整理、直接固化、旧脚本绑定、归档导出、后端发布和任务启动。静态通过不等于实际重放通过；无法通过的草稿保留为 NEEDS_REVIEW，不发布执行版本。修改输入后重新发布同样检查完整脚本；浏览器校验服务不可用时不跳过检查。
+
+`POST /api/browser/agent-tasks/{id}/repair-pages` 接收 `expectedDefinitionId`，按原始成功记录补回缺失导航，创建不可变的新脚本修订和新工作版本。它不打开浏览器、不查询行情、不发送邮件；保留当前工作输入资源、其他步骤和旧版本，修复后的首次执行与重放仍标记未验证。只在有唯一成功导航凭据时自动修复，记录不完整时返回错误。内部 `/procedures/validate` 与 `/procedures/repair` 使用服务令牌和账号归属检查。
+
+### 首次执行失败后的恢复
+
+首次探索的操作凭据用于判断是否曾提交业务写入。未派发的只读尾部动作不会导致误判；缺失写入凭据、原生未知动作或人工介入记录等返回未知。已有历史可经内部只读评估接口判断，接口不调用模型或打开网站。平台根据该结果选择补齐业务、先核验结果或等待原任务结束。新一轮业务由用户主动选择，新增域名继续走正常授权流程。
+
+### 动态搜索和整理失败诊断
+
+`workflow_query(base_url, query_key, binding_json, new_tab)` 从本轮输入或前序提取的必填字符串字段构造公开搜索网址，按 URL 编码处理搜索词，不保存旧搜索值。模型首次探索需在逐条搜索前提取完整结构化列表；索引引用由 minItems 保证。历史单一公开搜索参数可根据实际导航凭据转换为绑定动作，搜索地址、参数名和标签页行为必须一致。含未支持参数或凭证的网址继续禁止直接固化。复杂网址应从本轮实际提取的 URL 绑定给 workflow_navigate。
+
+固化模型调用失败时保留最近一次具体校验错误及异常类型，避免单独显示通用服务故障；日志不输出底层模型响应。整理与重跑仍是独立状态。

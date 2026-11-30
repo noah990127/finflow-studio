@@ -4,8 +4,9 @@ import { Eye, Pencil, Columns2, Save, Bold, Italic, Heading2, List, Link, Rotate
 import { api } from '../api/client'
 import { renderNativeDocument, linkResourceReferences } from '../domain/nativeDocument'
 import { ElMessageBox } from 'element-plus'
+import { workSharing } from '../api/workSharing'
 
-const props = defineProps<{ resourceId: string; kind: 'files' | 'deliverables'; requestedVersion?: number; projectId?: string }>()
+const props = defineProps<{ resourceId: string; kind: 'files' | 'deliverables'; requestedVersion?: number; projectId?: string; shareId?: string }>()
 const emit = defineEmits<{ saved: []; openReference: [href: string]; state: [state: { dirty: boolean; version: number; loading: boolean }] }>()
 const content = ref(''), original = ref(''), version = ref(0), format = ref('markdown')
 const mode = ref<'read' | 'edit' | 'split'>('read'), loading = ref(true), saving = ref(false), error = ref(''), notice = ref('')
@@ -18,7 +19,7 @@ const references = ref<Array<{ id: string; name: string }>>([])
 const html = computed(() => linkResourceReferences(renderNativeDocument(content.value, format.value, allowImages.value), references.value))
 const draftKey = `finflow:document:${props.kind}:${props.resourceId}`
 function persist() {
-  if (!version.value || props.requestedVersion) return
+  if (!version.value || props.requestedVersion || props.shareId) return
   try {
     if (dirty.value) sessionStorage.setItem(draftKey, JSON.stringify({ content: content.value, version: version.value }))
     else sessionStorage.removeItem(draftKey)
@@ -27,9 +28,9 @@ function persist() {
 async function load(restore = true) {
   loading.value = true; error.value = ''
   try {
-    const doc = await api.nativeDocument(props.kind, props.resourceId, props.requestedVersion)
+    const doc = props.shareId ? await workSharing.document(props.shareId, props.resourceId, props.requestedVersion) : await api.nativeDocument(props.kind, props.resourceId, props.requestedVersion)
     content.value = original.value = doc.content; version.value = doc.version; format.value = doc.format; documentName.value = doc.name
-    const draft = restore && !props.requestedVersion ? sessionStorage.getItem(draftKey) : null
+    const draft = restore && !props.requestedVersion && !props.shareId ? sessionStorage.getItem(draftKey) : null
     if (draft) {
       const saved = JSON.parse(draft)
       if (typeof saved.content === 'string' && Number.isInteger(saved.version)) {
@@ -45,7 +46,7 @@ async function load(restore = true) {
   finally { loading.value = false }
 }
 async function save() {
-  if (saving.value || loading.value || !dirty.value || props.requestedVersion) return
+  if (saving.value || loading.value || !dirty.value || props.requestedVersion || props.shareId) return
   saving.value = true; error.value = ''
   const submitted = content.value
   try {
@@ -58,7 +59,7 @@ async function reload() {
   if (dirty.value) {
     try { await ElMessageBox.confirm('放弃未提交修改并载入最新版本？', '重新载入文档', { confirmButtonText: '放弃修改并载入', cancelButtonText: '保留草稿', type: 'warning' }) } catch { return }
   }
-  if (!props.requestedVersion) sessionStorage.removeItem(draftKey)
+  if (!props.requestedVersion && !props.shareId) sessionStorage.removeItem(draftKey)
   notice.value = ''; void load(false)
 }
 function downloadDraft() {
@@ -98,7 +99,7 @@ function insert(before: string, after = '') {
 function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value) { persist(); event.preventDefault(); event.returnValue = '' } }
 onMounted(() => {
   void load(); window.addEventListener('beforeunload', beforeUnload)
-  if (props.projectId) void api.getProjectWorkspace(props.projectId).then(w => { references.value = w.resources }).catch(() => { notice.value = '引用名称暂未同步，可稍后重新打开' })
+  if (props.projectId && !props.shareId) void api.getProjectWorkspace(props.projectId).then(w => { references.value = w.resources }).catch(() => { notice.value = '引用名称暂未同步，可稍后重新打开' })
 })
 onBeforeUnmount(() => { persist(); window.removeEventListener('beforeunload', beforeUnload) })
 </script>
@@ -106,15 +107,15 @@ onBeforeUnmount(() => { persist(); window.removeEventListener('beforeunload', be
 <template>
   <section class="native-document" aria-label="原生文档">
     <header class="native-toolbar">
-      <nav v-if="!requestedVersion" aria-label="文档模式"><button v-for="item in [{id:'read',title:'阅读',icon:Eye},{id:'edit',title:'编辑',icon:Pencil},{id:'split',title:'编辑与预览',icon:Columns2}]" :key="item.id" :title="item.title" :aria-label="item.title" :aria-pressed="mode === item.id" @click="mode = item.id as typeof mode"><component :is="item.icon" :size="17"/></button></nav>
+      <nav v-if="!requestedVersion && !shareId" aria-label="文档模式"><button v-for="item in [{id:'read',title:'阅读',icon:Eye},{id:'edit',title:'编辑',icon:Pencil},{id:'split',title:'编辑与预览',icon:Columns2}]" :key="item.id" :title="item.title" :aria-label="item.title" :aria-pressed="mode === item.id" @click="mode = item.id as typeof mode"><component :is="item.icon" :size="17"/></button></nav>
       <span>{{ loading ? '正在打开' : `第 ${version} 版 · ${dirty ? '有未提交修改 · 草稿暂存于本标签页' : '已保存'}` }}</span>
       <button title="重新载入最新版本" aria-label="重新载入最新版本" :disabled="saving || loading" @click="reload"><RotateCcw :size="17"/></button>
-      <button v-if="!requestedVersion" title="保存" aria-label="保存文档" :disabled="!dirty || saving || loading" @click="save"><Save :size="17"/></button>
+      <button v-if="!requestedVersion && !shareId" title="保存" aria-label="保存文档" :disabled="!dirty || saving || loading" @click="save"><Save :size="17"/></button>
       <button :title="dirty ? '下载草稿' : '下载文档'" :aria-label="dirty ? '下载草稿' : '下载文档'" :disabled="loading" @click="downloadDraft"><Download :size="17"/></button>
-      <button title="比较服务器版本" aria-label="比较服务器版本" :disabled="loading" @click="compareLatest"><Columns2 :size="17"/></button>
+      <button v-if="!shareId" title="比较服务器版本" aria-label="比较服务器版本" :disabled="loading" @click="compareLatest"><Columns2 :size="17"/></button>
       <div class="native-extra-actions"><slot name="actions" /></div>
     </header>
-    <section v-if="compareOpen && latest" class="version-comparison"><strong>服务器第 {{ latest.version }} 版 / {{ requestedVersion ? `引用的第 ${requestedVersion} 版` : '当前编辑内容' }}</strong><div><pre>{{ latest.content }}</pre><textarea v-model="content" :readonly="!!requestedVersion" aria-label="合并后的内容" @input="persist" /></div><button v-if="!requestedVersion" class="merge-action" @click="useLatestAsBase">保留编辑内容，基于此版本合并</button><button class="merge-action" @click="compareOpen = false">关闭对比</button></section>
+    <section v-if="compareOpen && latest" class="version-comparison"><strong>服务器第 {{ latest.version }} 版 / {{ requestedVersion ? `引用的第 ${requestedVersion} 版` : '当前编辑内容' }}</strong><div><pre>{{ latest.content }}</pre><textarea v-model="content" :readonly="!!requestedVersion" aria-label="合并后的内容" @input="persist" /></div><button v-if="!requestedVersion && !shareId" class="merge-action" @click="useLatestAsBase">保留编辑内容，基于此版本合并</button><button class="merge-action" @click="compareOpen = false">关闭对比</button></section>
     <p v-if="/!\[.*?\]\(/.test(content) && !allowImages" class="native-message">文档含图片，载入会请求图片来源地址。<button class="load-images" @click="allowImages = true">载入图片</button></p>
     <p v-if="error" class="native-message error" role="alert">{{ error }}</p><p v-if="notice" class="native-message" role="status">{{ notice }}</p>
     <div v-if="loading" class="native-message">正在打开文档…</div>

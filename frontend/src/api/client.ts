@@ -1,15 +1,21 @@
+import { uploadWithProgress } from './upload'
 import type { OntologyBundle, OntologyPublication, PublicationCommand, PublicationPage } from '../domain/ontology'
 import type { TacitState, TacitReply, TacitCommand, TacitReviewPage } from '../domain/tacit'
 export type Project = { id: string; name: string; description: string; status: string; createdAt: string; updatedAt: string }
-export type AuthUser = { username: string }
+export type ExecutionReview = { supportStatus?: string; resolution?: string; id: string; kind: 'VERIFICATION' | 'FEEDBACK'; outcome: string; note: string; actor: string; createdAt: string }
+export type AuthUser = { username: string; admin?: boolean }
+export type UserAccount = { username: string; role: string; enabled: boolean; createdAt: string }
 export type Selection = { type: string; resourceId: string; range: string[] }
 export type ArtifactRef = { resourceId: string; version: number; role?: 'PRIMARY' | 'SUPPORTING' | 'INTERNAL' }
-export type FixedBound = ArtifactRef & { name: string; type: string }
+export type FixedBound = ArtifactRef & { name: string; type: string; deliverables?: FixedBound[] | null; executionRecord?: FixedBound | null }
 export type FixedInteraction = { stepId: string; provider: string; taskId: string; promptId: number; status: string; message: string; canFocus: boolean; kind?: string }
-export type FixedRun = { id: string; definitionId: string; status: string; createdAt: string; error: string; snapshot: Record<string, FixedBound>; interaction?: FixedInteraction | null; businessStages?: WorkStage[]; stages: Array<{ id: string; title: string; status: string; inputs: FixedBound[]; output: FixedBound | null; error: string }> }
+export type WorkQuality = { status: 'NOT_CONFIGURED' | 'PENDING' | 'PASSED' | 'FAILED'; checks: Array<{ stepId: string; type: string; passed: boolean; message: string }> }
+export type BrowserExecutionProgress = { taskId: string; stepId: string; summary: string; state?: string; historical?: boolean; completedActions?: number; totalActions?: number; submissionState?: string; verificationState?: string; phases: Array<{ id: string; title: string; status: string; detail?: string; completed: number; total: number }> }
+export type FixedRun = { requestId?: string; parentRunId?: string; queuePosition?: number; quality?: WorkQuality; canResume?: boolean; resumeBlockedReason?: string; actor?: string; inputText?: string; shareId?: string; id: string; definitionId: string; status: string; createdAt: string; error: string; snapshot: Record<string, FixedBound>; interaction?: FixedInteraction | null; businessStages?: WorkStage[]; stages: Array<{ id: string; title: string; status: string; inputs: FixedBound[]; output: FixedBound | null; error: string }> }
 export type TechnicalArtifact = { part: string; resourceId: string; version: number; hash: string }
 export type FixedExecutionDetails = { steps: Record<string, unknown>[]; artifacts: TechnicalArtifact[]; implementationArtifacts: TechnicalArtifact[] }
-export type FixedWorkState = { definition: { id: string; version: number; hash: string; verified: boolean; createdAt: string; implementation: { title: string; steps: Array<{ id: string; title: string; kind: string; code: string; outputName: string; inputs: unknown[] }>; modelSnapshot: Record<string, unknown> } } | null; runs: FixedRun[]; artifacts?: TechnicalArtifact[] }
+export type WorkResultContract = { stepId: string; title: string; scope: 'CURRENT' | 'PER_RUN' }
+export type FixedWorkState = { definition: { id: string; version: number; hash: string; verified: boolean; createdAt: string; implementation: { title: string; inputGuide?: string; checks?: Array<{ stepId: string; type: string; path?: string; expected?: string }>; steps: Array<{ id: string; title: string; kind: string; code: string; outputName: string; inputs: Array<{ alias: string; resourceId?: string; stepId?: string; previousOutput?: string }> }>; modelSnapshot: Record<string, unknown>; results?: WorkResultContract[]; businessStages?: Array<{ id: string; title: string; goal: string; acceptance: string; stepIds: string[]; outcomes: Array<{ stepId: string; role: string }>; atomicBrowser?: boolean }> } } | null; runs: FixedRun[]; artifacts?: TechnicalArtifact[]; preparation?: { state: string; message: string; sourceTaskId: string; sourceGoal: string } | null }
 export type WorkStage = { id: string; title: string; status: string; summary?: string; question?: string; inputs: ArtifactRef[]; outputs: ArtifactRef[] }
 export type AgentWork = { id: string; sessionId: string; title?: string; goal: string; status: string; resultSummary: string; createdAt: string; stages: WorkStage[]; result: Record<string, unknown> }
 export type ArtifactReview = ArtifactRef & { reviewedBy: string; reviewedAt: string }
@@ -44,8 +50,8 @@ export type MessageResponse = { sessionId: string; assistantMessage: string; con
 export type AssistantEvent = { eventId: string; eventSeq: number; sessionId: string; runId?: string; type: string; payload: Record<string, unknown>; createdAt: string }
 export type AssistantMessage = { id: string; role: 'USER' | 'ASSISTANT' | 'SYSTEM'; content: string; modelName?: string; traceId: string; createdAt: string }
 export type AssistantSession = { id: string; projectId: string; title: string; status: string; createdAt: string; updatedAt: string }
-export type AgentModelSettings = { mode: 'DEFAULT' | 'CUSTOM'; baseUrl: string; model: string; hasKey: boolean }
-export type AgentModelUpdate = { mode: 'DEFAULT' | 'CUSTOM'; baseUrl?: string; model?: string; apiKey?: string }
+export type AgentModelSettings = { mode: 'DEFAULT' | 'CUSTOM' | 'CODEX' | 'OPENCODE'; baseUrl: string; model: string; hasKey: boolean }
+export type AgentModelUpdate = { mode: 'DEFAULT' | 'CUSTOM' | 'CODEX' | 'OPENCODE'; baseUrl?: string; model?: string; apiKey?: string }
 export type WorkflowNodeType = 'RESOURCE' | 'ACQUIRE' | 'PROCESS' | 'MYSTERY' | 'AGENT_TASK' | 'TOOL' | 'CONTROL' | 'SUB_WORKFLOW' | 'OUTPUT' | 'FILE_INPUT' | 'LINK_INPUT' | 'DATASET_INPUT' | 'DATA_EXTRACT' | 'DATA_TRANSFORM' | 'SPREADSHEET_TRANSFORM' | 'REF_SEARCH' | 'AI_ANALYSIS' | 'REVIEW' | 'DELIVERABLE'
 export type WorkflowNode = { id: string; type: WorkflowNodeType; name: string; x: number; y: number; config: Record<string, unknown> }
 export type WorkflowEdge = { id: string; source: string; target: string }
@@ -80,7 +86,7 @@ export type FinancialReportSection = { heading: string; paragraphs: string[]; bu
 export type FinancialReportSpec = { schema_version: number; renderer: string; title: string; subtitle: string; theme: string; sections: FinancialReportSection[]; references: Array<CitationSource | string> }
 export type SystemStatus = { java: Record<string, unknown>; pythonWorker: Record<string, unknown>; llm: Record<string, unknown>; reportEngine: Record<string, unknown> }
 
-async function request<T>(url: string, options: RequestInit = {}, timeoutMs = 0): Promise<T> {
+async function request<T>(url: string, options: RequestInit = {}, timeoutMs = 30000): Promise<T> {
   const headers = new Headers(options.headers)
   if (!(options.body instanceof FormData) && options.body !== undefined) headers.set('Content-Type', 'application/json')
   const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined
@@ -98,7 +104,8 @@ async function request<T>(url: string, options: RequestInit = {}, timeoutMs = 0)
     const raw = await response.text()
     return raw.trim() ? JSON.parse(raw) as T : undefined as T
   } catch (error) {
-    if (timeout?.aborted) throw new Error('服务响应超时，请确认后台服务正常后重试')
+    if (timeout?.aborted) throw new Error(options.method && options.method !== 'GET' ? '请求响应超时，操作可能已被接收。请先刷新状态，不要重复提交。' : '读取状态超时，已有成果保留，请刷新重试。')
+    if (error instanceof TypeError) throw new Error('网络连接暂时中断，已有成果保留。恢复网络后请先刷新状态。')
     throw error
   }
 }
@@ -109,6 +116,16 @@ function publicationPath(projectId: string, publicationId?: string) {
 }
 
 export const api = {
+  updateSupportFeedback: (id: string, status: string, resolution: string, expectedRevision: number) => request<void>(`/api/support/feedback/${id}`, { method: 'PATCH', body: JSON.stringify({ status, resolution, expectedRevision }) }),
+  experienceMetrics: () => request<{ total: number; completed: number; terminal: number; counts: Record<string, number>; medianSeconds: number | null; p95Seconds: number | null; sampleLimited: boolean; recentFailures: Array<{id:string;kind:string;status:string;error:string}>; longRunning: Array<{id:string;kind:string;status:string;createdAt:string}>; usage: { observedRuns: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; scope: string } }>('/api/support/metrics'),
+  supportFeedback: () => request<Array<{ id: string; runId: string; actor: string; note: string; createdAt: string; status: string; resolution: string; revision: number }>>('/api/support/feedback'),
+  acceptInvite: (token: string, password: string) => request<AuthUser>('/api/auth/accept-invite', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  changePassword: (currentPassword: string, password: string) => request<void>('/api/auth/password', { method: 'POST', body: JSON.stringify({ currentPassword, password }) }),
+  accounts: () => request<UserAccount[]>('/api/auth/accounts'),
+  inviteAccount: (username: string, reset: boolean) => request<{ token: string; expiresAt: string }>('/api/auth/invitations', { method: 'POST', body: JSON.stringify({ username, reset }) }),
+  setAccountEnabled: (username: string, enabled: boolean) => request<void>('/api/auth/accounts/status', { method: 'POST', body: JSON.stringify({ username, enabled }) }),
+  executionReviews: (project: string, session: string, run: string) => request<ExecutionReview[]>(`/api/projects/${project}/works/${session}/implementation/runs/${run}/reviews`),
+  saveExecutionReview: (project: string, session: string, run: string, review: { requestId: string; kind: string; outcome: string; note: string }) => request<ExecutionReview>(`/api/projects/${project}/works/${session}/implementation/runs/${run}/reviews`, { method: 'POST', body: JSON.stringify(review) }),
   ontologyPublications: (projectId: string, before?: string) => request<PublicationPage>(
     publicationPath(projectId) + (before ? `?before=${encodeURIComponent(before)}` : '')),
   publishOntology: (projectId: string, command: PublicationCommand) => request<OntologyPublication>(
@@ -122,7 +139,7 @@ export const api = {
   tacitCommand: (projectId: string, command: TacitCommand) => request<TacitReply>(`/api/projects/${encodeURIComponent(projectId)}/tacit/commands`, { method: 'POST', body: JSON.stringify(command) }),
   browserAuthorizations: () => request<Array<{ id: string; kind: string; label: string; status: string; createdAt: string; expiresAt: string }>>('/api/browser/authorizations'),
   browserAgentTasks: (sessionId: string) => request<Array<{ id: string; stepId?: string; conversationTraceIds?: string[]; status: { state: string; message?: { parts: Array<{ text?: string }> } }; metadata?: { promptId?: number; canFocus?: boolean; interaction?: { kind: string; message: string }; failureCode?: string; procedureState?: string; procedureError?: string; procedure?: { hash: string; engine: string } }; procedureState?: string; procedureIssue?: string; procedureError?: string; savedProcedure?: { definitionId?: string; scriptResourceId: string; parametersResourceId: string; notice?: string }; files?: Array<{ name: string; url: string }> }>>(`/api/browser/agent-tasks?sessionId=${encodeURIComponent(sessionId)}`),
-  browserAgentControl: (id: string, action: 'resume' | 'approve' | 'cancel' | 'focus', promptId = 0) => request(`/api/browser/agent-tasks/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ promptId }) }),
+  browserAgentControl: (id: string, action: 'resume' | 'approve' | 'cancel' | 'focus' | 'finalize', promptId = 0) => request(`/api/browser/agent-tasks/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ promptId }) }),
   browserConnections: () => request<Array<{ session: string; origin: string; status: string; loginWindowExpired: boolean }>>('/api/browser/authorizations/connections'),
   browserControl: (session: string, action: 'login' | 'restart_login' | 'resume' | 'close') => request<{ session: string; status: string }>(`/api/browser/authorizations/connections/${encodeURIComponent(session)}/${action}`, { method: 'POST' }),
   browserAuthorizationHistory: (page = 0) => request<Array<{ id: string; grantId: string; stepId: string; event: string; label: string; createdAt: string }>>(`/api/browser/authorizations/history?page=${page}`),
@@ -156,7 +173,7 @@ export const api = {
   previewExtract: (id: string, cursor?: string) => request<CsvPreview>(`/api/extract-jobs/${id}/preview?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
   listFiles: (projectId: string) => request<FileResource[]>(`/api/projects/${projectId}/files`),
   deleteFile: (id: string) => request<void>(`/api/files/${id}`, { method: 'DELETE' }),
-  uploadFile: (projectId: string, file: File, resourceId?: string) => { const body = new FormData(); body.append('file', file); if (resourceId) body.append('resourceId', resourceId); return request<FileResource>(`/api/projects/${projectId}/files`, { method: 'POST', body }) },
+  uploadFile: (projectId: string, file: File, resourceId?: string, progress?: (percent: number) => void) => { const body = new FormData(); body.append('file', file); if (resourceId) body.append('resourceId', resourceId); return uploadWithProgress<FileResource>(`/api/projects/${projectId}/files`, body, progress) },
   previewPasteImport: (projectId: string, body: PasteImportRequest) => request<PasteImportPreview>(`/api/projects/${projectId}/paste-imports/preview`, { method: 'POST', body: JSON.stringify(body) }, 20_000),
   importPastedContent: (projectId: string, body: PasteImportRequest) => request<PasteImportResult>(`/api/projects/${projectId}/paste-imports`, { method: 'POST', body: JSON.stringify(body) }, 30_000),
   previewMysteryNode: (projectId: string, content: string, hint: string, target: string) => request<MysteryNodePreview>(`/api/projects/${projectId}/mystery-node/preview`, { method: 'POST', body: JSON.stringify({ content, hint, target }) }, 120_000),
@@ -166,7 +183,7 @@ export const api = {
   generateDataTransformScript: (projectId: string, requirements: string, inputs: DataTransformSource[]) => request<DataTransformScript>(`/api/projects/${projectId}/data-transforms/generate-script`, { method: 'POST', body: JSON.stringify({ requirements, inputs }) }, 170_000),
   sampleDataTransform: (projectId: string, script: string, plan: DataTransformPlan | null, inputs: DataTransformSource[]) => request<DataTransformSample>(`/api/projects/${projectId}/data-transforms/sample`, { method: 'POST', body: JSON.stringify({ script, plan, inputs }) }, 90_000),
   previewFileCsv: (id: string, cursor?: string) => request<CsvPreview>(`/api/files/${id}/csv-preview?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
-  previewSpreadsheet: (id: string, sheet?: string, cursor?: string) => request<SpreadsheetPreview>(`/api/files/${id}/spreadsheet-preview?limit=100${sheet ? `&sheet=${encodeURIComponent(sheet)}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
+  previewSpreadsheet: (id: string, sheet?: string, cursor?: string, version?: number) => request<SpreadsheetPreview>(`/api/files/${id}/spreadsheet-preview?limit=100${version ? `&version=${version}` : ''}${sheet ? `&sheet=${encodeURIComponent(sheet)}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
   convertSpreadsheetToCsv: (id: string, rowsPerFile = 250_000) => request<SpreadsheetCsvConversion>(`/api/files/${id}/spreadsheet/convert-to-csv`, { method: 'POST', body: JSON.stringify({ rowsPerFile }) }, 15_000),
   getSpreadsheetCsvConversion: (id: string) => request<SpreadsheetCsvConversion>(`/api/files/${id}/spreadsheet/convert-to-csv`),
   previewSpreadsheetCsvConversion: (id: string, part = 1, cursor?: string) => request<CsvPreview>(`/api/files/${id}/spreadsheet/convert-to-csv/preview?part=${part}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
@@ -198,9 +215,13 @@ export const api = {
   getProjectWorkspace: (projectId: string) => request<ProjectWorkspace>(`/api/projects/${projectId}/workspace`),
   renameWork: (projectId: string, sessionId: string, title: string) => request<void>(`/api/projects/${projectId}/works/${sessionId}/title`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   listWorks: (projectId: string) => request<AgentWork[]>(`/api/projects/${projectId}/works`),
+  checkAndRepairWork: (projectId: string, sessionId: string, expectedDefinitionId: string) => request<WorkRepairResult>(`/api/projects/${projectId}/works/${sessionId}/implementation/check-repair`, { method: 'POST', body: JSON.stringify({ expectedDefinitionId }) }, 120000),
+  fixedPreflight: (projectId: string, sessionId: string) => request<{ ready: boolean; definitionId: string; issues: Array<{ stepId: string; title: string; message: string }> }>(`/api/projects/${projectId}/works/${sessionId}/implementation/preflight`, {}, 20000),
   fixedWorkState: (projectId: string, sessionId: string) => request<FixedWorkState>(`/api/projects/${projectId}/works/${sessionId}/implementation`),
+  browserExecutionProgress: (projectId: string, sessionId: string, runId: string) => request<BrowserExecutionProgress[]>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs/${runId}/progress`),
   fixedExecutionDetails: (projectId: string, sessionId: string, runId: string) => request<FixedExecutionDetails>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs/${runId}/details`),
   fixedWorkDefinition: (projectId: string, sessionId: string, definitionId: string) => request<NonNullable<FixedWorkState['definition']>>(`/api/projects/${projectId}/works/${sessionId}/implementation/versions/${definitionId}`),
+  resumeFixedWork: (projectId: string, sessionId: string, runId: string, requestId: string) => request<FixedRun>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs/${runId}/resume`, { method: 'POST', body: JSON.stringify({ requestId }) }),
   startFixedWork: (projectId: string, sessionId: string, definitionId: string, requestId: string) => request<FixedRun>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs`, { method: 'POST', body: JSON.stringify({ definitionId, requestId }) }),
   cancelFixedWork: (projectId: string, sessionId: string, runId: string) => request<void>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs/${runId}/cancel`, { method: 'POST' }),
   controlFixedInteraction: (projectId: string, sessionId: string, runId: string, taskId: string, promptId: number, action: 'resume' | 'approve' | 'focus') => request<void>(`/api/projects/${projectId}/works/${sessionId}/implementation/runs/${runId}/interaction/${action}`, { method: 'POST', body: JSON.stringify({ taskId, promptId }) }),
@@ -213,7 +234,7 @@ export const api = {
   deleteWorkspaceFolder: (projectId: string, folderId: string) => request<void>(`/api/projects/${projectId}/workspace/folders/${folderId}`, { method: 'DELETE' }),
   moveWorkspaceResource: (projectId: string, resource: WorkspaceResource, folderId?: string) => request<void>(`/api/projects/${projectId}/workspace/resources/${resource.resourceType}/${resource.id}/folder`, { method: 'PUT', body: JSON.stringify({ folderId: folderId || null }) }),
   getProjectWorkflow: (projectId: string) => request<Workflow>(`/api/projects/${projectId}/workflow`),
-  createOfficeSession: (kind: 'files' | 'extract-jobs' | 'deliverables', resourceId: string, mode: 'view' | 'edit' = 'edit') => request<OfficeSession>(`/api/office/${kind}/${resourceId}/session?mode=${mode}`, { method: 'POST' }),
+  createOfficeSession: (kind: 'files' | 'extract-jobs' | 'deliverables', resourceId: string, mode: 'view' | 'edit' = 'edit', version?: number) => request<OfficeSession>(`/api/office/${kind}/${resourceId}/session?mode=${mode}${version ? `&version=${version}` : ''}`, { method: 'POST' }),
   saveProjectWorkflow: (projectId: string, body: WorkflowSave) => request<Workflow>(`/api/projects/${projectId}/workflow`, { method: 'PUT', body: JSON.stringify(body) }),
   validateProjectWorkflow: (projectId: string, body: WorkflowSave) => request<WorkflowValidation>(`/api/projects/${projectId}/workflow/validate`, { method: 'POST', body: JSON.stringify(body) }),
   listWorkflows: (projectId: string) => request<Workflow[]>(`/api/projects/${projectId}/workflows`),
@@ -253,3 +274,5 @@ export function downloadFile(kind: 'extract-jobs' | 'files' | 'deliverables', id
 export const inlineContentUrl = (id: string) => `/api/files/${id}/content`
 export const deliverableContentUrl = (id: string) => `/api/deliverables/${id}/content`
 export const renderedOfficePreviewUrl = (kind: 'files' | 'deliverables', id: string, version: number) => `/api/${kind}/${id}/rendered-preview?version=${version}&renderer=pages`
+
+export type WorkRepairResult = { nextAction?: 'READY' | 'REPAIR_WITH_AGENT' | 'CONTINUE_BUSINESS' | 'VERIFY_SOURCE' | 'WAIT_SOURCE' | 'WAIT_ARCHIVE' | 'RETRY_ARCHIVE' | 'REVIEW_ARCHIVE'; sourceTaskId?: string; sourceGoal?: string; ready: boolean; definitionId: string; message: string; repaired: string[]; issues: Array<{ stepId: string; title: string; message: string }> }

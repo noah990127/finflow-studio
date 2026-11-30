@@ -71,6 +71,7 @@ class AgentPlanRequest(BaseModel):
 
 
 class ContinuousAgentRequest(AgentPlanRequest):
+    runtime: Optional[Literal["codex-cli", "opencode", "deep-agents"]] = None
     run_id: str
     gateway_url: str
     gateway_token: str = Field(repr=False)
@@ -1239,7 +1240,7 @@ async def run_open_task_stream(request: OpenTaskRequest, model_override: Any = N
                            "provenance": {"url": snapshot["url"]}, "progress": 35 + index * 5}
                 except (RuntimeError, ValueError):
                     continue
-        system = """你是 FinBTP Studio 的个人工作 Agent。严格基于给定内容完成任务，区分事实、计算、推断和不确定项。
+        system = """你是 Nexus studio 的个人工作 Agent。严格基于给定内容完成任务，区分事实、计算、推断和不确定项。
 不得编造数据与来源；引用公开资料时标明对应 URL。输出结构清晰、可直接进入后续报告或工作流步骤。"""
         prompt = "任务：%s\n\n项目内容：\n%s" % (request.task.strip(), source_context[:120_000])
         result = await llm.complete(system, prompt) if llm.configured else None
@@ -1337,7 +1338,7 @@ async def run_open_task_stream(request: OpenTaskRequest, model_override: Any = N
         {"name": "deliverable-designer", "description": "把分析整理成结构清晰的成果内容", "tools": tools[:2],
          "system_prompt": "保持结论、依据、限制和建议之间的结构。"},
     ]
-    prompt = """你是 FinBTP Studio 的个人工作 Agent。任务目标可以开放，但所有能力调用必须遵守策略。
+    prompt = """你是 Nexus studio 的个人工作 Agent。任务目标可以开放，但所有能力调用必须遵守策略。
 先检查项目上下文和可用 Skill，再决定是否委派子任务。只有策略允许时才能联网。
 不得访问主机文件、执行 shell、读取密钥或写入外部系统。不得编造数据和来源。
 最终使用中文输出，明确区分事实、计算、推断和不确定项；用到网页时必须先调用读取网页工具。

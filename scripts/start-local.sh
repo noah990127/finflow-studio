@@ -184,6 +184,14 @@ if [[ "${BROWSER_AGENT_ENABLED:-false}" == "true" ]]; then
   start_service "Browser Agent" "http://127.0.0.1:8003/health" \
     "$ROOT/worker-python" "$RUN_DIR/browser-agent.pid" "$RUN_DIR/browser-agent.log" \
     "$BROWSER_AGENT_PYTHON" -m uvicorn app.browser_agent.service:app --host 127.0.0.1 --port 8003
+  "$BROWSER_AGENT_PYTHON" - <<'PY'
+import json
+from urllib.request import urlopen
+with urlopen("http://127.0.0.1:8003/health", timeout=5) as response:
+    health = json.load(response)
+if "archived-replay-v1" not in health.get("capabilities", []):
+    raise SystemExit("Browser Agent is outdated: finish active browser tasks, then restart the browser service. Health alone does not guarantee replay compatibility.")
+PY
 fi
 
 if [[ "${BROWSER_RUNNER_ENABLED:-false}" == "true" ]]; then
@@ -259,7 +267,7 @@ start_service "Vue workbench" "http://127.0.0.1:5174/" \
   npm run dev -- --host 127.0.0.1 --port 5174
 
 echo
-echo "FinBTP Studio is ready: http://127.0.0.1:5174/"
+echo "Nexus studio is ready: http://127.0.0.1:5174/"
 echo "Demo data API:          http://127.0.0.1:8011/health"
 echo "Inventory demo API:     http://127.0.0.1:8010/health"
 echo "ONLYOFFICE health:      http://127.0.0.1:8082/healthcheck"

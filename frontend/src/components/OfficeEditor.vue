@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { FilePenLine, LoaderCircle } from 'lucide-vue-next'
 import { api } from '../api/client'
+import { workSharing } from '../api/workSharing'
 
 type OfficeEvent = { data?: unknown }
 type OfficeEventHandler = (event: OfficeEvent) => void
@@ -10,8 +11,8 @@ type DocEditorInstance = { destroyEditor?: () => void }
 declare global {
   interface Window { DocsAPI?: { DocEditor: new (id: string, config: Record<string, unknown>) => DocEditorInstance } }
 }
-const props = withDefaults(defineProps<{ resourceId: string; kind: 'files' | 'extract-jobs' | 'deliverables'; mode?: 'view' | 'edit' }>(), { mode: 'edit' })
-const emit = defineEmits<{ unavailable: [mode: 'view' | 'edit'] }>()
+const props = withDefaults(defineProps<{ resourceId: string; requestedVersion?: number; shareId?: string; kind: 'files' | 'extract-jobs' | 'deliverables'; mode?: 'view' | 'edit' }>(), { mode: 'edit' })
+const emit = defineEmits<{ unavailable: [mode: 'view' | 'edit', message: string] }>()
 const elementId = `onlyoffice-${crypto.randomUUID()}`
 const wrapper = ref<HTMLElement | null>(null)
 const host = ref<HTMLElement | null>(null)
@@ -85,7 +86,7 @@ function fail(reason: unknown, generation: number) {
   destroyEditor()
   loading.value = false
   error.value = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : '文件没有打开'
-  if (!unavailableSent) { unavailableSent = true; emit('unavailable', props.mode) }
+  if (!unavailableSent) { unavailableSent = true; emit('unavailable', props.mode, error.value) }
 }
 
 async function open() {
@@ -93,7 +94,7 @@ async function open() {
   loading.value = true; error.value = ''
   unavailableSent = false
   try {
-    const session = await api.createOfficeSession(props.kind, props.resourceId, props.mode)
+    const session = await (props.shareId ? workSharing.office(props.shareId, props.resourceId, props.requestedVersion) : api.createOfficeSession(props.kind, props.resourceId, props.mode, props.requestedVersion))
     if (disposed || generation !== openGeneration) return
     if (!session.enabled) throw new Error(session.message || '在线编辑服务尚未启用')
     await loadScript(session.documentServerUrl)

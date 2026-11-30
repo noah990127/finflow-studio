@@ -169,7 +169,7 @@ def _largest_font_size(shape) -> float:
 def _presentation_chrome(shape, value: str) -> bool:
     compact = value.strip().upper()
     if compact in {
-        "FINBTP STUDIO", "STUDIO PROFESSIONAL", "MANAGEMENT REPORT",
+        "NEXUS STUDIO", "FINBTP STUDIO", "STUDIO PROFESSIONAL", "MANAGEMENT REPORT",
         "结论先行 · 证据驱动", "企业汇报 · CLASSIC RED",
     }:
         return True

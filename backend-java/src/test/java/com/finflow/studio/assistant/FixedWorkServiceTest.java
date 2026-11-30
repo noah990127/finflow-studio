@@ -23,7 +23,11 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:fixed-work-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "finflow.auth.enabled=false", "finflow.ai.enabled=false", "finflow.storage.root=./target/fixed-work-test-storage"})
 class FixedWorkServiceTest {
+    @Autowired tools.jackson.databind.ObjectMapper json;
+    @org.junit.jupiter.api.BeforeEach void resetGenerator() { worker.generate = request -> Map.of("content","result"); }
     @Autowired FixedWorkService fixed;
+    @Autowired ExecutionReviewController reviews;
+    @MockitoBean BrowserAgentService browserValidation;
     @Autowired ProjectService projects;
     @Autowired KnowledgeService files;
     @Autowired AssistantService assistant;
@@ -33,6 +37,50 @@ class FixedWorkServiceTest {
     @Autowired TechnicalArtifactService technicalArtifacts;
     @Autowired TechnicalExecutionJournal journal;
     @Autowired com.finflow.studio.workspace.ResourceVisibilityService visibility;
+
+    @Test void reviewsAreIdempotentOwnerScopedAndNeverAlterExecution() throws Exception {
+        var c=seed();files.createTextVersion(c.input(),1,"https://example.org/quote".getBytes());var definition=publish(c,"TOOL","{\"tool\":\"research.fetch\",\"version\":1,\"arguments\":{\"url\":{\"$input\":\"source\"}}}");completeAgent(c);
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()));
+        var run=waitRun(c);var status=run.status();var request=new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","UNKNOWN","已检查目标页面，暂无送达回执");
+        var first=reviews.save(c.project(),c.session(),run.id(),request);
+        assertThat(reviews.save(c.project(),c.session(),run.id(),request).id()).isEqualTo(first.id());
+        assertThat(reviews.list(c.project(),c.session(),run.id())).hasSize(1);
+        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo(status);
+        try(var ignored=ActorContext.bind("another-user")){assertThatThrownBy(()->reviews.list(c.project(),c.session(),run.id())).isInstanceOf(RuntimeException.class);assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),request)).isInstanceOf(RuntimeException.class);}
+        assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","WRONG","无效的核验结果"))).isInstanceOf(IllegalArgumentException.class);
+        jdbc.sql("update fixed_work_run set status='RUNNING' where id=:id").param("id",run.id()).update();
+        assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","CONFIRMED","确认结果已完成"))).isInstanceOf(IllegalStateException.class);
+        jdbc.sql("update fixed_work_run set status=:status where id=:id").param("id",run.id()).param("status",status).update();
+    }
+
+    @Test void unresolvedBrowserSubmissionBlocksNewRunUntilHumanVerification() throws Exception {
+        var c=seed();var definition=publish(c,"PROMPT","Return a short summary");completeAgent(c);
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()));var run=waitRun(c);
+        jdbc.sql("update fixed_work_run set status='FAILED' where id=:id").param("id",run.id()).update();
+        var task=UUID.randomUUID().toString();var evidence=json.writeValueAsString(Map.of("metadata",Map.of("executionProgress",Map.of("submissionState","DISPATCHED","verificationState","PENDING"))));
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,'default',:session,:result)")
+            .param("id",task).param("step",run.id()+":browser").param("session",c.session()).param("result",evidence).update();
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()))).hasMessageContaining("提交结果尚未核实");
+        reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","UNKNOWN","目前仍没有找到回执"));
+        assertThatThrownBy(()->fixed.assertNoUnverifiedSubmission(c.session())).hasMessageContaining("尚未核实");
+        reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","CONFIRMED","已在目标网站核对到对应回执"));
+        assertThatCode(()->fixed.assertNoUnverifiedSubmission(c.session())).doesNotThrowAnyException();
+        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo("FAILED");
+    }
+
+    @Test void invalidBrowserArchiveIsRejectedBeforePublicationAndBeforeRunCreation() {
+        var c=seed();var source=UUID.randomUUID().toString();var hash="a".repeat(64);
+        doThrow(new IllegalArgumentException("页面依赖不成立")).when(browserValidation).validateReference(source,hash,c.session());
+        assertThatThrownBy(()->fixed.retainBrowser(c.run(),source,hash,c.input())).hasMessageContaining("页面依赖");
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        reset(browserValidation);
+        var definition=fixed.retainBrowser(c.run(),source,hash,c.input());completeAgent(c);
+        doThrow(new IllegalArgumentException("页面依赖不成立")).when(browserValidation).validateReference(source,hash,c.session());
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()))).hasMessageContaining("页面依赖");
+        assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();
+        assertThatThrownBy(()->fixed.publishDefinition(c.project(),c.session(),Map.of("implementation",definition.implementation(),"expected_version",definition.version()))).hasMessageContaining("页面依赖");
+        assertThat(fixed.state(c.project(),c.session()).definition().id()).isEqualTo(definition.id());
+    }
 
     @Test void publishedCodeIsPinnedAndEachExecutionArchivesItsActualInputs() throws Exception {
         var c = seed();
@@ -86,7 +134,7 @@ class FixedWorkServiceTest {
                 .param("id", id).update();
         when(browser.status(id)).thenReturn(
                 Map.of("status", Map.of("state", "completed"), "archiveIssue", "temporary failure"),
-                Map.of("status", Map.of("state", "completed")));
+                Map.of("status", Map.of("state", "completed"), "procedureState", "PUBLISHED"));
         reconciler.reconcileBrowser(id);
         assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id", id).query(Boolean.class).single()).isFalse();
         reconciler.reconcile();
@@ -94,6 +142,70 @@ class FixedWorkServiceTest {
         reconciler.reconcile();
         verify(browser, times(2)).status(id);
         verifyNoMoreInteractions(browser);
+    }
+
+    @Test void staticValidationRejectionStopsBackgroundRetriesButRemainsVisible() {
+        var browser = mock(BrowserAgentService.class);
+        var reconciler = new TechnicalArchiveReconciler(jdbc, browser, journal);
+        var id = UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:id,'default','background-test','{}')")
+                .param("id", id).update();
+        when(browser.status(id)).thenReturn(Map.of("status", Map.of("state", "completed"),
+                "procedureState", "NEEDS_REVIEW", "procedureError", "missing page",
+                "procedureIssue", "missing page", "procedureValidationBlocked", true));
+        reconciler.reconcileBrowser(id);
+        assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id", id).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("select reconciliation_error from browser_agent_task where task_id=:id").param("id", id).query(String.class).single()).isEqualTo("STATIC_VALIDATION: missing page");
+        reconciler.reconcile();
+        verify(browser, times(1)).status(id);
+    }
+
+    @Test void backgroundKeepsFollowingFinalizationAfterBusinessCompletion() {
+        var browser = mock(BrowserAgentService.class);
+        var reconciler = new TechnicalArchiveReconciler(jdbc, browser, journal);
+        var id = UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:id,'default','background-test','{}')").param("id", id).update();
+        when(browser.status(id)).thenReturn(
+                Map.of("status", Map.of("state", "completed"), "procedureState", "FINALIZING"),
+                Map.of("status", Map.of("state", "completed"), "procedureState", "READY"),
+                Map.of("status", Map.of("state", "completed"), "procedureState", "PUBLISHED"));
+        for (int i = 0; i < 2; i++) {
+            reconciler.reconcileBrowser(id);
+            assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id", id).query(Boolean.class).single()).isFalse();
+        }
+        reconciler.reconcileBrowser(id);
+        assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id", id).query(Boolean.class).single()).isTrue();
+        verify(browser, times(3)).status(id);
+        verifyNoMoreInteractions(browser);
+    }
+
+    @Test void browserCompletionAppendsVersionsAndOldPollingCannotOverwriteThem() {
+        var c = seed();
+        var first = fixed.retainBrowser(c.run(), "11111111-1111-1111-1111-111111111111", "a".repeat(64), c.input());
+        assertThat(fixed.retainBrowser(c.run(), "11111111-1111-1111-1111-111111111111", "a".repeat(64), c.input()).id()).isEqualTo(first.id());
+        var next = UUID.randomUUID().toString();
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at) values(:id,:session,:plan,:id,:id,'SUCCEEDED',CURRENT_TIMESTAMP)")
+                .param("id", next).param("session", c.session()).param("plan", c.run()).update();
+        assertThat(fixed.retainBrowser(next, "11111111-1111-1111-1111-111111111111", "a".repeat(64), c.input()).id()).isEqualTo(first.id());
+        var second = fixed.retainBrowser(next, "22222222-2222-2222-2222-222222222222", "b".repeat(64), c.input());
+        assertThat(second.version()).isEqualTo(first.version() + 1);
+        assertThat(fixed.retainBrowser(c.run(), "11111111-1111-1111-1111-111111111111", "a".repeat(64), c.input()).id()).isEqualTo(first.id());
+        assertThat(fixed.state(c.project(), c.session()).definition().id()).isEqualTo(second.id());
+        assertThat(technicalArtifacts.list("DEFINITION", first.id())).isNotEmpty();
+        assertThat(technicalArtifacts.list("DEFINITION", second.id())).isNotEmpty();
+    }
+
+    @Test void unchangedImplementationGetsANewVersionForANewWorkButNotForRetries() {
+        var c = seed();
+        var first = publish(c, "SQL", "select * from source");
+        var next = UUID.randomUUID().toString();
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at) values(:id,:session,:plan,:id,:id,'RUNNING',CURRENT_TIMESTAMP)")
+                .param("id", next).param("session", c.session()).param("plan", c.run()).update();
+        var args = Map.<String, Object>of("implementation", implementation(c, "SQL", "select * from source"), "expected_version", first.version());
+        var second = fixed.publish(next, args);
+        assertThat(second.version()).isEqualTo(first.version() + 1);
+        assertThat(second.hash()).isEqualTo(first.hash());
+        assertThat(fixed.publish(next, args).id()).isEqualTo(second.id());
     }
 
     @Test void ambiguousDispatchCannotBeSilentlyRetriedOrReportedSuccessful() {
@@ -192,7 +304,7 @@ class FixedWorkServiceTest {
 
     @Test void completionRequiresPublishedImplementationAndRejectsUnsafeTools() {
         var c=seed();
-        assertThatThrownBy(() -> fixed.requirePublished(c.run())).hasMessageContaining("尚未固化");
+        assertThatThrownBy(() -> fixed.requirePublished(c.run())).isInstanceOf(FixedWorkService.UnpublishedWork.class);
         assertThatThrownBy(() -> publish(c,"TOOL","{\"tool\":\"resource.delete\",\"version\":1,\"arguments\":{}}"))
                 .hasMessageContaining("不受支持");
     }
@@ -350,7 +462,9 @@ class FixedWorkServiceTest {
         };
         var run=fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
         assertThat(entered.await(3,TimeUnit.SECONDS)).isTrue();
-        assertThatThrownBy(() -> fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()))).hasMessageContaining("正在执行");
+        var queued=fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        assertThat(queued.status()).isEqualTo("QUEUED");
+        fixed.cancel(c.project(),c.session(),queued.id());
         fixed.cancel(c.project(),c.session(),run.id());
         assertThat(waitRun(c).status()).isEqualTo("CANCELED");
         assertThat(waitRun(c).stages().getFirst().output()).isNull();
@@ -390,5 +504,299 @@ class FixedWorkServiceTest {
         assertThat(second.snapshot().get("s1/draft").version()).isEqualTo(2);
         assertThat(java.nio.file.Files.readString(files.filePath(output.resourceId(),2))).isEqualTo("human edits");
         assertThat(second.stages().getFirst().output().resourceId()).isNotEqualTo(output.resourceId());
+    }
+
+    @Test void queueRetainsDistinctInputsDeduplicatesAndExecutesInOrder() throws Exception {
+        var c=seed(); var d=publish(c,"PROMPT","queue"); completeAgent(c);
+        var entered=new CountDownLatch(1); var release=new CountDownLatch(1);
+        var seen=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        worker.generate=request->{
+            String text=((Map<?,?>)request.get("inputs")).get("source").toString(); seen.add(text);
+            if(text.equals("first")) { entered.countDown(); try { release.await(5,TimeUnit.SECONDS); } catch(InterruptedException e) { throw new RuntimeException(e); } }
+            return Map.of("content",text);
+        };
+        try {
+            var first=fixed.submitInput(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()),c.input(),"first","default","");
+            assertThat(entered.await(3,TimeUnit.SECONDS)).isTrue();
+            var key=UUID.randomUUID().toString();
+            var second=fixed.submitInput(c.project(),c.session(),new FixedWorkService.Start(d.id(),key),c.input(),"second","default","");
+            assertThat(second.status()).isEqualTo("QUEUED"); assertThat(second.queuePosition()).isEqualTo(2);
+            assertThat(fixed.submitInput(c.project(),c.session(),new FixedWorkService.Start(d.id(),key),c.input(),"second","default","").id()).isEqualTo(second.id());
+            assertThat(second.snapshot()).isNotEqualTo(first.snapshot());
+            release.countDown(); fixed.dispatchQueued();
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+            assertThat(seen).containsExactly("first","second");
+        } finally { release.countDown(); }
+    }
+    @Test void recoveryReusesSuccessfulOutputAndPreservesHistory() throws Exception {
+        var c=seed(); var calls=new java.util.concurrent.ConcurrentHashMap<String,Integer>();
+        var impl=new FixedWorkDefinition("Recovery",List.of(
+                new FixedWorkDefinition.Step("a","Extract","PROMPT","extract","a.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null))),
+                new FixedWorkDefinition.Step("b","Report","PROMPT","report","b.md",List.of(new FixedWorkDefinition.Input("data",null,"a",null)))),Map.of());
+        var d=fixed.publish(c.run(),Map.of("implementation",impl,"expected_version",0)); completeAgent(c);
+        worker.generate=request->{var prompt=request.get("prompt").toString();int n=calls.merge(prompt,1,Integer::sum);
+            if(prompt.equals("report")&&n==1)throw new IllegalStateException("temporary provider failure");return Map.of("content",prompt+" output");};
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var failed=waitRun(c);assertThat(failed.status()).isEqualTo("FAILED");assertThat(failed.canResume()).isTrue();
+        for(int i=0;i<100&&technicalArtifacts.list("EXECUTION",failed.id()).isEmpty();i++)Thread.sleep(20);
+        var request=new FixedWorkService.Resume(UUID.randomUUID().toString());
+        var recovered=fixed.resume(c.project(),c.session(),failed.id(),request);
+        assertThat(fixed.resume(c.project(),c.session(),failed.id(),request).id()).isEqualTo(recovered.id());
+        var done=waitRun(c);assertThat(done.status()).isEqualTo("SUCCEEDED");assertThat(done.parentRunId()).isEqualTo(failed.id());
+        assertThat(done.stages().getFirst().output()).isEqualTo(failed.stages().getFirst().output());
+        assertThat(calls).containsEntry("extract",1).containsEntry("report",2);
+        assertThat(fixed.state(c.project(),c.session()).runs().stream().filter(r->r.id().equals(failed.id())).findFirst().orElseThrow().status()).isEqualTo("FAILED");
+    }
+    @Test void failedQualityBlocksDownstreamAndRecoveryRechecksTheSavedOutput() throws Exception {
+        var c=seed(); var downstream=new java.util.concurrent.atomic.AtomicInteger();
+        var impl=new FixedWorkDefinition("Checked",List.of(
+                new FixedWorkDefinition.Step("a","Extract","PROMPT","extract","a.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null))),
+                new FixedWorkDefinition.Step("b","Report","PROMPT","report","b.md",List.of(new FixedWorkDefinition.Input("data",null,"a",null)))),Map.of(),List.of(),List.of(),null,
+                List.of(new FixedWorkDefinition.QualityCheck("a","JSON_REQUIRED","/total",null),new FixedWorkDefinition.QualityCheck("a","JSON_EQUALS","/total","10")));
+        var d=fixed.publish(c.run(),Map.of("implementation",impl,"expected_version",0));completeAgent(c);
+        worker.generate=request->{if(request.get("prompt").equals("report"))downstream.incrementAndGet();return Map.of("content","{}");};
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var failed=waitRun(c);assertThat(failed.status()).isEqualTo("FAILED");assertThat(failed.quality().status()).isEqualTo("FAILED");assertThat(downstream).hasValue(0);
+        assertThat(failed.stages().getFirst().output()).isNotNull();
+        for(int i=0;i<100&&technicalArtifacts.list("EXECUTION",failed.id()).isEmpty();i++)Thread.sleep(20);
+        worker.generate=request->Map.of("content","{\"total\":10}");
+        fixed.resume(c.project(),c.session(),failed.id(),new FixedWorkService.Resume(UUID.randomUUID().toString()));
+        var done=waitRun(c);assertThat(done.status()).isEqualTo("SUCCEEDED");assertThat(done.quality().status()).isEqualTo("PASSED");
+        assertThat(done.quality().checks()).allMatch(FixedWorkQuality.Check::passed);
+    }
+    @Test void ambiguousExternalStepCannotBeResumed() {
+        var c=seed();var d=fixed.retainBrowser(c.run(),UUID.randomUUID().toString(),"a".repeat(64),c.input());completeAgent(c);
+        var step=d.implementation().steps().getFirst(); var id=UUID.randomUUID().toString();
+        jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,error,created_at) values(:id,:definition,:session,:id,'FAILED','{}',:stages,'unknown result',CURRENT_TIMESTAMP)")
+                .param("id",id).param("definition",d.id()).param("session",c.session())
+                .param("stages",json.writeValueAsString(List.of(new FixedWorkService.StageResult(step.id(),step.title(),"RUNNING",List.of(),null,"")))).update();
+        var failed=fixed.state(c.project(),c.session()).runs().getFirst();assertThat(failed.canResume()).isFalse();
+        assertThatThrownBy(()->fixed.resume(c.project(),c.session(),id,new FixedWorkService.Resume(UUID.randomUUID().toString()))).hasMessageContaining("不能自动重放");
+    }
+
+
+    @Test void failedBrowserReadWithTerminalNoSubmissionReceiptCanResume() {
+        var c=seed();var d=fixed.retainBrowser(c.run(),UUID.randomUUID().toString(),"a".repeat(64),c.input());completeAgent(c);
+        var step=d.implementation().steps().getFirst();var id=UUID.randomUUID().toString();
+        jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,error,created_at) values(:id,:definition,:session,:id,'FAILED','{}',:stages,'read failure',CURRENT_TIMESTAMP)")
+                .param("id",id).param("definition",d.id()).param("session",c.session())
+                .param("stages",json.writeValueAsString(List.of(new FixedWorkService.StageResult(step.id(),step.title(),"FAILED",List.of(),null,"read failure")))).update();
+        var task=UUID.randomUUID().toString();
+        var evidence=Map.of("status",Map.of("state","failed"),"metadata",Map.of("executionProgress",Map.of("submissionState","NOT_STARTED","verificationState","PENDING")));
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result,reconciled) values(:id,:step,'default',:session,:result,true)")
+                .param("id",task).param("step",id+":"+step.id()).param("session",c.session()).param("result",json.writeValueAsString(evidence)).update();
+        var run=fixed.state(c.project(),c.session()).runs().getFirst();assertThat(run.canResume()).isTrue();assertThatCode(()->fixed.assertNoUnverifiedSubmission(c.session())).doesNotThrowAnyException();
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id").param("id",task).param("result",json.writeValueAsString(Map.of("status",Map.of("state","working"),"metadata",evidence.get("metadata")))).update();
+        assertThat(fixed.state(c.project(),c.session()).runs().getFirst().canResume()).isFalse();
+    }
+
+    @Test void restartPreservesQueuedSubmissionsButNeverReplaysDispatchedWork() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","restart");completeAgent(c);
+        var stopped=UUID.randomUUID().toString();var queued=UUID.randomUUID().toString();
+        var stage=new FixedWorkService.StageResult("s1","处理数据","PENDING",List.of(),null,"");
+        var snapshot=Map.of("s1/source",new FixedWorkService.Bound(c.input(),1,"input.csv","FILE"));
+        for(var item:List.of(List.of(stopped,"RUNNING"),List.of(queued,"QUEUED"))) {
+            jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,error,created_at) values(:id,:definition,:session,:id,:status,:snapshot,:stages,'',CURRENT_TIMESTAMP)")
+                    .param("id",item.get(0)).param("definition",d.id()).param("session",c.session()).param("status",item.get(1))
+                    .param("snapshot",json.writeValueAsString(snapshot)).param("stages",json.writeValueAsString(List.of(item.get(1).equals("RUNNING") ? new FixedWorkService.StageResult("s1","处理数据","RUNNING",List.of(),null,"") : stage))).update();
+        }
+        var calls=new java.util.concurrent.atomic.AtomicInteger();worker.generate=request->{calls.incrementAndGet();return Map.of("content","ok");};
+        fixed.recoverInterruptedRuns();fixed.dispatchQueued();
+        for(int i=0;i<150&&!"SUCCEEDED".equals(jdbc.sql("select status from fixed_work_run where id=:id").param("id",queued).query(String.class).single());i++)Thread.sleep(20);
+        assertThat(jdbc.sql("select status from fixed_work_run where id=:id").param("id",stopped).query(String.class).single()).isEqualTo("FAILED");
+        assertThat(jdbc.sql("select status from fixed_work_run where id=:id").param("id",queued).query(String.class).single()).isEqualTo("SUCCEEDED");
+        assertThat(calls).hasValue(1);
+        assertThat(fixed.authorizedRun(c.project(),c.session(),stopped).stages().getFirst().status()).isEqualTo("FAILED");
+    }
+
+
+    @Test void queuedRoundBindsThePrecedingCompletedOutputAtDispatch() throws Exception {
+        var c=seed();
+        var impl=new FixedWorkDefinition("Continuous result",List.of(new FixedWorkDefinition.Step("s1","Update","PROMPT","update","result.md",
+                List.of(new FixedWorkDefinition.Input("source",c.input(),null,"s1")))),Map.of());
+        var d=fixed.publish(c.run(),Map.of("implementation",impl,"expected_version",0));completeAgent(c);
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var seen=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        worker.generate=request->{String text=((Map<?,?>)request.get("inputs")).get("source").toString();seen.add(text);
+            if(seen.size()==1){entered.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(InterruptedException e){throw new RuntimeException(e);}}
+            return Map.of("content","updated result");};
+        try {
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));assertThat(entered.await(3,TimeUnit.SECONDS)).isTrue();
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));release.countDown();
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");assertThat(seen).hasSize(2);assertThat(seen.get(1)).isEqualTo("updated result");
+        } finally {release.countDown();}
+    }
+
+    @Autowired SupportFeedbackController support;
+    @Autowired ExperienceMetricsController metrics;
+    private String originalBrowserTask(Context c, String state, Map<String,Object> metadata) {
+        var step=UUID.randomUUID().toString(); var task=UUID.randomUUID().toString();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values(:id,:plan,1,'browser.delegate','WRITE','browser','','{}','READ_ONLY',false,'SUCCEEDED')")
+                .param("id",step).param("plan",c.run()).update();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result,reconciled) values(:id,:step,'default',:session,:result,true)")
+                .param("id",task).param("step",step).param("session",c.session()).param("result",json.writeValueAsString(Map.of("status",Map.of("state",state),"metadata",metadata))).update();
+        completeAgent(c);return task;
+    }
+    @Test void boundBrowserBusinessStagesKeepTheirOrderAndShareOneAtomicExecution() {
+        var c=seed();var source=UUID.randomUUID().toString();var hash="a".repeat(64);
+        var stages=List.of(new AgentWorkService.Stage("read","读取数据","PENDING","","",List.of(),List.of()),
+                new AgentWorkService.Stage("analyze","分析内容","PENDING","","",List.of(),List.of()),
+                new AgentWorkService.Stage("report","生成报告","PENDING","","",List.of(),List.of()));
+        jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run",c.run()).param("stages",json.writeValueAsString(stages)).update();
+        completeAgent(c);
+        assertThatThrownBy(()->fixed.retainBrowser(c.run(),source,hash,c.input())).hasMessageContaining("业务工序绑定");
+        var definition=fixed.retainBrowser(c.run(),source,hash,c.input(),List.of("read","analyze","report"));
+        assertThat(definition.implementation().steps()).hasSize(1);
+        assertThat(definition.implementation().businessStages()).extracting(FixedWorkDefinition.BusinessStage::id).containsExactly("read","analyze","report");
+        var output=new FixedWorkService.Bound("output",1,"report.md","KNOWLEDGE_FILE");
+        var projected=BusinessWorkProjection.project(definition.implementation(),List.of(new FixedWorkService.StageResult("browser","browser","SUCCEEDED",List.of(),output,"")));
+        assertThat(projected).extracting(AgentWorkService.Stage::status).containsExactly("SUCCEEDED","SUCCEEDED","SUCCEEDED");
+        assertThat(projected.getFirst().outputs()).isEmpty();assertThat(projected.getLast().outputs()).hasSize(1);
+    }
+
+    @Test void preparationStateIsReadOnlyAndDoesNotStartAnArchiveOrBusinessRun() {
+        var c=seed();var id=originalBrowserTask(c,"completed",Map.of("procedureState","FINALIZING"));
+        var state=fixed.state(c.project(),c.session());
+        assertThat(state.preparation().state()).isEqualTo("FINALIZING");assertThat(state.preparation().sourceTaskId()).isEqualTo(id);
+        assertThat(state.definition()).isNull();assertThat(state.runs()).isEmpty();
+        verify(browserValidation,never()).control(anyString(),anyString(),anyInt());verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+
+    @Test void incompleteReadOnlySourceHasBusinessContinuationAndNeverStartsCompiler() {
+        var c=seed();var task=originalBrowserTask(c,"failed",Map.of("partialResults",true));
+        when(browserValidation.sourceSubmissionState(task,c.session())).thenReturn("NOT_STARTED");
+        var result=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(""));
+        assertThat(result.nextAction()).isEqualTo("CONTINUE_BUSINESS");
+        assertThat(result.sourceTaskId()).isEqualTo(task);assertThat(result.sourceGoal()).isEqualTo("测试");
+        assertThat(result.ready()).isFalse();assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        verify(browserValidation,never()).control(anyString(),anyString(),anyInt());
+        verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+    @Test void ambiguousSourceCannotBeContinuedOrCompiled() {
+        var c=seed();var task=originalBrowserTask(c,"failed",Map.of("sourceSubmissionState","DISPATCHED","partialResults",true));
+        var result=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(""));
+        assertThat(result.nextAction()).isEqualTo("VERIFY_SOURCE");
+        verify(browserValidation,never()).control(anyString(),anyString(),anyInt());
+        verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+    @Test void completedSourceUsesArchiveToolAndPendingCompilationIsPolled() {
+        var c=seed();var task=originalBrowserTask(c,"completed",Map.of("procedureState","FINALIZING"));
+        when(browserValidation.status(task)).thenReturn(Map.of("procedureState","FINALIZING"));
+        var result=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(""));
+        assertThat(result.nextAction()).isEqualTo("WAIT_ARCHIVE");
+        verify(browserValidation).status(task);verify(browserValidation,never()).control(anyString(),anyString(),anyInt());
+        verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+    @Test void missingArchiveUsesOriginalCompletedTaskRatherThanGenericRepairPrompt() {
+        var c=seed();var task=originalBrowserTask(c,"completed",Map.of());
+        when(browserValidation.control(task,"finalize",0)).thenReturn(Map.of("procedureState","NEEDS_REVIEW","procedureIssue","缺少结果凭据"));
+        var result=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(""));
+        assertThat(result.nextAction()).isEqualTo("REVIEW_ARCHIVE");assertThat(result.message()).contains("缺少结果凭据");
+        verify(browserValidation).control(task,"finalize",0);verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+
+    @Test void checkRepairDoesNotExecuteHealthyWorkOrInventSuccess() {
+        var c=seed();var d=publish(c,"PROMPT","summarize");completeAgent(c);
+        var report=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()));
+        assertThat(report.ready()).isTrue();assertThat(report.repaired()).isEmpty();
+        assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();
+        assertThat(fixed.state(c.project(),c.session()).definition().verified()).isFalse();
+        assertThat(fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id())).definitionId()).isEqualTo(d.id());
+        verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+    @Test void checkRepairReportsMissingInputsForAgentWithoutGuessingReplacement() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","summarize");completeAgent(c);java.nio.file.Files.delete(files.filePath(c.input(),1));
+        var report=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()));
+        assertThat(report.ready()).isFalse();assertThat(report.issues()).isNotEmpty();assertThat(report.message()).contains("Agent");
+        assertThat(fixed.state(c.project(),c.session()).definition().id()).isEqualTo(d.id());assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();
+    }
+    @Test void checkRepairRetainsAmbiguousSubmissionAndDoesNotWriteHumanReview() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","summary");completeAgent(c);
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));var run=waitRun(c);
+        jdbc.sql("update fixed_work_run set status='FAILED' where id=:id").param("id",run.id()).update();
+        var task=UUID.randomUUID().toString();var evidence=json.writeValueAsString(Map.of("metadata",Map.of("executionProgress",Map.of("submissionState","DISPATCHED","verificationState","PENDING"))));
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,'default',:session,:result)")
+            .param("id",task).param("step",run.id()+":browser").param("session",c.session()).param("result",evidence).update();
+        var report=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()));
+        assertThat(report.ready()).isFalse();assertThat(report.message()).contains("可靠回执");
+        assertThat(reviews.list(c.project(),c.session(),run.id())).isEmpty();assertThat(fixed.state(c.project(),c.session()).runs()).hasSize(1);
+        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo("FAILED");
+        verify(browserValidation).executionProgress(c.session(),run.id());verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+    @Test void checkRepairRejectsBusyStaleAndForeignWork() {
+        var c=seed();var d=publish(c,"PROMPT","summary");
+        assertThatThrownBy(()->fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()))).hasMessageContaining("仍在处理");
+        completeAgent(c);
+        assertThatThrownBy(()->fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest("old-version"))).hasMessageContaining("已更新");
+        try(var ignored=ActorContext.bind("foreign-user")) {
+            assertThatThrownBy(()->fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()))).isInstanceOf(RuntimeException.class);
+        }
+        assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();
+    }
+    @Test void checkRepairRepairsBrokenBrowserPageBindingsAndPreservesHistory() {
+        var c=seed();var source=UUID.randomUUID().toString();var hash="a".repeat(64);var newHash="b".repeat(64);
+        var code=json.writeValueAsString(Map.of("tool","browser.replay","version",1,"arguments",Map.of("sourceTask",source,"hash",hash,"parameters",Map.of("value",Map.of("$input","source")))));
+        var d=publish(c,"TOOL",code);completeAgent(c);
+        doThrow(new IllegalArgumentException("页面定位不唯一")).when(browserValidation).validateReference(source,hash,c.session());
+        when(browserValidation.repairPages(source,d.id())).thenAnswer(call -> fixed.publishDefinition(c.project(),c.session(),Map.of("expected_version",1,"implementation",implementation(c,"TOOL",code.replace(hash,newHash)))));
+        var report=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()));
+        assertThat(report.ready()).isTrue();assertThat(report.repaired()).hasSize(1);
+        var updated=fixed.state(c.project(),c.session());assertThat(updated.definition().version()).isEqualTo(2);assertThat(updated.definition().verified()).isFalse();assertThat(updated.runs()).isEmpty();
+        assertThat(fixed.definition(c.project(),c.session(),d.id()).implementation().steps().getFirst().code()).contains(hash);
+        assertThat(fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(updated.definition().id())).repaired()).isEmpty();
+        verify(browserValidation,times(1)).repairPages(source,d.id());verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+
+    @Test void preflightDetectsMissingPhysicalFilesWithoutStartingOrChangingVersion() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","summarize");completeAgent(c);
+        assertThat(fixed.preflight(c.project(),c.session()).ready()).isTrue();
+        java.nio.file.Files.delete(files.filePath(c.input(),1));
+        var report=fixed.preflight(c.project(),c.session());assertThat(report.ready()).isFalse();assertThat(report.issues().getFirst().title()).isEqualTo("处理数据");
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()))).hasMessageContaining("执行前检查");
+        assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();assertThat(fixed.state(c.project(),c.session()).definition().id()).isEqualTo(d.id());
+    }
+    @Test void largePromptInputIsRejectedBeforeQueueAndSqlCanStillReadIt() throws Exception {
+        var c=seed();files.createTextVersion(c.input(),1,"x".repeat(2_000_001).getBytes());var d=publish(c,"PROMPT","summarize");completeAgent(c);
+        assertThat(fixed.preflight(c.project(),c.session()).issues().getFirst().message()).contains("超过2MB");
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()))).hasMessageContaining("超过2MB");
+    }
+    @Test void watchdogStopsTimedOutWorkWithoutRepeatingIt() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","slow");completeAgent(c);var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{calls.incrementAndGet();entered.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(InterruptedException e){throw new RuntimeException(e);}return Map.of("content","late");};
+        try {
+            var run=fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));assertThat(entered.await(3,TimeUnit.SECONDS)).isTrue();
+            jdbc.sql("update fixed_work_run set started_at=:old where id=:id").param("old",java.time.Instant.now().minusSeconds(3600)).param("id",run.id()).update();
+            fixed.stopOverdueRuns();var stopped=waitRun(c);assertThat(stopped.status()).isEqualTo("CANCELED");assertThat(stopped.error()).contains("超时");assertThat(calls).hasValue(1);
+        } finally {release.countDown();}
+    }
+    @Test void feedbackCanBeResolvedWithoutChangingOriginalEvidenceAndConflictsAreRejected() throws Exception {
+        var c=seed();var d=publish(c,"PROMPT","feedback");completeAgent(c);fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));var run=waitRun(c);
+        var item=reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"FEEDBACK","RECEIVED","下载按钮没有响应，请排查"));
+        support.update(item.id(),new SupportFeedbackController.Update("IN_PROGRESS","正在检查下载响应",0));
+        assertThatThrownBy(()->support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","修复已经验证通过",0))).hasMessageContaining("已更新");
+        assertThatThrownBy(()->support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","",1))).isInstanceOf(IllegalArgumentException.class);
+        support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","下载入口已修复并验证",1));
+        var saved=reviews.list(c.project(),c.session(),run.id()).getFirst();assertThat(saved.supportStatus()).isEqualTo("RESOLVED");assertThat(saved.note()).isEqualTo(item.note());assertThat(saved.resolution()).contains("已修复");
+        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo(run.status());
+        assertThat(metrics.read()).containsKeys("counts","p95Seconds","recentFailures","usage");
+    }
+
+
+    @Test void historicalBrowserRunsProjectActualArtifactsWithoutRewritingExecutionHistory() {
+        var c = seed();
+        var d = fixed.retainBrowser(c.run(), UUID.randomUUID().toString(), "a".repeat(64), c.input()); completeAgent(c);
+        var run = UUID.randomUUID().toString(); var task = UUID.randomUUID().toString();
+        var step = d.implementation().steps().getFirst();
+        var record = new FixedWorkService.Bound(c.input(), 1, "execution.md", "FILE");
+        var original = json.writeValueAsString(List.of(new FixedWorkService.StageResult(step.id(), step.title(), "SUCCEEDED", List.of(), record, "")));
+        jdbc.sql("insert into fixed_work_run(id,definition_id,session_id,request_id,status,snapshot_json,stages_json,created_at) values(:id,:definition,:session,:id,'SUCCEEDED','{}',:stages,CURRENT_TIMESTAMP)")
+                .param("id", run).param("definition", d.id()).param("session", c.session()).param("stages", original).update();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result,reconciled) values(:id,:step,'default',:session,'{}',true)")
+                .param("id", task).param("step", run + ":" + step.id()).param("session", c.session()).update();
+        var actual = new FixedWorkService.Bound("actual-output", 1, "list.md", "FILE");
+        when(browserValidation.archivedTaskFiles(task)).thenReturn(List.of(actual));
+        var projected = fixed.authorizedRun(c.project(), c.session(), run);
+        assertThat(projected.stages().getFirst().output().resourceId()).isEqualTo("actual-output");
+        assertThat(projected.businessStages().getFirst().outputs().stream().filter(o -> "PRIMARY".equals(o.role())).map(AgentWorkService.ResourceRef::resourceId)).containsExactly("actual-output");
+        assertThat(jdbc.sql("select stages_json from fixed_work_run where id=:id").param("id", run).query(String.class).single()).isEqualTo(original);
     }
 }

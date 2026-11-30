@@ -73,7 +73,7 @@ async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
             {'type': 'item.completed', 'item': {'id': 'final', 'type': 'agent_message', 'text': '已完成'}},
         ]
         if outcome in {'completed', 'reconnect'}:
-            events.append({'type': 'turn.completed'})
+            events.append({'type': 'turn.completed', 'usage': {'input_tokens': 120, 'output_tokens': 30, 'cached_input_tokens': 80}})
         if outcome == 'reconnect':
             events.insert(0, {'type': 'error', 'message': 'Reconnecting...'})
         if outcome == 'cancel':
@@ -98,6 +98,7 @@ async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
         assert events[-1]['type'] == ('waiting_confirmation' if outcome == 'approval' else 'completed')
         if outcome != 'approval':
             assert events[-1]['content'] == '已完成'
+            assert [e for e in events if e['type'] == 'usage'] == [{'type':'usage', 'inputTokens':120, 'outputTokens':30, 'cachedInputTokens':80}]
             assert [e['message'] for e in events if e['type'] == 'message'] == ['正在处理', '已', '已完成']
     assert stopped
 
@@ -107,3 +108,59 @@ async def test_missing_codex_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(llm, '_codex_cli_path', lambda: None)
     with pytest.raises(RuntimeError, match='CODEX_CLI_PATH'):
         _ = [event async for event in run_codex_stream(request())]
+
+@pytest.mark.parametrize("detail, expected", [
+    ({"message": "429 Too Many Requests sk-private"}, "429"),
+    ("401 unauthorized", "登录凭证"),
+    ("model not found", "模型不可用"),
+    ("stream disconnected", "连接失败"),
+    ("MCP initialization failed", "工具连接"),
+])
+def test_failure_classification_is_actionable_without_secrets(detail, expected):
+    from app.agent.codex_runtime import codex_failure_message
+    message = codex_failure_message(detail)
+    assert expected in message
+    assert "sk-private" not in message
+
+@pytest.mark.parametrize("selected", ["codex-cli", "opencode"])
+def test_http_dispatch_uses_session_runtime_not_server_default(monkeypatch, selected):
+    from fastapi.testclient import TestClient
+    from app.api.app import app
+    from app.config import settings
+    from app.agent import codex_runtime, opencode_runtime
+    seen = []
+    async def codex(req):
+        seen.append("codex-cli")
+        yield {"type": "final", "content": "ok"}
+    async def opencode(req):
+        seen.append("opencode")
+        yield {"type": "final", "content": "ok"}
+    monkeypatch.setattr(settings, "agent_runtime", "deep-agents")
+    monkeypatch.setattr(codex_runtime, "run_codex_stream", codex)
+    monkeypatch.setattr(opencode_runtime, "run_opencode_stream", opencode)
+    payload=request().model_dump(by_alias=True)
+    payload["runtime"] = selected
+    response=TestClient(app).post("/v1/agent/runs/stream", json=payload)
+    assert response.status_code == 200
+    assert seen == [selected]
+
+
+def test_http_rejects_unknown_runtime_before_execution():
+    from fastapi.testclient import TestClient
+    from app.api.app import app
+    payload=request().model_dump(by_alias=True)
+    payload["runtime"]="unknown"
+    assert TestClient(app).post("/v1/agent/runs/stream",json=payload).status_code == 422
+
+
+def test_desktop_cli_discovery_survives_bundle_update(monkeypatch):
+    from app.llm import settings
+    from unittest.mock import patch
+    modern = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    legacy = "/Applications/ChatGPT.app/Contents/Resources/codex"
+    monkeypatch.setattr(settings, "codex_cli_path", "/missing/codex")
+    monkeypatch.setattr("app.llm.shutil.which", lambda _: None)
+    with patch.object(Path, "is_file", lambda self: str(self) in (modern, legacy)), patch("app.llm.os.access", lambda path, mode: path == modern):
+        assert llm._codex_cli_path() == modern
+    with patch.object(Path, "is_file", lambda self: str(self) == legacy), patch("app.llm.os.access", lambda path, mode: True):
+        assert llm._codex_cli_path() == legacy

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Download, LoaderCircle, Play, ExternalLink } from 'lucide-vue-next'
 import { api } from '../api/client'
 import AssistantRichText from './AssistantRichText.vue'
+import BrowserApprovalDialog from './BrowserApprovalDialog.vue'
 import { browserInteraction } from '../domain/browserInteraction'
 import { procedureLabel } from '../domain/procedureStatus'
 
@@ -10,6 +11,8 @@ type Tasks = Awaited<ReturnType<typeof api.browserAgentTasks>>
 const props = defineProps<{ sessionId: string; stepIds?: string[]; items?: Tasks }>()
 const emit = defineEmits<{ present: [value: boolean]; active: [value: boolean]; updated: [value: Tasks] }>()
 const tasks = ref<Awaited<ReturnType<typeof api.browserAgentTasks>>>([])
+const message = (task: Tasks[number]) => task.status.message?.parts.map(part => part.text || '').join('') || ''
+const isApproval = (task: Tasks[number]) => task.status.state === 'input-required' && task.metadata?.interaction?.kind === 'APPROVAL'
 const error = ref('')
 const busy = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
@@ -38,7 +41,7 @@ async function refresh() {
     if (version !== generation) void refresh()
   }
 }
-async function control(id: string, action: 'resume' | 'approve' | 'cancel' | 'focus', promptId?: number) {
+async function control(id: string, action: 'resume' | 'approve' | 'cancel' | 'focus' | 'finalize', promptId?: number) {
   if (busy.value) return
   busy.value = id
   const version = generation
@@ -54,23 +57,33 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
 <template>
   <section v-if="visibleTasks.length || error" class="browser-tasks" aria-label="浏览器任务">
     <div v-for="task in visibleTasks" :key="task.id" class="browser-task">
-      <LoaderCircle v-if="['working', 'submitted'].includes(task.status.state)" class="spinning" :size="14" />
-      <span>{{ task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? '执行已停止' : task.status.state === 'failed' ? '执行未完成' : '正在处理网页操作' }}</span>
+      <LoaderCircle v-if="['working', 'submitted'].includes(task.status.state) || (task.procedureState || task.metadata?.procedureState) === 'FINALIZING'" class="spinning" :size="14" />
+      <span>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '网页操作已完成，正在整理固定工序' : task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '已停止 · 已保留成果' : '执行已停止') : task.status.state === 'failed' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '部分完成' : '执行未完成') : '正在处理网页操作' }}</span>
       <details v-if="task.status.state === 'completed'" class="procedure-state">
         <summary>{{ procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
-        <div>{{ task.procedureIssue || task.procedureError || task.metadata?.procedureError || '已保存固定工具与输入绑定；不会为验证而自动重复提交。' }}</div>
+        <div>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '正在从操作记录中整理最终步骤和数据绑定，校验通过后自动保存；不会重复执行网页操作。' : task.procedureIssue || task.procedureError || task.metadata?.procedureError || '已保存固定工具与输入绑定；不会为验证而自动重复提交。' }}</div>
         <a v-for="file in task.files?.filter(file => file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name">查看技术实现</a>
       </details>
       <a v-for="file in task.files?.filter(file => !file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name" :title="file.name" class="download"><Download :size="14" />{{ file.name }}</a>
-      <button v-if="task.status.state === 'input-required'" class="continue-action" :disabled="!!busy" @click="control(task.id, browserInteraction(task.metadata?.interaction?.kind).action, task.metadata?.promptId)"><Play :size="14" />{{ browserInteraction(task.metadata?.interaction?.kind).label }}</button>
+      <button v-if="task.status.state === 'input-required' && !isApproval(task)" class="continue-action" :disabled="!!busy" @click="control(task.id, browserInteraction(task.metadata?.interaction?.kind).action, task.metadata?.promptId)"><Play :size="14" />{{ browserInteraction(task.metadata?.interaction?.kind).label }}</button>
       <button v-if="task.status.state === 'input-required' && task.metadata?.canFocus" class="continue-action" :disabled="!!busy" @click="control(task.id, 'focus', task.metadata?.promptId)"><ExternalLink :size="14" />打开操作窗口</button>
-      <AssistantRichText v-if="task.status.message" class="task-reply" :content="task.status.message.parts.map(part => part.text || '').join('')" />
+      <BrowserApprovalDialog v-if="isApproval(task) && !props.items" :key="`${task.id}-${task.metadata?.promptId}`" :content="message(task)" :busy="!!busy" :error="error" @approve="control(task.id, 'approve', task.metadata?.promptId)" @cancel="control(task.id, 'cancel', task.metadata?.promptId)" />
+      <template v-if="message(task) && !isApproval(task)">
+        <AssistantRichText v-if="message(task).length <= 240" class="task-reply" :content="message(task)" />
+        <template v-else>
+          <p class="task-summary">{{ task.status.state === 'failed' ? '本次任务未完成，请先核对实际结果，不要重复提交。' : task.status.state === 'completed' ? '本次操作已完成，结果与附件见下方详情。' : '任务需要处理，请查看详情。' }}</p>
+          <details class="task-details"><summary>查看详细记录</summary><AssistantRichText class="task-reply" :content="message(task)" /></details>
+        </template>
+      </template>
     </div>
     <p v-if="error" role="alert">{{ error }} <button class="text-button" @click="refresh">重试</button></p>
   </section>
 </template>
 
 <style scoped>
+.task-summary { flex-basis: 100%; margin: 4px 0; color: var(--text-body, #334155); }
+.task-details { flex-basis: 100%; min-width: 0; }
+.task-details summary { cursor: pointer; color: #64748b; }
 .browser-tasks { min-width: 0; padding: 4px 0; }
 .browser-task { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; padding: 4px 0; }
 .browser-task > span { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; max-height: 96px; overflow: auto; }

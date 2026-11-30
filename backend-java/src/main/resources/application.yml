@@ -27,6 +27,13 @@ management:
         include: health,info,metrics
 
 finflow:
+  release:
+    mode: ${FINFLOW_RELEASE_MODE:local}
+  limits:
+    enabled: ${FINFLOW_LIMITS_ENABLED:${finflow.auth.enabled:true}}
+    concurrent-per-kind: ${FINFLOW_CONCURRENT_PER_KIND:4}
+    concurrent-per-user-per-kind: ${FINFLOW_CONCURRENT_PER_USER_PER_KIND:1}
+    daily-runs-per-user: ${FINFLOW_DAILY_RUNS_PER_USER:200}
   auth:
     enabled: ${FINFLOW_AUTH_ENABLED:true}
     default-username: ${FINFLOW_AUTH_DEFAULT_USERNAME:default}

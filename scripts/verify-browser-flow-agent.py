@@ -35,8 +35,9 @@ async def main():
     os.environ.update(ANONYMIZED_TELEMETRY='false', BROWSER_USE_CLOUD_SYNC='false', NO_PROXY='localhost,127.0.0.1,::1')
     server = ThreadingHTTPServer(('127.0.0.1',0), Page)
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    spec = BrowserGoal(url=f'http://127.0.0.1:{server.server_port}/', approval_mode='AUTO', allowed_domains=['127.0.0.1'],
-        goal='读取当前页面的库存数量和单位，生成简短库存日报，报告抬头为Team。把报告填入报告内容框，点击一次保存本地报告，核验页面已保存内容，并导出Markdown。抬头作为可修改输入，库存必须绑定本轮页面数据，留下可重复执行的固定工序。不访问其他网站。')
+    live = os.environ.get('VERIFY_LIVE_DRAFT') == '1'
+    spec = BrowserGoal(url=f'http://127.0.0.1:{server.server_port}/', approval_mode='CONFIRM' if live else 'AUTO', allowed_domains=['127.0.0.1'],
+        goal='读取当前页面的库存数量和单位，生成简短库存日报，报告抬头为Team。把报告填入报告内容框，点击一次保存本地报告，核验页面已保存内容，并导出Markdown。抬头作为可修改输入，库存必须绑定本轮页面数据，留下可重复执行的固定工序。不访问其他网站。'+('保存前展示完整报告，获得用户确认后执行。' if live else ''))
     async def progress(message): print(message, flush=True)
     async def human(message, kind='INPUT'):
         if kind == 'APPROVAL': return {'decision':'approved','source':'local_fixture_policy'}
@@ -44,9 +45,22 @@ async def main():
     try:
         with tempfile.TemporaryDirectory() as root:
             first = Path(root)/'first'; first.mkdir()
-            result = await BrowserUseRuntime().run(spec, first, progress, human)
+            if live:
+                from app.browser_agent.live_draft import LiveDraft, active_draft
+                draft = LiveDraft(Path(root)/'draft.json', 'fixture', spec, Path(root)/'history.json')
+                token = active_draft.set(draft)
+                try:
+                    result = await BrowserUseRuntime().run(spec, first, progress, human)
+                finally:
+                    active_draft.reset(token)
+            else:
+                result = await BrowserUseRuntime().run(spec, first, progress, human)
             bundle = result.get('procedure')
             assert bundle and bundle['version'] == 2, result.get('procedureError')
+            assert bundle['provenance']['method'] == ('live_compiled' if live else 'automatic_finalization')
+            if live:
+                assert bundle['validation']['businessOutcome'] == 'independent_verifier_passed'
+            (ROOT/'.run/local-inventory-finalized-procedure.json').write_text(json.dumps(bundle,ensure_ascii=False,indent=2))
             params = dict(bundle['parameters'])
             key = next(k for k,v in params.items() if v == 'Team')
             params[key] = 'Operations'
@@ -56,7 +70,8 @@ async def main():
             documents = [base64.b64decode(f['bytes']).decode() for f in replay['files'] if f['name'].endswith('.md')]
             assert documents and any('39' in text and 'Operations' in text for text in documents), documents
             report = {'passed':True, 'version':bundle['version'], 'parameterNames':list(params),
-                      'firstExecution':'succeeded', 'replay':'succeeded', 'externalSubmissions':0}
+                      'firstExecution':'succeeded', 'replay':'succeeded', 'externalSubmissions':0,
+                      'automaticFinalization':True,'liveCompiled':live,'finalizationAttempts':bundle['provenance']['finalizationAttempts']}
             (ROOT/'.run/browser-flow-agent-result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
             print(json.dumps(report, ensure_ascii=False),flush=True)
     finally:

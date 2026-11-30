@@ -59,16 +59,121 @@ public class BrowserAgentService implements FixedInteractionHandler {
         return (Map<String, Object>) response.get("result");
     }
 
+    void requireArchivedReplay() {
+        Map<?, ?> health;
+        try {
+            health = client.get().uri("/health").retrieve().bodyToMono(Map.class)
+                    .timeout(Duration.ofSeconds(5)).block();
+        } catch (RuntimeException error) {
+            throw new IllegalStateException("浏览器服务暂时不可用，本次重跑尚未启动；请恢复服务后重试", error);
+        }
+        if (health == null || !(health.get("capabilities") instanceof List<?> capabilities)
+                || !capabilities.contains("archived-replay-v1"))
+            throw new IllegalStateException("浏览器服务版本过旧，不支持当前工作重跑；请更新并重启浏览器服务。本次尚未执行");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> procedureRequest(String path, Map<String, Object> body) {
+        try {
+            var response = client.post().uri(path).header("Authorization", "Bearer " + token)
+                    .header("X-Finflow-Owner", ActorContext.current()).bodyValue(body).retrieve()
+                    .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>() {})
+                    .timeout(Duration.ofSeconds(20)).block();
+            if (response == null) throw new IllegalStateException("流程校验服务未返回结果");
+            return response;
+        } catch (org.springframework.web.reactive.function.client.WebClientResponseException error) {
+            if (error.getStatusCode().value() == 422) {
+                var detail = json.readValue(error.getResponseBodyAsString(), Map.class);
+                throw new ProcedureValidationException(Objects.toString(detail.get("error"), "浏览器流程校验失败"));
+            }
+            throw new IllegalStateException("浏览器流程校验服务不可用，已阻止发布和执行；请检查8003服务版本", error);
+        }
+    }
+
+    static final class ProcedureValidationException extends IllegalArgumentException {
+        ProcedureValidationException(String message) { super(message); }
+    }
+
+    void validateBundle(Map<String, Object> bundle) {
+        var result = procedureRequest("/procedures/validate", Map.of("bundle", bundle));
+        if (!"passed".equals(result.get("status")) || !"page-sequence-v1".equals(result.get("revision")))
+            throw new IllegalStateException("浏览器页面依赖未通过校验，不能发布或执行");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> archivedBundle(String source, String hash, String expectedSession) {
+        if (!session(source).equals(expectedSession)) throw new IllegalArgumentException("浏览器实现不属于当前工作");
+        var revisions = technicalArtifacts.list("BROWSER_REVISION", source + ":" + hash);
+        var saved = revisions.isEmpty() ? technicalArtifacts.list("BROWSER", source) : revisions;
+        var script = saved.stream().filter(a -> a.part().equals("@script")).findFirst()
+                .orElseThrow(() -> new IllegalStateException("浏览器脚本尚未归档，不能发布或执行"));
+        var bundle = json.readValue(technicalArtifacts.read(script), Map.class);
+        if (!hash.equals(bundle.get("hash"))) throw new IllegalArgumentException("归档浏览器脚本版本不匹配");
+        return bundle;
+    }
+
+    public void validateReference(String source, String hash, String expectedSession) {
+        validateBundle(archivedBundle(source, hash, expectedSession));
+    }
+
+    /** A new immutable implementation revision; never submits a browser task. */
+    @org.springframework.transaction.annotation.Transactional
+    public FixedWorkService.Definition repairPages(String source, String expectedDefinitionId) {
+        var sessionId = session(source);
+        jdbc.sql("select id from assistant_session where id=:id for update").param("id",sessionId).query(String.class).single();
+        var project = jdbc.sql("select project_id from fixed_work_definition where id=:id and session_id=:session")
+                .param("id",expectedDefinitionId).param("session",sessionId).query(String.class).optional()
+                .orElseThrow(() -> new IllegalArgumentException("工作版本不存在"));
+        var current = fixedWorks.state(project,sessionId).definition();
+        if (current == null || !current.id().equals(expectedDefinitionId)) throw new IllegalStateException("工作版本已变化，请刷新后修复");
+        var changed = new ArrayList<FixedWorkDefinition.Step>();
+        boolean found = false;
+        for (var step : current.implementation().steps()) {
+            if (!"TOOL".equals(step.kind())) { changed.add(step); continue; }
+            var call = FixedToolCall.parse(json,step);
+            if (!"browser.replay".equals(call.tool()) || !source.equals(call.arguments().get("sourceTask"))) { changed.add(step); continue; }
+            var oldHash = Objects.toString(call.arguments().get("hash"));
+            var bundle = archivedBundle(source,oldHash,sessionId);
+            var repaired = procedureRequest("/procedures/repair",Map.of("taskId",source,"bundle",bundle));
+            validateBundle(repaired);
+            var hash = Objects.toString(repaired.get("hash"));
+            technicalArtifacts.save(project,"BROWSER_REVISION",source+":"+hash,"@script",
+                    "浏览器页面修复-"+source.substring(0,8)+".json",json.writeValueAsString(repaired));
+            var args = new LinkedHashMap<String,Object>(call.arguments()); args.put("hash",hash);
+            var code = json.writeValueAsString(Map.of("tool",call.tool(),"version",call.version(),"arguments",args));
+            changed.add(new FixedWorkDefinition.Step(step.id(),step.title(),step.kind(),code,step.outputName(),step.inputs()));
+            found = true;
+        }
+        if (!found) throw new IllegalArgumentException("当前工作未引用该浏览器流程");
+        var old = current.implementation();
+        var proposal = new FixedWorkDefinition(old.title(),changed,old.modelSnapshot(),old.businessStages(),old.results(),old.inputGuide(),old.checks());
+        return fixedWorks.publishDefinition(project,sessionId,Map.of("implementation",proposal,"expected_version",current.version()));
+    }
+
+    static boolean requiresExplicitConfirmation(String text) {
+        return java.util.regex.Pattern.compile("(?is)(发送|提交|付款|支付|删除|发布|操作)前[^。；;]{0,100}(确认|同意|批准|审批)|(获得|得到|等待|经过|经我|经用户)[^。；;]{0,40}(确认|同意|批准)|(未经|未获)[^。；;]{0,30}(确认|同意|批准)|(不要|禁止|不得)自动(发送|提交|付款|支付|删除|发布)|(ask|wait|obtain|require|get)[^.;]{0,70}(my|user|human|explicit)[^.;]{0,30}(approval|confirmation|consent)|(approval|confirmation|consent)[^.;]{0,35}before[^.;]{0,30}(send|submit|pay|publish|delet)")
+                .matcher(text == null ? "" : text).find();
+    }
+
     public Map<String, Object> start(String stepId, Map<String, Object> goal) {
         authorizations.requireDomains(goal);
         var existing = jdbc.sql("select task_id from browser_agent_task where step_id=:step and owner_id=:owner")
                 .param("step", stepId).param("owner", ActorContext.current()).query(String.class).optional();
         if (existing.isPresent()) return status(existing.get());
+        var businessPlan = jdbc.sql("select w.stages_json from agent_work w join assistant_run r on r.id=w.run_id join assistant_plan_step s on s.plan_id=r.plan_id where s.id=:step order by r.created_at desc limit 1")
+                .param("step", stepId).query(String.class).optional().orElse("[]");
+        var plannedStages=Arrays.asList(json.readValue(businessPlan, AgentWorkService.Stage[].class));
+        if (plannedStages.size()>1 && plannedStages.stream().anyMatch(s -> !Set.of("PENDING","RUNNING").contains(s.status()) || !s.outputs().isEmpty()))
+            throw new IllegalStateException("当前计划包含已有独立成果或待处理事项，不能把它们关联到一次新浏览器执行；请保留原工序并明确新的业务目标。");
         var mode = jdbc.sql("select p.execution_mode from assistant_plan p join assistant_plan_step s on s.plan_id=p.id where s.id=:id")
                 .param("id", stepId).query(String.class).single();
         goal = new LinkedHashMap<>(goal);
         goal.put("allowed_domains", BrowserAuthorizationService.requestedDomains(goal));
+        if (plannedStages.size()>1) goal.put("business_stages",plannedStages.stream().map(s -> Map.of("id",s.id(),"title",s.title())).toList());
         goal.put("approval_mode", "AUTO".equalsIgnoreCase(mode) ? "AUTO" : "CONFIRM");
+        var originalGoal = jdbc.sql("select p.goal from assistant_plan p join assistant_plan_step s on s.plan_id=p.id where s.id=:id")
+                .param("id",stepId).query(String.class).single();
+        goal.put("require_confirmation", Boolean.TRUE.equals(goal.get("require_confirmation")) || requiresExplicitConfirmation(originalGoal));
         var session = jdbc.sql("select r.session_id from assistant_run r join assistant_plan_step s on s.plan_id=r.plan_id where s.id=:id order by r.created_at desc limit 1")
                 .param("id", stepId).query(String.class).single();
         var task = rpc("message/send", Map.of("message", Map.of("kind", "message", "role", "user", "messageId", stepId,
@@ -103,14 +208,28 @@ public class BrowserAgentService implements FixedInteractionHandler {
                 join assistant_run r on r.plan_id=s.plan_id and r.session_id=b.session_id
                 where b.task_id=:id and b.owner_id=:owner
                 """).param("id", id).param("owner", ActorContext.current()).query(String.class).list());
-        if (knowledge != null) adoptHistory(id, result);
-        if (knowledge != null && result.get("metadata") instanceof Map<?, ?> meta && meta.get("procedure") instanceof Map<?, ?> procedure) {
-            try { result.put("savedProcedure", retain(id, result, procedure)); }
-            catch (RuntimeException error) { result.put("procedureError", error.getMessage()); }
-        }
         if (knowledge != null) {
             try { result.put("archivedResources", archiveTaskFiles(id, result)); }
             catch (RuntimeException error) { result.put("archiveIssue", "附件仍可下载，但项目资源归档失败：" + error.getMessage()); }
+        }
+        if (knowledge != null) adoptHistory(id, result);
+        if (knowledge != null && result.get("metadata") instanceof Map<?, ?> meta && meta.get("procedure") instanceof Map<?, ?> procedure) {
+            var blocked = jdbc.sql("select reconciliation_error from browser_agent_task where task_id=:id and owner_id=:owner and reconciled=true")
+                    .param("id", id).param("owner", ActorContext.current()).query(String.class).optional().orElse("");
+            if (blocked.startsWith("STATIC_VALIDATION: ")) {
+                result.put("procedureError", blocked.substring("STATIC_VALIDATION: ".length()));
+                result.put("procedureValidationBlocked", true);
+            } else {
+                try { result.put("savedProcedure", retain(id, result, procedure)); }
+                catch (ProcedureValidationException error) {
+                    result.put("procedureError", error.getMessage());
+                    result.put("procedureValidationBlocked", true);
+                }
+                catch (RuntimeException error) {
+                    result.put("procedureError", Objects.toString(error.getMessage(), "工序归档待重试"));
+                    result.put("procedureRetryable", true);
+                }
+            }
         }
         var files = new ArrayList<Map<String, String>>();
         if (result.remove("artifacts") instanceof List<?> artifacts) {
@@ -128,10 +247,15 @@ public class BrowserAgentService implements FixedInteractionHandler {
     }
 
     private synchronized List<AgentWorkService.ResourceRef> archiveTaskFiles(String id, Map<String, Object> task) {
-        if (!(task.get("status") instanceof Map<?, ?> state) || !"completed".equals(state.get("state"))) return List.of();
+        if (!(task.get("status") instanceof Map<?, ?> state)) return List.of();
+        boolean partial = Set.of("failed", "canceled").contains(state.get("state")) && task.get("metadata") instanceof Map<?, ?> meta
+                && Boolean.TRUE.equals(meta.get("partialResults"));
+        if (!"completed".equals(state.get("state")) && !partial) return List.of();
         var run = jdbc.sql("select r.id from browser_agent_task b join assistant_plan_step s on s.id=b.step_id join assistant_run r on r.plan_id=s.plan_id and r.session_id=b.session_id where b.task_id=:id and b.owner_id=:owner order by r.created_at desc limit 1")
                 .param("id", id).param("owner", ActorContext.current()).query(String.class).optional();
-        if (run.isEmpty()) return List.of();
+        var project = run.map(fixedWorks::projectForRun).orElseGet(() -> jdbc.sql("select d.project_id from browser_agent_task b join fixed_work_run r on b.step_id like concat(r.id, ':%') and b.session_id=r.session_id join fixed_work_definition d on d.id=r.definition_id where b.task_id=:id and b.owner_id=:owner")
+                .param("id", id).param("owner", ActorContext.current()).query(String.class).optional().orElse(null));
+        if (project == null) return List.of();
         var refs = new ArrayList<AgentWorkService.ResourceRef>();
         if (!(task.get("artifacts") instanceof List<?> artifacts)) return refs;
         for (int i = 0; i < artifacts.size(); i++) {
@@ -144,13 +268,13 @@ public class BrowserAgentService implements FixedInteractionHandler {
                 if (name.startsWith("browser-procedure")) continue;
                 var key = i + ":" + j;
                 var saved = jdbc.sql("select resource_id,resource_version from browser_task_artifact where task_id=:id and part_key=:key")
-                        .param("id", id).param("key", key).query((rs, row) -> new AgentWorkService.ResourceRef(rs.getString(1), rs.getInt(2), "SUPPORTING")).optional();
+                        .param("id", id).param("key", key).query((rs, row) -> new AgentWorkService.ResourceRef(rs.getString(1), rs.getInt(2), "PRIMARY")).optional();
                 if (saved.isPresent()) { refs.add(saved.get()); continue; }
-                var resource = knowledge.importBytes(fixedWorks.projectForRun(run.get()), name,
+                var resource = knowledge.importBytes(project, name,
                         Objects.toString(file.get("mimeType"), "application/octet-stream"), Base64.getDecoder().decode(bytes));
                 jdbc.sql("insert into browser_task_artifact(task_id,part_key,resource_id,resource_version) values(:id,:key,:resource,:version)")
                         .param("id", id).param("key", key).param("resource", resource.id()).param("version", resource.currentVersion()).update();
-                refs.add(new AgentWorkService.ResourceRef(resource.id(), resource.currentVersion(), "SUPPORTING"));
+                refs.add(new AgentWorkService.ResourceRef(resource.id(), resource.currentVersion(), "PRIMARY"));
             }
         }
         return refs;
@@ -161,36 +285,104 @@ public class BrowserAgentService implements FixedInteractionHandler {
         var saved = task.get("savedProcedure") instanceof Map<?, ?> value ? value : Map.of();
         var issue = Objects.toString(task.getOrDefault("procedureError", meta.getOrDefault("procedureError", null)), "");
         var state = Objects.toString(meta.get("procedureState"), "");
-        if (!issue.isBlank()) state = "NEEDS_REVIEW";
+        if (!issue.isBlank()) state = Boolean.TRUE.equals(task.get("procedureRetryable")) ? "ARCHIVE_PENDING" : "NEEDS_REVIEW";
+        else if ("REPLAY_SUCCEEDED".equals(state)) { /* Keep actual replay evidence. */ }
         else if (saved.containsKey("definitionId")) state = "PUBLISHED";
+        else if (saved.get("notice") != null) state = "NEEDS_REVIEW";
         else if (meta.containsKey("procedure")) state = "READY";
         else if (state.isBlank() && task.get("status") instanceof Map<?, ?> status && "completed".equals(status.get("state")))
             state = "NOT_GENERATED";
+        if (state.isBlank() && task.get("status") instanceof Map<?, ?> status && "failed".equals(status.get("state")))
+            state = "NOT_GENERATED";
         if (!state.isBlank()) task.put("procedureState", state);
+        task.remove("procedureIssue");
         if (!issue.isBlank()) task.put("procedureIssue", issue);
         else if (saved.get("notice") != null) task.put("procedureIssue", saved.get("notice"));
+        if (!meta.containsKey("procedure") && !saved.containsKey("definitionId")
+                && task.get("status") instanceof Map<?, ?> status
+                && Set.of("failed", "canceled", "rejected").contains(status.get("state")))
+            describeFinalizationBlocker(task);
+    }
+
+    static void describeFinalizationBlocker(Map<String, Object> task) {
+        var status = task.get("status") instanceof Map<?, ?> m ? m : Map.of();
+        var meta = task.get("metadata") instanceof Map<?, ?> m ? m : Map.of();
+        boolean partial = Boolean.TRUE.equals(meta.get("partialResults"));
+        var state = Objects.toString(status.get("state"), "unknown");
+        boolean terminal = Set.of("failed", "canceled", "rejected").contains(state);
+        var reason = partial ? "原任务部分完成，已有成果保留；尚未取得完整业务结果，不能发布完整工序。"
+                : terminal ? "原任务未成功完成，现有记录不能证明完整流程可用。"
+                : "原任务尚未结束，请等待执行结果后再整理工序。";
+        var assessment = new LinkedHashMap<String, Object>();
+        assessment.put("code", partial ? "SOURCE_PARTIAL" : terminal ? "SOURCE_UNSUCCESSFUL" : "SOURCE_PENDING");
+        assessment.put("canFinalize", false);
+        assessment.put("retryable", false);
+        assessment.put("businessState", partial ? "PARTIAL" : state);
+        assessment.put("reason", reason);
+        assessment.put("nextAction", terminal
+                ? "从原任务结果说明缺失内容。仅整理历史记录无法补齐未取得的结果；停止重复固化，保留现有成果。补齐业务结果需另行获得执行授权。"
+                : "等待原任务结束；不要重复启动任务。");
+        if (status.get("message") != null) assessment.put("sourceResult", status.get("message"));
+        task.put("repairAssessment", assessment);
+        task.put("procedureState", terminal ? "NEEDS_REVIEW" : "NOT_GENERATED");
+        task.put("procedureIssue", reason);
+        task.put("procedureRetryable", false);
     }
 
     @SuppressWarnings("unchecked")
     private synchronized void adoptHistory(String id, Map<String,Object> task) {
+        adoptHistory(id, task, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private synchronized void adoptHistory(String id, Map<String,Object> task, boolean retry) {
         if (!(task.get("status") instanceof Map<?,?> state) || !"completed".equals(state.get("state"))
-                || !(task.get("metadata") instanceof Map<?,?> metadata) || metadata.containsKey("procedure") || metadata.containsKey("procedureError")) return;
+                || !(task.get("metadata") instanceof Map<?,?> metadata) || metadata.containsKey("procedure")
+                || !retry && "final-flow-v5".equals(metadata.get("procedureArchiveRevision"))) return;
         var args = jdbc.sql("select s.arguments_json from browser_agent_task b join assistant_plan_step s on s.id=b.step_id where b.task_id=:id and b.owner_id=:owner")
                 .param("id",id).param("owner",ActorContext.current()).query(String.class).optional();
         if (args.isEmpty()) return; // Replays do not create another implementation.
         var meta = new LinkedHashMap<String,Object>(); metadata.forEach((k,v)->meta.put(k.toString(),v));
         try {
             var bundle = client.post().uri("/procedures/export").header("Authorization", "Bearer " + token).header("X-Finflow-Owner",ActorContext.current())
-                    .bodyValue(Map.of("taskId",id,"goal",json.readValue(args.get(),Map.class))).retrieve()
+                    .bodyValue(Map.of("taskId",id,"goal",json.readValue(args.get(),Map.class),"retry",retry)).retrieve()
                     .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>(){}).timeout(Duration.ofSeconds(20)).block();
             if (bundle == null) return;
-            meta.put("procedure",Map.of("hash",bundle.get("hash"),"parameters",bundle.get("parameters"),"engine",bundle.get("engine"), "allowed_domains", bundle.getOrDefault("allowed_domains", List.of())));
+            if ("finalizing".equals(bundle.get("status"))) {
+                meta.remove("procedureError");
+                meta.remove("procedureArchiveRevision");
+                task.remove("procedureError");
+                task.remove("procedureIssue");
+                meta.put("procedureState", "FINALIZING");
+                task.put("metadata", meta);
+                jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id and owner_id=:owner")
+                        .param("result", json.writeValueAsString(task)).param("id", id).param("owner", ActorContext.current()).update();
+                return;
+            }
+            meta.put("procedureArchiveRevision", "final-flow-v5");
+            meta.put("procedureCompilerRevision", "final-flow-v5");
+            meta.remove("procedureError");
+            meta.put("procedureState", "READY");
+            task.remove("procedureError");
+            task.remove("procedureIssue");
+            meta.put("procedure",Map.of("hash",bundle.get("hash"),"parameters",bundle.get("parameters"),"engine",bundle.get("engine"), "allowed_domains", bundle.getOrDefault("allowed_domains", List.of()),
+                    "validation", bundle.getOrDefault("validation", Map.of())));
             var artifacts = new ArrayList<Object>((List<?>)task.getOrDefault("artifacts",List.of()));
             artifacts.add(Map.of("artifactId","procedure","name","固定浏览器脚本","parts",List.of(Map.of("kind","file","file",Map.of("name","browser-procedure.json","mimeType","application/json","bytes",Base64.getEncoder().encodeToString(json.writeValueAsString(bundle).getBytes(java.nio.charset.StandardCharsets.UTF_8)))))));
             task.put("artifacts",artifacts);
-        } catch (org.springframework.web.reactive.function.client.WebClientResponseException.UnprocessableEntity error) {
-            meta.put("procedureError","历史操作不能直接固化，请检查操作记录并整理实现");
-        } catch (RuntimeException error) { task.put("procedureError","脚本暂未归档，独立浏览器服务恢复后重试"); return; }
+        } catch (org.springframework.web.reactive.function.client.WebClientResponseException error) {
+            if (error.getStatusCode().value() != 422) {
+                task.put("procedureRetryable", true);
+                task.put("procedureError", "脚本暂未归档，独立浏览器服务恢复后重试");
+                return;
+            }
+            meta.put("procedureArchiveRevision", "final-flow-v5");
+            meta.put("procedureCompilerRevision", "final-flow-v5");
+            meta.put("procedureState", "NEEDS_REVIEW");
+            task.remove("procedureError");
+            var detail = json.readValue(error.getResponseBodyAsString(), Map.class);
+            meta.put("procedureError", Objects.toString(detail.get("error"), "最终流程自动整理未通过校验"));
+        } catch (RuntimeException error) { task.put("procedureRetryable", true); task.put("procedureError","脚本暂未归档，独立浏览器服务恢复后重试"); return; }
         task.put("metadata",meta);
         jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id and owner_id=:owner")
                 .param("result",json.writeValueAsString(task)).param("id",id).param("owner",ActorContext.current()).update();
@@ -198,11 +390,21 @@ public class BrowserAgentService implements FixedInteractionHandler {
 
     private synchronized Map<String, Object> retain(String id, Map<String, Object> task, Map<?, ?> procedure) {
         session(id);
+        if (!(task.get("status") instanceof Map<?, ?> state) || !"completed".equals(state.get("state")))
+            throw new IllegalStateException("浏览器任务未完成，不能发布固定实现");
         var sourceRun = jdbc.sql("select r.id from browser_agent_task b join assistant_plan_step s on s.id=b.step_id join assistant_run r on r.plan_id=s.plan_id where b.task_id=:id order by r.created_at desc limit 1")
                 .param("id", id).query(String.class).single();
         var project = fixedWorks.projectForRun(sourceRun);
         var saved = jdbc.sql("select * from browser_procedure_artifact where task_id=:id").param("id", id)
                 .query((rs, row) -> Map.<String,Object>of("scriptResourceId", rs.getString("script_resource_id"), "parametersResourceId", rs.getString("parameters_resource_id"), "resultResourceId", rs.getString("result_resource_id"))).optional();
+        if (saved.isPresent()) {
+            var archived = technicalArtifacts.list("BROWSER", id);
+            if (!archived.isEmpty()) validateReference(id, procedure.get("hash").toString(), session(id));
+            else {
+                try { validateBundle(json.readValue(java.nio.file.Files.readString(knowledge.filePath(saved.get().get("scriptResourceId").toString(), 1)), Map.class)); }
+                catch (java.io.IOException error) { throw new IllegalStateException("已归档脚本不可读取", error); }
+            }
+        }
         Map<String, Object> refs;
         if (saved.isPresent()) refs = saved.get();
         else {
@@ -211,33 +413,116 @@ public class BrowserAgentService implements FixedInteractionHandler {
                 if (value instanceof Map<?, ?> artifact && artifact.get("parts") instanceof List<?> parts) for (var part : parts)
                     if (part instanceof Map<?, ?> p && p.get("file") instanceof Map<?, ?> f && "browser-procedure.json".equals(f.get("name"))) script = f;
             if (script == null) throw new IllegalStateException("浏览器任务缺少脚本产物");
+            var candidate = json.readValue(Base64.getDecoder().decode(script.get("bytes").toString()), Map.class);
+            if (!procedure.get("hash").equals(candidate.get("hash"))) throw new IllegalStateException("脚本与任务版本不匹配");
+            validateBundle(candidate);
             var code = knowledge.importBytes(project, "浏览器固定脚本-" + id.substring(0, 8) + ".json", "application/json", Base64.getDecoder().decode(script.get("bytes").toString()));
             var params = knowledge.importBytes(project, "浏览器执行输入-" + id.substring(0, 8) + ".json", "application/json", json.writeValueAsString(procedure.get("parameters")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            var report = knowledge.importBytes(project, "浏览器操作结果-" + id.substring(0, 8) + ".md", "text/markdown", summary(task).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var report = knowledge.importBytes(project, "浏览器操作结果-" + id.substring(0, 8) + ".md", "text/markdown", retainedSummary(summary(task)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             jdbc.sql("insert into browser_procedure_artifact(task_id,script_resource_id,parameters_resource_id,result_resource_id,content_hash) values(:id,:script,:parameters,:result,:hash)")
                     .param("id", id).param("script", code.id()).param("parameters", params.id()).param("result", report.id()).param("hash", procedure.get("hash")).update();
             refs = Map.of("scriptResourceId", code.id(), "parametersResourceId", params.id(), "resultResourceId", report.id());
-            var raw = jdbc.sql("select stages_json from agent_work where run_id=:run").param("run", sourceRun).query(String.class).optional().orElse("[]");
-            var stages = new ArrayList<>(Arrays.asList(json.readValue(raw, AgentWorkService.Stage[].class)));
-            var outputs = List.of(new AgentWorkService.ResourceRef(code.id(), code.currentVersion(), "INTERNAL"), new AgentWorkService.ResourceRef(report.id(), report.currentVersion(), "PRIMARY"));
-            if (stages.isEmpty()) stages.add(new AgentWorkService.Stage("browser-" + id.substring(0,8), "浏览器操作结果", "SUCCEEDED", "操作完成，固定脚本已保留；重放尚待验证", "",
-                    List.of(new AgentWorkService.ResourceRef(params.id(), params.currentVersion())), outputs));
-            else if (stages.size() == 1) {
-                var previous = stages.getLast();
-                var mergedOutputs = new ArrayList<>(previous.outputs()); mergedOutputs.addAll(outputs);
-                var mergedInputs = new ArrayList<>(previous.inputs()); mergedInputs.add(new AgentWorkService.ResourceRef(params.id(), params.currentVersion()));
-                stages.set(0, new AgentWorkService.Stage(previous.id(), previous.title(), "SUCCEEDED", "操作完成，固定脚本已保留；重放尚待验证", "", mergedInputs, mergedOutputs));
-            }
-            var updated = jdbc.sql("update agent_work set stages_json=:stages where run_id=:run")
-                    .param("run", sourceRun).param("stages", json.writeValueAsString(stages)).update();
-            if (updated == 0) jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)")
-                    .param("run", sourceRun).param("stages", json.writeValueAsString(stages)).update();
         }
+        // Refresh only the platform-generated first report. Keep its old version
+        // and never overwrite a report subsequently edited by the user.
+        var reportId = refs.get("resultResourceId").toString();
+        var report = knowledge.get(reportId);
+        var reportStages = json.readValue(jdbc.sql("select stages_json from agent_work where run_id=:run")
+                .param("run", sourceRun).query(String.class).optional().orElse("[]"), AgentWorkService.Stage[].class);
+        int reportVersion = Arrays.stream(reportStages).flatMap(stage -> stage.outputs().stream())
+                .filter(ref -> ref.resourceId().equals(reportId)).mapToInt(AgentWorkService.ResourceRef::version).findFirst().orElse(1);
+        if (reportVersion == 1 && report.currentVersion() == 1) {
+            try {
+                var text = java.nio.file.Files.readString(knowledge.filePath(reportId, 1));
+                var updated = retainedSummary(text);
+                if (!updated.equals(text)) reportVersion = knowledge.createTextVersion(reportId, 1, updated.getBytes(java.nio.charset.StandardCharsets.UTF_8)).currentVersion();
+            } catch (java.io.IOException error) { throw new IllegalStateException("工序已整理，成果状态更新待恢复", error); }
+        }
+        refs = new LinkedHashMap<>(refs);
+        refs.put("resultResourceVersion", reportVersion);
+        var groupedIds=browserStageIds(task);
+        attachRetainedResults(sourceRun, refs, groupedIds);
         technicalArtifacts.pin(project, "BROWSER", id, "@script", refs.get("scriptResourceId").toString(), 1);
         var result = new LinkedHashMap<>(refs);
-        try { result.put("definitionId", fixedWorks.retainBrowser(sourceRun, id, procedure.get("hash").toString(), refs.get("parametersResourceId").toString()).id()); }
+        try { result.put("definitionId", fixedWorks.retainBrowser(sourceRun, id, procedure.get("hash").toString(), refs.get("parametersResourceId").toString(),groupedIds).id()); }
         catch (IllegalStateException error) { result.put("notice", error.getMessage()); }
         return result;
+    }
+
+    static List<String> browserStageIds(Map<String,Object> task) {
+        var meta=task.get("metadata") instanceof Map<?,?> m?m:Map.of();
+        return meta.get("businessStageIds") instanceof List<?> ids?ids.stream().map(String::valueOf).toList():List.of();
+    }
+    private void attachRetainedResults(String sourceRun, Map<String, Object> refs,List<String> groupedIds) {
+        var raw = jdbc.sql("select stages_json from agent_work where run_id=:run").param("run",sourceRun).query(String.class).optional().orElse("[]");
+        var stages = new ArrayList<>(Arrays.asList(json.readValue(raw, AgentWorkService.Stage[].class)));
+        boolean grouped=stages.size()>1 && stages.stream().map(AgentWorkService.Stage::id).toList().equals(groupedIds);
+        if (stages.size()>1 && !grouped) return; // Never mark unrelated work successful.
+        var previous = stages.isEmpty() ? new AgentWorkService.Stage("browser", "浏览器操作结果", "PENDING", "", "", List.of(), List.of()) : stages.getLast();
+        var outputs = new ArrayList<>(previous.outputs());
+        for (var ref : List.of(new AgentWorkService.ResourceRef(refs.get("scriptResourceId").toString(), 1, "INTERNAL"),
+                new AgentWorkService.ResourceRef(refs.get("resultResourceId").toString(), ((Number) refs.getOrDefault("resultResourceVersion", 1)).intValue(), "INTERNAL"))) {
+            outputs.removeIf(r -> r.resourceId().equals(ref.resourceId()));
+            outputs.add(ref);
+        }
+        var inputs = new ArrayList<>(previous.inputs());
+        var parameters = refs.get("parametersResourceId").toString();
+        if (inputs.stream().noneMatch(r -> r.resourceId().equals(parameters))) inputs.add(new AgentWorkService.ResourceRef(parameters, 1));
+        var updatedStages = new ArrayList<AgentWorkService.Stage>();
+        if (grouped) for (var stage : stages.subList(0,stages.size()-1)) updatedStages.add(new AgentWorkService.Stage(stage.id(),stage.title(),"SUCCEEDED",
+                "依据同一次浏览器整体完成凭据；阶段之间共享执行上下文。", "",stage.inputs(),stage.outputs()));
+        updatedStages.add(new AgentWorkService.Stage(previous.id(), previous.title(), "SUCCEEDED",
+                "本次网页操作已完成，固定脚本已保存；是否发布和重跑验证以技术状态为准。", "", inputs, outputs));
+        var updated = jdbc.sql("update agent_work set stages_json=:stages where run_id=:run")
+                .param("run",sourceRun).param("stages",json.writeValueAsString(updatedStages)).update();
+        if (updated == 0) jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)")
+                .param("run",sourceRun).param("stages",json.writeValueAsString(updatedStages)).update();
+    }
+
+    /** Explicitly reconcile an old, unbound plan to its single recorded browser execution. No replay. */
+    @org.springframework.transaction.annotation.Transactional
+    public void reconcile(String id, List<String> expectedStageIds) {
+        var sessionId = session(id); // Checks current owner before reading or modifying anything.
+        var task = json.readValue(jdbc.sql("select last_result from browser_agent_task where task_id=:id and owner_id=:owner")
+                .param("id",id).param("owner",ActorContext.current()).query(String.class).single(), Map.class);
+        if (!(task.get("status") instanceof Map<?, ?> state) || !"completed".equals(state.get("state")))
+            throw new IllegalStateException("浏览器任务尚未成功完成，不能关联为完成工序");
+        var run = jdbc.sql("select r.id from browser_agent_task b join assistant_plan_step s on s.id=b.step_id join assistant_run r on r.plan_id=s.plan_id and r.session_id=b.session_id where b.task_id=:id order by r.created_at desc limit 1")
+                .param("id",id).query(String.class).single();
+        var effects = new LinkedHashMap<String,Object>(json.readValue(jdbc.sql("select effects_json from assistant_run where id=:id for update")
+                .param("id",run).query(String.class).single(),Map.class));
+        if (!(effects.get("browserAgentTask") instanceof Map<?,?> reference) || !id.equals(reference.get("id")))
+            throw new IllegalStateException("任务与原执行不匹配，不能合并工序");
+        if (effects.containsKey("browserOriginalStages")) return; // Idempotent repair.
+        if (fixedWorks.state(fixedWorks.projectForRun(run),sessionId).definition() != null)
+            throw new IllegalStateException("已有固定实现，不能改写其业务工序");
+        var raw = jdbc.sql("select stages_json from agent_work where run_id=:run").param("run",run).query(String.class).single();
+        var original = Arrays.asList(json.readValue(raw,AgentWorkService.Stage[].class));
+        var title = jdbc.sql("select title from agent_work_title where session_id=:session").param("session",sessionId)
+                .query(String.class).optional().orElse("浏览器任务");
+        var merged = reconcileStages(original,expectedStageIds,title);
+        effects.put("browserOriginalStages", original);
+        effects.put("browserStageReconciliation", Map.of("taskId",id,"actor",ActorContext.current(),"at",java.time.Instant.now().toString(),"mode","single-recorded-execution"));
+        jdbc.sql("update assistant_run set effects_json=:effects where id=:run").param("run",run).param("effects",json.writeValueAsString(effects)).update();
+        jdbc.sql("update agent_work set stages_json=:stages where run_id=:run").param("run",run).param("stages",json.writeValueAsString(merged)).update();
+    }
+
+    static List<AgentWorkService.Stage> reconcileStages(List<AgentWorkService.Stage> original, List<String> expected, String title) {
+        if (expected == null || !original.stream().map(AgentWorkService.Stage::id).toList().equals(expected) || original.size() < 2)
+            throw new IllegalArgumentException("原工序已变化，请重新核对后关联");
+        if (original.stream().anyMatch(s -> !Set.of("PENDING","RUNNING").contains(s.status()) || !s.outputs().isEmpty()))
+            throw new IllegalStateException("原工序含独立执行结果或待处理事项，不能自动合并");
+        var inputs = original.stream().flatMap(s -> s.inputs().stream()).distinct().toList();
+        return List.of(new AgentWorkService.Stage("browser",title,"SUCCEEDED",
+                "已关联原浏览器任务的整体完成记录；原计划保留在执行历史中，未逐项推断完成，也未重新执行。", "", inputs,List.of()));
+    }
+
+    static String retainedSummary(String text) {
+        String obsolete = "【平台核验】本次网页操作已完成，但可重放工序尚未固化：";
+        if (!text.startsWith(obsolete)) return text;
+        int body = text.indexOf("\n\n");
+        if (body < 0) return text;
+        return "本次网页操作已完成，固定工序已保存；尚未验证重跑。\n\n" + text.substring(body + 2);
     }
 
     private String summary(Map<String, Object> task) {
@@ -251,27 +536,33 @@ public class BrowserAgentService implements FixedInteractionHandler {
     }
     public String replay(String source, String hash, Map<String, Object> parameters, String sessionId, String requestId,
                          Runnable check, java.util.function.Consumer<Map<String, Object>> observer) {
-        var original = rawStatus(source); // Owner check also applies to old artifacts.
-        var sourceSession = session(source);
-        if (!sourceSession.equals(sessionId)) throw new IllegalArgumentException("浏览器实现不属于当前工作");
-        var meta = (Map<?, ?>) original.get("metadata");
-        if (!(meta.get("procedure") instanceof Map<?, ?> procedure) || !hash.equals(procedure.get("hash"))) throw new IllegalArgumentException("浏览器实现版本已变化");
-        var savedScript = technicalArtifacts.list("BROWSER", source);
-        if (savedScript.isEmpty()) {
-            // Migrate legacy resources explicitly, never execute a transient worker file.
-            retain(source, original, procedure);
-            savedScript = technicalArtifacts.list("BROWSER", source);
-        }
-        var script = savedScript.stream().filter(a -> a.part().equals("@script")).findFirst()
-                .orElseThrow(() -> new IllegalStateException("浏览器脚本尚未归档，不能开始执行"));
-        var bundle = json.readValue(technicalArtifacts.read(script), Map.class);
-        if (!hash.equals(bundle.get("hash"))) throw new IllegalStateException("归档浏览器脚本版本不匹配");
+        return replayResult(source, hash, parameters, sessionId, requestId, check, observer).summary();
+    }
+
+    public record ReplayResult(String summary, List<FixedWorkService.Bound> files) { }
+
+    /** Reads only the saved task and archives its files; never starts or retries browser actions. */
+    public List<FixedWorkService.Bound> archivedTaskFiles(String id) {
+        session(id);
+        Map<String, Object> task = json.readValue(jdbc.sql("select last_result from browser_agent_task where task_id=:id and owner_id=:owner")
+                .param("id", id).param("owner", ActorContext.current()).query(String.class).single(), Map.class);
+        return archiveTaskFiles(id, task).stream().map(ref -> {
+            var file = knowledge.get(ref.resourceId());
+            return new FixedWorkService.Bound(file.id(), ref.version(), file.name(), "FILE");
+        }).toList();
+    }
+
+    public ReplayResult replayResult(String source, String hash, Map<String, Object> parameters, String sessionId, String requestId,
+                         Runnable check, java.util.function.Consumer<Map<String, Object>> observer) {
+        var bundle = archivedBundle(source,hash,sessionId);
+        validateBundle(bundle); // Also checks pre-upgrade archives before any browser launch.
         var access = new LinkedHashMap<String, Object>();
         access.put("url", bundle.get("url"));
         Object domains = bundle.get("allowed_domains");
         if (!(domains instanceof List<?>)) throw new IllegalStateException("工序缺少网站范围，不能绕过网站授权执行；请检查技术产物");
         access.put("allowed_domains", domains);
         authorizations.requireDomains(access);
+        requireArchivedReplay();
         var goal = Map.of("url", bundle.get("url"), "goal", "执行已固化的浏览器操作", "replay_source", source, "replay_hash", hash, "parameters", parameters, "replay_bundle", bundle);
         var task = rpc("message/send", Map.of("message", Map.of("kind", "message", "role", "user", "messageId", requestId,
                 "parts", List.of(Map.of("kind", "text", "text", "执行固定浏览器脚本")), "metadata", Map.of("approved", true, "requestKey", requestId, "browserGoal", goal))));
@@ -284,7 +575,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
                 check.run(); task = rawStatus(id);
                 observer.accept(task);
                 var state = ((Map<?, ?>)task.get("status")).get("state");
-                if ("completed".equals(state)) return summary(task);
+                if ("completed".equals(state)) return new ReplayResult(summary(task), knowledge == null ? List.of() : archivedTaskFiles(id));
                 if (Set.of("failed", "canceled", "rejected").contains(state)) throw new IllegalStateException(summary(task));
                 Thread.sleep(1500);
             }
@@ -303,7 +594,9 @@ public class BrowserAgentService implements FixedInteractionHandler {
     }
 
     private void stopReplay(String id, String reason) {
-        rpc("tasks/cancel", Map.of("id", id));
+        var stopped = rpc("tasks/cancel", Map.of("id", id));
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id and owner_id=:owner")
+                .param("result", json.writeValueAsString(stopped)).param("id", id).param("owner", ActorContext.current()).update();
         events.publish(session(id), null, "browser.agent.interrupted", Map.of("taskId", id, "message", reason));
     }
 
@@ -334,6 +627,60 @@ public class BrowserAgentService implements FixedInteractionHandler {
         return new Download(Objects.toString(file.get("name"), "download"), Base64.getDecoder().decode(bytes));
     }
 
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> executionProgress(String sessionId, String runId) {
+        // Read the exact execution, never the newest task in a conversation. Unlike
+        // status(), this path does not compile, publish or replay browser procedures.
+        return jdbc.sql("select task_id,step_id,last_result from browser_agent_task where session_id=:session and owner_id=:owner and step_id like :prefix order by created_at")
+                .param("session", sessionId).param("owner", ActorContext.current()).param("prefix", runId + ":%")
+                .query((rs, row) -> {
+                    var id = rs.getString("task_id");
+                    var saved = rs.getString("last_result");
+                    var task = json.readValue(saved, new tools.jackson.core.type.TypeReference<Map<String,Object>>() {});
+                    var meta = task.get("metadata") instanceof Map<?,?> m ? m : Map.of();
+                    var snapshot = meta.get("executionProgress") instanceof Map<?,?> p ? (Map<String,Object>)p : Map.<String,Object>of();
+                    if (snapshot.isEmpty()) {
+                        var state = task.get("status") instanceof Map<?,?> st ? Objects.toString(st.get("state"), "") : "";
+                        var bundle = Map.<String,Object>of();
+                        if (task.get("history") instanceof List<?> history) for (var item : history) {
+                            if (item instanceof Map<?,?> message && message.get("metadata") instanceof Map<?,?> metadata
+                                    && metadata.get("browserGoal") instanceof Map<?,?> goal && goal.get("replay_bundle") instanceof Map<?,?> b) {
+                                bundle = (Map<String,Object>) b; break;
+                            }
+                        }
+                        try {
+                            snapshot = client.post().uri("/procedures/progress").header("Authorization", "Bearer " + token)
+                                    .header("X-Finflow-Owner", ActorContext.current())
+                                    .bodyValue(Map.of("taskId", id, "state", state, "bundle", bundle)).retrieve()
+                                    .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>() {})
+                                    .timeout(Duration.ofSeconds(3)).block();
+                            if (snapshot != null && !snapshot.isEmpty() && Set.of("completed", "failed", "canceled", "rejected").contains(state)) {
+                                var updated = new LinkedHashMap<String,Object>(); meta.forEach((k,v) -> updated.put(k.toString(),v));
+                                updated.put("executionProgress", snapshot); task.put("metadata", updated);
+                                jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id and owner_id=:owner and last_result=:previous")
+                                        .param("result", json.writeValueAsString(task)).param("id", id).param("owner", ActorContext.current()).param("previous", saved).update();
+                            }
+                        } catch (RuntimeException unavailable) { snapshot = Map.of(); }
+                    }
+                    var result = new LinkedHashMap<String,Object>(snapshot == null ? Map.of() : snapshot);
+                    result.put("taskId", id); result.put("stepId", rs.getString("step_id").substring(runId.length() + 1));
+                    if (!result.containsKey("phases")) {
+                        result.put("phases", List.of()); result.put("summary", "暂无可用的分阶段执行记录，请查看对话中的原始记录");
+                    }
+                    return (Map<String,Object>)result;
+                }).list();
+    }
+
+    String sourceSubmissionState(String id, String expectedSession) {
+        if (!session(id).equals(expectedSession)) throw new IllegalArgumentException("浏览器任务不属于当前工作");
+        try {
+            var result = client.post().uri("/procedures/source-assessment").header("Authorization", "Bearer " + token)
+                    .header("X-Finflow-Owner", ActorContext.current()).bodyValue(Map.of("taskId",id))
+                    .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>(){}).timeout(Duration.ofSeconds(10)).block();
+            return result == null ? "UNKNOWN" : Objects.toString(result.get("submissionState"),"UNKNOWN");
+        } catch (RuntimeException unavailable) { return "UNKNOWN"; }
+    }
+
     public List<Map<String, Object>> conversationTasks(String sessionId) {
         // Only supply persisted task references. The agent explicitly refreshes status when needed.
         return jdbc.sql("select task_id,last_result from browser_agent_task where session_id=:session and owner_id=:owner order by created_at desc limit 20")
@@ -358,6 +705,18 @@ public class BrowserAgentService implements FixedInteractionHandler {
 
     public Map<String, Object> control(String id, String action, int promptId) {
         var session = session(id);
+        if ("finalize".equals(action)) {
+            var current = new LinkedHashMap<>(rawStatus(id));
+            if (!(current.get("status") instanceof Map<?,?> state) || !"completed".equals(state.get("state"))) {
+                describeFinalizationBlocker(current);
+                return current;
+            }
+            jdbc.sql("update browser_agent_task set reconciled=false,reconciliation_error='' where task_id=:id and owner_id=:owner")
+                    .param("id", id).param("owner", ActorContext.current()).update();
+            adoptHistory(id, current, true);
+            events.publish(session, null, "browser.agent.finalizing", Map.of("taskId",id,"message","正在重新整理固定工序，不会重复执行网页操作"));
+            return status(id);
+        }
         Map<String, Object> result;
         String kind = "INPUT";
         if (Set.of("resume", "approve", "focus").contains(action)) {

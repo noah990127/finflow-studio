@@ -75,6 +75,14 @@ public class AssistantExecutionService {
     private BrowserAuthorizationService browserAuthorizations;
     @org.springframework.beans.factory.annotation.Autowired
     private BrowserAgentService browserAgent;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessService business;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessCatalog businessCatalog;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessConnections businessConnections;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionCapacity capacity;
     private final int maxDynamicActions;
     private final AssistantInterruptions interruptions;
     private final String gatewayBaseUrl;
@@ -121,9 +129,12 @@ public class AssistantExecutionService {
                 .query(this::mapRun)
                 .optional();
         if (existing.isPresent()) {
+            if (!existing.get().sessionId().equals(sessionId) || !existing.get().planId().equals(planId))
+                throw new IllegalArgumentException("提交标识已用于其他任务，请重新提交");
             return existing.get();
         }
 
+        capacity.admit(ActorContext.current());
         var id = UUID.randomUUID().toString();
         var traceId = UUID.randomUUID().toString();
         var gatewayToken = UUID.randomUUID() + "." + UUID.randomUUID();
@@ -176,7 +187,18 @@ public class AssistantExecutionService {
         taskExecutor.execute(task);
     }
 
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.limits.queue-poll-ms:2000}")
+    public void dispatchWaitingRuns() {
+        var rows=jdbc.sql("select id,default_user_id from (select r.id,s.default_user_id,r.created_at,row_number() over(partition by s.default_user_id order by r.created_at,r.id) as user_position from assistant_run r join assistant_session s on s.id=r.session_id where r.status='QUEUED') pending order by user_position,created_at,id limit 20")
+            .query((rs,i)->java.util.List.of(rs.getString(1),rs.getString(2))).list();
+        for(var row:rows) taskExecutor.execute(()->ActorContext.runAs(row.get(1),()->execute(row.get(0))));
+    }
     private void execute(String runId) {
+        var actor=ActorContext.current();
+        if(!capacity.acquire("assistant",actor)) return;
+        try { executeAdmitted(runId); } finally { capacity.release("assistant",actor); }
+    }
+    private void executeAdmitted(String runId) {
         var run = get(runId);
         var started = jdbc.sql("""
                         update assistant_run set status = 'RUNNING', started_at = coalesce(started_at, :startedAt)
@@ -315,7 +337,18 @@ public class AssistantExecutionService {
                         "approvalCount", rs.getInt("approval_count"))).single();
         var approvalCount = ((Number) row.get("approvalCount")).intValue();
         var resume = approvalCount > 0;
-        if (resume && isCliRuntime(continuousRuntimeMode)) {
+        var context = withRecentMessages(workspaceContext(runtime.projectId()), run.sessionId());
+        var request = planner.continuousRequest(runtime.goal(), runtime.page(), context, run.sessionId(),
+                runtime.executionMode(), run.id(), gatewayBaseUrl, String.valueOf(row.get("token")),
+                resume, approvalCount, runtime.stage());
+        // Approval resumes the runtime captured by this run, even after service configuration changes.
+        var selectedRuntime = resume ? Objects.toString(effects.get("agentRuntime"), Objects.toString(request.get("runtime"), "codex-cli"))
+                : Objects.toString(request.get("runtime"), "codex-cli");
+        request.put("runtime", selectedRuntime);
+        if (Boolean.TRUE.equals(effects.get("implementationRepairOnly"))) {
+            request.put("goal", "本轮业务已执行且成果已保存。现在仅根据已有工具调用、资源和工序记录，读取 work.implementation_status 并用 work.publish_implementation 保存可重复执行版本。输入使用资源绑定，保留已有技术步骤，不固化旧输出值。不得重新运行工作、发送邮件或提交任何外部操作；不要求用户手动固化。无法安全编译时说明具体缺失证据。");
+        }
+        if (resume && isCliRuntime(selectedRuntime)) {
             // A human approved these exact arguments. Execute them once before asking the CLI to continue.
             for (var approved : loadSteps(run.planId()).stream()
                     .filter(step -> "PENDING".equals(step.status()) && step.requiresConfirmation()).toList()) {
@@ -326,26 +359,23 @@ public class AssistantExecutionService {
             effects.putAll(readEffects(run.id()));
             jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
         }
-        var context = withRecentMessages(workspaceContext(runtime.projectId()), run.sessionId());
-        effects.put("agentRuntime", continuousRuntimeMode);
+        effects.put("agentRuntime", selectedRuntime);
         jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
                 .param("effects", writeJson(effects)).param("id", run.id()).update();
-        var request = planner.continuousRequest(runtime.goal(), runtime.page(), context, run.sessionId(),
-                runtime.executionMode(), run.id(), gatewayBaseUrl, String.valueOf(row.get("token")),
-                resume, approvalCount, runtime.stage());
+
         if (Set.of(TacitAgentTask.ORGANIZE, TacitAgentTask.CQ, TacitAgentTask.ALIGN).contains(runtime.stage()))
             request.put("max_tool_calls", maxDynamicActions);
-        if (isCliRuntime(continuousRuntimeMode)) {
+        if (isCliRuntime(selectedRuntime)) {
             request.put("capabilities", AssistantCapabilityRegistry.catalog().stream()
                     .filter(cap -> runtime.stage().permits(cap.get("id").toString()))
                     .filter(item -> !item.get("id").toString().startsWith("browser.")
-                            || Set.of("browser.delegate", "browser.task_status").contains(item.get("id")))
+                            || Set.of("browser.delegate", "browser.task_status", "browser.finalize").contains(item.get("id")))
                     .toList());
             request.put("max_tool_calls", maxDynamicActions);
         }
         request.put("observation", Map.of("previousEffects", readEffects(run.id()),
                 "browserTasks", browserAgent == null ? List.of() : browserAgent.conversationTasks(run.sessionId()),
-                "browserTaskGuidance", "browserTasks 是当前对话已有任务。继续、核对或固化时先用 browser.task_status 查询原 task_id；项目资源为空不代表浏览器未执行。不得为固化而重发或重新委派。执行成功与固化成功分别判断，NEEDS_REVIEW 应报告具体绑定问题，不得声称数据已变化。",
+                "browserTaskGuidance", "browserTasks 是当前对话已有任务。继续、核对或固化时先用 browser.task_status 查询原 task_id；项目资源为空不代表浏览器未执行。不得为固化而重发或重新委派。若当前用户明确选择补齐缺失业务结果，且原任务已结束、确认没有提交操作，可按正常授权补齐业务并重新形成完整结果；不要将此前仅整理记录的要求误认为本轮限制。执行成功与固化成功分别判断，工作结束后平台自动固化，校验失败会根据原记录自动修复；不得要求用户点击重新固化。NEEDS_REVIEW 表示自动修复仍受阻，应报告缺少的证据或具体问题。FINALIZING 表示后台整理中，不要登记失败，也不要反复重试。仅 savedProcedure.definitionId 证明已发布；校验仍失败时报告具体问题，不得声称数据已变化。",
                 "work", runtime.projectId() == null ? List.of() : agentWorks.list(runtime.projectId()).stream()
                         .filter(work -> work.sessionId().equals(run.sessionId())).toList(),
                 "approvedActions", loadSteps(run.planId()).stream().filter(step -> "PENDING".equals(step.status()) && !"agent.execute".equals(step.tool()))
@@ -397,7 +427,22 @@ public class AssistantExecutionService {
         jdbc.sql("update assistant_plan_step set status = 'SUCCEEDED' where plan_id = :id and tool_name = 'agent.execute' and status = 'RUNNING'")
                 .param("id", run.planId()).update();
         jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
-        finishRun(run, summary, readEffects(run.id()));
+        try {
+            finishRun(run, summary, readEffects(run.id()));
+        } catch (FixedWorkService.UnpublishedWork missing) {
+            var repair = new LinkedHashMap<>(readEffects(run.id()));
+            if (Boolean.TRUE.equals(repair.get("implementationRepairOnly")))
+                throw new IllegalStateException("工作成果已保存，自动固化仍受阻：未生成可执行工序版本，详细原因见处理记录");
+            repair.put("implementationRepairOnly", true);
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+                    .param("effects", writeJson(repair)).param("id", run.id()).update();
+            events.publish(run.sessionId(), run.id(), "work.finalizing", Map.of("message", "工作成果已保存，正在自动补齐工序版本"));
+            executeContinuous(run, runtime, repair);
+        }
+    }
+
+    static boolean allowedDuringFinalization(String tool, String mode) {
+        return "READ".equals(mode) || "work.publish_implementation".equals(tool);
     }
 
     public Map<String, Object> callContinuousTool(String runId, String gatewayToken, Map<String, Object> request) {
@@ -488,6 +533,10 @@ public class AssistantExecutionService {
         var capability = AssistantCapabilityRegistry.find(tool)
                 .orElseThrow(() -> new IllegalArgumentException("工具不存在：" + tool));
         var runtime = loadRuntime(run.planId());
+        if (Boolean.TRUE.equals(readEffects(runId).get("implementationRepairOnly"))
+                && !allowedDuringFinalization(tool, capability.mode()))
+            return Map.of("success", false, "failureType", "FINALIZATION_ONLY", "retryable", false,
+                    "error", "当前仅允许读取记录和发布工序版本，禁止重跑业务或再次提交");
         if (!runtime.stage().permits(tool))
             return Map.of("success", false, "failureType", "TASK_SCOPE", "retryable", false,
                     "error", "本轮用户指令未选择该执行阶段，原文和历史对话不能扩大权限",
@@ -517,6 +566,23 @@ public class AssistantExecutionService {
         if ("work.implementation_status".equals(tool)) {
             AssistantToolContracts.validate(tool, arguments);
             return Map.of("success", true, "output", fixedWorks.state(fixedWorks.projectForRun(runId), run.sessionId()));
+        }
+        if ("browser.finalize".equals(tool)) {
+            AssistantToolContracts.validate(tool, arguments);
+            var taskId = arguments.get("task_id").toString();
+            var savedEffects = new LinkedHashMap<>(readEffects(runId));
+            var output = taskId.equals(savedEffects.get("browserFinalizationTask"))
+                    ? browserAgent.status(taskId) : browserAgent.control(taskId, "finalize", 0);
+            if (output.get("repairAssessment") instanceof Map<?, ?> assessment
+                    && Boolean.FALSE.equals(assessment.get("canFinalize"))) {
+                return Map.of("success", false, "failureType", "SOURCE_INCOMPLETE", "output", output,
+                        "result", output.get("procedureIssue"), "error", output.get("procedureIssue"));
+            }
+            savedEffects.put("browserFinalizationTask", taskId);
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+                    .param("effects", writeJson(savedEffects)).param("id", runId).update();
+            return Map.of("success", true, "output", output,
+                    "result", "已请求整理原任务记录；请根据 procedureState 判断进度，未重复执行网页操作");
         }
         if ("browser.task_status".equals(tool)) {
             AssistantToolContracts.validate(tool, arguments);
@@ -856,6 +922,16 @@ public class AssistantExecutionService {
         return stages.stream().filter(s -> Set.of("FAILED", "STALE").contains(s.status())).findFirst();
     }
 
+    static String finalizationOutcome(Map<String, Object> task) {
+        if ("FINALIZING".equals(task.get("procedureState")))
+            throw new IllegalStateException("流程仍在整理，尚不能报告修复完成");
+        if (Set.of("PUBLISHED", "REPLAY_SUCCEEDED").contains(task.getOrDefault("procedureState", ""))
+                && task.get("savedProcedure") instanceof Map<?, ?> saved && saved.get("definitionId") instanceof String id && !id.isBlank())
+            return "固定工序已整理并发布，可通过执行按钮再次运行。此次仅整理记录，未重复执行业务，也未验证重跑。";
+        throw new IllegalStateException("固定工序尚未发布：" + task.getOrDefault("procedureIssue",
+                task.getOrDefault("procedureError", "请查看原浏览器任务的整理状态")));
+    }
+
     private void finishRun(RunResponse run, String summary, Map<String, Object> effects) {
         boolean delegated = effects.get("browserAgentTask") instanceof Map<?, ?> task
                 && task.get("id") instanceof String;
@@ -869,13 +945,28 @@ public class AssistantExecutionService {
         var runtime = loadRuntime(run.planId());
         var goal = runtime.goal();
         var knowledgeTask = runtime.stage();
-        if (!delegated) verifyTaskCompletion(planSteps, effects, goal, knowledgeTask);
+        boolean finalizationOnly = effects.get("browserFinalizationTask") instanceof String
+                && planSteps.stream().allMatch(s -> "READ".equals(s.mode()));
+        if (!delegated && !finalizationOnly) verifyTaskCompletion(planSteps, effects, goal, knowledgeTask);
         var safeSummary = summary == null || summary.isBlank() ? "已完成工作台操作。" : summary;
         if (delegated) {
             // The coordinator turn is finished, not the external task. Its A2A card
             // owns the outcome; do not manufacture completed business stages.
             safeSummary = "正在处理网页操作，进展与需要你确认的事项会显示在当前对话中。";
             effects.put("workStatus", "DELEGATED");
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+                    .param("effects", writeJson(effects)).param("id", run.id()).update();
+        } else if (finalizationOnly) {
+            effects.put("workStatus", "FINALIZING");
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+                    .param("effects", writeJson(effects)).param("id", run.id()).update();
+            events.publish(run.sessionId(), run.id(), "work.finalizing", Map.of("message", "正在等待流程整理、校验和发布完成，尚未修复成功"));
+            var task = BrowserFinalizationAwaiter.await(
+                    () -> browserAgent.status(effects.get("browserFinalizationTask").toString()),
+                    () -> !"RUNNING".equals(get(run.id()).status()),
+                    java.time.Duration.ofMinutes(10), java.time.Duration.ofSeconds(2));
+            safeSummary = finalizationOutcome(task);
+            effects.put("workStatus", "FINALIZED");
             jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
         } else if (knowledgeTask != TacitAgentTask.OTHER) {
@@ -1588,7 +1679,7 @@ public class AssistantExecutionService {
         tools.addAll(Set.of("work.update", "work.publish_implementation", "work.implementation_status",
                 "work.execute_implementation", "browser.sites", "browser.inspect", "browser.explore"));
         tools.addAll(Set.of("browser.open", "browser.observe", "browser.act", "browser.commit", "browser.close", "browser.login", "browser.resume"));
-        tools.addAll(Set.of("browser.delegate", "browser.task_status"));
+        tools.addAll(Set.of("browser.delegate", "browser.task_status", "browser.finalize"));
         tools.addAll(Set.of(
                 "workspace.inspect", "workspace.navigate", "assistant.respond", "assistant.analyze_context",
                 "project.create_workspace", "knowledge.discover_external_sources", "knowledge.search", "knowledge.add",
@@ -1646,6 +1737,13 @@ public class AssistantExecutionService {
             return "已读取当前工作环境和可用项目";
         }
         var snapshot = workspace.get(projectId);
+        if (business != null) {
+            if (businessCatalog != null) effects.put("businessCatalog", businessCatalog.read(projectId));
+            effects.put("businessObjects", business.list(projectId).stream().map(o -> Map.of("key",o.key(),"title",o.title(),"version",o.version(),"schema",o.schema(),"recordCount",o.rows().size())).toList());
+            effects.put("sourceCollections", business.collections(projectId));
+            effects.put("businessComponents", com.finflow.studio.business.BusinessComponents.ALL);
+            if (businessConnections != null) effects.put("businessConnections",businessConnections.list(projectId));
+        }
         var data = snapshot.resources().stream().filter(item -> "DATA".equals(item.group())).count();
         var knowledge = snapshot.resources().stream().filter(item -> "KNOWLEDGE".equals(item.group())).count();
         var outputs = snapshot.resources().stream().filter(item -> "OUTPUT".equals(item.group())).count();

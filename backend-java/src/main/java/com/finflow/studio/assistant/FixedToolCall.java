@@ -6,13 +6,20 @@ import tools.jackson.databind.ObjectMapper;
 /** Versioned, allowlisted functions; bindings replace values, never executable code. */
 public record FixedToolCall(String tool, int version, Map<String, Object> arguments) {
     private record PendingInput(String alias) { }
-    private static final Map<String, Set<String>> PARAMETERS = Map.of(
+    private static final Map<String, Set<String>> PARAMETERS = parameters();
+    private static Map<String,Set<String>> parameters() {
+        var map = new LinkedHashMap<String,Set<String>>(Map.of(
+            "presentation.render", Set.of("document"),
             "research.discover", Set.of("topic", "maxSources"),
             "research.fetch", Set.of("url"),
             "research.collect", Set.of("sources", "maxSources"),
             "browser.run", Set.of("script", "parameters"),
             "browser.replay", Set.of("sourceTask", "hash", "parameters"),
-            "document.render", Set.of("format", "pptSkill", "document"));
+            "document.render", Set.of("format", "pptSkill", "document"),
+            "table.update", Set.of("input", "sheet", "keyColumn", "ownerColumn", "columns", "scope", "changes")));
+        com.finflow.studio.business.BusinessComponents.ALL.forEach(c -> map.put(c.id(),c.parameters()));
+        return Collections.unmodifiableMap(map);
+    }
 
     public static FixedToolCall parse(ObjectMapper json, FixedWorkDefinition.Step step) {
         FixedToolCall call;
@@ -27,9 +34,16 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             case "research.collect" -> "sources";
             case "browser.run" -> "script";
             case "browser.replay" -> "sourceTask";
+            case "table.update" -> "changes";
             default -> "document";
         };
-        if (!call.arguments.containsKey(required)) throw new IllegalArgumentException("固定工具缺少参数：" + required);
+        if (com.finflow.studio.business.BusinessComponents.find(call.tool()).isPresent()) required = null;
+        if (required != null && !call.arguments.containsKey(required)) throw new IllegalArgumentException("固定工具缺少参数：" + required);
+        if("table.update".equals(call.tool())) {
+            for(var key:List.of("input","sheet","keyColumn","ownerColumn","columns","scope"))
+                if(!call.arguments.containsKey(key) || containsBinding(call.arguments.get(key)))throw new IllegalArgumentException("台账写入范围必须固化："+key);
+            if(step.inputs().stream().noneMatch(i -> i.alias().equals(call.arguments.get("input"))))throw new IllegalArgumentException("台账必须引用已声明输入");
+        }
         if ("browser.run".equals(call.tool)) {
             if (!(call.arguments.get("script") instanceof Map<?, ?> script) || containsBinding(script))
                 throw new IllegalArgumentException("浏览器脚本必须固化，不允许用输入替换操作逻辑");
@@ -42,6 +56,11 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
         }
         if ("document.render".equals(call.tool) && !Set.of("pptx", "docx", "pdf", "html_slides").contains(Objects.toString(call.arguments.get("format"), "")))
             throw new IllegalArgumentException("文档格式必须固定为pptx、docx、pdf或html_slides");
+        com.finflow.studio.business.BusinessComponents.find(call.tool()).ifPresent(component -> {
+            if (!call.arguments.keySet().equals(component.parameters())) throw new IllegalArgumentException("业务组件参数不完整或包含未知字段");
+            for (var name : component.fixedParameters()) if (containsBinding(call.arguments.get(name))) throw new IllegalArgumentException("业务目标与规则必须固化：" + name);
+            for (var name : component.fixedParameters()) if (!Set.of("schema","rules","categories").contains(name)) string(call.arguments.get(name),name,200);
+        });
         var aliases = new HashSet<String>();
         step.inputs().forEach(i -> aliases.add(i.alias()));
         validateBindings(call.arguments, aliases);
@@ -101,6 +120,33 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
 
     public void validateArguments(Map<String, Object> args) {
         switch (tool) {
+            case "presentation.render" -> {
+                if (!binding(args.get("document"))) {
+                    if (!(args.get("document") instanceof Map<?,?> document)
+                            || !Objects.toString(document.get("version"), "").equals("1")
+                            || !Set.of("tasks","chart","markdown","mermaid","html","heatmap","table").contains(document.get("type")))
+                        throw new IllegalArgumentException("成果视图需要version=1及受支持的type");
+                    string(document.get("title"), "title", 200);
+                    PresentationDocument.validate(document);
+                    if (Set.of("markdown","mermaid","html").contains(document.get("type"))) string(document.get("content"), "content", 500000);
+                    if ("tasks".equals(document.get("type")) && (!(document.get("tasks") instanceof List<?> tasks) || tasks.size()>5000))
+                        throw new IllegalArgumentException("任务视图需要最多5000项任务");
+                    if ("chart".equals(document.get("type")) && !(document.get("chart") instanceof Map<?,?>)) throw new IllegalArgumentException("图表视图缺少chart");
+                }
+            }
+            case "table.update" -> {
+                for(var key:List.of("input","sheet","keyColumn","ownerColumn"))string(args.get(key),key,100);
+                if(!Set.of("OWN","ALL").contains(args.get("scope")))throw new IllegalArgumentException("台账范围必须是OWN或ALL");
+                if(!(args.get("columns") instanceof List<?> columns) || columns.isEmpty() || columns.size()>30 || columns.stream().anyMatch(c -> !(c instanceof String)))throw new IllegalArgumentException("台账可写列无效");
+                if(!binding(args.get("changes"))) {
+                    if(!(args.get("changes") instanceof List<?> changes) || changes.size()>100)throw new IllegalArgumentException("变更必须是最多100项的数组");
+                    for(var value:changes) {
+                        if(!(value instanceof Map<?,?> change) || !Set.of("id","values").containsAll(change.keySet()) || !(change.get("id") instanceof String id) || id.length()>100 || !(change.get("values") instanceof Map<?,?> values) || values.isEmpty() || values.size()>30)
+                            throw new IllegalArgumentException("变更需要id及values");
+                        if(!columns.containsAll(values.keySet()) || values.values().stream().anyMatch(v -> !(v instanceof String s) || s.length()>30000))throw new IllegalArgumentException("变更字段越界或内容不是有效文本");
+                    }
+                }
+            }
             case "browser.replay" -> {
                 if (!binding(args.get("parameters"))) {
                     if (!(args.get("parameters") instanceof Map<?, ?> map) || map.size() > 100)

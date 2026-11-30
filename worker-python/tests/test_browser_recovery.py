@@ -83,3 +83,100 @@ async def test_uncertain_submission_is_never_retried():
         await replay._execute_history_step(item(), 0)
     assert replay.calls == [1]
     assert replay.checkpoints == ["dispatching", "uncertain"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('visible,expected_calls', [(False, []), (True, [1])])
+async def test_conditional_popup_replay_checks_page_before_old_element(visible, expected_calls):
+    class Action(Model):
+        def model_dump(self, **kwargs):
+            return {'workflow_click': {'index': 1, 'effect': 'read', 'operation': 'close_popup', 'when_visible': '关闭公告'}}
+    replay = Replay()
+    replay.ready = True
+    async def snapshot(**kwargs):
+        nodes = {1: NS(attributes={'aria-label': '关闭公告'})} if visible else {}
+        return NS(url='https://example.com/work', dom_state=NS(selector_map=nodes))
+    replay.browser_session.get_browser_state_summary = snapshot
+    history = Model(model_output=Model(action=[Action(number=1)]), state=Model(interacted_element=[Model()]))
+    result = await replay._execute_history_step(history, 0)
+    assert replay.calls == expected_calls
+    assert not replay.prompts
+    assert len(result) == 1
+    assert replay.checkpoints == (['dispatching', 'completed'] if visible else ['skipped'])
+
+
+def test_conditions_never_skip_writes_or_match_substrings():
+    from app.browser_agent.conditions import skip_reason
+    page = NS(dom_state=NS(selector_map={1: NS(attributes={'aria-label': '未打开写邮件'})}))
+    assert skip_reason({'effect':'read', 'unless_visible':'写邮件'}, page) is None
+    with pytest.raises(ValueError, match='不能跳过'):
+        skip_reason({'effect':'write', 'unless_visible':'写邮件'}, page)
+    with pytest.raises(ValueError, match='不可读取'):
+        skip_reason({'effect':'read', 'when_visible':'关闭'}, NS())
+
+
+class ExtractAction(Model):
+    def model_dump(self, **kwargs):
+        return {'workflow_extract': {'name': 'quote'}}
+
+
+def extraction_item():
+    return Model(model_output=Model(action=[ExtractAction(number=1)]),
+                 state=Model(url='https://example.com/gold', interacted_element=[None]))
+
+
+@pytest.mark.asyncio
+async def test_extraction_restores_recorded_page_before_dispatch():
+    replay = Replay()
+    replay.ready = True
+    current = ['https://example.com/fx']
+    async def snapshot(**kwargs):
+        return state(current[0])
+    async def focus(expected):
+        assert replay.calls == []
+        current[0] = expected
+    replay.browser_session.get_browser_state_summary = snapshot
+    replay._focus_extraction_page = focus
+    await replay._execute_history_step(extraction_item(), 0)
+    assert current[0] == 'https://example.com/gold'
+    assert replay.calls == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tabs', [[], [NS(url='https://example.com/gold'), NS(url='https://example.com/gold')]])
+async def test_missing_or_ambiguous_page_stops_before_reading(tabs):
+    from unittest.mock import AsyncMock
+    from app.browser_agent.interaction import BrowserTaskFailure
+    replay = Replay()
+    replay.ready = True
+    replay.browser_session.get_tabs = AsyncMock(return_value=tabs)
+    with pytest.raises(BrowserTaskFailure, match='唯一定位'):
+        await replay._execute_history_step(extraction_item(), 0)
+    assert replay.calls == []
+    assert replay.replay_failure.code == 'REPLAY_PAGE_MISMATCH'
+
+
+@pytest.mark.asyncio
+async def test_read_failure_is_not_reported_as_uncertain_submission():
+    from app.browser_agent.interaction import BrowserTaskFailure
+    replay = Replay()
+    replay.ready = replay.fail = True
+    async def snapshot(**kwargs):
+        return state('https://example.com/gold')
+    replay.browser_session.get_browser_state_summary = snapshot
+    with pytest.raises(BrowserTaskFailure, match='读取或格式校验失败'):
+        await replay._execute_history_step(extraction_item(), 0)
+    assert replay.calls == [1]
+    assert replay.checkpoints == ['dispatching', 'failed']
+    assert replay.replay_failure.code == 'REPLAY_EXTRACTION_FAILED'
+
+
+@pytest.mark.asyncio
+async def test_loading_element_is_rematched_without_user_technical_intervention(monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr('app.browser_agent.recovery.asyncio.sleep',AsyncMock())
+    replay=Replay();replay.ready=True
+    replay._update_action_indices=AsyncMock(side_effect=[None,None,Model(number=1)])
+    history=Model(model_output=Model(action=[Model(number=1)]),state=Model(url='https://example.com/work',interacted_element=[Model()]))
+    await replay._execute_history_step(history,0)
+    assert replay.calls==[1] and replay.prompts==[]

@@ -18,6 +18,14 @@ import java.util.Map;
 public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
+    @ExceptionHandler(com.finflow.studio.auth.AccessDeniedException.class)
+    ResponseEntity<Map<String,Object>> denied(com.finflow.studio.auth.AccessDeniedException ex) {
+        return response(HttpStatus.FORBIDDEN, "FORBIDDEN", ex.getMessage());
+    }
+    @ExceptionHandler(com.finflow.studio.auth.RateLimitException.class)
+    ResponseEntity<Map<String,Object>> limited(com.finflow.studio.auth.RateLimitException ex) {
+        return response(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", ex.getMessage());
+    }
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<Map<String, Object>> badRequest(IllegalArgumentException ex) {
         return response(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", ex.getMessage());

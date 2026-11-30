@@ -1,4 +1,4 @@
-# FinBTP Studio Docker 完整部署指南
+# Nexus studio Docker 完整部署指南
 
 > 适用范围：当前仓库 `dev` / `main` 分支
 >
@@ -8,15 +8,15 @@
 
 ## 1. 部署后的服务
 
-### Agent 执行器开关
+### Agent 运行方式
 
 - 本机直接启动 worker：在 `worker-python/.env` 设置 `AGENT_RUNTIME=codex-cli`，使用 `CODEX_CLI_PATH` 指定已安装并登录的 Codex CLI。`CODEX_CLI_MODEL` 留空时沿用本机模型选择，不复制个人插件或 MCP 配置。
 - 本机网络若出现连接超时，可设置已有兼容选项 `CODEX_CLI_FORCE_HTTP=true`；本机此次已通过该方式验证真实 CLI 调用。
-- 公司部署：在 Compose 使用的根目录 `.env` 显式设置 `AGENT_RUNTIME=opencode`、`OPENCODE_CLI_PATH`、`OPENCODE_MODEL`（provider/model）和 `OPENCODE_PROVIDER_CONFIG`。CLI 和 provider 配置文件路径必须在 worker 容器内可访问；模型值不是文件路径。需要在批准的镜像中预装兼容的 OpenCode v1 CLI，并挂载 provider 配置。仅修改开关不会安装二进制或挂载文件。
-- `AGENT_RUNTIME` 选择负责规划与工具调用的 CLI；`FINFLOW_LLM_PROVIDER` 独立控制文档生成等旧模型调用，不等于 Agent 执行器开关。
+- OpenCode 可选接入：在 Compose 使用的根目录 `.env` 设置 `OPENCODE_CLI_PATH`、`OPENCODE_MODEL`（provider/model）和 `OPENCODE_PROVIDER_CONFIG`。CLI 和 provider 配置文件路径必须在 worker 容器内可访问；模型值不是文件路径。需要在批准的镜像中预装兼容的 OpenCode v1 CLI，并挂载 provider 配置。仅修改开关不会安装二进制或挂载文件。
+- 工作对话默认 Codex CLI，可在 Agent 顶部的运行方式设置切换 OpenCode CLI；选择仅影响当前对话下次提交，正在执行/等待确认时禁止切换。`AGENT_RUNTIME` 仅为旧调用方保留服务默认值；`FINFLOW_LLM_PROVIDER` 独立控制文档生成等旧模型调用，不等于 Agent 执行器开关。
 - 两个 CLI 共用平台 MCP、工序状态、精确操作审批和产物校验。缺少运行时或认证会明确失败，不会静默切回旧助手。
-- 修改后重启 worker；Java 会重新识别运行时（健康缓存最多30秒）。建议在任务空闲时切换，不在执行途中切换；未完成任务与历史产物仍保存在平台。
-- 本地 `.env`、Codex 登录文件和 DeepSeek 密钥不得打进公司交付包。Compose 未设置开关时默认 `opencode`，但复制根 `.env.example` 后应明确修改其本地默认值 `codex-cli`。
+- 安装 CLI 或修改服务端配置后重启 worker；界面内切换已配置的 CLI 无需重启。审批恢复会沿用该轮已记录的执行器。个人工作输入框直接使用原工作对话，不需要手动给旧工序绑定 request 输入。
+- 本地 `.env`、Codex 登录文件和 DeepSeek 密钥不得打进公司交付包。Compose 默认 `codex-cli`。容器中需安装 Codex 并配置服务账号认证，不能把开发机个人登录文件打包进镜像。
 
 CLI 配置依据：[OpenAI 配置参考](https://developers.openai.com/codex/config-reference/)。
 
@@ -211,7 +211,7 @@ python3 examples/cases/import_cases.py --api http://127.0.0.1:8080 --case global
 ## 7. 访问地址
 
 ```text
-FinBTP Studio 工作台：http://服务器IP:5173
+Nexus studio 工作台：http://服务器IP:5173
 Java 健康状态：http://服务器IP:8080/actuator/health
 ONLYOFFICE：http://服务器IP:8082/healthcheck
 MinIO 控制台：http://服务器IP:9001
@@ -452,3 +452,5 @@ docker compose exec onlyoffice-documentserver du -sh /var/log/onlyoffice
 ```
 
 清理前先完成 PostgreSQL 与 MinIO 的一致性备份，不要直接删除 Compose 数据卷。
+
+Codex 非交互接入参考：[官方说明](https://learn.chatgpt.com/docs/non-interactive-mode)。平台沿用现有 CLI 适配与平台工具授权。

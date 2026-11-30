@@ -1,3 +1,8 @@
+-- Retire the experimental parallel collaboration store; native work owns all new runs.
+drop table if exists shared_work_run;
+drop table if exists shared_workspace_member;
+drop table if exists shared_workspace;
+
 create table if not exists project (
     id varchar(64) primary key,
     name varchar(200) not null,
@@ -699,4 +704,146 @@ create index if not exists idx_tacit_publication_history on tacit_ontology_publi
 create table if not exists fixed_work_interaction (
     run_id varchar(128) primary key,
     interaction_json clob not null
+);
+
+-- Workflow sharing is an ACL on native fixed definitions, not a second execution engine.
+create table if not exists work_share (
+ id varchar(64) primary key, project_id varchar(64) not null references project(id),
+ session_id varchar(64) not null references assistant_session(id), definition_id varchar(64) not null references fixed_work_definition(id),
+ owner_id varchar(64) not null, input_resource_id varchar(64) not null, created_at timestamp with time zone not null,
+ unique(session_id)
+);
+create table if not exists work_share_grant (
+ share_id varchar(64) not null references work_share(id), username varchar(64) not null,
+ permission varchar(16) not null, primary key(share_id,username)
+);
+create table if not exists work_share_audit (
+ id varchar(64) primary key, share_id varchar(64) not null, actor_id varchar(64) not null,
+ action varchar(32) not null, target text not null, created_at timestamp with time zone not null
+);
+alter table fixed_work_definition alter column source_run_id drop not null;
+alter table fixed_work_run add column if not exists actor_id varchar(64) not null default '';
+alter table fixed_work_run add column if not exists input_text text not null default '';
+alter table fixed_work_run add column if not exists share_id varchar(64) not null default '';
+
+-- Personal conversations around shared work; never reuse the owner's Agent session.
+create table if not exists work_conversation_turn (
+ id varchar(64) primary key, share_id varchar(64) not null references work_share(id),
+ actor_id varchar(64) not null, request_id varchar(64) not null,
+ input_text text not null, reply text not null, intent varchar(32) not null,
+ status varchar(24) not null, run_id varchar(128) not null,
+ created_at timestamp with time zone not null,
+ unique(share_id,actor_id,request_id)
+);
+create index if not exists idx_work_conversation_actor on work_conversation_turn(share_id,actor_id,created_at);
+
+-- Business state is independent of files and technical step IDs.
+create table if not exists business_object (
+ id varchar(64) primary key, project_id varchar(64) not null references project(id),
+ object_key varchar(100) not null, title varchar(200) not null, schema_json text not null,
+ current_version integer not null default 0, updated_at timestamp with time zone not null,
+ unique(project_id, object_key)
+);
+create table if not exists business_object_version (
+ object_id varchar(64) not null references business_object(id), version integer not null,
+ rows_json text not null, evidence_json text not null, operation_key varchar(200) not null,
+ request_hash varchar(64) not null, actor_id varchar(100) not null, run_id varchar(64) not null,
+ created_at timestamp with time zone not null, primary key(object_id,version), unique(object_id,operation_key)
+);
+create table if not exists business_source_collection (
+ id varchar(64) primary key, project_id varchar(64) not null references project(id),
+ collection_key varchar(100) not null, title varchar(200) not null, created_at timestamp with time zone not null,
+ unique(project_id,collection_key)
+);
+create table if not exists business_source_revision (
+ id varchar(64) primary key, collection_id varchar(64) not null references business_source_collection(id),
+ item_key varchar(200) not null, revision varchar(100) not null, title varchar(200) not null,
+ content text not null, content_hash varchar(64) not null, source_url varchar(2000) not null,
+ happened_at timestamp with time zone not null, received_at timestamp with time zone not null,
+ unique(collection_id,item_key,revision)
+);
+create table if not exists business_source_consumption (
+ object_id varchar(64) not null references business_object(id), consumer_key varchar(100) not null,
+ revision_id varchar(64) not null references business_source_revision(id), object_version integer not null,
+ primary key(object_id,consumer_key,revision_id)
+);
+create table if not exists business_automation (
+ id varchar(64) primary key, project_id varchar(64) not null references project(id),
+ session_id varchar(64) not null, definition_id varchar(64) not null, owner_id varchar(100) not null,
+ title varchar(200) not null, interval_minutes integer not null, enabled boolean not null,
+ next_at timestamp with time zone not null, pending_request varchar(64) not null default '',
+ last_run varchar(64) not null default '', last_error varchar(1000) not null default '',
+ updated_at timestamp with time zone not null, unique(project_id,session_id)
+);
+create table if not exists business_connection (
+ id varchar(64) primary key, project_id varchar(64) not null references project(id), connection_key varchar(100) not null,
+ title varchar(200) not null, base_url varchar(2000) not null, token_cipher text not null,
+ write_fields_json text not null, enabled boolean not null default true, created_at timestamp with time zone not null,
+ unique(project_id,connection_key)
+);
+create table if not exists business_external_operation (
+ id varchar(64) primary key, connection_id varchar(64) not null references business_connection(id),
+ operation_key varchar(200) not null, record_id varchar(200) not null, request_hash varchar(64) not null,
+ status varchar(40) not null, request_json text not null, result_json text not null default '{}',
+ error varchar(1000) not null default '', created_at timestamp with time zone not null, updated_at timestamp with time zone not null,
+ unique(connection_id,operation_key)
+);
+create table if not exists business_source_cursor (
+ project_id varchar(64) not null references project(id), collection_key varchar(100) not null,
+ connection_key varchar(100) not null, cursor_value varchar(2000) not null,
+ updated_at timestamp with time zone not null, primary key(project_id,collection_key,connection_key)
+);
+
+-- User-facing library classification; never changes or deletes underlying resources.
+create table if not exists business_catalog (
+  project_id varchar(36) primary key references project(id),
+  version integer not null,
+  rules_json text not null
+);
+
+-- Preserve the previous catalog's labels as project data, never as defaults for new projects.
+alter table business_catalog add column if not exists categories_json text;
+update business_catalog set categories_json='[{"id":"LEDGER","title":"业务台账"},{"id":"ANALYSIS","title":"分析看板"},{"id":"REPORT","title":"汇报成果"},{"id":"SOURCE","title":"原始资料"}]' where categories_json is null;
+
+-- Durable fixed-work queue and recovery lineage. Existing run history stays intact.
+alter table fixed_work_run add column if not exists parent_run_id varchar(64) not null default '';
+alter table fixed_work_run add column if not exists quality_json text not null default '{"status":"NOT_CONFIGURED","checks":[]}';
+create index if not exists fixed_work_queue on fixed_work_run(status, created_at, id);
+
+create table if not exists execution_review (
+ id varchar(64) primary key, run_id varchar(64) not null references fixed_work_run(id) on delete cascade,
+ definition_id varchar(64) not null, project_id varchar(64) not null, actor_id varchar(64) not null,
+ request_id varchar(64) not null, kind varchar(32) not null, outcome varchar(32) not null,
+ note varchar(2000) not null, created_at timestamp with time zone not null,
+ unique(run_id, request_id)
+);
+create index if not exists idx_execution_review_run on execution_review(run_id, created_at);
+
+create table if not exists user_account (
+ username varchar(64) primary key, password_hash varchar(300) not null,
+ role varchar(16) not null, enabled boolean not null default true,
+ session_version integer not null default 0, created_at timestamp with time zone not null
+);
+create table if not exists account_invitation (
+ token_hash varchar(64) primary key, username varchar(64) not null, kind varchar(16) not null,
+ expires_at timestamp with time zone not null, used boolean not null default false, created_by varchar(64) not null
+);
+create index if not exists idx_account_invitation_user on account_invitation(username);
+
+alter table user_account add column if not exists usage_day varchar(10) not null default '';
+alter table user_account add column if not exists usage_count integer not null default 0;
+
+-- Execution clock is separate from queue admission time.
+alter table fixed_work_run add column if not exists started_at timestamp with time zone;
+alter table execution_review add column if not exists support_status varchar(24) not null default 'OPEN';
+alter table execution_review add column if not exists resolution text not null default '';
+alter table execution_review add column if not exists revision integer not null default 0;
+alter table execution_review add column if not exists handled_by varchar(128) not null default '';
+alter table execution_review add column if not exists handled_at timestamp with time zone;
+
+create table if not exists assistant_request_receipt (
+ session_id varchar(64) not null references assistant_session(id) on delete cascade,
+ request_id varchar(64) not null, request_hash varchar(100) not null,
+ response_json text not null, created_at timestamp with time zone not null,
+ primary key(session_id, request_id)
 );

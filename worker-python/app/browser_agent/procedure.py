@@ -89,7 +89,8 @@ def bind_procedure(bundle, parameters):
         history["history"][binding["step"]]["model_output"]["action"][binding["action"]][binding.get('tool', 'input')][binding["field"]] = parameters[binding["parameter"]]
     if bundle.get('version') == 2:
         from .dataflow import Values, FLOW_ACTIONS, check_action
-        expected = {next(iter(step['model_output']['action'][0])): 1 for step in history['history']}
+        from .procedure_v2 import tool_versions
+        expected = tool_versions(history)
         if bundle.get('toolVersions') != expected:
             raise ValueError('固定工具版本不匹配，需重新检查实现')
         values = Values()
@@ -98,4 +99,6 @@ def bind_procedure(bundle, parameters):
                 name, args = next(iter(action.items()))
                 if name in FLOW_ACTIONS:
                     check_action(values, name, args)
+    from .page_dependencies import validate_pages
+    validate_pages(history, bundle['url'])
     return history

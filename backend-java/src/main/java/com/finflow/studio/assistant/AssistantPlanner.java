@@ -276,6 +276,9 @@ public class AssistantPlanner {
                                                   int approvalCount, TacitAgentTask stage) {
         var request = agentRequest(goal, page, null, context, sessionId, executionMode,
                 false, Map.of(), 0, stage);
+        // Continuous work always uses a CLI; legacy custom API settings belong to legacy inference only.
+        request.remove("model_config");
+        request.put("runtime", models == null ? "codex-cli" : models.runtime(sessionId));
         request.put("run_id", runId);
         request.put("gateway_url", gatewayUrl);
         request.put("gateway_token", gatewayToken);

@@ -19,6 +19,15 @@ public class BrowserAgentController {
                         .filename(file.name(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
                 .body(file.bytes());
     }
+    public record Reconcile(List<String> expectedStageIds) { }
+    @PostMapping("/{id}/reconcile") public Map<String,Object> reconcile(@PathVariable String id, @RequestBody Reconcile body) {
+        service.reconcile(id, body.expectedStageIds());
+        return service.status(id);
+    }
+    public record Repair(String expectedDefinitionId) { }
+    @PostMapping("/{id}/repair-pages") public FixedWorkService.Definition repairPages(@PathVariable String id, @RequestBody Repair body) {
+        return service.repairPages(id, body.expectedDefinitionId());
+    }
     public record Control(int promptId) { }
     @PostMapping("/{id}/{action}") public Map<String, Object> control(@PathVariable String id,
             @PathVariable String action, @RequestBody Control body) { return service.control(id, action, body.promptId()); }

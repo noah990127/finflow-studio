@@ -175,7 +175,7 @@ final class AssistantToolContracts {
             case "tacit.finalize" -> List.of("expected_revision", "completion");
             case "tacit.generate_flow", "tacit.build_candidate", "tacit.generate_cqs", "tacit.validate_ontology" -> List.of("expected_revision");
             case "browser.delegate" -> List.of("url", "goal");
-            case "browser.task_status" -> List.of("task_id");
+            case "browser.task_status", "browser.finalize" -> List.of("task_id");
             case "browser.open" -> List.of();
             case "browser.observe", "browser.close", "browser.login", "browser.resume" -> List.of("session");
             case "browser.act" -> List.of("session", "action", "target");
@@ -302,19 +302,27 @@ final class AssistantToolContracts {
                     "resourceId", string("项目资源ID"), "stepId", string("前序工序ID"), "previousOutput", string("上轮产物工序ID")),
                     "required", List.of("alias"), "additionalProperties", false);
             var step = Map.<String, Object>of("type", "object", "properties", Map.of("id", string("稳定工序ID"), "title", string("工序名称"),
-                    "kind", enumeration("固定执行类型", List.of("SQL", "PROMPT", "TOOL")), "code", string("完整固定SQL、系统提示词或工具JSON：{tool,version:1,arguments}。工具支持research.discover(topic,maxSources)、research.fetch(url)、research.collect(sources,maxSources)、document.render(format,pptSkill,document)、browser.run(script,parameters)。浏览器script为固定对象{version:1,site,steps:[{action,target:{by,name,role},value}]}；parameters可用{$input:别名,as:json}绑定参数文件。"),
+                    "kind", enumeration("固定执行类型", List.of("SQL", "PROMPT", "TOOL")), "code", string(com.finflow.studio.business.BusinessComponents.prompt() + "\n完整固定SQL、系统提示词或工具JSON：{tool,version:1,arguments}。工具支持table.update(input,sheet,keyColumn,ownerColumn,columns,scope,changes)更新Excel台账：input为已绑定xlsx别名，scope为OWN仅本人或ALL，changes为[{id:现有行ID或空字符串新增,values:{列名:文本}}]；keyColumn和ownerColumn由服务器管理，不允许写入；可将PROMPT返回的JSON通过字段绑定作为changes。成果展示支持presentation.render(document)，document为{version:1,type,title,tasks|chart|content}。type支持tasks、chart、markdown、mermaid、html、heatmap、table；heatmap的matrix={rows:行名数组,columns:列名数组,values:二维数字或null数组}，table为fields:[{key,label}]及rows记录数组；tasks包含id,parentId,title,owner,status,start,end,progress；chart为{kind:bar|line|pie,labels,series:[{name,values}]}；其余使用content文本。输出名称使用.view.json。任务视图与Excel底稿应绑定同一份本轮数据，不能复制旧结果。业务工序PRIMARY默认展示，底稿标SUPPORTING。工具也支持research.discover(topic,maxSources)、research.fetch(url)、research.collect(sources,maxSources)、document.render(format,pptSkill,document)、browser.run(script,parameters)。浏览器script为固定对象{version:1,site,steps:[{action,target:{by,name,role},value}]}；parameters可用{$input:别名,as:json}绑定参数文件。"),
                     "outputName", string("产物文件名"), "inputs", array(input)), "required", List.of("id", "title", "kind", "code", "outputName", "inputs"), "additionalProperties", false);
             var outcome = Map.<String, Object>of("type", "object", "properties", Map.of(
                     "stepId", string("本业务工序内产生此成果的技术步骤ID"),
                     "role", enumeration("成果角色", List.of("PRIMARY", "SUPPORTING", "INTERNAL"))),
                     "required", List.of("stepId", "role"), "additionalProperties", false);
             var businessStage = Map.<String, Object>of("type", "object", "properties", Map.of(
-                    "id", string("稳定业务工序ID"), "title", string("用户工作的阶段名称，不是工具名称"),
+                    "id", string("稳定业务工序ID，维护或重跑时沿用原ID"), "title", string("用户要求的业务阶段名称；内部固化、修复、发布和重跑验证不得单列为业务阶段"),
                     "goal", string("这一阶段要完成什么"), "acceptance", string("用户需要检查的成果要点，不代表已经人工验收"),
-                    "stepIds", array(string("按顺序归属此工序的技术步骤ID")), "outcomes", array(outcome)),
+                    "stepIds", array(string("按顺序归属此工序的技术步骤ID")), "outcomes", array(outcome), "atomicBrowser",bool("平台记录的共用原子浏览器执行分组，维护时保留")),
                     "required", List.of("id", "title", "goal", "acceptance", "stepIds", "outcomes"), "additionalProperties", false);
-            return Map.of("type", "object", "properties", Map.of("title", string("工作名称"), "steps", array(step),
-                    "businessStages", array(businessStage)), "required", List.of("title", "steps", "businessStages"), "additionalProperties", false);
+            var result = Map.<String,Object>of("type", "object", "properties", Map.of(
+                    "stepId", string("成果来源技术步骤ID，不能是INTERNAL"), "title", string("用户直接查看的成果名称，不是处理过程名称"),
+                    "scope", enumeration("CURRENT持续维护的完整成果；PER_RUN每轮独立成果。按展示优先级排序，此声明不改变工具执行与更新逻辑", List.of("CURRENT", "PER_RUN"))),
+                    "required", List.of("stepId", "title", "scope"), "additionalProperties", false);
+            var qualityCheck = Map.<String,Object>of("type","object","properties",Map.of("stepId",string("检查的步骤ID"),
+                    "type",enumeration("在下游执行前检查实际产物",List.of("NON_EMPTY","TEXT_CONTAINS","JSON_REQUIRED","JSON_EQUALS")),
+                    "path",string("JSON Pointer路径，例如/total"),"expected",string("TEXT_CONTAINS为子串，JSON_EQUALS为合法JSON文本")),
+                    "required",List.of("stepId","type"),"additionalProperties",false);
+            return Map.of("type", "object", "properties", Map.of("checks",array(qualityCheck), "title", string("工作名称"), "steps", array(step),
+                    "businessStages", array(businessStage), "results", array(result), "inputGuide", string("给业务用户的自然语言输入提示：简述需要提供什么、可怎样修改、给一个简短例句。不要要求填写参数表。")), "required", List.of("title", "steps", "businessStages"), "additionalProperties", false);
         }
         if ("resource.prepare_delete".equals(tool) && "scope".equals(name))
             return enumeration("明确删除范围", List.of("selected", "project_contents"));
@@ -327,9 +335,9 @@ final class AssistantToolContracts {
             var ref = Map.<String, Object>of("type", "object", "properties", Map.of("resourceId", string("真实资源ID"), "version", integer("资源版本", 1), "role", enumeration("成果角色", List.of("PRIMARY", "SUPPORTING", "INTERNAL"))),
                     "required", List.of("resourceId", "version"), "additionalProperties", false);
             return array(Map.of("type", "object", "properties", Map.of(
-                    "id", string("工序稳定标识"), "title", string("业务工序名称"),
+                    "id", string("工序稳定标识，维护或重跑时沿用原ID"), "title", string("用户要求的业务工序名称；内部固化、修复、发布和重跑验证不得单列为业务工序"),
                     "status", enumeration("工序状态", List.of("PENDING", "RUNNING", "WAITING_INPUT", "SUCCEEDED", "FAILED", "STALE")),
-                    "summary", Map.of("type", "string", "description", "可检查的结果摘要，未产出时可为空"),
+                    "summary", Map.of("type", "string", "description", "可检查的业务结果摘要，未产出时可为空；内部固化进度不替代已有业务结果，也不使已完成业务变为进行中"),
                     "question", Map.of("type", "string", "description", "需要人的具体输入，否则为空"),
                     "inputs", array(ref), "outputs", array(ref)), "required", List.of("id", "title", "status", "inputs", "outputs"), "additionalProperties", false));
         }

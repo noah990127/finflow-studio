@@ -15,7 +15,7 @@
     <artifactId>finbtp-backend</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <name>finbtp-backend</name>
-    <description>FinBTP Studio Java control plane</description>
+    <description>Nexus studio Java control plane</description>
 
     <properties>
         <java.version>21</java.version>
@@ -114,6 +114,14 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Background schedulers and mutable mock services must not survive into another test class. -->
+                    <reuseForks>false</reuseForks>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

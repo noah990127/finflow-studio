@@ -1,23 +1,32 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Code2, RefreshCw, Play, Square, ExternalLink } from 'lucide-vue-next'
-import { api, type AgentWork, type FixedWorkState, type AssistantEvent, type WorkspaceResource } from '../api/client'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RefreshCw, Play, Square, ExternalLink, MoreHorizontal } from 'lucide-vue-next'
+import { api, type AgentWork, type FixedWorkState, type AssistantEvent, type WorkspaceResource, type FixedRun, type WorkRepairResult } from '../api/client'
 import { useAssistantStore } from '../stores/assistant'
+import { executionStatus, workflowReadiness } from '../domain/executionExperience'
+import { pendingRequest, clearPendingRequest, storedRequest } from '../domain/localDraft'
+import BrowserApprovalDialog from './BrowserApprovalDialog.vue'
 import { browserInteraction } from '../domain/browserInteraction'
+import { workSharing, type WorkShareState } from '../api/workSharing'
 
-const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[] }>()
-const emit = defineEmits<{ executed: []; state: [sessionId: string, state: FixedWorkState] }>()
+const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[]; shared?: WorkShareState; repairing?: boolean }>()
+const emit = defineEmits<{ executed: []; talk: []; repair: [result: WorkRepairResult]; state: [sessionId: string, state: FixedWorkState] }>()
 const assistant = useAssistantStore()
+const finalizationPending = '工序版本尚未就绪。系统会自动整理并保存，请查看对话中的固化状态。'
 const open = ref(false), loading = ref(false), stopping = ref(false), error = ref('')
 const events = ref<AssistantEvent[]>([]), runId = ref('')
 const fixed = ref<FixedWorkState | null>(null), starting = ref(false), fixedLoading = ref(true)
+const lastUpdated = ref(''), online = ref(navigator.onLine)
+const preflightIssues = ref<Array<{ title: string; message: string }>>([])
+watch(() => props.resources.map(resource => `${resource.id}:${resource.currentVersion}`).join(','), () => { preflightIssues.value = [] })
+const readiness = computed(() => workflowReadiness(fixed.value, props.resources))
 const fixedError = ref(''), historicalDefinitions = ref<Record<string, NonNullable<FixedWorkState['definition']>>>({})
 const browserTasks = ref<Awaited<ReturnType<typeof api.browserAgentTasks>>>([])
 const executionDetails = ref<Record<string, Awaited<ReturnType<typeof api.fixedExecutionDetails>>>>({})
 async function loadExecution(id: string) {
   const project = props.projectId, session = props.work.sessionId
   try {
-    const details = await api.fixedExecutionDetails(project, session, id)
+    const details = props.shared ? await workSharing.details(props.shared.id, id) : await api.fixedExecutionDetails(project, session, id)
     if (props.projectId === project && props.work.sessionId === session) executionDetails.value[id] = details
   } catch (e) { error.value = e instanceof Error ? e.message : '执行记录读取失败' }
 }
@@ -25,11 +34,75 @@ const procedures = computed(() => browserTasks.value.filter(task => task.savedPr
 async function loadDefinition(id: string) {
   const project = props.projectId, session = props.work.sessionId
   try {
-    const definition = await api.fixedWorkDefinition(project, session, id)
+    const definition = props.shared ? props.shared.fixed.definition! : await api.fixedWorkDefinition(project, session, id)
     if (props.projectId === project && props.work.sessionId === session) historicalDefinitions.value[id] = definition
   } catch (e) { error.value = e instanceof Error ? e.message : '实现版本读取失败' }
 }
-const fixedRun = computed(() => fixed.value?.runs[0])
+const pendingRuns = computed(() => (fixed.value?.runs ?? []).filter(r => ['QUEUED','RUNNING','WAITING_INPUT','CANCEL_REQUESTED'].includes(r.status)).slice().reverse())
+const fixedRun = computed(() => pendingRuns.value.find(r => r.status !== 'QUEUED') ?? pendingRuns.value[0] ?? fixed.value?.runs[0])
+const latestRun = computed(() => fixed.value?.runs[0])
+const recoverableRun = computed(() => { const run=fixed.value?.runs[0]; return run && run.definitionId === fixed.value?.definition?.id && ['FAILED','CANCELED'].includes(run.status) ? run : undefined })
+const reviewedRuns = ref<Record<string, boolean>>({})
+function requiresVerification(run: FixedRun) {
+  return ['FAILED', 'CANCELED'].includes(run.status) && /可能已经|尚未核实|先.*核验|不能自动重放/.test(run.resumeBlockedReason || '')
+}
+const verificationRun = computed(() => fixed.value?.runs.find(run => requiresVerification(run) && !reviewedRuns.value[run.id]))
+const checking = ref(false), repairResult = ref<WorkRepairResult | null>(null)
+const nextAction = computed(() => {
+  if (checking.value || props.repairing) return { title: '正在自动处理', description: '系统正在检查执行条件并修复可确定的问题。', label: '', kind: 'wait' }
+  if (running.value) return null
+  if (!fixedLoading.value && !fixed.value?.definition && !fixedError.value) {
+    const prep=fixed.value?.preparation
+    if (prep?.state === 'CONTINUE_BUSINESS') return { title: '业务尚未完成', description: prep.message, label: '继续执行', kind: 'continue' }
+    if (prep?.state === 'VERIFY_SOURCE') return { title: '业务需要核对', description: prep.message, label: '查看对话', kind: 'talk' }
+    if (prep?.state === 'FINALIZING' || prep?.state === 'BUILDING') return { title: '正在自动保存工序', description: prep.message, label: '', kind: 'wait' }
+    return { title: '尚未固化实现', description: prep?.message || '业务成果会保留，固定工序尚不可执行。', label: '查看对话', kind: 'talk' }
+  }
+  if (verificationRun.value) return { title:'需要核对上次业务结果',description:verificationRun.value.resumeBlockedReason || '请查看原任务结果。',label:'查看对话',kind:'talk' }
+  return null
+})
+function handleNextAction() {
+  if (nextAction.value?.kind === 'talk') emit('talk')
+  else if (nextAction.value?.kind === 'continue' && fixed.value?.preparation) {
+    const prep=fixed.value.preparation
+    emit('repair',{ready:false,definitionId:'',message:prep.message,repaired:[],issues:[],nextAction:'CONTINUE_BUSINESS',sourceTaskId:prep.sourceTaskId,sourceGoal:prep.sourceGoal})
+  }
+}
+function reviewSaved() { reviewedRuns.value = {}; preflightIssues.value = []; error.value = ''; clearTimeout(pollTimer); void pollFixed() }
+defineExpose({ reviewSaved })
+const recoveryBusy = ref(false)
+const recoveryKeys = new Map<string, string>()
+function mayControl(run: FixedRun) { return !props.shared || props.shared.permission === 'OWNER' || props.shared.permission === 'RUN' && run.actor === props.shared.viewer }
+function qualityLabel(run?: FixedRun) {
+  return ({NOT_CONFIGURED:'尚未设置自动成果检查',PENDING:'成果检查待完成',PASSED:'成果检查通过',FAILED:'成果检查未通过'} as Record<string,string>)[run?.quality?.status ?? 'NOT_CONFIGURED']
+}
+async function refreshRuns(session = props.work.sessionId) {
+  if(session !== props.work.sessionId) return
+  if(props.shared) { const share=props.shared.id; const state=await workSharing.state(share); if(session!==props.work.sessionId || share!==props.shared?.id) return; fixed.value=state.fixed; emit('state',session,state.fixed) }
+  else { clearTimeout(pollTimer); await pollFixed() }
+  emit('executed')
+}
+async function resumeRun(run: FixedRun) {
+  if(recoveryBusy.value || !run.canResume || !mayControl(run)) return
+  const session=props.work.sessionId
+  recoveryBusy.value=true; error.value=''
+  const key=recoveryKeys.get(run.id) ?? pendingRequest(`resume:${session}:${run.id}`,run.definitionId); recoveryKeys.set(run.id,key)
+  try {
+    if(props.shared) await workSharing.resume(props.shared.id,run.id,key)
+    else await api.resumeFixedWork(props.projectId,props.work.sessionId,run.id,key)
+    clearPendingRequest(`resume:${session}:${run.id}`); recoveryKeys.delete(run.id); await refreshRuns(session)
+  } catch(e) { if(session===props.work.sessionId) error.value=e instanceof Error ? e.message : '恢复失败，请重试' }
+  finally { recoveryBusy.value=false }
+}
+async function cancelQueued(run: FixedRun) {
+  if(!mayControl(run)) return
+  const session=props.work.sessionId
+  try {
+    if(props.shared) await workSharing.cancel(props.shared.id,run.id)
+    else await api.cancelFixedWork(props.projectId,props.work.sessionId,run.id)
+    await refreshRuns(session)
+  } catch(e) { if(session===props.work.sessionId) error.value=e instanceof Error ? e.message : '取消失败' }
+}
 const fixedActive = computed(() => Boolean(fixedRun.value && ['QUEUED', 'RUNNING', 'WAITING_INPUT', 'CANCEL_REQUESTED'].includes(fixedRun.value.status)))
 const interactionBusy = ref(false)
 const waiting = computed(() => fixedRun.value?.status === 'WAITING_INPUT' ? fixedRun.value.interaction : null)
@@ -46,23 +119,43 @@ async function interact(action: 'resume' | 'approve' | 'focus') {
 }
 let fixedGeneration = 0, pollTimer: ReturnType<typeof setTimeout> | undefined
 let startKey = ''
+function refreshConnection() { online.value = navigator.onLine; if (online.value) { clearTimeout(pollTimer); void pollFixed() } }
+onMounted(() => { window.addEventListener('online', refreshConnection); window.addEventListener('offline', refreshConnection) })
+onBeforeUnmount(() => { window.removeEventListener('online', refreshConnection); window.removeEventListener('offline', refreshConnection) })
 async function pollFixed() {
   const generation = ++fixedGeneration, project = props.projectId, session = props.work.sessionId
   try {
-    const state = await api.fixedWorkState(project, session)
+    const state = props.shared ? props.shared.fixed : await api.fixedWorkState(project, session)
     if (generation !== fixedGeneration || session !== props.work.sessionId || project !== props.projectId) return
     const oldOutputs = JSON.stringify(fixed.value?.runs[0]?.stages.map(s => s.output))
-    fixed.value = state; fixedError.value = ''; emit('state', session, state)
+    if (fixed.value && fixed.value.definition?.id !== state.definition?.id) {
+      preflightIssues.value = []; repairResult.value = null; error.value = ''; startKey = ''
+    }
+    const pending = storedRequest(`start:${project}:${session}`)
+    if (pending && state.runs.some(run => run.requestId === pending)) { clearPendingRequest(`start:${project}:${session}`); startKey = '' }
+    fixed.value = state; emit('state', session, state)
+    if (!props.shared) for (const run of state.runs.filter(requiresVerification)) {
+      if (run.id in reviewedRuns.value) continue
+      try {
+        const reviews = await api.executionReviews(project, session, run.id)
+        if (generation !== fixedGeneration || session !== props.work.sessionId) return
+        const outcome = reviews.find(review => review.kind === 'VERIFICATION')?.outcome
+        reviewedRuns.value[run.id] = outcome === 'CONFIRMED' || outcome === 'NOT_CONFIRMED'
+      } catch { /* Keep the verification action available when records cannot be read. */ }
+    }
+    fixedError.value = ''; lastUpdated.value = new Date().toLocaleTimeString()
+    if (state.definition && error.value === finalizationPending) error.value = ''
     if (oldOutputs !== JSON.stringify(state.runs[0]?.stages.map(s => s.output))) emit('executed')
-    if (open.value) void api.browserAgentTasks(session).then(browser => {
+    if (open.value && !props.shared) void api.browserAgentTasks(session).then(browser => {
       if (generation === fixedGeneration) browserTasks.value = browser
     }).catch(() => {})
-  } catch (e) { if (generation === fixedGeneration) { fixedError.value = e instanceof Error ? e.message : '固定执行状态读取失败'; if (fixed.value) error.value = fixedError.value } }
-  finally { if (generation === fixedGeneration) { fixedLoading.value = false; pollTimer = setTimeout(() => void pollFixed(), fixedActive.value ? 1500 : 4000) } }
+  } catch (e) { if (generation === fixedGeneration) { fixedError.value = e instanceof Error ? e.message : '固定执行状态读取失败'; } }
+  finally { if (generation === fixedGeneration) { fixedLoading.value = false; if (!props.shared) pollTimer = setTimeout(() => void pollFixed(), fixedActive.value ? 1500 : 4000) } }
 }
+watch(() => props.shared?.fixed, state => { if (state) { fixed.value = state; fixedLoading.value = false } }, { immediate: true })
 watch([() => props.projectId, () => props.work.sessionId], () => {
   executionDetails.value = {}
-  clearTimeout(pollTimer); fixedGeneration++; fixed.value = null; browserTasks.value = []; fixedLoading.value = true; startKey = ''; historicalDefinitions.value = {}; fixedError.value = ''
+  clearTimeout(pollTimer); fixedGeneration++; fixed.value = null; browserTasks.value = []; fixedLoading.value = true; startKey = ''; repairResult.value = null; checking.value = false; reviewedRuns.value = {}; preflightIssues.value = []; lastUpdated.value = ''; historicalDefinitions.value = {}; fixedError.value = ''
   void pollFixed()
 }, { immediate: true })
 onBeforeUnmount(() => { fixedGeneration++; clearTimeout(pollTimer) })
@@ -71,10 +164,11 @@ const running = computed(() => fixedActive.value || ['QUEUED', 'RUNNING', 'WAITI
 const runIds = computed(() => [...new Set([props.work.id, ...events.value.map(e => e.runId).filter(Boolean)])])
 const visibleEvents = computed(() => events.value.filter(e => e.runId === runId.value))
 watch(() => props.work.id, () => {
-  generation++; events.value = []; runId.value = props.work.id; error.value = ''; loading.value = false
+  generation++; events.value = []; runId.value = props.work.id; error.value = ''; loading.value = false; repairResult.value = null
   if (open.value) void load()
 }, { immediate: true })
 async function load() {
+  if (props.shared) return
   const request = ++generation, sessionId = props.work.sessionId
   loading.value = true; error.value = ''
   try {
@@ -85,32 +179,54 @@ async function load() {
 }
 function toggle() { open.value = !open.value; if (open.value) void load() }
 async function startExecution() {
-  if (starting.value || running.value || fixedLoading.value) return
+  if (starting.value || running.value || fixedLoading.value || props.shared?.permission === 'VIEW' || props.shared?.outdated) return
+  if (recoverableRun.value?.canResume) { await resumeRun(recoverableRun.value); return }
   if (fixedError.value) { error.value = '执行服务暂不可用，请确认后端已更新并重试'; return }
   if (!fixed.value?.definition) {
-    error.value = '当前工作尚未固化实现，请在 Agent 对话中建立固定工序实现。'
+    error.value = finalizationPending
     return
   }
-  const project = props.projectId, session = props.work.sessionId, definitionId = fixed.value.definition.id
-  starting.value = true; error.value = ''; startKey ||= crypto.randomUUID()
+  const project = props.projectId, session = props.work.sessionId
+  let definitionId = fixed.value.definition.id
+  starting.value = true; error.value = ''; preflightIssues.value = []
   try {
-    await api.startFixedWork(project, session, definitionId, startKey)
-    startKey = ''
+    if (!props.shared) {
+      const check = await api.fixedPreflight(project, session)
+      if (props.projectId !== project || props.work.sessionId !== session) return
+      if (!check.ready || check.definitionId !== definitionId) {
+        checking.value=true
+        const repair=await api.checkAndRepairWork(project,session,check.definitionId || definitionId)
+        if (props.projectId !== project || props.work.sessionId !== session) return
+        repairResult.value=repair
+        if (!repair.ready) { preflightIssues.value=repair.issues; error.value=repair.message; return }
+        definitionId=repair.definitionId
+        startKey=''
+      }
+    }
+    startKey ||= pendingRequest(`start:${project}:${session}`,definitionId)
+    if (props.shared) await workSharing.repeat(props.shared.id, startKey)
+    else await api.startFixedWork(project, session, definitionId, startKey)
+    clearPendingRequest(`start:${project}:${session}`); startKey = ''
     if (props.projectId !== project || props.work.sessionId !== session) return
-    clearTimeout(pollTimer); await pollFixed(); emit('executed')
-  } catch (e) { error.value = e instanceof Error ? e.message : '执行未能开始' }
-  finally { starting.value = false }
+    clearTimeout(pollTimer)
+    if (props.shared) { fixed.value = (await workSharing.state(props.shared.id)).fixed; emit('state', session, fixed.value) }
+    else await pollFixed()
+    emit('executed')
+  } catch (e) { if (props.projectId === project && props.work.sessionId === session) error.value = e instanceof Error ? e.message : '执行未能开始' }
+  finally { starting.value = false; checking.value=false }
 }
 async function stopExecution() {
   if (!running.value || stopping.value || fixedLoading.value) return
-  const id = props.work.id
+  const id = props.work.id, session = props.work.sessionId, project = props.projectId
   stopping.value = true; error.value = ''
   try {
-    if (fixedActive.value && fixedRun.value) await api.cancelFixedWork(props.projectId, props.work.sessionId, fixedRun.value.id)
+    if (props.shared && fixedRun.value) await workSharing.cancel(props.shared.id, fixedRun.value.id)
+    else if (fixedActive.value && fixedRun.value) await api.cancelFixedWork(props.projectId, props.work.sessionId, fixedRun.value.id)
     else await api.cancelAssistantRun(id)
+    if (session !== props.work.sessionId || project !== props.projectId) return
     clearTimeout(pollTimer); await pollFixed()
     emit('executed')
-  } catch (e) { error.value = e instanceof Error ? e.message : '中止请求失败，请重试' }
+  } catch (e) { if (session === props.work.sessionId && project === props.projectId) error.value = e instanceof Error ? e.message : '中止请求失败，请重试' }
   finally { stopping.value = false }
 }
 </script>
@@ -122,16 +238,30 @@ async function stopExecution() {
       <div class="execution-tools">
       <span v-if="waiting" class="waiting-label">等待操作</span>
       <button v-if="waiting?.canFocus" class="execution-icon" title="打开操作窗口" aria-label="打开操作窗口" :disabled="interactionBusy" @click="interact('focus')"><ExternalLink :size="16"/></button>
-      <button v-if="waiting" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
-      <button class="execution-icon" title="技术执行详情" aria-label="技术执行详情" :aria-expanded="open" @click="toggle"><Code2 :size="16"/></button>
-      <button v-if="running" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
-      <button v-else class="execution-command" :disabled="assistant.canInterrupt || starting || fixedLoading" @click="startExecution"><Play :size="15"/>{{ starting ? '正在开始' : '开始执行' }}</button>
+      <button v-if="waiting && waiting.kind !== 'APPROVAL'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
+      <button class="execution-icon" title="运行详情" aria-label="运行详情" :aria-expanded="open" @click="toggle"><MoreHorizontal :size="16"/></button>
+      <button v-if="running && (!shared || shared.permission === 'OWNER' || fixedRun?.actor === shared.viewer && shared.permission === 'RUN')" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
+      <button v-if="!running && !nextAction && (!shared || shared.permission !== 'VIEW')" class="execution-command" :disabled="assistant.canInterrupt || starting || recoveryBusy || checking || repairing || fixedLoading || !online || shared?.outdated" title="使用当前输入执行，可重复运行" @click="startExecution"><Play :size="15"/>{{ starting ? '正在检查并启动' : recoveryBusy ? '正在恢复' : recoverableRun?.canResume ? '继续执行' : '执行' }}</button>
       </div>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="fixedError" role="alert">执行状态暂不可用，不能确认任务仍在运行。{{ fixedError }}</p>
-    <p v-if="waiting" class="interaction-message" role="status">{{ waiting.message }}</p>
+    <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : executionStatus(fixedRun?.status || work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
+    <p v-if="error && waiting?.kind !== 'APPROVAL'" role="alert">{{ error }}</p>
+    <section v-if="nextAction" class="next-action" role="status" aria-label="下一步">
+      <div><strong>{{ nextAction.title }}</strong><p>{{ nextAction.description }}</p></div>
+      <button v-if="nextAction.label" class="next-action-button" :disabled="checking || repairing || assistant.canInterrupt || !online" @click="handleNextAction">{{ nextAction.label }}</button>
+    </section>
+    <p v-if="repairResult?.ready && !running" class="execution-health" role="status">{{ repairResult.message }}</p>
+    <BrowserApprovalDialog v-if="waiting?.kind === 'APPROVAL'" :key="`${waiting.taskId}-${waiting.promptId}`" :content="waiting.message || ''" :error="error || fixedError" :busy="interactionBusy || stopping || !!fixedError" @approve="interact('approve')" @cancel="stopExecution" />
+    <p v-if="waiting && waiting.kind !== 'APPROVAL'" class="interaction-message" role="status">{{ waiting.message }}</p>
     <div v-if="open" class="execution-content">
+      <p v-for="item in repairResult?.repaired || []" :key="item">{{ item }}</p>
+      <p v-for="(issue,index) in repairResult?.issues || []" :key="`repair-${index}`">{{issue.title}}：{{issue.message}}</p>
+      <p :title="readiness.detail">{{ fixed?.definition ? `已保存 v${fixed.definition.version} · ` : '' }}{{ readiness.label }}</p>
+      <p v-if="latestRun?.quality && ['PASSED', 'FAILED'].includes(latestRun.quality.status)">{{ qualityLabel(latestRun) }}</p>
+      <p v-if="recoverableRun?.resumeBlockedReason">{{ recoverableRun.resumeBlockedReason }}</p>
+      <p v-for="(issue,index) in preflightIssues" :key="index">{{ issue.title }}：{{ issue.message }}</p>
+      <details v-if="pendingRuns.length"><summary>待处理 {{ pendingRuns.length }} 轮提交</summary><p v-for="run in pendingRuns" :key="run.id">{{ executionStatus(run.status) }}<button v-if="run.status === 'QUEUED' && mayControl(run)" class="text-button" @click="cancelQueued(run)">取消本轮</button></p></details>
+      <details v-if="latestRun?.quality?.status === 'FAILED'"><summary>查看未通过项</summary><p v-for="(check,index) in latestRun.quality.checks.filter(c => !c.passed)" :key="index">{{ check.message }}</p></details>
       <details v-for="task in procedures" :key="task.id"><summary>浏览器技术产物 · {{ task.savedProcedure ? '已保存' : '待整理' }}</summary>
         <p v-if="task.savedProcedure">{{ task.metadata?.procedure?.engine }} · {{ task.metadata?.procedure?.hash }}</p>
         <p v-if="task.savedProcedure?.notice || task.procedureError || task.metadata?.procedureError" role="status">{{ task.savedProcedure?.notice || task.procedureError || task.metadata?.procedureError }}</p>
@@ -141,16 +271,17 @@ async function stopExecution() {
 {{ JSON.stringify(fixed.definition.implementation.modelSnapshot, null, 2) }}</pre></details></template>
       <p v-else>尚未固化实现</p>
       <details v-if="fixed?.artifacts?.length"><summary>已归档技术资源</summary>
-        <p v-for="file in fixed.artifacts" :key="file.part"><a :href="`/api/files/${file.resourceId}/download?version=${file.version}`">{{ file.part === '@manifest' ? '实现清单' : file.part }} · 资源版本 {{ file.version }}</a></p>
+        <p v-for="file in fixed.artifacts" :key="file.part"><a :href="shared ? workSharing.download(shared.id, file.resourceId, file.version) : `/api/files/${file.resourceId}/download?version=${file.version}`">{{ file.part === '@manifest' ? '实现清单' : file.part }} · 资源版本 {{ file.version }}</a></p>
       </details>
       <details v-for="run in fixed?.runs ?? []" :key="run.id"><summary>{{ new Date(run.createdAt).toLocaleString() }} · {{ run.status }} · {{ run.id.slice(0, 8) }}</summary><p v-if="run.error" role="alert">{{ run.error }}</p><pre>{{ JSON.stringify(run, null, 2) }}</pre>
         <div class="execution-actions"><button class="text-button" @click="loadDefinition(run.definitionId)">查看本轮实现版本</button><button class="text-button" @click="loadExecution(run.id)">查看步骤执行记录</button></div>
+        <p v-for="step in run.stages.filter(s => s.output?.executionRecord)" :key="`${step.id}-record`"><a :href="shared ? workSharing.download(shared.id, step.output!.executionRecord!.resourceId, step.output!.executionRecord!.version) : `/api/files/${step.output!.executionRecord!.resourceId}/download?version=${step.output!.executionRecord!.version}`">{{ step.title }} · 执行说明</a></p>
         <pre v-if="historicalDefinitions[run.definitionId]">{{ JSON.stringify(historicalDefinitions[run.definitionId], null, 2) }}</pre>
         <template v-if="executionDetails[run.id]"><pre>{{ JSON.stringify(executionDetails[run.id].steps, null, 2) }}</pre>
-          <p v-for="file in executionDetails[run.id].artifacts" :key="file.part"><a :href="`/api/files/${file.resourceId}/download?version=${file.version}`">下载执行记录</a></p>
+          <template v-if="!shared"><p v-for="file in executionDetails[run.id].artifacts" :key="file.part"><a :href="`/api/files/${file.resourceId}/download?version=${file.version}`">下载执行记录</a></p></template>
         </template>
       </details>
-      <details><summary>Agent 设计过程</summary>
+      <details v-if="!shared"><summary>Agent 设计过程</summary>
       <div class="execution-actions"><label>执行记录 <select v-model="runId"><option v-for="id in runIds" :key="id" :value="id">{{ id === work.id ? '当前执行' : '历史执行' }} · {{ id }}</option></select></label><button class="text-button" :disabled="loading" @click="load"><RefreshCw :size="14"/>刷新</button></div>
       <p v-if="loading" role="status">正在读取执行记录</p>
       <template v-else><p v-if="!visibleEvents.length">本轮暂无技术事件记录</p><details v-for="event in visibleEvents" :key="event.eventId"><summary>{{ event.payload.toolName || event.type }} · {{ new Date(event.createdAt).toLocaleString() }}</summary><pre>{{ JSON.stringify(event.payload, null, 2) }}</pre></details></template>
@@ -161,6 +292,10 @@ async function stopExecution() {
 </template>
 
 <style scoped>
+.next-action{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px 0;margin:12px 0 0;border-top:1px solid #e8edf4;line-height:1.7;color:#334155}.next-action>div{min-width:0}.next-action strong{font-size:14px}.next-action p{margin:5px 0 0;color:#728096;overflow-wrap:anywhere}.next-action-button{flex-shrink:0;border:0;border-radius:7px;padding:10px 16px;background:#246bce;color:white;font:inherit;cursor:pointer}.next-action-button:disabled{opacity:.5}@media(max-width:600px){.next-action{align-items:flex-start;flex-direction:column;gap:12px}}
+.execution-health{font-size:12px;color:#748399;line-height:1.7;margin:8px 0}.execution-health button{margin-left:10px}.preflight-issues{font-size:12px;padding:12px;border-left:2px solid #c99244;background:#fffcf6;overflow-wrap:anywhere}
+
+.version-label { font-size: 12px; color: var(--text-muted, #64748b); white-space: nowrap; }
 .execution-command{display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:#236dcc;white-space:nowrap;cursor:pointer}.execution-command:hover{background:#f0f4f8}.execution-command:disabled{opacity:.5;cursor:default}
 .execution-content{max-height:480px;overflow:auto;scrollbar-gutter:stable}
 .execution-content p{overflow-wrap:anywhere;min-width:0}
@@ -173,8 +308,12 @@ async function stopExecution() {
 .execution-heading-main{flex:1;min-width:0}
 .execution-tools{display:flex;gap:4px;flex-shrink:0;padding-top:8px}
 .waiting-label{align-self:center;color:#865d20;white-space:nowrap}.interaction-message{white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto;color:#65756d;margin:6px 0;line-height:1.6}
-@media(max-width:600px){.execution-heading{flex-wrap:wrap}.execution-tools{flex-wrap:wrap;max-width:100%;padding-top:0}}
+@media(max-width:600px){.execution-heading{flex-wrap:wrap;gap:4px}.execution-heading-main{flex-basis:100%}.execution-tools{flex-wrap:wrap;max-width:100%;padding-top:0;margin-left:auto}}
 .execution-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:4px;background:transparent;color:#738195;cursor:pointer}
 .execution-icon:hover,.execution-icon[aria-expanded="true"]{background:#f0f4f8;color:#236dcc}
 .execution-icon:disabled{opacity:.4;cursor:default}
+</style>
+
+<style scoped>
+.queue-summary,.quality-summary,.recovery-summary{font-size:12px;color:#61748a;margin:8px 0}.queue-summary summary{cursor:pointer}.queue-summary p{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 </style>

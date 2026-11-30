@@ -50,6 +50,18 @@ class AssistantFlowTest {
     @Autowired
     WorkflowDefinitionService workflows;
 
+
+    @Test void retryingTheSameMessageReturnsTheOriginalPlanAndNeverAddsAnotherUserMessage() throws Exception {
+        var project=json(postJson("/api/projects",Map.of("name","请求去重验证","description",""))).get("id").asText();
+        var session=json(postJson("/api/projects/"+project+"/assistant/sessions",Map.of("title","去重"))).get("id").asText();
+        var body=Map.of("projectId",project,"text","根据当前项目创建一条分析工作流","page","project-home","executionMode","APPROVAL","requestId",java.util.UUID.randomUUID().toString());
+        var path="/api/assistant/sessions/"+session+"/messages";
+        var first=json(postJson(path,body));var second=json(postJson(path,body));assertThat(second).isEqualTo(first);
+        var messages=json(mockMvc.perform(get(path)).andReturn().getResponse().getContentAsString());
+        assertThat(java.util.stream.StreamSupport.stream(messages.spliterator(),false).filter(m->m.get("role").asText().equals("USER")).count()).isEqualTo(1);
+        var changed=new java.util.HashMap<String,Object>(body);changed.put("text","这是另一个需求");
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(changed))).andExpect(status().isBadRequest());
+    }
     @Test
     void aReadyWorkflowEditCompletesWithoutWaitingForAnotherModelTurn() {
         var effects = Map.<String, Object>of("workflow", Map.of(

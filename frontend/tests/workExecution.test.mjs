@@ -11,15 +11,18 @@ test('fixed execution must never silently replan through the agent', () => {
 })
 test('execution controls offer start and run-scoped cancellation', () => {
   assert.ok(component.includes('<Play :size="15"/>'))
-  assert.ok(component.includes('开始执行'))
+  assert.ok(component.includes('@click="startExecution"'))
+  assert.ok(component.includes('workSharing.repeat(props.shared.id, startKey)'))
+  assert.ok(!component.includes('focus-shared-input'))
   assert.ok(component.includes('api.cancelFixedWork('))
   assert.ok(component.includes('api.cancelAssistantRun(id)'))
   assert.ok(component.includes('const id = props.work.id'))
-  assert.ok(component.includes('v-if="running"'))
+  assert.match(component, /v-if="running && \(!shared \|\| shared.permission === 'OWNER' \|\| fixedRun\?\.actor === shared.viewer && shared.permission === 'RUN'\)"/)
+  assert.ok(component.includes('workSharing.cancel(props.shared.id, fixedRun.value.id)'))
 })
 test('execution details belong to work, not stage tabs', () => {
   const source = readFileSync(new URL('../src/components/AgentWorkOverview.vue', import.meta.url), 'utf8')
-  assert.ok(source.indexOf('<WorkExecution') < source.indexOf('<nav class="business-stages"'))
+  assert.ok(source.indexOf('<WorkExecution') < source.indexOf('<ProgressSteps'))
   assert.ok(!source.includes("tab === 'tech'"))
 })
 test('polling refresh does not reset state when the work object is replaced', () => {

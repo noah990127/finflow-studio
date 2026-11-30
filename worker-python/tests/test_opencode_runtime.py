@@ -220,3 +220,28 @@ async def test_intent_inference_has_no_gateway_or_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     with pytest.raises(RuntimeError, match="不允许工具调用"):
         _ = [event async for event in run_opencode_stream(TextInference("classify"))]
+
+
+@pytest.mark.parametrize('status', [400, 409, 422, 503])
+def test_bridge_retains_public_gateway_error_without_leaking_request(tmp_path, status):
+    payload = {'code':'STATE_CONFLICT', 'message':'原任务部分完成，缺少5条摘要', 'secret':'must-not-leak'}
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(status, json=payload))) as client:
+        config = request().model_dump()
+        config['capabilities'] = [{'id':'browser.finalize'}]
+        bridge = GatewayBridge(config, client, tmp_path/'approval.json')
+        result = dispatch(bridge, {'method':'tools/call', 'params':{'name':'execute',
+                    'arguments':{'tool':'browser.finalize', 'arguments':{'task_id':'original'}}}})
+        assert result['isError'] is True
+        detail = json.loads(result['content'][0]['text'])
+        assert detail['status'] == status and detail['message'] == payload['message']
+        assert 'private-token' not in str(result) and 'must-not-leak' not in str(result)
+
+
+def test_bridge_non_json_failure_has_safe_fallback(tmp_path):
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(502, text='<secret>proxy error</secret>'))) as client:
+        config = request().model_dump(); config['capabilities'] = [{'id':'browser.finalize'}]
+        bridge = GatewayBridge(config, client, tmp_path/'approval.json')
+        result = dispatch(bridge, {'method':'tools/call', 'params':{'name':'execute',
+                    'arguments':{'tool':'browser.finalize','arguments':{}}}})
+        assert result['isError'] and 'secret' not in str(result)
+        assert json.loads(result['content'][0]['text'])['status'] == 502

@@ -27,7 +27,8 @@ test('error details use the content column instead of the narrow icon column', (
 
 test('approval stays in the persistent composer, outside the scrolling conversation', () => {
   const source = readFileSync(new URL('../src/components/AssistantPanel.vue', import.meta.url), 'utf8')
-  const footer = source.match(/<footer class="assistant-composer">([\s\S]*?)<\/footer>/)[1]
+  const footer = source.slice(source.indexOf('<div class="agent-interaction-dock">'), source.indexOf('<AgentComposer :context-label="contextLabel"'))
+  assert.ok(source.lastIndexOf('</AgentConversation>') < source.indexOf('<div class="agent-interaction-dock">'))
   assert.match(footer, /v-if="waitingConfirmation"/)
   assert.match(footer, /@click="assistant\.confirm\(hasBrowserAuthorization && rememberBrowserAuthorization\)"/)
   assert.equal((source.match(/@click="assistant\.confirm\b/g) ?? []).length, 1)

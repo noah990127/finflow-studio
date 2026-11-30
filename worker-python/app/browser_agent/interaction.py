@@ -18,11 +18,26 @@ class BrowserTaskFailure(RuntimeError):
         self.code = code
 
 
+def provider_failure(error):
+    """Classify provider failures without returning raw requests or credentials."""
+    text = str(error or '').lower()
+    if any(s in text for s in ('error code: 402', 'insufficient balance', 'insufficient_quota', 'credit balance')):
+        return BrowserTaskFailure('MODEL_QUOTA_EXHAUSTED', '浏览器模型服务余额或额度不足，任务已停止；请补充额度后核对已有执行记录，再决定是否继续。')
+    if any(s in text for s in ('error code: 401', 'invalid_api_key', 'incorrect api key')):
+        return BrowserTaskFailure('MODEL_AUTH_FAILED', '浏览器模型服务认证失败，任务已停止；请检查模型密钥配置。')
+    if any(s in text for s in ('error code: 429', 'rate_limit_exceeded', 'rate limit reached')):
+        return BrowserTaskFailure('MODEL_RATE_LIMITED', '浏览器模型服务请求受限，任务已停止；请稍后检查已有执行记录，不会自动重复提交。')
+    return None
+
+
 def unsuccessful_result(errors, *, terminal_done=False):
     # Do not expose raw model/page output, which may contain secrets or page instructions.
     # A terminal done(success=false) is an outcome failure, not a recovered
     # parser failure from an earlier step. Otherwise inspect only the last step.
     text = str(errors[-1] or "") if errors and not terminal_done else ""
+    failure = provider_failure(text)
+    if failure:
+        return failure
     if "blocked by security policy" in text or "non-allowed" in text:
         return BrowserTaskFailure("DOMAIN_NOT_AUTHORIZED", "访问的网站不在本次授权范围，任务未完成；请核对任务范围，不要重复提交。")
     if any(s in text for s in ("validation error", "Expecting", "ModelProviderError")):
