@@ -23,7 +23,7 @@ import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
 const props = defineProps<{ project: Project | null; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
-const emit = defineEmits<{ workCreated: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string] }>()
+const emit = defineEmits<{ workCreated: [sessionId: string]; workSelected: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string]; openBrowserView: [taskId: string]; browserViewEnded: [taskId: string] }>()
 const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
 const sharedTurns = ref<WorkConversationTurn[]>([])
 let sharedRequest = '', submittedText = ''
@@ -96,6 +96,14 @@ const hasBrowserAgentTasks = ref(false)
 const browserAgentActive = ref(false)
 const browserTasks = ref<Awaited<ReturnType<typeof api.browserAgentTasks>>>([])
 watch(() => assistant.sessionId, () => { browserTasks.value = [] })
+const autoOpenedBrowserTasks = new Set<string>()
+function updateBrowserTasks(tasks: Awaited<ReturnType<typeof api.browserAgentTasks>>) {
+  browserTasks.value = tasks
+  if (props.shared) return
+  for (const task of tasks) if (autoOpenedBrowserTasks.has(task.id) && ['completed','failed','canceled','rejected'].includes(task.status.state)) emit('browserViewEnded',task.id)
+  const current = tasks.find(t => t.metadata?.remoteViewer?.available && !autoOpenedBrowserTasks.has(t.id))
+  if (current) { autoOpenedBrowserTasks.add(current.id); emit('openBrowserView', current.id) }
+}
 const stoppingAll = ref(false)
 async function stopCurrentTask() {
   if (stoppingAll.value) return
@@ -224,7 +232,11 @@ async function continueBrowserTask(conversationId: string, browserSession: strin
   assistant.input = draft
   await pending
 }
-function switchSession(event: Event) { void assistant.switchSession((event.target as HTMLSelectElement).value) }
+async function switchSession(event: Event) {
+  const sessionId = (event.target as HTMLSelectElement).value
+  await assistant.switchSession(sessionId)
+  if (assistant.sessionId === sessionId && props.project?.id === assistant.sessionProjectId) emit('workSelected', sessionId)
+}
 function clock(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
@@ -233,7 +245,7 @@ function toggleActivities() { showEvents.value = !showEvents.value }
 watch(() => assistant.open, open => { if (open) void conversation.value?.latest(true) })
 watch(() => assistant.currentRequest, () => { showEvents.value = false })
 watch(() => props.shared ? undefined : props.project?.id, projectId => {
-  if (projectId) void assistant.ensureSession(projectId)
+  if (projectId && !assistant.canInterrupt) void assistant.ensureSession(projectId).catch(e => { assistant.error = e instanceof Error ? e.message : '对话未能打开' })
 }, { immediate: true })
 onMounted(() => {
   window.addEventListener('finflow:focus-shared-input', focusShared)
@@ -304,7 +316,7 @@ onBeforeUnmount(() => {
         <div class="prompt-suggestions">
           <button type="button" @click="assistant.input = '梳理当前项目的内容，列出已有资料、缺失信息和可以开始的任务。先不要执行外部操作。'">梳理项目资料</button>
           <button type="button" @click="assistant.input = '根据我上传的资料生成一页摘要，注明关键结论的来源；资料不足时先说明缺什么。'">生成资料摘要</button>
-          <button type="button" @click="assistant.input = '检查我上传的表格，汇总主要指标，标记缺失值和异常值，并说明统计口径。'">检查数据表格</button>
+          <button type="button" @click="assistant.input = '根据当前项目的业务资料进行完整的业务知识建模，识别业务对象、角色职责、业务规则、状态、数据关系和流程分支，输出业务流程图、业务缺口报告、业务梳理报告三个 Markdown 文件。所有结论须有原文依据，未明确的业务规则标记为待确认，不自行假设。'">业务知识建模</button>
         </div>
       </section>
 
@@ -317,7 +329,7 @@ onBeforeUnmount(() => {
             <AssistantRichText v-for="message in earlierAssistant(turn)" :key="message.id" :content="message.content" />
           </details>
           <AssistantRichText :content="lastAssistant(turn)!.content" />
-          <BrowserAgentTasks :session-id="assistant.sessionId || ''" :items="historicalBrowserTasks(turn)" />
+          <BrowserAgentTasks :session-id="assistant.sessionId || ''" :items="historicalBrowserTasks(turn)" @open-viewer="emit('openBrowserView', $event)" />
         </AgentMessage>
       </section>
       <AgentMessage v-if="assistant.currentRequest" role="user" :content="assistant.currentRequest"/>
@@ -359,7 +371,7 @@ onBeforeUnmount(() => {
           <div v-if="assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.createdProjectId" class="result-actions">
             <button class="secondary-button" type="button" @click="assistant.rollback"><RotateCcw :size="15" />撤销本次操作</button>
           </div>
-      <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="browserTasks = $event" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
+      <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="updateBrowserTasks" @open-viewer="emit('openBrowserView', $event)" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
       </AgentMessage>
     </AgentConversation>
     <div class="agent-interaction-dock">

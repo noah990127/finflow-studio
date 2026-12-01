@@ -32,7 +32,7 @@ for port in 5174 8001 8080 8010; do
 done
 
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-  for container in "$OFFICE_CONTAINER" "$SEARXNG_CONTAINER" finflow-demo-api finflow-minio finflow-postgres; do
+  for container in finflow-local-browser-pool finflow-local-browser-a finflow-local-browser-b "$OFFICE_CONTAINER" "$SEARXNG_CONTAINER" finflow-demo-api finflow-minio finflow-postgres; do
     docker stop "$container" >/dev/null 2>&1 || true
   done
 fi

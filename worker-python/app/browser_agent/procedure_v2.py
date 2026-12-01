@@ -59,7 +59,10 @@ def compile_flow(history, goal, *, authored=False):
                 if urlsplit(args['url']).query:
                     raise ValueError('导航含会话参数，不能存入固定工序')
             if name in FLOW_ACTIONS:
-                check_action(contracts, name, args)
+                try:
+                    check_action(contracts, name, args)
+                except ValueError as error:
+                    raise ValueError(f'第 {number} 步 {name} 数据契约校验失败：{error}') from None
                 from .dataflow import document
                 if name == 'workflow_input':
                     user_inputs.add(args['name'])
@@ -78,7 +81,7 @@ def compile_flow(history, goal, *, authored=False):
             elements = state.get('interacted_element') or []
             element = elements[index] if index < len(elements) else None
             if args.get('index') is not None and element is None:
-                raise ValueError('缺少原生元素匹配信息，不能固化位置操作')
+                raise ValueError(f'第 {number} 步 {name} 缺少原生元素匹配信息（来源 {original.get("_source") or "未知"}），不能固化位置操作')
             if element and (element.get('attributes') or {}).get('type') == 'password':
                 raise ValueError('登录凭证不能存入固定工序')
             state.update(url=entry_url(state.get('url', '')), tabs=[], screenshot_path=None, interacted_element=[element])

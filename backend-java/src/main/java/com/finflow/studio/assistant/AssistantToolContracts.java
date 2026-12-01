@@ -181,6 +181,7 @@ final class AssistantToolContracts {
             case "browser.act" -> List.of("session", "action", "target");
             case "browser.commit" -> List.of("session", "pending");
             case "work.publish_implementation" -> List.of("implementation", "expected_version");
+            case "work.schedule_configure" -> List.of("definition_id", "schedule_type");
             case "browser.inspect" -> List.of("site");
             case "browser.explore" -> List.of("site", "goal", "parameters");
             case "work.update" -> List.of("stages");
@@ -296,6 +297,16 @@ final class AssistantToolContracts {
                 "source_type",property(tool,"source_type"), "username",Map.of("type","string"),
                 "secret_ref",Map.of("type","string"), "options",Map.of("type","object","properties",Map.of(),"additionalProperties",Map.of("type","string"))),
                 "anyOf",List.of(Map.of("required",List.of("jdbc_url")),Map.of("required",List.of("url"))),"additionalProperties",false);
+        if ("work.schedule_configure".equals(tool)) {
+            return switch (name) {
+                case "schedule_type" -> enumeration("单次、周期或日历调度", List.of("ONCE","INTERVAL","CRON"));
+                case "interval_minutes" -> Map.of("type","integer","minimum",1,"maximum",10080);
+                case "cron_expression" -> string("六字段 Spring Cron，如每天9点为0 0 9 * * *");
+                case "timezone" -> string("IANA时区，例如Asia/Shanghai");
+                case "first_at" -> string("ISO-8601带时区的一次执行时间或周期开始时间");
+                default -> string("当前已验证固定工序定义ID");
+            };
+        }
         if ("work.publish_implementation".equals(tool) && "expected_version".equals(name)) return integer("当前实现版本，首版为0", 0);
         if ("work.publish_implementation".equals(tool) && "implementation".equals(name)) {
             var input = Map.<String, Object>of("type", "object", "properties", Map.of("alias", string("输入别名"),

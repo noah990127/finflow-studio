@@ -20,7 +20,7 @@ const historical = computed(() => Boolean(selectedRun.value))
 const exactVersion = computed(() => historical.value || result.value?.scope === 'PER_RUN')
 const stale = computed(() => resource.value && version.value && version.value.ref.version !== resource.value.currentVersion)
 const tableView = computed(() => resultTableView(props.state, result.value?.key))
-const busy = computed(() => ['RUNNING', 'QUEUED', 'WAITING_INPUT', 'CANCEL_REQUESTED'].includes(props.state?.runs[0]?.status ?? props.work.status))
+const busy = computed(() => ['RUNNING', 'QUEUED', 'WAITING_INPUT', 'CANCEL_REQUESTED'].includes(props.state?.runs[0]?.status ?? '') || ['RUNNING', 'QUEUED', 'WAITING_CONFIRMATION', 'CANCEL_REQUESTED'].includes(props.work.status))
 watch([() => props.work.sessionId, () => props.stageId], () => { selectedKey.value = ''; selectedRun.value = '' })
 function select(key: string) { selectedKey.value = key; selectedRun.value = '' }
 function name(item: typeof results.value[number]) { return item.title || props.resources.find(r => r.id === item.versions[0]?.ref.resourceId)?.name || '工作成果' }

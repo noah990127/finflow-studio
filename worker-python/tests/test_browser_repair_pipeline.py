@@ -59,8 +59,9 @@ def test_native_optional_defaults_are_semantically_equal():
 async def test_retry_receives_last_proposal_and_concrete_error():
  from test_browser_finalization import repair_fixture
  h,goal,plan=repair_fixture();llm=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(completion=plan)))
- await finalize_procedure(h,goal,llm,previous={'proposal':plan.model_dump(),'error':'missing navigation'})
- messages=llm.ainvoke.await_args.args[0];assert len(messages)==3 and 'missing navigation' in messages[-1].content
+ bad=plan.model_copy(deep=True);bad.steps[3].arguments_json=json.dumps({'name':'report','template':'${x}','bindings_json':'{"x":{"source":"missing"}}'})
+ await finalize_procedure(h,goal,llm,previous={'proposal':bad.model_dump(),'error':'missing navigation'})
+ messages=llm.ainvoke.await_args.args[0];assert len(messages)==3 and '绑定必须引用已声明的前序输出' in messages[-1].content
 
 @pytest.mark.asyncio
 async def test_native_validation_rejection_prevents_dispatch():

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Download, LoaderCircle, Play, ExternalLink } from 'lucide-vue-next'
+import { Download, LoaderCircle, Play, ExternalLink, Monitor } from 'lucide-vue-next'
 import { api } from '../api/client'
 import AssistantRichText from './AssistantRichText.vue'
 import BrowserApprovalDialog from './BrowserApprovalDialog.vue'
@@ -9,7 +9,7 @@ import { procedureLabel } from '../domain/procedureStatus'
 
 type Tasks = Awaited<ReturnType<typeof api.browserAgentTasks>>
 const props = defineProps<{ sessionId: string; stepIds?: string[]; items?: Tasks }>()
-const emit = defineEmits<{ present: [value: boolean]; active: [value: boolean]; updated: [value: Tasks] }>()
+const emit = defineEmits<{ present: [value: boolean]; active: [value: boolean]; updated: [value: Tasks]; openViewer: [taskId: string] }>()
 const tasks = ref<Awaited<ReturnType<typeof api.browserAgentTasks>>>([])
 const message = (task: Tasks[number]) => task.status.message?.parts.map(part => part.text || '').join('') || ''
 const isApproval = (task: Tasks[number]) => task.status.state === 'input-required' && task.metadata?.interaction?.kind === 'APPROVAL'
@@ -58,7 +58,7 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
   <section v-if="visibleTasks.length || error" class="browser-tasks" aria-label="浏览器任务">
     <div v-for="task in visibleTasks" :key="task.id" class="browser-task">
       <LoaderCircle v-if="['working', 'submitted'].includes(task.status.state) || (task.procedureState || task.metadata?.procedureState) === 'FINALIZING'" class="spinning" :size="14" />
-      <span>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '网页操作已完成，正在整理固定工序' : task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '已停止 · 已保留成果' : '执行已停止') : task.status.state === 'failed' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '部分完成' : '执行未完成') : '正在处理网页操作' }}</span>
+      <span>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '网页操作已完成，正在整理固定工序' : task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'submitted' ? '等待浏览器资源' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '已停止 · 已保留成果' : '执行已停止') : task.status.state === 'failed' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '部分完成' : '执行未完成') : '正在处理网页操作' }}</span>
       <details v-if="task.status.state === 'completed'" class="procedure-state">
         <summary>{{ procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
         <div>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '正在从操作记录中整理最终步骤和数据绑定，校验通过后自动保存；不会重复执行网页操作。' : task.procedureIssue || task.procedureError || task.metadata?.procedureError || '已保存固定工具与输入绑定；不会为验证而自动重复提交。' }}</div>
@@ -66,7 +66,8 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
       </details>
       <a v-for="file in task.files?.filter(file => !file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name" :title="file.name" class="download"><Download :size="14" />{{ file.name }}</a>
       <button v-if="task.status.state === 'input-required' && !isApproval(task)" class="continue-action" :disabled="!!busy" @click="control(task.id, browserInteraction(task.metadata?.interaction?.kind).action, task.metadata?.promptId)"><Play :size="14" />{{ browserInteraction(task.metadata?.interaction?.kind).label }}</button>
-      <button v-if="task.status.state === 'input-required' && task.metadata?.canFocus" class="continue-action" :disabled="!!busy" @click="control(task.id, 'focus', task.metadata?.promptId)"><ExternalLink :size="14" />打开操作窗口</button>
+      <button v-if="task.metadata?.remoteViewer?.available" class="continue-action" @click="emit('openViewer',task.id)"><Monitor :size="14" />查看实时浏览器</button>
+      <button v-else-if="task.status.state === 'input-required' && task.metadata?.canFocus" class="continue-action" :disabled="!!busy" @click="control(task.id, 'focus', task.metadata?.promptId)"><ExternalLink :size="14" />打开操作窗口</button>
       <BrowserApprovalDialog v-if="isApproval(task) && !props.items" :key="`${task.id}-${task.metadata?.promptId}`" :content="message(task)" :busy="!!busy" :error="error" @approve="control(task.id, 'approve', task.metadata?.promptId)" @cancel="control(task.id, 'cancel', task.metadata?.promptId)" />
       <template v-if="message(task) && !isApproval(task)">
         <AssistantRichText v-if="message(task).length <= 240" class="task-reply" :content="message(task)" />

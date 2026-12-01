@@ -24,3 +24,12 @@ test('both sources use the same completion and running states', () => {
 test('unknown status is explicit and cannot appear completed or running', () => {
   assert.deepEqual(progressStepState({ id: 'x', title: '未知步骤', status: 'NEW_STATE' }), { label: '状态待核验', tone: 'pending', marker: '?' })
 })
+
+
+test('running step has a dedicated non-error marker and label', async () => {
+  const {readFileSync} = await import('node:fs')
+  assert.equal(progressStepState({id:'s',title:'分析',status:'RUNNING'}).label, '正在执行')
+  assert.equal(progressStepState({id:'s',title:'分析',status:'RUNNING'}).tone, 'running')
+  const source=readFileSync(new URL('../src/components/ProgressSteps.vue',import.meta.url),'utf8')
+  assert.match(source, /<LoaderCircle v-if="item.state.tone === 'running'"/)
+})

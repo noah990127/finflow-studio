@@ -1,11 +1,13 @@
 """Inference-only execution: no agent loop, tools, search, or repair fallback."""
+import asyncio
 import hashlib
 import json
+import logging
 
 from pydantic import BaseModel, Field
 from .agent.model_config import AgentModelConfig, custom_model
 from .config import settings
-from .llm import llm
+from .llm import CodexCliTimeout, llm
 
 
 class FixedModelRequest(BaseModel):
@@ -38,6 +40,27 @@ def model_snapshot(configuration=None):
     return value
 
 
+async def complete_fixed_text(prompt: str, user: str):
+    """Retry only timed-out, tool-free inference before a result can be stored.
+
+    Keep both attempts within the Java worker client's ten-minute deadline.
+    Cancellation and non-timeout failures propagate without replay.
+    """
+    if llm.provider != "codex-cli":
+        return await llm.complete(prompt, user)
+    try:
+        async with asyncio.timeout(540):
+            for attempt in range(2):
+                try:
+                    return await llm.complete(prompt, user)
+                except CodexCliTimeout:
+                    logging.getLogger(__name__).warning("Fixed text inference timed out (attempt %s/2); no artifact was saved", attempt + 1)
+                    if attempt == 1:
+                        raise CodexCliTimeout("固定工序模型生成两次超时，未保存成果；可继续执行") from None
+    except TimeoutError as exc:
+        raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行") from exc
+
+
 async def execute_model(request: FixedModelRequest):
     if model_snapshot(request.configuration) != request.snapshot:
         raise ValueError("模型配置已变化，请通过 Agent 发布新的实现版本")
@@ -54,7 +77,7 @@ async def execute_model(request: FixedModelRequest):
             raise ValueError("固定模型工序不允许工具调用")
         text = response.content
     else:
-        text = await llm.complete(request.prompt, user)
+        text = await complete_fixed_text(request.prompt, user)
     if not isinstance(text, str) or not text.strip():
         raise ValueError("模型未返回文本，不生成空产物")
     return {"content": text, "modelSnapshot": request.snapshot}

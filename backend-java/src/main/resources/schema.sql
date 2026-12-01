@@ -847,3 +847,17 @@ create table if not exists assistant_request_receipt (
  response_json text not null, created_at timestamp with time zone not null,
  primary key(session_id, request_id)
 );
+
+-- Persist schedule semantics and every logical trigger, independently of fixed execution runs.
+alter table business_automation add column if not exists schedule_type varchar(24) not null default 'INTERVAL';
+alter table business_automation add column if not exists cron_expression varchar(120) not null default '';
+alter table business_automation add column if not exists timezone varchar(80) not null default 'Asia/Shanghai';
+alter table business_automation add column if not exists first_at timestamp with time zone;
+alter table business_automation add column if not exists active_fire varchar(64) not null default '';
+create table if not exists business_automation_fire (
+ id varchar(64) primary key, automation_id varchar(64) not null references business_automation(id),
+ scheduled_at timestamp with time zone not null, status varchar(40) not null,
+ first_run_id varchar(64) not null default '', run_id varchar(64) not null default '',
+ retry_count integer not null default 0, error text not null default '', updated_at timestamp with time zone not null,
+ unique(automation_id,scheduled_at)
+);

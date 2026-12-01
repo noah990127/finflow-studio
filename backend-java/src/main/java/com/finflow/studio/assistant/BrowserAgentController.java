@@ -28,6 +28,11 @@ public class BrowserAgentController {
     @PostMapping("/{id}/repair-pages") public FixedWorkService.Definition repairPages(@PathVariable String id, @RequestBody Repair body) {
         return service.repairPages(id, body.expectedDefinitionId());
     }
+    public record ViewRequest(String mode) { }
+    @GetMapping("/{id}/viewer") public Map<String,Object> viewerStatus(@PathVariable String id) { return service.viewer(id, "view", false); }
+    @PostMapping("/{id}/viewer") public org.springframework.http.ResponseEntity<Map<String,Object>> viewerTicket(@PathVariable String id, @RequestBody ViewRequest request) {
+        return org.springframework.http.ResponseEntity.ok().header("Cache-Control", "no-store").body(service.viewer(id, request.mode(), true));
+    }
     public record Control(int promptId) { }
     @PostMapping("/{id}/{action}") public Map<String, Object> control(@PathVariable String id,
             @PathVariable String action, @RequestBody Control body) { return service.control(id, action, body.promptId()); }

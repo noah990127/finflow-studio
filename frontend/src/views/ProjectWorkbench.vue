@@ -3,13 +3,14 @@ import AccountSettings from '../components/AccountSettings.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, Files, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
-import BusinessWorkspace from '../components/BusinessWorkspace.vue'
+import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
 import LibraryEntryView from '../components/LibraryEntryView.vue'
 import { readableName, type CatalogEntry } from '../domain/resourceCatalog'
 import AssistantPanel from '../components/AssistantPanel.vue'
+import BrowserLiveView from '../components/BrowserLiveView.vue'
 import AgentWorkOverview from '../components/AgentWorkOverview.vue'
-import { workStatus, workStatusLabels } from '../domain/agentWork'
+import { activeAgentWorkContext, workStatus, workStatusLabels } from '../domain/agentWork'
 import { internalResourceIds } from '../domain/resourceVisibility'
 import type { AgentWork } from '../api/client'
 import ResourceWorkbench from '../components/ResourceWorkbench.vue'
@@ -18,13 +19,12 @@ import { buildDatabaseJdbcUrl, defaultDatabasePort, parseDatabaseConnection, typ
 import { MAX_UPLOAD_FILES, formatUploadSize, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_SELECTION_BYTES, uploadSelectionError } from '../domain/fileUpload'
 import { sourceDropAccepts } from '../domain/sourceDrop'
 import DataView from './DataView.vue'
-import TacitWorkspace from './TacitWorkspace.vue'
 import { useProjectsStore } from '../stores/projects'
 import { useAssistantStore } from '../stores/assistant'
 import { ElMessageBox } from 'element-plus'
 import { workSharing, type WorkShareState, type WorkShareLink } from '../api/workSharing'
 
-type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'tacit' | 'business' | 'library'; entry?: CatalogEntry; resource?: WorkspaceResource }
+type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
 type UiRoot = 'DATA' | 'KNOWLEDGE' | 'OUTPUT'
 type SourceFilter = 'ALL' | 'FILE' | 'DATABASE' | 'API' | 'WEB' | 'OUTPUT'
 type PasteFormat = 'AUTO' | 'CSV' | 'TSV' | 'MARKDOWN_TABLE' | 'JSON' | 'TEXT'
@@ -158,6 +158,13 @@ async function startAgentWork() {
   finally { startingAgentWork.value = false }
 }
 const assistant = useAssistantStore()
+const activeAgentWork = computed(() => activeAgentWorkContext(assistant))
+const canvasWorkId = computed(() => {
+  const active = activeAgentWork.value
+  // Never fall back to the previous project's work while the live context is changing.
+  if (active && !sharedActive.value) return active.sessionId
+  return selectedWorkId.value
+})
 const SIDEBAR_WIDTH_KEY = 'finflow:resource-sidebar-width'
 const sidebarWidth = ref(288), resizingSidebar = ref(false)
 let sidebarOrigin = 0
@@ -165,10 +172,10 @@ const workspace = ref<ProjectWorkspace | null>(null), search = ref(''), notice =
 const sourceFilter = ref<SourceFilter>('ALL'), sourceDropActive = ref(false)
 const showInternalFiles = ref(false)
 const libraryRef = ref<InstanceType<typeof ProjectLibrary>>()
-const businessSection = ref<'objects'|'connections'>('objects')
 function openLibraryEntry(entry:CatalogEntry){ openTab({id:`library-${entry.key}`,title:entry.title,kind:'library',entry}); navigationOpen.value=false }
 function refreshOpenCatalogEntries(entries:CatalogEntry[]){for(const tab of tabs.value){if(!tab.entry)continue;const current=entries.find(e=>e.key===tab.entry?.key);if(current){tab.entry=current;tab.title=current.title}}}
-function openConnections(){ businessSection.value='connections'; activeTabId.value='business'; navigationOpen.value=false }
+function openConnections(){ openTab({id:'connections',title:'外部连接',kind:'connections'}); navigationOpen.value=false }
+function addConnection(kind: 'database' | 'api') { openAdd('DATA'); chooseAdd(kind) }
 async function refreshLibrary(){await loadWorkspace();await libraryRef.value?.refresh()}
 const internalFiles = computed(() => internalResourceIds(workspace.value?.internalResourceIds, works.value))
 watch(() => props.project?.id, () => { showInternalFiles.value = false })
@@ -179,7 +186,7 @@ const folderFormOpen = ref(false), folderEditingId = ref(''), folderName = ref('
 const movingResource = ref<WorkspaceResource | null>(null), targetFolderId = ref('')
 const expandedRoots = ref<Record<UiRoot, boolean>>({ DATA: true, KNOWLEDGE: true, OUTPUT: true })
 const expandedBuckets = ref<Record<string, boolean>>({ connections: true, urls: true, uploaded: false, extracts: false, knowledge: true, outputs: true })
-const tabs = ref<Tab[]>([{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]), activeTabId = ref('home')
+const tabs = ref<Tab[]>([{ id: 'home', title: '我的工作', kind: 'home' }]), activeTabId = ref('home')
 const uploadInput = ref<HTMLInputElement | null>(null)
 const addPanelOpen = ref(false), addPanelMode = ref<'choose' | 'connection' | 'url' | 'paste'>('choose'), addTargetRoot = ref<UiRoot>('DATA'), addTargetFolderId = ref<string | undefined>(), addTargetBucket = ref('')
 const uploadAccept = ref(''), savingContent = ref(false)
@@ -563,16 +570,30 @@ function newProject() { editingProjectId.value = ''; projectName.value = ''; pro
 function editProject(project: Project) { editingProjectId.value = project.id; projectName.value = project.name; projectDescription.value = project.description; projectFormOpen.value = true }
 async function deleteProject(project: Project) {
   if (!await confirmAction(`删除项目“${project.name}”？项目将从个人空间移除。`)) return
-  try { await projectStore.delete(project.id); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
+  try { await projectStore.delete(project.id); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有删除' }
 }
 async function saveProject() {
   if (!projectName.value.trim()) { notice.value = '请填写项目名称'; return }
+  if (!editingProjectId.value && activeAgentWork.value) { notice.value = '当前 Agent 正在执行，请先完成或停止后再新建项目'; return }
   savingProject.value = true
-  try { if (editingProjectId.value) await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value); else { await projectStore.create(projectName.value, projectDescription.value); leaveSharedWork() } projectFormOpen.value = false; projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
+  try { if (editingProjectId.value) await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value); else { await projectStore.create(projectName.value, projectDescription.value); leaveSharedWork() } projectFormOpen.value = false; projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有保存' } finally { savingProject.value = false }
 }
-function selectProject(project: Project) { leaveSharedWork(); projectStore.select(project); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]; activeTabId.value = 'home' }
+function selectProject(project: Project) { if (activeAgentWork.value && activeAgentWork.value.projectId !== project.id) { notice.value = '当前 Agent 正在执行其他项目的任务，请先完成或停止后再切换项目'; return }; leaveSharedWork(); projectStore.select(project); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
+function openBrowserView(taskId: string) {
+  if (sharedActive.value || !props.project || !taskId) return
+  const id = 'browser-' + taskId
+  if (!tabs.value.some(t => t.id === id)) tabs.value.push({ id, title: '实时浏览器', kind: 'browser', taskId })
+  activeTabId.value = id
+}
+function browserViewEnded(taskId: string) {
+  const tab = tabs.value.find(t => t.taskId === taskId)
+  if (!tab) return
+  const wasActive = activeTabId.value === tab.id
+  closeTab(tab)
+  if (wasActive) activeTabId.value = 'home'
+}
 function closeTab(tab: Tab) {
   if (tab.id === 'home') return
   const index = tabs.value.findIndex(item => item.id === tab.id)
@@ -637,7 +658,7 @@ async function dropSource(event: DragEvent) {
 }
 async function useAsInput(resource: WorkspaceResource) {
   if (!props.project || props.project.id !== resource.projectId) return
-  const work = selectedWorkId.value === '__new__' ? undefined : works.value.find(w => w.sessionId === selectedWorkId.value) ?? works.value[0]
+  const work = canvasWorkId.value ? works.value.find(w => w.sessionId === canvasWorkId.value) : works.value[0]
   if (work) { await selectWork(work.sessionId); if (assistant.sessionId !== work.sessionId) return }
   else { if (assistant.canInterrupt) { notice.value = '请等待当前任务结束，再添加新工作输入'; return }; await assistant.createNewSession(props.project.id) }
   if (props.project?.id !== resource.projectId) return
@@ -727,7 +748,7 @@ onBeforeUnmount(() => {
 })
 watch(activeTab, tab => {
   if (!tab) return
-  const page = tab.kind === 'tacit' ? 'knowledge-extraction' : tab.kind === 'data' ? 'data-collection' : tab.kind === 'resource' ? 'resource' : 'project-home'
+  const page = tab.kind === 'data' ? 'data-collection' : tab.kind === 'resource' ? 'resource' : 'project-home'
   const selection = tab.resource ? { type: tab.resource.resourceType, resourceId: tab.resource.id, range: [tab.resource.name] } : undefined
   assistant.setWorkbenchContext(page, tab.title, selection)
 }, { immediate: true })
@@ -737,11 +758,25 @@ watch(() => props.project?.id, (id, previousId) => {
     workspace.value = null
     works.value = []; selectedWorkId.value = ''
     loadingWorkspace.value = Boolean(id)
-    tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }, { id: 'tacit', title: '知识梳理', kind: 'tacit' }, { id: 'business', title: '业务资料', kind: 'business' }]
+    tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]
     activeTabId.value = 'home'
   }
   void loadWorkspace(id)
 }, { immediate: true })
+// Maintain the existing project/work isolation even when a conversation is restored,
+// a new run starts before the work list refreshes, or a project selection races it.
+watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId, props.project?.id, sharedActive.value, assistant.synchronizingAgentProjectId] as const,
+  ([projectId, sessionId, visibleProject, shared, synchronizing]) => {
+    if (!projectId || !sessionId || shared) return
+    if (projectId !== visibleProject) {
+      if (synchronizing === projectId) return
+      const target = projectStore.projects.find(p => p.id === projectId)
+      if (target) projectStore.select(target)
+      else void assistant.synchronizeAgentProject({ type: 'OPEN_PROJECT', projectId, refreshWorkspace: true })
+      return
+    }
+    selectedWorkId.value = sessionId
+  }, { immediate: true })
 watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) => {
   if (!loading && !projectId && !window.location.hash.startsWith('#/work-share')) projectManagerOpen.value = true
 }, { immediate: true })
@@ -753,7 +788,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <aside class="resource-sidebar">
       <div class="workbench-brand"><span>N</span><div><strong>Nexus studio</strong><button class="text-button" title="账号与隐私" @click="accountSettingsOpen = true">{{ account }}</button></div><button class="workbench-logout" type="button" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button></div>
       <button class="project-switcher" type="button" @click="openProjectManager"><div><small>当前项目</small><strong>{{ currentProjectName ?? '正在打开' }}</strong><span v-if="sharedActive" class="shared-origin" :title="currentSharedLabel"><UsersRound :size="12"/><span>{{ currentSharedLabel }}</span></span></div><ChevronDown :size="15"/></button>
-      <section class="work-navigator"><input v-model="workSearch" class="work-search" aria-label="搜索工作" placeholder="搜索工作"><header><Files :size="15"/><strong>我的工作</strong><span>{{ (showPersonalWork ? works.length : 0) + sharedFlows.length }}</span><button v-if="!sharedActive" type="button" title="在此项目新建独立工作流" :disabled="assistant.canInterrupt" @click="startAgentWork"><Plus :size="13"/>新工作流</button></header><div><article v-for="item in sharedFlows.filter(item => item.title.includes(workSearch))" :key="item.id" :class="{ active: sharedSelection === item.id }"><button type="button" @click="openSharedFlow(item.id)"><span>{{ item.title }}</span><small class="shared-work-label" :title="sharedLabel(item)"><UsersRound :size="11"/><span>{{ sharedLabel(item) }}</span></small></button></article><article v-for="item in showPersonalWork ? visibleWorks : []" :key="item.id" :class="{ active: !sharedActive && activeTabId === 'home' && (selectedWorkId === item.sessionId || !selectedWorkId && works[0]?.id === item.id) }"><button type="button" @click="selectWork(item.sessionId)"><span :title="item.goal">{{ item.title || item.stages.at(-1)?.title || '未命名工作' }}</span><small>{{ workStatusLabels[workStatus(item)] ?? item.status }}</small></button></article></div></section>
+      <section class="work-navigator"><input v-model="workSearch" class="work-search" aria-label="搜索工作" placeholder="搜索工作"><header><Files :size="15"/><strong>我的工作</strong><span>{{ (showPersonalWork ? works.length : 0) + sharedFlows.length }}</span><button v-if="!sharedActive" type="button" title="在此项目新建独立工作流" :disabled="assistant.canInterrupt" @click="startAgentWork"><Plus :size="13"/>新工作流</button></header><div><article v-for="item in sharedFlows.filter(item => item.title.includes(workSearch))" :key="item.id" :class="{ active: sharedSelection === item.id }"><button type="button" @click="openSharedFlow(item.id)"><span>{{ item.title }}</span><small class="shared-work-label" :title="sharedLabel(item)"><UsersRound :size="11"/><span>{{ sharedLabel(item) }}</span></small></button></article><article v-for="item in showPersonalWork ? visibleWorks : []" :key="item.id" :class="{ active: !sharedActive && activeTabId === 'home' && (canvasWorkId === item.sessionId || !canvasWorkId && works[0]?.id === item.id) }"><button type="button" @click="selectWork(item.sessionId)"><span :title="item.goal">{{ item.title || item.stages.at(-1)?.title || '未命名工作' }}</span><small>{{ workStatusLabels[workStatus(item)] ?? item.status }}</small></button></article></div></section>
       <section v-if="sharedActive" class="source-hub">
         <header class="source-hub-header"><div><Database :size="15"/><strong>来源</strong><span>{{ sharedResources.length }}</span></div></header>
         <div class="source-list">
@@ -779,7 +814,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
-      <nav v-if="!sharedActive" class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id; if(tab.kind==='business') businessSection='objects'"><span>{{ tab.title }}</span><X v-if="tab.kind === 'data' || tab.kind === 'resource' || tab.kind === 'library'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
+      <nav v-if="!sharedActive" class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
       <section class="project-stage">
         <template v-if="sharedState">
@@ -788,10 +823,10 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         </template>
         <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
         <div v-else-if="error" class="resource-state error">{{ error }}</div>
-        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :resources="workspace?.resources ?? []" :work-id="selectedWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
+        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
         <LibraryEntryView v-else-if="activeTab?.kind === 'library' && activeTab.entry && project" :entry="activeTab.entry" :project-id="project.id" :works="works" @changed="refreshLibrary" @use-as-input="useAsInput" @delete-resource="deleteResource" @open-source="openCitationSource"/>
-        <BusinessWorkspace v-else-if="activeTab?.kind === 'business' && project" :key="project.id+businessSection" :project-id="project.id" :works="works" :initial-section="businessSection" :legacy-connections="(workspace?.resources??[]).filter(r=>['DATABASE_CONNECTION','API_CONNECTION'].includes(r.resourceType))" @open-resource="openResource" />
-        <TacitWorkspace v-else-if="activeTab?.kind === 'tacit' && project" :key="project.id" :project-id="project.id" :resources="workspace?.resources ?? []" @upload="startSourceUpload" />
+        <ConnectionWorkspace v-else-if="activeTab?.kind === 'connections' && project" :key="project.id" :project-id="project.id" :connections="(workspace?.resources??[]).filter(r=>['DATABASE_CONNECTION','API_CONNECTION'].includes(r.resourceType))" @open-resource="openResource" @add-data="addConnection" />
+        <BrowserLiveView v-else-if="activeTab?.kind === 'browser' && activeTab.taskId" :key="activeTab.taskId" :task-id="activeTab.taskId" @ended="browserViewEnded" />
         <DataView v-else-if="activeTab?.kind === 'data'" :project="project" />
         <ResourceWorkbench v-else-if="activeTab?.resource && activeTab.resource.resourceType !== 'WEB_URL'" :key="`${activeTab.resource.id}-${activeTab.resource.currentVersion}`" :resource="activeTab.resource" :location="resourceLocator(activeTab.resource)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
         <ResourceWorkbench v-for="tab in openWebTabs" v-show="!loading && !loadingWorkspace && !error && activeTabId === tab.id" :key="tab.id" :resource="tab.resource!" :location="resourceLocator(tab.resource!)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
@@ -799,7 +834,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @work-created="selectedWorkId = $event; activeTabId = 'home'" />
+    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'" />
     <div v-if="addPanelOpen" class="project-form-backdrop" @click.self="addPanelOpen = false"><section class="project-form-panel add-content-panel" :class="{ 'paste-content-panel': addPanelMode === 'paste' }"><header><div><strong>{{ addPanelMode === 'choose' ? '添加来源' : addPanelMode === 'url' ? '添加网站地址' : addPanelMode === 'paste' ? '粘贴外部结果' : connectionForm.sourceType === 'HTTP_API' ? '接入数据服务' : '连接数据库' }}</strong><small v-if="addPanelMode === 'choose'">文件、数据库、API、网页和外部助手结果都可以作为来源</small><small v-else-if="addPanelMode === 'paste'">先识别结构并核对，再加入项目</small></div><button class="icon-button" type="button" title="关闭" @click="addPanelOpen = false"><X :size="17"/></button></header>
       <div v-if="addPanelMode === 'choose'" class="add-source-list"><p>新增资料将保存到项目。需要用于某项工作时，请选择文件并交给该工作的助手。</p>
         <button type="button" @click="chooseAdd('upload-data')"><FileSpreadsheet :size="19"/><span><strong>上传数据文件</strong><small>CSV、Excel、Parquet 等结构化数据</small></span><ChevronRight :size="15"/></button>

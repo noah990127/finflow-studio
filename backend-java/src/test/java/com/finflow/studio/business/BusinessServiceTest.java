@@ -18,7 +18,7 @@ import static org.mockito.Mockito.*;
 
 @SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:business-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1","finflow.auth.enabled=false","finflow.ai.enabled=false","finflow.storage.root=./target/business-test-storage","finflow.business.scheduler-poll-ms=3600000"})
 class BusinessServiceTest {
- @Autowired BusinessCatalog catalog;@Autowired BusinessService business;@Autowired ProjectService projects;@Autowired FixedWorkService fixed;@Autowired AssistantService assistant;@Autowired BusinessAutomation automation;@Autowired JdbcClient jdbc;@Autowired ObjectMapper json;
+ @Autowired com.finflow.studio.knowledge.KnowledgeService knowledge;@Autowired BusinessCatalog catalog;@Autowired BusinessService business;@Autowired ProjectService projects;@Autowired FixedWorkService fixed;@Autowired AssistantService assistant;@Autowired BusinessAutomation automation;@Autowired JdbcClient jdbc;@Autowired ObjectMapper json;
  @MockitoBean WorkerClient worker;
  String project;
  @BeforeEach void setup(){project=projects.create("Business tests","").id();when(worker.fixedWorkModel(eq("snapshot"),any())).thenReturn(Map.of("provider","test","model","fixed"));when(worker.parse(any(),anyString())).thenReturn(new WorkerClient.ParsedDocument("test","text/plain","test",0,List.of(),List.of()));}
@@ -36,15 +36,66 @@ class BusinessServiceTest {
  @Test void concurrentUpdatesOnlyOneWins() throws Exception {object();try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){var a=pool.submit(()->{try{business.commit(project,"ledger",change(0,"a",List.of()),"");return true;}catch(IllegalStateException e){return false;}});var b=pool.submit(()->{try{business.commit(project,"ledger",change(0,"b",List.of()),"");return true;}catch(IllegalStateException e){return false;}});assertThat(List.of(a.get(),b.get())).containsExactlyInAnyOrder(true,false);assertThat(business.read(project,"ledger",null).version()).isEqualTo(1);}}
  FixedWorkService.Definition publish(String session,String title){var step=new FixedWorkDefinition.Step("read","读取台账","TOOL",json.writeValueAsString(Map.of("tool","object.read","version",1,"arguments",Map.of("key","ledger"))),"当前台账.json",List.of());return fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition(title,List.of(step),Map.of()),"expected_version",0));}
  void awaitRun(String session)throws Exception {for(int i=0;i<200;i++){var runs=fixed.state(project,session).runs();if(!runs.isEmpty()&&Set.of("SUCCEEDED","FAILED").contains(runs.getFirst().status())){assertThat(runs.getFirst().status()).isEqualTo("SUCCEEDED");return;}Thread.sleep(25);}throw new AssertionError("run timeout");}
- @Test void schedulerPersistsRequestAndDoesNotRepeatDeliveredRun()throws Exception {object();var session=assistant.createSession(project,"自动读取").id();var d=publish(session,"自动读取");var binding=automation.save(project,new BusinessAutomation.Save(session,d.id(),"自动读取",60,true));automation.tick();awaitRun(session);automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(1);assertThat(automation.list(project).getFirst().lastRun()).isEqualTo(fixed.state(project,session).runs().getFirst().id());automation.pause(project,binding.id());jdbc.sql("update business_automation set next_at=:now where id=:id").param("now",Instant.now().minusSeconds(100)).param("id",binding.id()).update();automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(1);}
- @Test void recoveredDispatchUsesSameRequestIdentity()throws Exception {object();var session=assistant.createSession(project,"恢复").id();var d=publish(session,"恢复");var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"恢复",60,true));var request=UUID.randomUUID().toString();jdbc.sql("update business_automation set pending_request=:r where id=:id").param("r",request).param("id",b.id()).update();fixed.startAutomation(project,session,new FixedWorkService.Start(d.id(),request));awaitRun(session);automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(1);assertThat(jdbc.sql("select pending_request from business_automation where id=:id").param("id",b.id()).query(String.class).single()).isEmpty();}
- @Test void scheduledVersionChangePausesInsteadOfSilentlyUpgrading() {object();var session=assistant.createSession(project,"版本绑定").id();var d=publish(session,"版本绑定");automation.save(project,new BusinessAutomation.Save(session,d.id(),"版本绑定",60,true));var steps=List.of(new FixedWorkDefinition.Step("read","读取","TOOL","{\"tool\":\"object.read\",\"version\":1,\"arguments\":{\"key\":\"ledger\"}}","new.json",List.of()));fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("新版本",steps,Map.of()),"expected_version",1));automation.tick();assertThat(automation.list(project).getFirst().enabled()).isFalse();assertThat(automation.list(project).getFirst().error()).contains("新版本");assertThat(fixed.state(project,session).runs()).isEmpty();}
+ void verify(String session,FixedWorkService.Definition d)throws Exception {fixed.start(project,session,new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));awaitRun(session);assertThat(fixed.state(project,session).definition().verified()).isTrue();}
+ void due(String id){jdbc.sql("update business_automation set next_at=:now where id=:id").param("now",Instant.now().minusSeconds(2)).param("id",id).update();}
+ @Test void schedulerPersistsRequestAndDoesNotRepeatDeliveredRun()throws Exception {
+  object();var session=assistant.createSession(project,"自动读取").id();var d=publish(session,"自动读取");verify(session,d);
+  var binding=automation.save(project,new BusinessAutomation.Save(session,d.id(),"自动读取",60,true));automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(1);
+  due(binding.id());automation.tick();awaitRun(session);automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(2);
+  assertThat(automation.history(project,binding.id())).hasSize(1);assertThat(automation.history(project,binding.id()).getFirst().status()).isEqualTo("SUCCEEDED");
+  assertThat(automation.list(project).getFirst().lastRun()).isEqualTo(fixed.state(project,session).runs().getFirst().id());
+  automation.pause(project,binding.id());due(binding.id());automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(2);
+ }
+ @Test void pausingClaimedButUndeliveredFireClearsPendingWithoutRunning()throws Exception {
+  object();var session=assistant.createSession(project,"暂停待派发").id();var d=publish(session,"暂停待派发");verify(session,d);
+  var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"暂停待派发",60,true));var fire=UUID.randomUUID().toString();var request=UUID.randomUUID().toString();
+  jdbc.sql("insert into business_automation_fire(id,automation_id,scheduled_at,status,updated_at) values(:id,:a,:now,'DISPATCHING',:now)").param("id",fire).param("a",b.id()).param("now",Instant.now()).update();
+  jdbc.sql("update business_automation set active_fire=:f,pending_request=:r where id=:id").param("f",fire).param("r",request).param("id",b.id()).update();
+  automation.pause(project,b.id());automation.tick();assertThat(automation.history(project,b.id()).getFirst().status()).isEqualTo("SKIPPED");assertThat(fixed.state(project,session).runs()).hasSize(1);
+  assertThat(jdbc.sql("select pending_request from business_automation where id=:id").param("id",b.id()).query(String.class).single()).isEmpty();
+ }
+ @Test void recoveredDispatchUsesSameRequestIdentity()throws Exception {
+  object();var session=assistant.createSession(project,"恢复").id();var d=publish(session,"恢复");verify(session,d);var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"恢复",60,true));
+  var request=UUID.randomUUID().toString();jdbc.sql("update business_automation set pending_request=:r where id=:id").param("r",request).param("id",b.id()).update();fixed.startAutomation(project,session,new FixedWorkService.Start(d.id(),request));awaitRun(session);automation.tick();automation.tick();
+  assertThat(fixed.state(project,session).runs()).hasSize(2);assertThat(jdbc.sql("select pending_request from business_automation where id=:id").param("id",b.id()).query(String.class).single()).isEmpty();assertThat(automation.history(project,b.id())).hasSize(1);
+ }
+ @Test void scheduledVersionChangePausesInsteadOfSilentlyUpgrading() throws Exception {
+  object();var session=assistant.createSession(project,"版本绑定").id();var d=publish(session,"版本绑定");verify(session,d);var binding=automation.save(project,new BusinessAutomation.Save(session,d.id(),"版本绑定",60,true));
+  var steps=List.of(new FixedWorkDefinition.Step("read","读取","TOOL","{\"tool\":\"object.read\",\"version\":1,\"arguments\":{\"key\":\"ledger\"}}","new.json",List.of()));fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("新版本",steps,Map.of()),"expected_version",1));due(binding.id());automation.tick();assertThat(automation.list(project).getFirst().enabled()).isFalse();assertThat(automation.list(project).getFirst().error()).contains("新版本");assertThat(fixed.state(project,session).runs()).hasSize(1);
+ }
  @Test void failedAutomationNeedsSuccessfulManualValidationBeforeEnabling() throws Exception {
-  object();var session=assistant.createSession(project,"人工核对恢复").id();var d=publish(session,"人工核对恢复");var binding=automation.save(project,new BusinessAutomation.Save(session,d.id(),"人工核对恢复",60,true));automation.tick();awaitRun(session);
-  var original=fixed.state(project,session).runs().getFirst().id();jdbc.sql("update fixed_work_run set status='FAILED' where id=:id").param("id",original).update();automation.pause(project,binding.id());
+  object();var session=assistant.createSession(project,"人工核对恢复").id();var d=publish(session,"人工核对恢复");verify(session,d);var binding=automation.save(project,new BusinessAutomation.Save(session,d.id(),"人工核对恢复",60,true));due(binding.id());automation.tick();awaitRun(session);
+  var original=fixed.state(project,session).runs().getFirst().id();jdbc.sql("update fixed_work_run set status='FAILED' where id=:id").param("id",original).update();automation.pause(project,binding.id());automation.tick();
   assertThatThrownBy(()->automation.save(project,new BusinessAutomation.Save(session,d.id(),"人工核对恢复",60,true))).hasMessageContaining("手动验证");
   fixed.start(project,session,new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));awaitRun(session);
   var latest=fixed.state(project,session).runs().getFirst().id();var restored=automation.save(project,new BusinessAutomation.Save(session,d.id(),"人工核对恢复",60,true));assertThat(restored.enabled()).isTrue();assertThat(restored.lastRun()).isEqualTo(latest);
+ }
+ @Test void onceAndCronSchedulesUseExplicitTimezoneAndNeverRunBeforeDue() throws Exception {
+  object();var session=assistant.createSession(project,"定时执行").id();var d=publish(session,"定时执行");
+  assertThatThrownBy(()->automation.save(project,new BusinessAutomation.Save(session,d.id(),"定时",60,true))).hasMessageContaining("验证");verify(session,d);
+  var daily=automation.save(project,new BusinessAutomation.Save(session,d.id(),"定时",60,true,"CRON","0 0 9 * * *","Asia/Shanghai",null));
+  assertThat(daily.nextAt().atZone(java.time.ZoneId.of("Asia/Shanghai")).getHour()).isEqualTo(9);automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(1);
+  var once=automation.save(project,new BusinessAutomation.Save(session,d.id(),"定时",60,true,"ONCE","","Asia/Shanghai",Instant.now().plusSeconds(600)));due(once.id());automation.tick();awaitRun(session);automation.tick();assertThat(automation.list(project).getFirst().enabled()).isFalse();
+  assertThat(automation.history(project,once.id()).getFirst().status()).isEqualTo("SUCCEEDED");automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(2);
+ }
+ @Test void transientScheduledFailureResumesOnceAndKeepsHistory() throws Exception {
+  var session=assistant.createSession(project,"模型恢复").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","根据输入生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));
+  var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("模型恢复",List.of(step),Map.of()),"expected_version",0));
+  when(worker.fixedWorkModel(eq("execute"),any())).thenReturn(Map.of("content","已验证报告"));verify(session,d);
+  when(worker.fixedWorkModel(eq("execute"),any())).thenThrow(new IllegalStateException("模型生成超时")).thenReturn(Map.of("content","恢复后生成的报告"));
+  var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"调度恢复",1,true));due(b.id());
+  for(int i=0;i<200;i++){automation.tick();var history=automation.history(project,b.id());if(!history.isEmpty()&&history.getFirst().status().equals("SUCCEEDED"))break;Thread.sleep(25);}
+  var h=automation.history(project,b.id()).getFirst();assertThat(h.status()).isEqualTo("SUCCEEDED");assertThat(h.retryCount()).isEqualTo(1);assertThat(h.runId()).isNotEqualTo(h.firstRunId());
+  var runs=fixed.state(project,session).runs();assertThat(runs).hasSize(3);assertThat(runs.getFirst().parentRunId()).isEqualTo(h.firstRunId());assertThat(runs.getFirst().stages().getFirst().output()).isNotNull();
+  automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(3);
+ }
+ @Test void busyManualRunSkipsPeriodicSlotInsteadOfQueuingAnother() throws Exception {
+  var session=assistant.createSession(project,"并发保护").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("并发保护",List.of(step),Map.of()),"expected_version",0));
+  when(worker.fixedWorkModel(eq("execute"),any())).thenReturn(Map.of("content","已验证"));verify(session,d);var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"周期",1,true));
+  var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+  when(worker.fixedWorkModel(eq("execute"),any())).thenAnswer(x->{entered.countDown();release.await(5,java.util.concurrent.TimeUnit.SECONDS);return Map.of("content","手动报告");});
+  fixed.start(project,session,new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+  try {due(b.id());automation.tick();assertThat(automation.history(project,b.id()).getFirst().status()).isEqualTo("SKIPPED");assertThat(fixed.state(project,session).runs()).hasSize(2);}finally {release.countDown();}awaitRun(session);
  }
  @Test void catalogUsesStableStepsAndRejectsCrossProjectOrLostUpdates() {
   object();var session=assistant.createSession(project,"资料整理").id();publish(session,"资料整理");

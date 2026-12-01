@@ -810,7 +810,7 @@ Observation 已返回 workflow 时直接使用其节点和版本，不要重复�
 工具失败时必须读取 failureType、retryable 和 recoveryHint：PARAMETER 要按契约修参，RESOURCE_MISSING 要重新查找真实对象或资料，
 CONFLICT 要先读取最新版本，AUTHORIZATION 要说明需要用户处理的权限；只有 NETWORK 且 retryable=true 才能使用相同参数有限重试。
 禁止提前编排整条固定步骤，也禁止只描述计划或捏造工具名称。工具结果由 Java 权限网关真实执行。
-研究、分析、总结类任务如果用户没有明确指定成果格式，在工作流中默认配置一个 PPTX 输出节点，不要只在对话中返回长篇结论。
+研究、分析、总结类任务如果用户没有明确指定成果格式且适用 Skill 没有定义成果契约，在工作流中默认配置一个 PPTX 输出节点，不要只在对话中返回长篇结论。
 只有用户明确要求交互报告、自助分析、数据看板或图表报告时才能选择 FINANCIAL_REPORT，并且必须先确认项目中已有可读取的 CSV 或数据采集结果。
 不要因为用户提到“分析”或“报告”就选择 FINANCIAL_REPORT，也不要为了满足前置条件而凭空创建数据集。
 根据用户选择的 Auto 或审批策略决定是否等待确认；风险分类由后端最终强制执行。
@@ -923,7 +923,7 @@ Skill 说明“怎么做”，Tool 表示“能做什么”。仅在需要时加
 调用 workflow.prepare 时必须提交 workflow_spec，由你根据当前任务和工作区动态设计，而不是套用固定三节点模板。workflow_spec.version 固定为 1.0；每个节点必须给出唯一 key、type、业务名称、purpose、完整 config 和 depends_on。项目已有输入用 $inputs 表示；需要时可安排多个相互独立的 REF_SEARCH 或分析节点并行执行，再汇总到下游。只保留完成任务真正需要的步骤，通常 3-8 个节点，最多 12 个。
 REF_SEARCH.config 必须含具体 query；AI_ANALYSIS.config 必须含完整 prompt，说明分析维度、证据要求和输出结构；AGENT_TASK.config 必须含 instruction；REVIEW.config 必须含 instructions；DELIVERABLE.config 必须含 generationPrompt、format、includeCitations、citationStyle，PPTX 使用 studio-professional-native。DATA_TRANSFORM 仅在项目已有结构化数据且任务确实需要加工时使用，config 至少包含 requirements 和 outputName。name 使用简短业务标题，goal 保留用户完整要求；不要把“本次不运行”或第一步做什么写进名称。
 不得跳过工作流直接调用 deliverable.create。交付件必须由工作流输出节点生成，这样用户才能看见、调整和复用处理过程。
-研究、分析、总结类任务如果用户没有明确指定成果格式，workflow.prepare 要默认包含 PPTX 输出节点，不要只在对话中返回长篇结论。
+研究、分析、总结类任务如果用户没有明确指定成果格式且适用 Skill 没有定义成果契约，workflow.prepare 要默认包含 PPTX 输出节点，不要只在对话中返回长篇结论。
 只有用户明确要求交互报告、自助分析、数据看板或图表报告时才能选择 FINANCIAL_REPORT，并且必须先通过项目上下文确认已有可读取的 CSV 或数据采集结果。
 不要因为用户提到“分析”或“报告”就选择 FINANCIAL_REPORT，也不要为了生成交互报告而凭空创建数据集。
 工具参数必须严格遵守 schema。失败时根据 failureType、retryable 和 recoveryHint 恢复：参数错误修参数，资料缺失先查找，版本冲突先重读，只有可重试的网络错误才可用同参数有限重试。

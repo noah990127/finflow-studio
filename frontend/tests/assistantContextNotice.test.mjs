@@ -15,3 +15,12 @@ test('sending targets the visible conversation regardless of the selected work',
   assert.match(send, /assistant.send\(props.project.id, text\)/)
   assert.doesNotMatch(send, /assistant.input = ''/)
 })
+
+test('welcome shortcuts include business knowledge modeling instead of table checks', () => {
+  const suggestions = panel.slice(panel.indexOf('class="prompt-suggestions"'), panel.indexOf('</div>', panel.indexOf('class="prompt-suggestions"')))
+  assert.equal((suggestions.match(/<button /g) ?? []).length, 3)
+  assert.match(suggestions, />业务知识建模<\/button>/)
+  assert.doesNotMatch(suggestions, /检查数据表格/)
+  for (const output of ['业务流程图', '业务缺口报告', '业务梳理报告']) assert.ok(suggestions.includes(output))
+  assert.match(suggestions, /未明确的业务规则标记为待确认/)
+})

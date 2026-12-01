@@ -5,7 +5,7 @@ export type ProgressStep = { id: string; title: string; status: string; statusLa
 const states: Record<string, { label: string; tone: string; marker?: string }> = {
   PENDING: { label: '尚未开始', tone: 'pending' },
   QUEUED: { label: '等待处理', tone: 'pending' },
-  RUNNING: { label: '进行中', tone: 'running' },
+  RUNNING: { label: '正在执行', tone: 'running' },
   SUCCEEDED: { label: '已完成', tone: 'succeeded', marker: '✓' },
   WAITING_INPUT: { label: '需要你的输入', tone: 'waiting', marker: '…' },
   WAITING_CONFIRMATION: { label: '等待授权', tone: 'waiting', marker: '…' },

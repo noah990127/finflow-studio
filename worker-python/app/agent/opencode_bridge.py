@@ -10,6 +10,23 @@ from pathlib import Path
 import httpx
 
 
+def mcp_tools():
+    return [
+        {"name": "find_skills", "description": "Discover reusable Agent methods by listing skill names and descriptions; supply an exact name to load its instructions.",
+         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": False}},
+        {"name": "catalog", "description": "Find platform tools and their exact input schemas.",
+         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
+        {"name": "execute", "description": "Execute a discovered platform tool. Use work.update for business stages and versioned artifact references.",
+         "inputSchema": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool", "arguments"]}},
+        {"name": "workflow_status", "description": "Check an already started workflow run, including final artifact references.",
+         "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
+    ]
+
+
+def mcp_tool_names():
+    return [tool["name"] for tool in mcp_tools()]
+
+
 class GatewayBridge:
     def __init__(self, config, client, pending_path):
         self.config = config
@@ -19,19 +36,27 @@ class GatewayBridge:
         self.capabilities = {c["id"]: c for c in config["capabilities"]}
 
     def tools(self):
-        return [
-            {"name": "catalog", "description": "Find platform tools and their exact input schemas.",
-             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
-            {"name": "execute", "description": "Execute a discovered platform tool. Use work.update for business stages and versioned artifact references.",
-             "inputSchema": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool", "arguments"]}},
-            {"name": "workflow_status", "description": "Check an already started workflow run, including final artifact references.",
-             "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
-        ]
+        return mcp_tools()
 
     def call(self, name, arguments):
+        # Skill discovery is local to the run's trusted skill snapshot. Support both
+        # the direct MCP tool and the catalog/execute path used for platform tools.
+        if name == "find_skills" or (name == "execute" and arguments.get("tool") == "find_skills"):
+            params = arguments if name == "find_skills" else arguments.get("arguments", {})
+            if not isinstance(params, dict):
+                raise ValueError("Skill arguments must be an object")
+            skills = self.config.get("skill_catalog", [])
+            selected = params.get("name")
+            if selected:
+                return [skill for skill in skills if skill["name"] == selected]
+            return [{"name": skill["name"], "description": skill["description"]} for skill in skills]
         if name == "catalog":
             query = str(arguments.get("query", "")).lower()
-            return [c for c in self.capabilities.values() if not query or query in json.dumps(c, ensure_ascii=False).lower()]
+            skill_tool = next(tool for tool in mcp_tools() if tool["name"] == "find_skills")
+            local_skill = {"id": skill_tool["name"], "title": "Load Agent skills", "description": skill_tool["description"],
+                           "mode": "READ", "risk": "READ_ONLY", "inputSchema": skill_tool["inputSchema"]}
+            capabilities = [*self.capabilities.values(), local_skill]
+            return [c for c in capabilities if not query or query in json.dumps(c, ensure_ascii=False).lower()]
         self.calls += 1
         if self.calls > self.config["max_tool_calls"]:
             return {"success": False, "error": "Tool budget exhausted; report remaining work."}

@@ -406,3 +406,63 @@ async def test_finalization_retains_validation_when_next_model_call_times_out(tm
     assert '超时' in failure['error'] and '最近一次校验' in failure['error']
     assert '前序输出' in failure['error']
     assert not (tmp_path/'task.procedure.json').exists()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_data_receipt_and_json_format_are_repaired_without_model():
+    from unittest.mock import Mock
+    from app.browser_agent.finalization import normalize_proposal
+    h, goal, plan = repair_fixture()
+    # The model mistakenly attaches the render receipt to the new review, just
+    # as it may attach an upstream transform receipt. No page action is added.
+    plan.steps.insert(4, FinalStep(source='4:0',tool='workflow_review',arguments_json=json.dumps({'binding_json':{'source':'report'}})))
+    records,writes=evidence(h)
+    with pytest.raises(ValueError,match='成功凭据'):
+        assemble(plan,records,writes,h,goal)
+    normalized,repairs=normalize_proposal(plan,records)
+    assert normalized.steps[4].source=='' and len(repairs)==2
+    assert plan.steps[4].source=='4:0'
+    factory=Mock(side_effect=RuntimeError('model unavailable'))
+    bundle=await finalize_procedure(h,goal,previous={'proposal':plan.model_dump(),'error':'错误的来源'},model_factory=factory)
+    factory.assert_not_called()
+    assert bundle['provenance']['resumedCheckpoint'] is True
+    assert bundle['validation']['replay']=='not_tested'
+    assert any('workflow_review' in s['model_output']['action'][0] for s in bind_procedure(bundle,bundle['parameters'])['history'])
+
+
+def test_normalization_does_not_invent_page_or_extraction_receipt():
+    from app.browser_agent.finalization import normalize_proposal
+    h,goal,plan=fixture();records,writes=evidence(h)
+    for tool in ('workflow_click','workflow_extract'):
+        invalid=plan.model_copy(deep=True)
+        invalid.steps.append(FinalStep(source='4:0',tool=tool,arguments_json='{}'))
+        normalized,_=normalize_proposal(invalid,records)
+        assert normalized.steps[-1].source=='4:0'
+        with pytest.raises(ValueError,match='成功凭据'):
+            assemble(normalized,records,writes,h,goal)
+
+
+def test_receipt_fallback_prefers_dispatch_element_without_reconstructing():
+    h,goal,plan=fixture();fill=h['history'][4];actual=copy.deepcopy(fill['state']['interacted_element'][0]);actual['attributes']['value']='sensitive input'
+    fill['state']['interacted_element']=[None]
+    fill['result'][0]['metadata']['elementReceipt']={'index':1,'tool':'workflow_fill','element':actual}
+    records,writes=evidence(h)
+    assert records['5:0']['state']['interacted_element'][0]['node_id']==actual['node_id']
+    assert 'value' not in records['5:0']['state']['interacted_element'][0]['attributes']
+    assemble(plan,records,writes,h,goal)
+    fill['result'][0]['metadata']['elementReceipt']['index']=99
+    records,writes=evidence(h)
+    with pytest.raises(ValueError,match='缺少原生元素匹配信息'):assemble(plan,records,writes,h,goal)
+
+
+def test_indexed_data_contract_normalization_tightens_without_inventing_values():
+    from app.browser_agent.finalization import normalize_proposal
+    from app.browser_agent.dataflow import Values
+    contract={'type':'object','properties':{'items':{'type':'array','items':{'type':'string'}}},'required':['items']}
+    plan=FinalFlow(summary='structured array',steps=[FinalStep(source='1:0',tool='workflow_extract',arguments_json=json.dumps({'name':'headlines','instruction':'Read fresh headlines','output_schema_json':json.dumps(contract)})),FinalStep(source='',tool='workflow_artifact',arguments_json=json.dumps({'name':'result','format':'txt','binding_json':{'source':'headlines','path':['items',{'index':2}]}}))])
+    normalized,repairs=normalize_proposal(plan,{})
+    out=json.loads(json.loads(normalized.steps[0].arguments_json)['output_schema_json']);ref=json.loads(json.loads(normalized.steps[1].arguments_json)['binding_json'])
+    assert out['properties']['items']['minItems']==3 and ref['path']==['items',2]
+    values=Values()
+    with pytest.raises(ValueError):values.put('headlines',out,{'items':['only one']})
+    values.put('headlines',out,{'items':['a','b','new']});assert values.resolve(ref)=='new'

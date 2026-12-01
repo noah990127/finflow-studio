@@ -87,7 +87,7 @@ public class AgentWorkService {
                         json.readValue(rs.getString("effects_json"), Map.class))).list();
         var latest = new LinkedHashMap<String, Work>();
         runs = runs.stream().filter(r -> projectId.equals(fixedWorks.projectForRun(r.id()))).toList();
-        for (var run : runs) latest.putIfAbsent(run.sessionId(), run);
+        for (var run : runs) if (!"SCHEDULE_ONLY".equals(run.result().get("workStatus"))) latest.putIfAbsent(run.sessionId(), run);
         var projectRuns = runs;
         var result = new ArrayList<>(latest.values().stream().map(current -> {
             var history = projectRuns.stream().filter(r -> r.sessionId().equals(current.sessionId())).toList();

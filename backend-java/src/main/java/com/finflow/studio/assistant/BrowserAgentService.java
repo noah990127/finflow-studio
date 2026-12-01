@@ -52,8 +52,10 @@ public class BrowserAgentService implements FixedInteractionHandler {
                     .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
                     .timeout(Duration.ofSeconds(20)).block();
         } catch (RuntimeException e) {
-            throw new IllegalStateException("独立浏览器 Agent 连接失败，请检查8003服务与模型配置；不会重新执行或切回旧实现", e);
+            throw new IllegalStateException("独立浏览器 Agent 连接失败，请检查浏览器资源池、执行节点与模型配置；不会重新执行或切回旧实现", e);
         }
+        if (response != null && response.get("error") instanceof Map<?,?> failure && Objects.toString(failure.get("message"), "").contains("浏览器执行资源已满"))
+            throw new IllegalStateException("浏览器执行资源已满，请稍后重试；本次尚未派发，不会自动重跑");
         if (response == null || response.containsKey("error") || !(response.get("result") instanceof Map<?, ?>))
             throw new IllegalStateException("浏览器 Agent 未接受本次请求，请查看独立服务日志；任务不会自动重跑");
         return (Map<String, Object>) response.get("result");
@@ -86,7 +88,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
                 var detail = json.readValue(error.getResponseBodyAsString(), Map.class);
                 throw new ProcedureValidationException(Objects.toString(detail.get("error"), "浏览器流程校验失败"));
             }
-            throw new IllegalStateException("浏览器流程校验服务不可用，已阻止发布和执行；请检查8003服务版本", error);
+            throw new IllegalStateException("浏览器流程校验服务不可用，已阻止发布和执行；请检查浏览器资源池及执行节点版本", error);
         }
     }
 
@@ -664,6 +666,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
                     }
                     var result = new LinkedHashMap<String,Object>(snapshot == null ? Map.of() : snapshot);
                     result.put("taskId", id); result.put("stepId", rs.getString("step_id").substring(runId.length() + 1));
+                    if (meta.get("remoteViewer") instanceof Map<?,?> viewer) result.put("remoteViewer", viewer);
                     if (!result.containsKey("phases")) {
                         result.put("phases", List.of()); result.put("summary", "暂无可用的分阶段执行记录，请查看对话中的原始记录");
                     }
@@ -703,6 +706,25 @@ public class BrowserAgentService implements FixedInteractionHandler {
         return ids.stream().map(this::status).toList();
     }
 
+    /** The browser view is an owner-scoped extension of the existing task, never an arbitrary host. */
+    public Map<String, Object> viewer(String id, String mode, boolean connect) {
+        session(id); // Validate the durable account/task mapping before asking the pool.
+        if (connect && (mode == null || !Set.of("view", "control").contains(mode))) throw new IllegalArgumentException("无效的浏览器查看方式");
+        try {
+            var result = client.post().uri(connect ? "/viewer/ticket" : "/viewer/status")
+                    .header("Authorization", "Bearer " + token).header("X-Finflow-Owner", ActorContext.current())
+                    .bodyValue(connect ? Map.of("taskId", id, "mode", mode) : Map.of("taskId", id))
+                    .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>() {}).timeout(Duration.ofSeconds(10)).block();
+            if (result == null) throw new IllegalStateException("浏览器画面服务未响应");
+            if (connect && (!(result.get("path") instanceof String path) || !path.matches("/browser-view/socket\\?ticket=[A-Za-z0-9_-]{32,100}")))
+                throw new IllegalStateException("浏览器画面服务返回无效连接");
+            return result;
+        } catch (org.springframework.web.reactive.function.client.WebClientResponseException error) {
+            if (!connect && error.getStatusCode().value() == 404) return Map.of("available", false);
+            throw new IllegalStateException("当前浏览器画面暂不可用或没有接管权限，请刷新状态", error);
+        }
+    }
+
     public Map<String, Object> control(String id, String action, int promptId) {
         var session = session(id);
         if ("finalize".equals(action)) {
@@ -719,19 +741,19 @@ public class BrowserAgentService implements FixedInteractionHandler {
         }
         Map<String, Object> result;
         String kind = "INPUT";
-        if (Set.of("resume", "approve", "focus").contains(action)) {
+        if (Set.of("resume", "approve", "focus", "takeover").contains(action)) {
             var current = rawStatus(id);
             var metadata = current.get("metadata") instanceof Map<?, ?> m ? m : Map.of();
             if (metadata.get("interaction") instanceof Map<?, ?> pending) kind = Objects.toString(pending.get("kind"), "INPUT");
-            if (!"focus".equals(action) && "APPROVAL".equals(kind) != "approve".equals(action))
+            if (!Set.of("focus", "takeover").contains(action) && "APPROVAL".equals(kind) != "approve".equals(action))
                 throw new IllegalStateException("请使用当前待办对应的确认按钮，普通继续不能代替提交审批");
             result = rpc("message/send", Map.of("message", Map.of("kind", "message", "role", "user",
                     "messageId", UUID.randomUUID().toString(), "taskId", id,
-                    "parts", List.of(Map.of("kind", "text", "text", "人工操作已完成，继续原任务")),
+                    "parts", List.of(Map.of("kind", "text", "text", "takeover".equals(action) ? "请求在安全步骤边界暂停" : "人工操作已完成，继续原任务")),
                     "metadata", Map.of("promptId", promptId, "command", action))));
         } else if ("cancel".equals(action)) result = rpc("tasks/cancel", Map.of("id", id));
         else throw new IllegalArgumentException("不支持的浏览器任务操作");
-        var message = "approve".equals(action) ? "用户已确认本次提交内容" : "resume".equals(action) ? "用户已完成当前人工操作" : "focus".equals(action) ? "用户已打开操作窗口" : "用户已中止浏览器任务";
+        var message = "approve".equals(action) ? "用户已确认本次提交内容" : "resume".equals(action) ? "用户已完成当前人工操作" : "focus".equals(action) ? "用户已打开操作窗口" : "takeover".equals(action) ? "用户已请求安全接管" : "用户已中止浏览器任务";
         events.publish(session, null, "browser.agent." + action, Map.of("taskId", id, "promptId", promptId, "interactionKind", kind, "message", message));
         jdbc.sql("insert into browser_authorization_audit(id,owner_id,grant_id,step_id,event,label,created_at) values(:id,:owner,'',:task,:event,:label,:now)")
                 .param("id", UUID.randomUUID().toString()).param("owner", ActorContext.current()).param("task", id)

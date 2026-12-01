@@ -22,3 +22,18 @@ test('editing saves expected versions, preserves drafts and warns on navigation'
   assert.match(source, /beforeunload/)
   assert.match(source, /saved.version !== version.value/)
 })
+
+test('Markdown process maps separate Mermaid fences from surrounding report text', async () => {
+  const { markdownDiagramSections } = await import('../src/domain/nativeDocument.ts')
+  const sections = markdownDiagramSections('# 流程图\n\n```mermaid\nflowchart TD\n A[申请] --> B[审批]\n```\n\n## 证据\n材料第 3 页\n')
+  assert.deepEqual(sections.map(section => section.kind), ['markdown', 'mermaid', 'markdown'])
+  assert.match(sections[1].source, /A\[申请\] --> B\[审批\]/)
+  assert.equal(markdownDiagramSections('````text\n```mermaid\n示例\n```\n````').some(section => section.kind === 'mermaid'), false)
+  const preview = readFileSync(new URL('../src/components/NativeDocument.vue', import.meta.url), 'utf8')
+  assert.match(preview, /<DiagramPreview v-if="section.kind === 'mermaid'"/)
+})
+
+test('business knowledge is no longer an independent workbench tab', () => {
+  const source = readFileSync(new URL('../src/views/ProjectWorkbench.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /TacitWorkspace|title: '知识梳理'|kind: 'tacit'/)
+})

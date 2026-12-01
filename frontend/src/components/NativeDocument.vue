@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Eye, Pencil, Columns2, Save, Bold, Italic, Heading2, List, Link, RotateCcw, Download } from 'lucide-vue-next'
 import { api } from '../api/client'
-import { renderNativeDocument, linkResourceReferences } from '../domain/nativeDocument'
+import { renderNativeSections, linkResourceReferences } from '../domain/nativeDocument'
 import { ElMessageBox } from 'element-plus'
 import { workSharing } from '../api/workSharing'
 
@@ -16,7 +16,9 @@ const documentName = ref('document.md'), latest = ref<{ content: string; version
 watch([dirty, version, loading], () => emit('state', { dirty: dirty.value, version: version.value, loading: loading.value }), { immediate: true })
 const allowImages = ref(false)
 const references = ref<Array<{ id: string; name: string }>>([])
-const html = computed(() => linkResourceReferences(renderNativeDocument(content.value, format.value, allowImages.value), references.value))
+const DiagramPreview = defineAsyncComponent(() => import('./DiagramPreview.vue'))
+const sections = computed(() => renderNativeSections(content.value, format.value, allowImages.value).map(section =>
+  section.kind === 'html' ? { ...section, content: linkResourceReferences(section.content, references.value) } : section))
 const draftKey = `finflow:document:${props.kind}:${props.resourceId}`
 function persist() {
   if (!version.value || props.requestedVersion || props.shareId) return
@@ -124,7 +126,12 @@ onBeforeUnmount(() => { persist(); window.removeEventListener('beforeunload', be
         <nav aria-label="格式工具"><button title="加粗" @click="insert('**','**')"><Bold :size="16"/></button><button title="斜体" @click="insert('*','*')"><Italic :size="16"/></button><button title="标题" @click="insert('\n## ')"><Heading2 :size="16"/></button><button title="列表" @click="insert('\n- ')"><List :size="16"/></button><button title="链接" @click="insert('[','](https://)')"><Link :size="16"/></button></nav>
         <textarea ref="editor" v-model="content" :disabled="saving" aria-label="Markdown 原文" spellcheck="false" @input="persist" @keydown.ctrl.s.prevent="save" @keydown.meta.s.prevent="save" />
       </div>
-      <article v-if="mode !== 'edit'" class="native-rendered" @click="openLink" v-html="html" />
+      <article v-if="mode !== 'edit'" class="native-rendered" @click="openLink">
+        <template v-for="(section, index) in sections" :key="index">
+          <DiagramPreview v-if="section.kind === 'mermaid'" kind="mermaid" :source="section.content" />
+          <div v-else v-html="section.content" />
+        </template>
+      </article>
     </div>
   </section>
 </template>
@@ -143,5 +150,8 @@ button{display:inline-flex;align-items:center;justify-content:center;width:32px;
 .native-body{grid-template-rows:minmax(0,1fr)}
 .native-rendered{min-height:0;scroll-padding-bottom:24px}
 .native-rendered{padding:24px;min-width:0;overflow:auto;overflow-wrap:anywhere;line-height:1.75;font-size:14px}.native-rendered :deep(h1){font-size:26px}.native-rendered :deep(h2){font-size:21px}.native-rendered :deep(h3){font-size:17px}.native-rendered :deep(pre){padding:14px;background:#f1f4f7;overflow:auto;white-space:pre;border-radius:4px}.native-rendered :deep(table){display:block;overflow:auto;border-collapse:collapse}.native-rendered :deep(th),.native-rendered :deep(td){padding:8px 12px;border:1px solid #d8dee4}.native-rendered :deep(blockquote){margin-left:0;border-left:3px solid #208761;padding-left:16px;color:#57606a}.native-rendered :deep(a){color:#0969da}.native-message{font-size:12px;padding:8px 12px;margin:0;background:#f0f6ff}.native-message.error{color:#b42318;background:#fff0ee}
+.native-rendered :deep(.diagram-preview){min-height:0;padding:12px 0;max-width:100%;background:transparent}
+.native-rendered :deep(.diagram-canvas){min-width:0;min-height:120px;padding:16px;overflow:auto}
+.native-rendered :deep(.diagram-canvas svg){width:100%;max-height:65vh;object-fit:contain}
 @media(max-width:700px){.native-body[data-mode=split]{grid-template-columns:minmax(0,1fr)}.native-rendered{padding:16px}}
 </style>

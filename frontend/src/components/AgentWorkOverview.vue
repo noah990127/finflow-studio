@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Share2, ArrowRight, Files, MessageSquare, Paperclip, RefreshCw, Pencil, Info } from 'lucide-vue-next'
+import { Share2, ArrowRight, Files, MessageSquare, Paperclip, RefreshCw, Pencil, Info, LoaderCircle } from 'lucide-vue-next'
 import { api, type AgentWork, type FixedWorkState, type ArtifactRef, type CitationSource, type Project, type WorkspaceResource, type WorkRepairResult } from '../api/client'
 import { feedbackContext, resolveArtifact, workStages, workStatus, workStatusLabels, preferredExecutionStage, primaryArtifacts, supportingArtifacts } from '../domain/agentWork'
 import { useAssistantStore } from '../stores/assistant'
@@ -23,7 +23,7 @@ import { readDraft, saveDraft } from '../domain/localDraft'
 import { workResults } from '../domain/workResults'
 
 const props = defineProps<{ project: Project; resources: WorkspaceResource[]; workId?: string; shared?: WorkShareState }>()
-const emit = defineEmits<{ works: [works: AgentWork[]]; started: [sessionId: string]; openResource: [id: string]; addInput: []; resourcesChanged: []; openSource: [citation: CitationSource]; manageData: []; useAsInput: [resource: WorkspaceResource]; deleteResource: [resource: WorkspaceResource] }>()
+const emit = defineEmits<{ works: [works: AgentWork[]]; started: [sessionId: string]; openResource: [id: string]; addInput: []; resourcesChanged: []; openSource: [citation: CitationSource]; manageData: []; useAsInput: [resource: WorkspaceResource]; deleteResource: [resource: WorkspaceResource]; openBrowserView: [taskId: string] }>()
 const assistant = useAssistantStore()
 const works = ref<AgentWork[]>([]), stageId = ref(''), artifactId = ref('')
 const error = ref(''), loading = ref(true)
@@ -95,6 +95,7 @@ const hasBrowserExecution = computed(() => resultState.value?.definition?.implem
 watch(() => `${props.project.id}:${baseWork.value?.sessionId}:${browserRun.value?.id}`, () => { browserSummary.value = '' })
 const stages = computed(() => work.value ? workStages(work.value) : [])
 const progressSteps = computed(() => businessProgressSteps(stages.value))
+const awaitingActiveWork = computed(() => !props.shared && assistant.canInterrupt && !!props.workId && props.workId === assistant.sessionId && !baseWork.value)
 const stage = computed(() => stages.value.find(s => s.id === stageId.value) ?? (work.value ? preferredExecutionStage(work.value) : undefined))
 const stageResults = computed(() => work.value && stage.value ? workResults(work.value, resultState.value, stage.value.id) : [])
 const outputRefs = computed(() => primaryArtifacts(stage.value?.outputs ?? []))
@@ -155,9 +156,9 @@ function readable(text: string) {
       <WorkApplicationInput v-if="shared || !resultState?.definition && !assistant.open" :input-guide="resultState?.definition?.implementation.inputGuide" :fixed="!!resultState?.definition" :work="work" :project-id="project.id" :shared="shared" @changed="executionChanged" @attach="emit('addInput')"/>
 
       <div class="work-progress-row">
-        <details v-if="stages.length" class="work-progress-disclosure" :open="stages.length > 1 && !resultState?.runs[0]?.resumeBlockedReason">
+        <details v-if="stages.length" class="work-progress-disclosure work-disclosure" :key="work.sessionId" open>
           <summary><span class="progress-label">工作进展</span><strong>{{ browserSummary || stage?.title }}</strong><span v-if="stages.length > 1" class="progress-count">{{ stages.filter(s => s.status === 'SUCCEEDED').length }}/{{ stages.length }}</span></summary>
-      <BrowserExecutionProgress v-if="!shared && hasBrowserExecution && browserRun && baseWork" :key="`${baseWork.sessionId}:${browserRun.id}`" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" @summary="browserSummary = $event"/>
+      <BrowserExecutionProgress v-if="!shared && hasBrowserExecution && browserRun && baseWork" :key="`${baseWork.sessionId}:${browserRun.id}`" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" @summary="browserSummary = $event" @open-viewer="emit('openBrowserView',$event)"/>
       <ProgressSteps v-if="stages.length > 1 || !hasBrowserExecution || shared || !browserRun" :steps="progressSteps" label="业务工序" selectable :selected-id="stage?.id" @select="stageId = $event; artifactId = ''"/>
         </details>
         <span v-else class="progress-label">当前成果</span>
@@ -187,6 +188,7 @@ function readable(text: string) {
       </template>
       <ExecutionReceipt @saved="reviewSaved" v-if="!shared && browserRun && baseWork" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" :runs="resultState?.runs"/>
     </template>
+    <template v-else-if="awaitingActiveWork"><header class="agent-work-heading"><h1>正在执行</h1></header><div class="work-start-empty" role="status"><LoaderCircle class="pending-work-spinner" :size="20"/>正在同步当前工作进展，成果将在这里展示。</div></template>
     <template v-else><header class="agent-work-heading"><h1>开始一项工作</h1></header><div class="work-start-empty"><button class="text-button" @click="talk"><MessageSquare :size="18"/>与 Agent 对话</button><button class="text-button" @click="emit('addInput')"><Paperclip :size="16"/>添加资料</button></div></template>
   </section>
 </template>
@@ -210,11 +212,11 @@ function readable(text: string) {
 .work-status{padding:3px 7px;background:#f3f5f8;border-radius:5px;color:#778598;white-space:nowrap}
 .work-progress-row{display:flex;align-items:flex-start;gap:16px;padding:14px 0;border-top:1px solid #edf0f4;border-bottom:1px solid #edf0f4}
 .work-progress-disclosure{flex:1;min-width:0;margin:0}
-.work-progress-disclosure>summary{display:flex;align-items:center;gap:10px;list-style:none;min-height:28px}
-.work-progress-disclosure>summary::-webkit-details-marker{display:none}
-.work-progress-disclosure>summary::after{content:'展开';font-size:12px;color:#8794a4;white-space:nowrap}
-.work-progress-disclosure[open]>summary::after{content:'收起'}
-.progress-label{font-size:12px;color:#8a97a7;white-space:nowrap;line-height:28px}
+.work-progress-disclosure>summary{align-items:center;gap:8px;min-height:36px}
+.pending-work-spinner{color:#236dcc;animation:pending-work-spin 1.1s linear infinite}
+@keyframes pending-work-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.pending-work-spinner{animation:none}}
+.progress-label{font-size:12px;color:#627895;white-space:nowrap;line-height:28px}
 .work-progress-disclosure>summary>strong{font-size:12px;font-weight:500;color:#43566d;overflow-wrap:anywhere}
 .progress-count{font-size:12px;color:#8a97a7;white-space:nowrap}
 .progress-talk{margin-left:auto;white-space:nowrap;color:#71849b}

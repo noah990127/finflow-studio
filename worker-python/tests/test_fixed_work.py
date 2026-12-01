@@ -75,3 +75,35 @@ def test_fixed_model_runtime_failure_returns_actionable_safe_error(monkeypatch):
     assert response.status_code == 503
     assert "429" in response.json()["detail"]
     assert "sk-private" not in response.text
+
+
+def test_fixed_codex_timeout_retries_only_unsaved_text(monkeypatch):
+    from app.llm import CodexCliTimeout
+    monkeypatch.setattr(settings, 'llm_provider', 'codex-cli')
+    monkeypatch.setattr(llm, '_codex_cli_model', lambda: 'fixture-model')
+    calls = []
+    async def complete(system, user):
+        calls.append((system, user))
+        if len(calls) == 1:
+            raise CodexCliTimeout('生成超时')
+        return 'fresh report'
+    monkeypatch.setattr(llm, 'complete', complete)
+    result = asyncio.run(execute_model(FixedModelRequest(snapshot=model_snapshot(), prompt='fixed', inputs={'a':'sample'})))
+    assert result['content'] == 'fresh report'
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_fixed_codex_timeout_limit_and_no_retry_on_other_failures(monkeypatch):
+    from app.llm import CodexCliTimeout
+    monkeypatch.setattr(settings, 'llm_provider', 'codex-cli')
+    monkeypatch.setattr(llm, '_codex_cli_model', lambda: 'fixture-model')
+    request = FixedModelRequest(snapshot=model_snapshot(), prompt='fixed')
+    for exception, expected_count in [(CodexCliTimeout('超时'), 2), (RuntimeError('unauthorized'), 1)]:
+        calls = []
+        async def complete(*args):
+            calls.append(args)
+            raise exception
+        monkeypatch.setattr(llm, 'complete', complete)
+        with pytest.raises(type(exception)):
+            asyncio.run(execute_model(request))
+        assert len(calls) == expected_count

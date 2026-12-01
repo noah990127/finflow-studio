@@ -10,3 +10,14 @@ export type BusinessObject={id:string;key:string;title:string;version:number;sch
 export type SourceRevision={id:string;itemKey:string;revision:string;title:string;content:string;sourceUrl:string;happenedAt:string;receivedAt:string}
 export type SourceCollection={key:string;title:string;count:number}
 export type Automation={id:string;sessionId:string;definitionId:string;title:string;intervalMinutes:number;enabled:boolean;nextAt:string;lastRun:string;error:string}
+
+export type ScheduleType = 'INTERVAL' | 'CRON' | 'ONCE'
+export type WorkSchedule = Automation & {scheduleType:ScheduleType;cronExpression:string;timezone:string;firstAt:string|null}
+export type ScheduleFire = {id:string;scheduledAt:string;status:string;firstRunId:string;runId:string;retryCount:number;error:string;updatedAt:string}
+export type ScheduleState = {binding?:WorkSchedule;history:ScheduleFire[]}
+export type ScheduleSave = {sessionId:string;definitionId:string;title:string;intervalMinutes:number;enabled:boolean;scheduleType:ScheduleType;cronExpression:string;timezone:string;firstAt?:string}
+export const workSchedule = {
+  state: (project:string,session:string) => businessRequest<ScheduleState>(project,`/automations/work/${encodeURIComponent(session)}`),
+  save: (project:string,body:ScheduleSave) => businessRequest<WorkSchedule>(project,'/automations','POST',body),
+  pause: (project:string,id:string) => businessRequest<void>(project,`/automations/${encodeURIComponent(id)}/pause`,'POST'),
+}

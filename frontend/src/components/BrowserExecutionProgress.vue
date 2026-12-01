@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { Monitor } from 'lucide-vue-next'
 import { api, type BrowserExecutionProgress, type FixedRun } from '../api/client'
 import ProgressSteps from './ProgressSteps.vue'
 import { browserProgressSteps } from '../domain/progressSteps'
 
 const props = defineProps<{ projectId: string; sessionId: string; run: FixedRun }>()
-const emit = defineEmits<{ summary: [text: string] }>()
+const emit = defineEmits<{ summary: [text: string]; openViewer: [taskId: string] }>()
 const records = ref<BrowserExecutionProgress[]>([]), error = ref(''), loading = ref(true)
 let generation = 0, timer: ReturnType<typeof setTimeout> | undefined
 async function refresh() {
@@ -41,6 +42,7 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
     <p v-if="loading && !records.length">正在读取执行进展</p>
     <p v-else-if="!records.length">{{ run.status === 'QUEUED' ? '等待开始执行' : '暂无分阶段执行记录，详情可查看对话。' }}</p>
     <div v-for="record in records" :key="record.taskId">
+      <button v-if="record.remoteViewer?.available" class="viewer-link" @click="emit('openViewer',record.taskId)"><Monitor :size="14"/> 查看实时浏览器</button>
       <p v-if="!record.phases.length">{{ record.summary }}</p>
       <ProgressSteps v-else :steps="browserProgressSteps(record.phases)" label="浏览器执行阶段"/>
     </div>
@@ -50,5 +52,5 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
 <style scoped>
 .browser-execution-progress{padding:4px 0 8px;font-size:12px;color:#748399;line-height:1.6}
 .run-context{font-size:11px;color:#8996a7;margin:6px 0 0}
-button{border:0;background:none;color:#236dcc;font:inherit;cursor:pointer;padding:0 4px}
+button{border:0;background:none;color:#236dcc;font:inherit;cursor:pointer;padding:0 4px}.viewer-link{display:inline-flex;align-items:center;gap:5px;margin:5px 0}
 </style>

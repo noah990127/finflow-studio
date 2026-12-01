@@ -187,13 +187,13 @@ export const useAssistantStore = defineStore('assistant', {
     async switchSession(sessionId: string) {
       if (sessionId === this.sessionId || this.busy || (this.run && ['QUEUED', 'RUNNING'].includes(this.run.status))) return
       const session = this.sessions.find(item => item.id === sessionId)
-      if (session) {
+      if (session && session.projectId === this.sessionProjectTarget) {
         const sequence = ++sessionLoadSequence
         await this.activateSession(session, this.sessionProjectTarget, sequence)
       }
     },
     async activateSession(session: AssistantSession, expectedProjectId = session.projectId, sequence = sessionLoadSequence) {
-      if (this.sessionProjectTarget !== expectedProjectId || sequence !== sessionLoadSequence) return
+      if (session.projectId !== expectedProjectId || this.sessionProjectTarget !== expectedProjectId || sequence !== sessionLoadSequence) return
       eventSource?.close()
       eventSource = null
       eventSessionId = ''

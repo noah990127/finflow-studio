@@ -114,7 +114,7 @@ class OwnerStore(InMemoryTaskStore):
                     pass
         if state==TaskState.canceled:
             task.metadata.update(partialResults=bool(files),procedureState='NOT_GENERATED',stopReason='service_shutdown')
-        task.metadata.update(canFocus=False,interaction=None,sourceSubmissionState='UNKNOWN')
+        task.metadata.update(canFocus=False,interaction=None,sourceSubmissionState='UNKNOWN',remoteViewer={'available':False})
         task.status=TaskStatus(state=state,message=new_agent_text_message(text),timestamp=datetime.now(timezone.utc).isoformat())
         return task
 
@@ -129,6 +129,11 @@ class OwnerStore(InMemoryTaskStore):
                 task=self.recover(Task.model_validate(raw))
                 await self.save(task)
         return task.model_copy(deep=True) if task and task.metadata.get("owner") == owner.get() else None
+
+    async def evict_memory(self, task_id):
+        """Durable task receipts remain authoritative; free only in-memory cache."""
+        if self.root is not None and self.path(task_id).exists():
+            await super().delete(task_id)
 
     async def delete(self, task_id, context=None):
         if await self.get(task_id):
@@ -151,6 +156,9 @@ class Execution:
     liveness: object = None
     interaction: dict = field(default_factory=dict)
     receipt: dict | None = None
+    slot_active: bool = False
+    takeover_requested: bool = False
+    replay: bool = False
 
 
 class BrowserExecutor(AgentExecutor):
@@ -159,19 +167,32 @@ class BrowserExecutor(AgentExecutor):
         self.runtime = runtime or BrowserUseRuntime()
         self.executions = {}
         self.requests = {}
+        self.finished_slots = []
         self.lock = asyncio.Lock()
         self.execution_timeout = 3600
         self.human_timeout = 86400
         self.human_poll_interval = 10
+        from .remote_view import RemoteView
+        self.remote_view = RemoteView()
+        self.slot = asyncio.Semaphore(1)
+        self.slot_queue_limit = max(1,int(os.environ.get("BROWSER_SLOT_QUEUE_LIMIT","16")))
+        self.slot_queue_timeout = max(60,int(os.environ.get("BROWSER_SLOT_QUEUE_TIMEOUT_SECONDS","1800")))
+        if self.remote_view.enabled:
+            os.environ.setdefault("DISPLAY",":99")
+            self.human_timeout = max(60,int(os.environ.get("BROWSER_REMOTE_HANDOFF_TIMEOUT_SECONDS","1800")))
 
     async def status(self, execution, state, message):
         execution.task.status = TaskStatus(
             state=state, message=new_agent_text_message(message),
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+        if self.remote_view.enabled and state != TaskState.input_required:
+            await self.remote_view.revoke(execution.task.id, all_views=state in TERMINAL)
         execution.task.metadata = {**(execution.task.metadata or {}), "promptId": execution.prompt_id,
                                    "canFocus": state == TaskState.input_required and execution.focus is not None,
                                    "interaction": execution.interaction if state == TaskState.input_required else None}
+        if self.remote_view.enabled:
+            execution.task.metadata['remoteViewer'] = self.remote_view.status(execution)
         if execution.task.metadata.get("executionProgress"):
             from .execution_progress import present
             snapshot = present(execution.task.metadata["executionProgress"], state.value,
@@ -195,6 +216,13 @@ class BrowserExecutor(AgentExecutor):
                 if not execution or execution.owner != owner.get():
                     raise ValueError("任务已失效，请重新发起；不会自动重跑旧操作")
                 metadata = context.message.metadata or {}
+                if metadata.get("command") == "takeover":
+                    if not self.remote_view.status(execution).get('canTakeover'):
+                        raise ValueError("当前任务不能请求接管；请等待明确人工待办")
+                    execution.takeover_requested = True
+                    await self.status(execution, TaskState.working, "已请求接管，将在当前步骤安全结束后暂停")
+                    await event_queue.enqueue_event(execution.task.model_copy(deep=True))
+                    return
                 if metadata.get("command") == "focus":
                     if execution.task.status.state != TaskState.input_required or not execution.focus:
                         raise ValueError("当前没有可接管的操作窗口")
@@ -234,17 +262,57 @@ class BrowserExecutor(AgentExecutor):
                     return
                 if any(e.owner == owner.get() and e.task.status.state not in TERMINAL for e in self.executions.values()):
                     raise ValueError("请先完成或中止当前浏览器任务，避免操作多个窗口")
+                if self.remote_view.enabled and sum(e.task.status.state not in TERMINAL for e in self.executions.values()) >= self.slot_queue_limit:
+                    raise ValueError("浏览器执行资源已满，请稍后重试；任务尚未派发")
                 model_settings()
                 task = new_task(context.message)
                 from .procedure import digest
                 task.metadata = {"owner": owner.get(), "engine": "browser-use", "url": spec.url, "approvalMode": spec.approval_mode,
                                  "requestKey":request_key,"goalHash":digest(spec.model_dump()),"businessStageIds":[s.id for s in spec.business_stages]}
-                execution = Execution(task, owner.get())
+                execution = Execution(task, owner.get(), replay=bool(spec.replay_source))
                 self.executions[task.id] = execution
                 self.requests[key] = (task.id, spec)
-                await self.status(execution, TaskState.working, "正在打开网站")
-                execution.job = asyncio.create_task(self.run(execution, spec))
+                if self.remote_view.enabled:
+                    await self.status(execution, TaskState.submitted, "正在等待独立浏览器环境")
+                    execution.job = asyncio.create_task(self.run_in_slot(execution,spec))
+                else:
+                    await self.status(execution, TaskState.working, "正在打开网站")
+                    execution.job = asyncio.create_task(self.run(execution, spec))
             await event_queue.enqueue_event(execution.task.model_copy(deep=True))
+
+    async def run_in_slot(self, execution, spec):
+        try:
+            await asyncio.wait_for(self.slot.acquire(), self.slot_queue_timeout)
+        except TimeoutError:
+            execution.task.metadata['failureCode']='BROWSER_SLOT_QUEUE_TIMEOUT'
+            await self.status(execution,TaskState.failed,"等待浏览器资源超时；本次未执行网页操作")
+            return
+        try:
+            from .remote_view import DisplayLease
+            async with DisplayLease():
+                execution.slot_active=True
+                try:
+                    await self.status(execution,TaskState.working,"正在打开独立浏览器")
+                    await self.run(execution,spec)
+                finally:
+                    execution.slot_active=False
+                    await self.remote_view.revoke(execution.task.id,all_views=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception("Browser display lease failed")
+            await self.status(execution,TaskState.failed,"浏览器独立显示环境不可用；未启动新的网页操作")
+        finally:
+            self.slot.release()
+            if execution.task.status.state in TERMINAL and self.store.root is not None:
+                self.finished_slots.append(execution.task.id)
+                while len(self.finished_slots)>32:
+                    completed=self.finished_slots.pop(0)
+                    previous=self.executions.get(completed)
+                    if previous and previous.task.status.state in TERMINAL:
+                        self.executions.pop(completed,None)
+                        self.requests={key:value for key,value in self.requests.items() if value[0]!=completed}
+                        await self.store.evict_memory(completed)
 
     async def run(self, execution, spec):
         deadline = None
@@ -264,6 +332,11 @@ class BrowserExecutor(AgentExecutor):
                 if deadline:
                     deadline.reschedule(asyncio.get_running_loop().time() + 260)
             await self.status(execution, TaskState.working, message)
+            # Only an exploration step-end is a safe voluntary pause boundary.
+            # A fixed replay must retain its explicit handoff/approval checkpoints.
+            if execution.takeover_requested and not execution.replay and isinstance(message,str) and message.startswith('浏览器 Agent 已处理'):
+                execution.takeover_requested=False
+                await human('Agent 已在步骤之间暂停。请完成所需网页操作，随后交还控制。','INPUT')
 
         async def human(message, kind="INPUT"):
             if kind not in KINDS:
@@ -274,6 +347,7 @@ class BrowserExecutor(AgentExecutor):
                 return {"kind": kind, "decision": "approved", "source": "execution_policy",
                         "taskId": execution.task.id, "owner": execution.owner,
                         "request": message, "scope": spec.goal}
+            execution.takeover_requested=False
             execution.resume.clear()
             execution.prompt_id += 1
             execution.receipt = None
@@ -459,7 +533,7 @@ class BrowserExecutor(AgentExecutor):
                 execution.task.metadata["procedureState"] = "NOT_GENERATED"
             execution.task.metadata["stopReason"] = execution.cancel_reason
             message = {
-                "human_timeout": "等待人工操作超过24小时，任务已停止。请先核对网站结果，再决定是否重新执行。",
+                "human_timeout": f"等待人工操作超过{self.human_timeout // 60}分钟，任务已停止。请先核对网站结果，再决定是否重新执行。",
                 "cancel_requested": "已停止执行。已提交的操作不会撤回，请核对网站结果。",
                 "service_shutdown": "执行服务已关闭，任务被中断。请先核对网站结果。",
             }.get(execution.cancel_reason, "执行过程被中断，请先核对网站结果；系统不会自动重复提交。")
@@ -543,6 +617,18 @@ sdk_app.router.lifespan_context = lifespan
 
 
 async def app(scope, receive, send):
+    if scope["type"] == "websocket" and scope.get('path') == '/viewer/socket':
+        from starlette.websockets import WebSocket
+        headers=dict(scope.get('headers',[])); secret=os.environ.get('BROWSER_AGENT_TOKEN','')
+        actor=headers.get(b'x-finflow-owner',b'').decode()
+        from urllib.parse import parse_qs
+        query=parse_qs(scope.get('query_string',b'').decode())
+        execution=executor.executions.get(query.get('taskId',[''])[0])
+        if len(secret)<32 or not hmac.compare_digest(headers.get(b'authorization',b'').decode(),'Bearer '+secret) or not actor or not execution or execution.owner!=actor:
+            await WebSocket(scope,receive=receive,send=send).close(code=1008);return
+        try: prompt=int(query.get('promptId',['0'])[0])
+        except ValueError: await WebSocket(scope,receive=receive,send=send).close(code=1008);return
+        return await executor.remote_view.serve(scope,receive,send,execution,query.get('mode',['view'])[0],prompt)
     if scope["type"] != "http":
         return await sdk_app(scope, receive, send)
     headers = dict(scope.get("headers", []))
@@ -556,6 +642,15 @@ async def app(scope, receive, send):
         return await JSONResponse({"error": "Unauthorized"}, status_code=403)(scope, receive, send)
     token = owner.set(actor)
     try:
+        if scope.get('path')=='/viewer/status' and scope.get('method')=='POST':
+            data=await Request(scope,receive).json(); task_id=data.get('taskId',''); execution=executor.executions.get(task_id)
+            info=executor.remote_view.status(execution) if execution and execution.owner==actor else {'available':False}
+            if not execution:
+                try:
+                    saved=await executor.store.get(task_id)
+                    if saved:info['state']=saved.status.state.value
+                except (ValueError,OSError):pass
+            return await JSONResponse(info)(scope,receive,send)
         if scope.get("path") == "/procedures/source-assessment" and scope.get("method") == "POST":
             # The authenticated Java caller checks the durable task owner/session.
             # Return only a classification, never the contents of the archived record.

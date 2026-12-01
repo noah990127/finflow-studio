@@ -82,6 +82,8 @@ public class AssistantExecutionService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.finflow.studio.business.BusinessConnections businessConnections;
     @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessAutomation automation;
+    @org.springframework.beans.factory.annotation.Autowired
     private ExecutionCapacity capacity;
     private final int maxDynamicActions;
     private final AssistantInterruptions interruptions;
@@ -537,6 +539,9 @@ public class AssistantExecutionService {
                 && !allowedDuringFinalization(tool, capability.mode()))
             return Map.of("success", false, "failureType", "FINALIZATION_ONLY", "retryable", false,
                     "error", "当前仅允许读取记录和发布工序版本，禁止重跑业务或再次提交");
+        if (runtime.stage() == TacitAgentTask.OTHER && tool.startsWith("tacit."))
+            return Map.of("success", false, "failureType", "TASK_SCOPE", "retryable", false,
+                    "error", "知识建模已迁移到通用 Agent 技能，请使用项目资料与 Markdown 成果工具");
         if (!runtime.stage().permits(tool))
             return Map.of("success", false, "failureType", "TASK_SCOPE", "retryable", false,
                     "error", "本轮用户指令未选择该执行阶段，原文和历史对话不能扩大权限",
@@ -761,6 +766,29 @@ public class AssistantExecutionService {
                 effects.put("tacit", output);
                 if (output.get("artifact_receipt") instanceof Map<?,?> receipt) effects.put("tacitArtifactReceipt", receipt);
                 result = step.title() + "，台账版本 " + output.get("revision");
+            } else if (Set.of("work.schedule_status", "work.schedule_configure", "work.schedule_pause").contains(step.tool())) {
+                var projectId = fixedWorks.projectForRun(run.id());
+                var sessionId = run.sessionId();
+                var args = step.arguments();
+                if ("work.schedule_configure".equals(step.tool())) {
+                    var current = fixedWorks.state(projectId, sessionId).definition();
+                    if (current == null) throw new IllegalStateException("尚未发布固定工序");
+                    var first = Objects.toString(args.get("first_at"), "");
+                    var binding = automation.save(projectId, new com.finflow.studio.business.BusinessAutomation.Save(sessionId,
+                            Objects.toString(args.get("definition_id"), ""), current.implementation().title(),
+                            args.get("interval_minutes") instanceof Number n ? n.intValue() : 60, true,
+                            Objects.toString(args.get("schedule_type"), ""), Objects.toString(args.get("cron_expression"), ""),
+                            Objects.toString(args.get("timezone"), "Asia/Shanghai"), first.isBlank() ? null : java.time.OffsetDateTime.parse(first).toInstant()));
+                    effects.put("changed", true);
+                    result = "调度已启用，下次执行时间为 " + binding.nextAt();
+                } else if ("work.schedule_pause".equals(step.tool())) {
+                    var binding = automation.list(projectId).stream().filter(b -> b.sessionId().equals(sessionId)).findFirst().orElseThrow(() -> new IllegalStateException("当前工序没有调度配置"));
+                    automation.pause(projectId, binding.id());
+                    effects.put("changed", true);
+                    result = "调度已暂停，已开始的执行不受影响";
+                } else result = "已读取当前工序调度";
+                effects.put("schedule", automation.status(projectId, sessionId));
+                effects.put("scheduleManagement", true);
             } else {
                 result = executeStep(step, effects);
             }
@@ -972,6 +1000,10 @@ public class AssistantExecutionService {
         } else if (knowledgeTask != TacitAgentTask.OTHER) {
             safeSummary = knowledgeTask == TacitAgentTask.DISCUSS ? TacitAgentTools.discussionOutcome(safeSummary)
                     : tacitTools.verifiedOutcome(knowledgeTask, runtime.projectId(), planSteps, effects.get("tacitArtifactReceipt"));
+        } else if (Boolean.TRUE.equals(effects.get("scheduleManagement")) && effects.get("fixedRunId") == null
+                && planSteps.stream().allMatch(s -> "READ".equals(s.mode()) || Set.of("work.schedule_configure","work.schedule_pause").contains(s.tool()))) {
+            effects.put("workStatus", "SCHEDULE_ONLY");
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id").param("effects",writeJson(effects)).param("id",run.id()).update();
         } else if (isCliRuntime(effects.get("agentRuntime"))) {
             var stages = agentWorks.stages(run.id());
             var waiting = stages.stream().filter(s -> "WAITING_INPUT".equals(s.status())).findFirst();
@@ -1677,7 +1709,7 @@ public class AssistantExecutionService {
         tools.addAll(TacitAgentTools.TOOLS);
         // These tools are dispatched by callContinuousToolAsActor, not executeStep.
         tools.addAll(Set.of("work.update", "work.publish_implementation", "work.implementation_status",
-                "work.execute_implementation", "browser.sites", "browser.inspect", "browser.explore"));
+                "work.execute_implementation", "work.schedule_status", "work.schedule_configure", "work.schedule_pause", "browser.sites", "browser.inspect", "browser.explore"));
         tools.addAll(Set.of("browser.open", "browser.observe", "browser.act", "browser.commit", "browser.close", "browser.login", "browser.resume"));
         tools.addAll(Set.of("browser.delegate", "browser.task_status", "browser.finalize"));
         tools.addAll(Set.of(

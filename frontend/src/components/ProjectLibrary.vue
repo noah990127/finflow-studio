@@ -67,7 +67,7 @@ defineExpose({refresh})
     </div>
    </section>
   </div>
-  <footer><button @click="emit('connections')"><Settings2 :size="14"/>连接管理</button><button :aria-expanded="advanced" @click="advanced=!advanced">{{advanced?'收起':'技术文件'}}<small v-if="library.technical.length">{{library.technical.length}}</small></button></footer>
+  <footer><button title="外部连接配置" @click="emit('connections')"><Settings2 :size="14"/>连接管理</button><button :aria-expanded="advanced" @click="advanced=!advanced">{{advanced?'收起':'技术文件'}}<small v-if="library.technical.length">{{library.technical.length}}</small></button></footer>
   <div v-if="advanced" class="technical-files"><p>执行记录和中间文件，保留供排查。</p><button @click="emit('manage')">批量管理原始文件</button><button v-for="r in library.technical" :key="r.id" @click="emit('resource',r)">{{r.name}}</button><button v-for="r in library.connections" :key="r.id" @click="emit('resource',r)">{{readableName(r.name)}} · 连接设置</button></div>
   <Teleport to="body"><div v-if="managing" class="library-modal-backdrop" @click.self="!saving&&(managing=false)"><form class="library-modal" role="dialog" aria-modal="true" aria-labelledby="library-category-title" @submit.prevent="saveCategories" @keydown.esc="!saving&&(managing=false)">
    <h2 id="library-category-title">管理分类</h2><p>按当前项目的需要命名和排列分类。</p>

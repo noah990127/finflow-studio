@@ -383,6 +383,10 @@ public class FixedWorkService {
     AgentWorkService.Work overlay(String project, AgentWorkService.Work work) {
         var latest = runs(project, work.sessionId(), 1).stream().findFirst().orElse(null);
         if (latest == null || latest.createdAt().isBefore(work.createdAt())) return work;
+        // A failed fixed attempt is historical while its owning Agent is still recovering.
+        // Keep the live business plan visible; the fixed attempt remains in execution history.
+        if (Set.of("RUNNING", "QUEUED", "WAITING_CONFIRMATION", "CANCEL_REQUESTED").contains(work.status())
+                && Set.of("FAILED", "CANCELED").contains(latest.status())) return work;
         var stages = latest.businessStages();
         return new AgentWorkService.Work(work.id(), work.sessionId(), work.goal(), latest.status(), latest.error(), work.title(),
                 work.createdAt(), stages, Map.of("fixedRunId", latest.id(), "definitionId", latest.definitionId()));
@@ -571,7 +575,18 @@ public class FixedWorkService {
                 .param("id", session).query(Integer.class).single() > 0;
     }
     public Run startAutomation(String project, String session, Start request) {
-        return start(project,session,request,"");
+        authorize(project, session);
+        return tx.execute(status -> {
+            lock(session);
+            var existing = jdbc.sql("select id from fixed_work_run where session_id=:s and request_id=:r")
+                    .param("s",session).param("r",request.requestId()).query(String.class).optional();
+            if (existing.isPresent()) return getRun(project, session, existing.get());
+            var definition = latestDefinition(project, session);
+            if (definition == null || !definition.id().equals(request.definitionId()) || !definition.verified())
+                throw new IllegalStateException("调度需要当前已验证的固定工序版本");
+            if (active(session)) throw new IllegalStateException("请等待当前队列完成后调度");
+            return start(project,session,request,"");
+        });
     }
     public Run start(String project, String session, Start request) {
         return repeat(project, session, request, ActorContext.current(), null);
@@ -679,12 +694,16 @@ public class FixedWorkService {
                     .param("quality", json.writeValueAsString(quality.report(executable, List.of()))).param("id", id).update();
             return id;
         });
-        // The conditional QUEUED->RUNNING transition makes retries and duplicate scheduling harmless.
-        var dispatch=(Runnable) () -> executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, started)));
+        dispatchRunAfterCommit(project, session, started, actor);
+        return getRun(project, session, started);
+    }
+    private void dispatchRunAfterCommit(String project,String session,String id,String actor) {
+        // Both initial execution and recovery may be called inside a durable schedule transaction.
+        // Workers cannot read the queued run until that outer transaction commits.
+        var dispatch=(Runnable) () -> executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, id)));
         if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){dispatch.run();}});
         else dispatch.run();
-        return getRun(project, session, started);
     }
     private Bound bind(String project, String id) {
         var resource = workspace.get(project).resources().stream().filter(r -> r.id().equals(id)).findFirst()
@@ -715,7 +734,9 @@ public class FixedWorkService {
     private void execute(String project, String session, String id) {
         if (threads.putIfAbsent(id, Thread.currentThread()) != null) return;
         boolean dispatched = false;
-        var capacityActor = getRun(project,session,id).actor();
+        String capacityActor;
+        try { capacityActor = getRun(project,session,id).actor(); }
+        catch (RuntimeException unavailable) { threads.remove(id, Thread.currentThread()); throw unavailable; }
         if (capacityActor == null || capacityActor.isBlank()) capacityActor = ActorContext.current();
         if (!capacity.acquire("fixed", capacityActor)) { threads.remove(id, Thread.currentThread()); return; }
         try {
@@ -910,7 +931,7 @@ public class FixedWorkService {
                     .param("quality",json.writeValueAsString(quality.report(definition.implementation(),passed))).update();
             return id;
         });
-        executor.execute(()->ActorContext.runAs(actor,()->execute(project,session,child)));
+        dispatchRunAfterCommit(project,session,child,actor);
         return getRun(project,session,child);
     }
     /** Conservative reservations: writers reserve their source resources until the run ends. */

@@ -52,6 +52,10 @@ def extract_codex_stream_text(event: dict[str, Any]) -> str:
     return ""
 
 
+class CodexCliTimeout(RuntimeError):
+    """A tool-free text generation attempt exceeded its response deadline."""
+
+
 class LlmGateway:
     @property
     def provider(self) -> str:
@@ -234,7 +238,7 @@ class LlmGateway:
             except asyncio.TimeoutError as exception:
                 process.kill()
                 await process.wait()
-                raise RuntimeError("Codex CLI 生成超时") from exception
+                raise CodexCliTimeout(f"Codex CLI 文本生成超时（{settings.codex_cli_timeout_seconds:g} 秒）") from exception
             except asyncio.CancelledError:
                 if process.returncode is None:
                     process.kill()

@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -302,6 +303,47 @@ class FixedWorkServiceTest {
         assertThat(fixed.state(c.project(), c.session()).runs().getFirst().businessStages().getFirst().title()).isEqualTo("检查业务成果");
     }
 
+    @Test void businessModelingSkillCanSaveAndRepeatThreeMarkdownResultsThroughGenericExecution() throws Exception {
+        var c = seed();
+        files.createTextVersion(c.input(), 1, "申请由部门负责人审批".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Simulate only the model response; publish, execute, bind, store and replay real platform files.
+        worker.generate = request -> {
+            var inputs = (Map<?, ?>) request.get("inputs");
+            String source = inputs.get("source").toString();
+            return Map.of("content", "# " + request.get("prompt") + "\n\n" + source);
+        };
+        var names = List.of("业务梳理报告", "业务缺口报告", "业务流程图");
+        var ids = List.of("report", "gaps", "flow");
+        var steps = java.util.stream.IntStream.range(0, 3).mapToObj(i ->
+            new FixedWorkDefinition.Step(ids.get(i), names.get(i), "PROMPT", names.get(i), names.get(i) + ".md",
+                List.of(new FixedWorkDefinition.Input("source", c.input(), null, null)))).toList();
+        var stage = new FixedWorkDefinition.BusinessStage("modeling", "业务梳理", "依据材料形成三个成果", "核对原文与范围", ids,
+                ids.stream().map(id -> new FixedWorkDefinition.Outcome(id, "PRIMARY")).toList());
+        var definition = fixed.publish(c.run(), Map.of("implementation", new FixedWorkDefinition("业务梳理", steps, Map.of(), List.of(stage)), "expected_version", 0));
+        fixed.startForAgent(c.run());
+        var first = waitRun(c);
+        assertThat(first.status()).isEqualTo("SUCCEEDED");
+        assertThat(first.businessStages().getFirst().outputs()).extracting(AgentWorkService.ResourceRef::role).containsExactly("PRIMARY", "PRIMARY", "PRIMARY");
+        var firstOutputs = first.stages().stream().map(step -> step.output()).toList();
+        for (int i = 0; i < 3; i++) {
+            assertThat(java.nio.file.Files.readString(files.filePath(firstOutputs.get(i).resourceId(), firstOutputs.get(i).version())))
+                    .contains(names.get(i), "部门负责人审批");
+        }
+        completeAgent(c);
+        files.createTextVersion(c.input(), 2, "申请由财务负责人审批".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        fixed.start(c.project(), c.session(), new FixedWorkService.Start(definition.id(), UUID.randomUUID().toString()));
+        var replay = waitRun(c);
+        assertThat(replay.status()).isEqualTo("SUCCEEDED");
+        assertThat(replay.definitionId()).isEqualTo(first.definitionId());
+        for (int i = 0; i < 3; i++) {
+            var artifact = replay.stages().get(i).output();
+            assertThat(java.nio.file.Files.readString(files.filePath(artifact.resourceId(), artifact.version())))
+                    .contains(names.get(i), "财务负责人审批").doesNotContain("部门负责人审批");
+            assertThat(java.nio.file.Files.readString(files.filePath(firstOutputs.get(i).resourceId(), firstOutputs.get(i).version())))
+                    .contains("部门负责人审批");
+        }
+    }
+
     @Test void completionRequiresPublishedImplementationAndRejectsUnsafeTools() {
         var c=seed();
         assertThatThrownBy(() -> fixed.requirePublished(c.run())).isInstanceOf(FixedWorkService.UnpublishedWork.class);
@@ -344,6 +386,19 @@ class FixedWorkServiceTest {
                     .param("id", current.run()).update();
             assertThatThrownBy(() -> fixed.requirePublished(current.run())).hasMessageContaining("不属于当前工作");
         }
+    }
+
+    @Test void failedFixedAttemptDoesNotReplaceActiveAgentRecovery() throws Exception {
+        worker.generate = request -> { throw new IllegalStateException("模型生成超时"); };
+        var c = seed();
+        publish(c, "PROMPT", "固定提示词");
+        fixed.startForAgent(c.run());
+        assertThat(waitRun(c).status()).isEqualTo("FAILED");
+        var stage = new AgentWorkService.Stage("business", "整理资料", "RUNNING", "正在恢复", "", List.of(), List.of());
+        var work = new AgentWorkService.Work(c.run(), c.session(), "整理资料", "RUNNING", "", "整理资料", Instant.now().minusSeconds(60), List.of(stage), Map.of());
+        assertThat(fixed.overlay(c.project(), work)).isEqualTo(work);
+        var ended = new AgentWorkService.Work(c.run(), c.session(), "整理资料", "FAILED", "", "整理资料", work.createdAt(), List.of(stage), Map.of());
+        assertThat(fixed.overlay(c.project(), ended).status()).isEqualTo("FAILED");
     }
 
     @Test void agentCanExecutePublishedWorkWithoutEndingItsConversation() throws Exception {

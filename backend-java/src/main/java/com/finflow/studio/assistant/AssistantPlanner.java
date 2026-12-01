@@ -45,21 +45,7 @@ public class AssistantPlanner {
 
     public PlannedWork plan(String goal, String page, Selection selection, WorkspaceContext context,
                             String sessionId, String executionMode) {
-        var intent = selectIntent(goal, page, sessionId);
-        return intent.question() == null ? plan(goal, page, selection, context, sessionId, executionMode, intent.stage())
-                : clarification(goal, intent.question());
-    }
-
-    TacitIntent selectIntent(String goal, String page, String sessionId) {
-        return TacitIntent.select(goal, page, () -> {
-            var request = new LinkedHashMap<String, Object>();
-            request.put("directive", TacitAgentTask.directiveText(goal));
-            if (models != null) {
-                var config = models.resolve(sessionId);
-                if (!config.isEmpty()) request.put("model_config", config);
-            }
-            return worker.tacitIntent(request);
-        });
+        return plan(goal, page, selection, context, sessionId, executionMode, TacitAgentTask.OTHER);
     }
 
     PlannedWork clarification(String goal, String question) {
@@ -228,7 +214,7 @@ public class AssistantPlanner {
                                                  String sessionId, String executionMode,
                                                  Map<String, Object> observation, int completedActions) {
         return continueAfterObservation(goal, page, context, sessionId, executionMode, observation, completedActions,
-                TacitAgentTask.from(goal));
+                TacitAgentTask.OTHER);
     }
 
     DynamicTurn continueAfterObservation(String goal, String page, WorkspaceContext context, String sessionId,

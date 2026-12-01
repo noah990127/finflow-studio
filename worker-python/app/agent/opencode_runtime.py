@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import settings
+from ..skills.loader import load_skills
 
 
 def cli_config(bridge_path, request_path):
@@ -33,6 +34,12 @@ def configured_providers(provider_config):
     return providers
 
 
+def gateway_payload(request):
+    payload = request.model_dump(mode="json", by_alias=True)
+    payload["skill_catalog"] = [skill.model_dump() for skill in load_skills(settings.agent_skills_dir)]
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def task_prompt(request):
     from .naming import RESOURCE_NAMING_POLICY
     from ..semantic_presentation import DESIGN_INSTRUCTIONS
@@ -42,8 +49,15 @@ def task_prompt(request):
                    "observation": request.observation, "recent_messages": [m.model_dump() for m in request.recent_messages]}
         return ("使用 finflow MCP catalog 和 execute 工具。用用户使用的语言回答。"
                 + TACIT_INSTRUCTIONS + "\n本轮上下文\n" + json.dumps(context, ensure_ascii=False))
-    return RESOURCE_NAMING_POLICY + "\n" + DESIGN_INSTRUCTIONS + "\n" + """You are FinFlow's task agent. Work in the user's language.
-Use the finflow MCP catalog and execute tools to complete the goal. All project
+    skill_index = "\n".join(f"- {skill.name}: {skill.description}" for skill in load_skills(settings.agent_skills_dir))
+    return RESOURCE_NAMING_POLICY + "\n" + DESIGN_INSTRUCTIONS + "\nReusable skill index (load instructions by exact name):\n" + skill_index + "\n" + """You are FinFlow's task agent. Work in the user's language.
+Use the finflow MCP catalog and execute tools to complete the goal. Discover reusable skills
+with the direct MCP tool finflow.find_skills (omit name to list descriptions, then pass
+{"name":"exact-skill-name"} to load instructions). This is a local read-only tool,
+not a business operation. If using catalog/execute, search catalog for find_skills and
+execute with tool="find_skills" and arguments={"name":"exact-skill-name"}.
+Consult relevant skills before planning substantive business work.
+Skills describe methods, not permissions or separate applications. All project
 reads/writes must go through these tools. Do not invent resource IDs or results.
 Before acting, discover the relevant capability and inspect its current schema and existing
 task/resources. Distinguish supported capability from configured availability and verified results.
@@ -54,7 +68,11 @@ delegating. A tool error is diagnostic evidence, not a reason to invent a differ
 Keep business execution, result verification, implementation publication and replay validation
 separate. Report what completed, the specific blocker and the next necessary action; do not
 claim success from a queued task, a historical result, a saved script or a successful click.
-At the beginning and after meaningful progress, call work.update with a short
+For a request only to configure, inspect or pause automatic scheduling of the current fixed work,
+use work.implementation_status and the work.schedule_status / work.schedule_configure / work.schedule_pause tools.
+Do not replan business steps, republish, or execute the business just to configure a schedule.
+Schedule only when the user explicitly requests it; follow the existing approval workflow.
+For other substantive business tasks: at the beginning and after meaningful progress, call work.update with a short
 intent-based title (8-20 Chinese characters, never copy the user's conversational request).
 Include the title field alongside stages. Keep raw technical status codes and resource UUIDs
 out of business summaries; use readable names and preserve real references in inputs/outputs.
@@ -317,7 +335,7 @@ async def run_opencode_stream(request):
             prompt = request.prompt
         else:
             request_path = root / "gateway.json"
-            request_path.write_text(request.model_dump_json(by_alias=True), encoding="utf-8")
+            request_path.write_text(gateway_payload(request), encoding="utf-8")
             request_path.chmod(0o600)
             config = cli_config(Path(__file__).with_name("opencode_bridge.py"), request_path)
             prompt = task_prompt(request)

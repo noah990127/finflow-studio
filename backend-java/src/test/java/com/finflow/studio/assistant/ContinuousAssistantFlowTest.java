@@ -55,19 +55,19 @@ class ContinuousAssistantFlowTest {
     }
 
     @Test
-    void semanticReadOnlyDecisionSurvivesAnAttemptedContinuousGatewayWrite() throws Exception {
+    void retiredLedgerToolsAreNotExposedToNewContinuousTasks() throws Exception {
         var response = send("请修改本体候选", "AUTO");
         var run = awaitStatus(response.at("/run/id").asText(), "SUCCEEDED");
-        assertThat(run.path("resultSummary").asText()).contains("只读");
+        assertThat(run.path("resultSummary").asText()).contains("已迁移");
         var plan = read("/api/assistant/plans/" + response.at("/plan/id").asText());
         assertThat(plan.path("steps")).extracting(item -> item.path("tool").asText()).containsExactly("agent.execute");
     }
 
     @Test
-    void completionWithoutARecordedCandidateSubmissionFailsTheRun() throws Exception {
+    void retiredLedgerSubmissionCannotCreateLegacyArtifacts() throws Exception {
         var response = send("请提交本体候选", "AUTO");
-        var run = awaitStatus(response.at("/run/id").asText(), "FAILED");
-        assertThat(run.path("resultSummary").asText()).contains("尚未");
+        var run = awaitStatus(response.at("/run/id").asText(), "SUCCEEDED");
+        assertThat(run.path("resultSummary").asText()).contains("已迁移");
     }
 
     @Test
@@ -157,14 +157,14 @@ class ContinuousAssistantFlowTest {
                                                                Consumer<Map<String, Object>> events) {
             continuousCalls.incrementAndGet();
             var request = (Map<String, Object>) value;
-            if ("请修改本体候选".equals(request.get("goal"))) {
+            if (java.util.Set.of("请修改本体候选", "请提交本体候选").contains(request.get("goal"))) {
                 assertThat((List<Map<String,Object>>)request.get("capabilities")).extracting(c -> c.get("id"))
-                        .contains("tacit.search_context").doesNotContain("tacit.edit_candidates","work.update");
+                        .contains("work.update").doesNotContain("tacit.search_context","tacit.edit_candidates");
                 var denied = execution.getObject().callContinuousTool(request.get("run_id").toString(),
                         request.get("gateway_token").toString(), Map.of("tool","tacit.edit_candidates",
                                 "arguments",Map.of("expected_revision",0,"remove_ids",List.of("candidate"))));
                 assertThat(denied.get("failureType")).isEqualTo("TASK_SCOPE");
-                return Map.of("type","completed","content","已修改本体候选");
+                return Map.of("type","completed","content","知识建模已迁移到通用技能，未修改旧台账");
             }
             if (String.valueOf(request.get("goal")).contains("需要审批")) {
                 return Map.of("type", "waiting_confirmation", "approvalCount", 1,

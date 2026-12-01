@@ -119,9 +119,13 @@ class BrowserUseRuntime:
                 observed = action.model_dump(exclude_unset=True)
                 kwargs["action_timeout"] = 86500 if set(observed) & {"request_human", "workflow_review"} else 2400 if "workflow_collect" in observed else 120
                 dispatch = draft.dispatch(observed) if draft is not None and self is tools else None
+                from .element_receipts import capture_element
+                receipt = await capture_element(browser, observed)
                 result = await super().act(action, *args, **kwargs)
                 await verify_inputs()
                 result.metadata = {**(result.metadata or {}), "executedAction": observed}
+                if receipt is not None and not result.error and not result.metadata.get('conditionSkipped'):
+                    result.metadata['elementReceipt'] = receipt
                 if dispatch is not None:
                     draft.receipt(dispatch,result)
                 return result

@@ -19,6 +19,8 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD}
       DATABASE_DRIVER: org.postgresql.Driver
       WORKER_BASE_URL: http://python-worker:8001
+      BROWSER_AGENT_URL: http://browser-pool:8004
+      BROWSER_AGENT_TOKEN: ${BROWSER_AGENT_TOKEN:?Set independent browser service secret}
       FINFLOW_AGENT_GATEWAY_BASE_URL: http://java-api:8080
       FINFLOW_RELEASE_MODE: hosted
       FINFLOW_CONCURRENT_PER_KIND: ${FINFLOW_CONCURRENT_PER_KIND:-4}
@@ -46,6 +48,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       python-worker: {condition: service_healthy}
+      browser-pool: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
       onlyoffice-documentserver: {condition: service_healthy}
     healthcheck:
@@ -87,6 +90,60 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
+  browser-pool:
+    image: finflow-internal/browser-pool:${FINFLOW_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: deploy/internal/Dockerfile.browser-pool
+      args: {PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"}
+    environment:
+      BROWSER_AGENT_TOKEN: ${BROWSER_AGENT_TOKEN:?Set independent browser service secret}
+      BROWSER_POOL_SLOTS: ${BROWSER_POOL_SLOTS:-slot-a=http://browser-agent-a:8003,slot-b=http://browser-agent-b:8003}
+      BROWSER_VIEW_ALLOWED_ORIGINS: ${BROWSER_VIEW_ALLOWED_ORIGINS:-}
+    volumes: ["browser-pool-data:/data"]
+    networks: [default, browser-network]
+    depends_on:
+      browser-agent-a: {condition: service_healthy}
+      browser-agent-b: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  browser-agent-a: &browser-slot
+    image: finflow-internal/browser-agent:${FINFLOW_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: deploy/internal/Dockerfile.browser-agent
+      args:
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+        DEBIAN_MIRROR: "${BROWSER_DEBIAN_MIRROR:-https://deb.debian.org}"
+    environment:
+      BROWSER_AGENT_TOKEN: ${BROWSER_AGENT_TOKEN:?Set independent browser service secret}
+      BROWSER_MODEL_API_KEY: ${BROWSER_MODEL_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      BROWSER_MODEL_BASE_URL: ${BROWSER_MODEL_BASE_URL:-https://api.deepseek.com}
+      BROWSER_MODEL_NAME: ${BROWSER_MODEL_NAME:-deepseek-v4-flash}
+      BROWSER_SLOT_QUEUE_LIMIT: ${BROWSER_SLOT_QUEUE_LIMIT:-16}
+      BROWSER_SLOT_QUEUE_TIMEOUT_SECONDS: ${BROWSER_SLOT_QUEUE_TIMEOUT_SECONDS:-1800}
+      BROWSER_REMOTE_HANDOFF_TIMEOUT_SECONDS: ${BROWSER_REMOTE_HANDOFF_TIMEOUT_SECONDS:-1800}
+    volumes: ["browser-slot-a-data:/data"]
+    networks: [browser-network]
+    shm_size: 512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${BROWSER_SLOT_MEMORY_LIMIT:-2g}
+    cpus: ${BROWSER_SLOT_CPU_LIMIT:-2.0}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  browser-agent-b:
+    <<: *browser-slot
+    volumes: ["browser-slot-b-data:/data"]
   postgres:
     image: postgres:17-alpine
     environment:
@@ -154,3 +211,8 @@ volumes:
   office-data:
   office-logs:
   search-cache:
+  browser-pool-data:
+  browser-slot-a-data:
+  browser-slot-b-data:
+networks:
+  browser-network:

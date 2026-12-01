@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RefreshCw, Play, Square, ExternalLink, MoreHorizontal } from 'lucide-vue-next'
+import { RefreshCw, Play, Square, ExternalLink, MoreHorizontal, Clock3 } from 'lucide-vue-next'
 import { api, type AgentWork, type FixedWorkState, type AssistantEvent, type WorkspaceResource, type FixedRun, type WorkRepairResult } from '../api/client'
 import { useAssistantStore } from '../stores/assistant'
 import { executionStatus, workflowReadiness } from '../domain/executionExperience'
@@ -9,9 +9,18 @@ import BrowserApprovalDialog from './BrowserApprovalDialog.vue'
 import { browserInteraction } from '../domain/browserInteraction'
 import { workSharing, type WorkShareState } from '../api/workSharing'
 
+import WorkScheduleDialog from './WorkScheduleDialog.vue'
+import { workSchedule, type WorkSchedule } from '../api/business'
+
 const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[]; shared?: WorkShareState; repairing?: boolean }>()
 const emit = defineEmits<{ executed: []; talk: []; repair: [result: WorkRepairResult]; state: [sessionId: string, state: FixedWorkState] }>()
 const assistant = useAssistantStore()
+const scheduleOpen = ref(false), scheduleBinding = ref<WorkSchedule>()
+let scheduleGeneration=0, schedulePoll:ReturnType<typeof setInterval>|undefined
+async function refreshSchedule(){const token=++scheduleGeneration;if(props.shared){scheduleBinding.value=undefined;return}try{const data=await workSchedule.state(props.projectId,props.work.sessionId);if(token===scheduleGeneration)scheduleBinding.value=data.binding}catch{/* Schedule status does not block business execution. */}}
+watch([()=>props.projectId,()=>props.work.sessionId],()=>{scheduleOpen.value=false;scheduleBinding.value=undefined;void refreshSchedule()},{immediate:true})
+onMounted(()=>{schedulePoll=setInterval(()=>void refreshSchedule(),10000)})
+onBeforeUnmount(()=>{scheduleGeneration++;clearInterval(schedulePoll)})
 const finalizationPending = '工序版本尚未就绪。系统会自动整理并保存，请查看对话中的固化状态。'
 const open = ref(false), loading = ref(false), stopping = ref(false), error = ref('')
 const events = ref<AssistantEvent[]>([]), runId = ref('')
@@ -233,18 +242,20 @@ async function stopExecution() {
 
 <template>
   <section class="work-execution-global" aria-label="工作执行">
+    <WorkScheduleDialog v-if="scheduleOpen && !shared" :project-id="projectId" :session-id="work.sessionId" :title="work.title||work.goal" :definition-id="fixed?.definition?.id" :verified="!!fixed?.definition?.verified" :running="running" @close="scheduleOpen=false" @changed="refreshSchedule"/>
     <div class="execution-heading">
       <div class="execution-heading-main"><slot name="heading" /></div>
       <div class="execution-tools">
       <span v-if="waiting" class="waiting-label">等待操作</span>
       <button v-if="waiting?.canFocus" class="execution-icon" title="打开操作窗口" aria-label="打开操作窗口" :disabled="interactionBusy" @click="interact('focus')"><ExternalLink :size="16"/></button>
       <button v-if="waiting && waiting.kind !== 'APPROVAL'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
+      <button v-if="!shared" class="execution-icon schedule-trigger" :class="{ 'schedule-enabled':scheduleBinding?.enabled }" :title="scheduleBinding?.enabled ? '自动调度已启用，点击设置' : '设置自动调度'" aria-label="设置自动调度" @click="scheduleOpen=true"><Clock3 :size="17"/><span v-if="scheduleBinding?.enabled" class="schedule-indicator"/></button>
       <button class="execution-icon" title="运行详情" aria-label="运行详情" :aria-expanded="open" @click="toggle"><MoreHorizontal :size="16"/></button>
       <button v-if="running && (!shared || shared.permission === 'OWNER' || fixedRun?.actor === shared.viewer && shared.permission === 'RUN')" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
       <button v-if="!running && !nextAction && (!shared || shared.permission !== 'VIEW')" class="execution-command" :disabled="assistant.canInterrupt || starting || recoveryBusy || checking || repairing || fixedLoading || !online || shared?.outdated" title="使用当前输入执行，可重复运行" @click="startExecution"><Play :size="15"/>{{ starting ? '正在检查并启动' : recoveryBusy ? '正在恢复' : recoverableRun?.canResume ? '继续执行' : '执行' }}</button>
       </div>
     </div>
-    <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : executionStatus(fixedRun?.status || work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
+    <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : executionStatus(fixedActive ? fixedRun?.status : work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
     <p v-if="error && waiting?.kind !== 'APPROVAL'" role="alert">{{ error }}</p>
     <section v-if="nextAction" class="next-action" role="status" aria-label="下一步">
       <div><strong>{{ nextAction.title }}</strong><p>{{ nextAction.description }}</p></div>
@@ -300,6 +311,8 @@ async function stopExecution() {
 .execution-content{max-height:480px;overflow:auto;scrollbar-gutter:stable}
 .execution-content p{overflow-wrap:anywhere;min-width:0}
 .work-execution-global{border-block:1px solid #e4eaf1;margin:16px 0;padding:12px 0;font-size:12px;min-width:0}.execution-actions{display:flex;align-items:center;gap:20px;flex-wrap:wrap}.text-button{display:inline-flex;align-items:center;gap:6px;border:0;background:none;color:#236dcc;cursor:pointer;padding:6px 0}.text-button:disabled{opacity:.5;cursor:default}.repeat-work,.execution-content{padding:16px 0}.repeat-work h2{font-size:16px}.repeat-work textarea{box-sizing:border-box;display:block;width:100%;margin:8px 0 16px;padding:12px;border:1px solid #dce4ee;border-radius:6px;font:inherit;resize:vertical}.repeat-work fieldset{border:1px solid #e4eaf1;max-height:220px;overflow:auto}.input-choice{display:flex;gap:8px;padding:8px 0;align-items:flex-start;overflow-wrap:anywhere}.repeat-work p{color:#627895;line-height:1.8}.execution-content label{min-width:0;max-width:100%}select{max-width:100%;padding:6px;border:1px solid #dce4ee;background:white}details{margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere}pre{padding:12px;background:#f6f8fb;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}button:focus-visible,select:focus-visible{outline:2px solid #236dcc;outline-offset:3px}
+
+.schedule-trigger{position:relative}.schedule-trigger.schedule-enabled{color:#236dcc}.schedule-indicator{position:absolute;right:1px;top:1px;width:6px;height:6px;background:#289b72;border-radius:50%;border:1px solid white}
 </style>
 
 <style scoped>

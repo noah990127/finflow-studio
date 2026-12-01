@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { feedbackContext, isReviewed, resolveArtifact, workStages, workStatus, preferredStage, stageReviewLabel } from '../src/domain/agentWork.ts'
+import { activeAgentWorkContext, feedbackContext, isReviewed, resolveArtifact, workStages, workStatus, preferredStage, stageReviewLabel } from '../src/domain/agentWork.ts'
 
 const ref = { resourceId: 'file-1', version: 1 }
 const resource = { id: 'file-1', currentVersion: 1 }
@@ -45,4 +45,13 @@ test('missing or changed artifacts are explicit, never substituted silently', ()
 test('feedback carries work, business stage and exact artifact version', () => {
   const message = feedbackContext(work, stage, [ref], '按原订单月份处理')
   for (const expected of ['run-1', '核对差异', 'file-1@1', '原订单月份', '保留旧版本']) assert(message.includes(expected))
+})
+
+
+test('live Agent context is scoped by actual task project and conversation', () => {
+  const base = {canInterrupt:true, sessionId:'new-chat', activeTaskProjectId:'active-project', sessionProjectId:'previous-project'}
+  assert.deepEqual(activeAgentWorkContext(base), {projectId:'active-project', sessionId:'new-chat'})
+  assert.deepEqual(activeAgentWorkContext({...base,activeTaskProjectId:''}), {projectId:'previous-project',sessionId:'new-chat'})
+  assert.equal(activeAgentWorkContext({...base,canInterrupt:false}),null)
+  assert.equal(activeAgentWorkContext({...base,sessionId:''}),null)
 })

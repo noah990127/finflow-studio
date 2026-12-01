@@ -1,0 +1,10 @@
+FROM python:3.12-slim-bookworm
+ARG PIP_INDEX_URL=https://pypi.org/simple
+WORKDIR /app
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" 'starlette>=0.47,<2' 'uvicorn>=0.35,<1' 'httpx==0.28.1' 'websockets==15.0.1'
+COPY worker-python/app/browser_pool /app/app/browser_pool
+RUN useradd --create-home --uid 10001 browser && mkdir -p /data && chown browser:browser /data
+USER browser
+ENV PYTHONUNBUFFERED=1 BROWSER_POOL_ROUTE_FILE=/data/routes.sqlite3
+EXPOSE 8004
+CMD ["python","-m","uvicorn","app.browser_pool.service:create_app","--factory","--host","0.0.0.0","--port","8004","--no-access-log"]

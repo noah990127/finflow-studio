@@ -91,3 +91,21 @@ async def test_validation_api_rejects_invalid_archive_and_checks_auth(monkeypatc
   result=await c.post('/procedures/validate',headers=headers,json={'bundle':repair_pages(b,h)})
   assert result.status_code==200 and result.json()['revision']=='page-sequence-v1'
   assert (await c.post('/procedures/validate',json={'bundle':b})).status_code==403
+
+
+def test_restore_only_recorded_read_click_in_same_search_segment():
+ from app.browser_agent.page_repair import restore_recorded_navigation
+ a='https://example.com/search'; b='https://example.com/article'
+ def record(tool,args,url,after=None):
+  r={'tool':tool,'args':args,'failed':False,'state':{'url':url}}
+  if after:r['pageContext']={'afterUrl':after,'newTab':False}
+  return r
+ records={'1:0':record('workflow_extract',{},a), '2:0':record('workflow_click',{'index':2,'effect':'read','operation':'open_article'},a,b), '3:0':record('workflow_extract',{},b)}
+ steps=[{'_source':'1:0',**action('workflow_extract',{},a)},{'_source':'3:0',**action('workflow_extract',{},b)}]
+ restored,added=restore_recorded_navigation(steps,records,a)
+ assert added==['2:0'] and restored[1]['model_output']['action'][0]['workflow_click']['index']==2
+ records['2:0']['args']['effect']='write'
+ with pytest.raises(ValueError,match='没有唯一、完整'):restore_recorded_navigation(steps,records,a)
+ records['2:0']['args']['effect']='read'
+ other={'1:0':records['1:0'],'1:1':record('navigate',{'url':a+'?q=other'},a,a),'2:0':records['2:0'],'3:0':records['3:0']}
+ with pytest.raises(ValueError,match='没有唯一、完整'):restore_recorded_navigation(steps,other,a)

@@ -21,12 +21,35 @@ def restore_recorded_navigation(steps, records, initial_url):
                 raise
             chains = {}
             entries = list(records.items())
+            retained = {step.get('_source') for step in steps}
+            positions = {key:i for i,(key,_) in enumerate(entries)}
+            # Only recover a read-only click from the same observed search/page
+            # segment as the preceding retained page receipt. An identical base
+            # URL alone does not prove that the dynamic search term matched.
+            anchor = next((step.get('_source') for step in reversed(steps[:error.step])
+                           if step.get('_source') in positions and next(iter(step['model_output']['action'][0])) in
+                           {'navigate','workflow_navigate','workflow_query','workflow_collect','workflow_tab','workflow_extract','workflow_click','wait'}), None)
             for index, (key, record) in enumerate(entries):
-                if record['failed'] or record['tool'] != 'navigate':
+                if record['failed']:
                     continue
-                # Query/session-bearing URLs cannot be restored into a reusable script.
-                from urllib.parse import urlsplit
-                if urlsplit(record['args'].get('url', '')).query:
+                if record['tool'] == 'navigate':
+                    # Query/session-bearing URLs cannot be restored into a reusable script.
+                    from urllib.parse import urlsplit
+                    if urlsplit(record['args'].get('url', '')).query:
+                        continue
+                elif record['tool'] == 'workflow_click' and record['args'].get('effect') == 'read':
+                    if key in retained or anchor is None or positions[anchor] >= index or not record.get('pageContext', {}).get('afterUrl'):
+                        continue
+                    if entries[positions[anchor]][1]['state']['url'] != record['state']['url']:
+                        continue
+                    intervening = [r for _,r in entries[positions[anchor]+1:index] if not r['failed']]
+                    if any(r['tool'] in {'navigate','workflow_navigate','workflow_query','workflow_collect','workflow_tab','go_back'}
+                           or r.get('pageContext', {}).get('newTab')
+                           or (r.get('pageContext', {}).get('afterUrl') and r['pageContext']['afterUrl'] != r['state']['url'])
+                           or (r['tool'] in {'workflow_click','workflow_keys'} and r['args'].get('effect') != 'read')
+                           for r in intervening):
+                        continue
+                else:
                     continue
                 chain = [(key, record)]
                 current = entry_url(record.get('pageContext', {}).get('afterUrl') or record['args'].get('url', ''))
@@ -39,6 +62,13 @@ def restore_recorded_navigation(steps, records, initial_url):
                     current = entry_url(following.get('pageContext', {}).get('afterUrl') or current)
                 if current == error.expected:
                     identity = digest([(item['tool'], item['args'], item.get('pageContext', {})) for _, item in chain])
+                    candidate = [{'_source': source, 'model_output': {'action': [{item['tool']: copy.deepcopy(item['args'])}]},
+                                  'state': copy.deepcopy(item['state']), 'pageContext': copy.deepcopy(item.get('pageContext', {}))}
+                                 for source,item in chain]
+                    try:
+                        validate_pages({'history': steps[:error.step]+candidate}, initial_url)
+                    except PageDependencyError:
+                        continue
                     chains[identity] = chain
             if len(chains) != 1:
                 raise ValueError(str(error) + '；原记录中没有唯一、完整的导航凭据，不能自动补造') from None

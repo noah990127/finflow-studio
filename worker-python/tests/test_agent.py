@@ -27,6 +27,7 @@ def test_loads_reusable_skills_from_markdown() -> None:
 
     assert {skill.name for skill in skills} == {
         "financial-analysis",
+        "business-knowledge-modeling",
         "annual-report-analysis",
         "document-data-extraction",
         "excel-analysis",

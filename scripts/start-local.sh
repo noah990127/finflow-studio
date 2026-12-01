@@ -177,6 +177,10 @@ start_service "Python worker" "http://127.0.0.1:8001/health" \
 if [[ "${BROWSER_AGENT_ENABLED:-false}" == "true" ]]; then
   export BROWSER_AGENT_TOKEN="${BROWSER_AGENT_TOKEN:-}"
   [[ ${#BROWSER_AGENT_TOKEN} -ge 32 ]] || { echo "BROWSER_AGENT_TOKEN must contain at least 32 characters" >&2; exit 1; }
+  if [[ "${BROWSER_AGENT_MODE:-native}" == "remote" ]]; then
+    export BROWSER_AGENT_URL="http://127.0.0.1:8004"
+    "$PYTHON_BIN" "$ROOT/scripts/start-browser-pool-local.py" start
+  else
   BROWSER_AGENT_PYTHON="$ROOT/worker-python/.venv-browser-agent/bin/python"
   [[ -x "$BROWSER_AGENT_PYTHON" ]] || { echo "Install worker-python/browser-agent-requirements.txt in .venv-browser-agent first" >&2; exit 1; }
   export ANONYMIZED_TELEMETRY=false BROWSER_USE_CLOUD_SYNC=false
@@ -192,6 +196,7 @@ with urlopen("http://127.0.0.1:8003/health", timeout=5) as response:
 if "archived-replay-v1" not in health.get("capabilities", []):
     raise SystemExit("Browser Agent is outdated: finish active browser tasks, then restart the browser service. Health alone does not guarantee replay compatibility.")
 PY
+  fi
 fi
 
 if [[ "${BROWSER_RUNNER_ENABLED:-false}" == "true" ]]; then

@@ -113,6 +113,7 @@ enum TacitAgentTask {
     }
 
     boolean permits(String tool) {
+        if (this == OTHER && tool.startsWith("tacit.")) return false;
         if ("tacit.workspace".equals(tool) || "tacit.preview_source".equals(tool) || "tacit.search_context".equals(tool) || "tacit.read_fields".equals(tool) || "tacit.read_clauses".equals(tool)) return true;
         if (tool.startsWith("tacit.")) return actions.contains(tool.substring("tacit.".length()));
         if (this == OTHER) return true;

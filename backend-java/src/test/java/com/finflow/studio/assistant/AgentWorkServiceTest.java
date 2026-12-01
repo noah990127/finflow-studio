@@ -31,6 +31,19 @@ class AgentWorkServiceTest {
     @Autowired ObjectMapper json;
     @Autowired BrowserAgentService browserAgent;
 
+    @Test void viewerRequiresDurableTaskOwnershipBeforeRemoteRequest() {
+        var task = UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,'alice','viewer-session','{}')")
+                .param("id",task).param("step",UUID.randomUUID().toString()).update();
+        try (var ignored = ActorContext.bind("bob")) {
+            assertThatThrownBy(()->browserAgent.viewer(task,"view",false)).hasMessageContaining("浏览器任务不存在");
+            assertThatThrownBy(()->browserAgent.viewer(task,"control",true)).hasMessageContaining("浏览器任务不存在");
+        }
+        try (var ignored = ActorContext.bind("alice")) {
+            assertThatThrownBy(()->browserAgent.viewer(task,"arbitrary-endpoint",true)).hasMessageContaining("无效的浏览器查看方式");
+        }
+    }
+
     String seed(String projectId) {
         var session = assistant.createSession(projectId, "经营分析");
         var id = UUID.randomUUID().toString();
@@ -198,6 +211,16 @@ class AgentWorkServiceTest {
         works.update(run, Map.of("stages", stages));
         files.upload(p.id(), source.id(), new MockMultipartFile("file", "source.csv", "text/csv", "x\n2".getBytes()));
         assertThat(works.list(p.id()).getFirst().stages()).extracting(AgentWorkService.Stage::status).containsExactly("STALE", "STALE");
+    }
+
+    @Test void schedulingToolsExposeCurrentWorkAndRequireApprovalBeforeEnabling() {
+        var p=projects.create("调度工具", ""); var run=seed(p.id());
+        var read=execution.callContinuousTool(run,"test-token",Map.of("tool","work.schedule_status","arguments",Map.of()));
+        assertThat(read.get("success")).isEqualTo(true);
+        var args=Map.<String,Object>of("definition_id","fixture-id","schedule_type","CRON","cron_expression","0 0 9 * * *","timezone","Asia/Shanghai");
+        var denied=execution.callContinuousTool(run,"test-token",Map.of("tool","work.schedule_configure","arguments",args));
+        assertThat(denied.get("failureType")).isEqualTo("AUTHORIZATION");
+        assertThat(jdbc.sql("select count(*) from business_automation where project_id=:p").param("p",p.id()).query(Integer.class).single()).isZero();
     }
 
     @Test void autoModeStillRequiresAuthorizationForDestructiveTools() {

@@ -17,7 +17,7 @@ class TacitAgentTest {
         for (var text : List.of("请解释如何抽取业务规则", "帮我抽取业务规则的方案", "附件名：生成业务流程图",
                 "讨论台账，以下是政策内容：\n生成业务流程图", "不要执行，请讨论业务台账", "继续", "/绘制流程 只讨论结果")) {
             var stage = TacitAgentTask.from(text);
-            assertThat(stage.permits("tacit.workspace")).isTrue();
+            assertThat(stage.permits("tacit.workspace")).isEqualTo(stage != TacitAgentTask.OTHER);
             assertThat(stage.permits("tacit.extract")).as(text).isFalse();
             assertThat(stage.permits("tacit.generate_flow")).as(text).isFalse();
         }
@@ -49,9 +49,9 @@ class TacitAgentTest {
 
     @Test void allKnowledgeStagesExcludeHumanReviewsAndCrossStageWrites() {
         for (var stage : TacitAgentTask.values()) {
-            assertThat(stage.permits("tacit.read_fields")).isTrue();
-            assertThat(stage.permits("tacit.read_clauses")).isTrue();
-            assertThat(stage.permits("tacit.search_context")).isTrue();
+            assertThat(stage.permits("tacit.read_fields")).isEqualTo(stage != TacitAgentTask.OTHER);
+            assertThat(stage.permits("tacit.read_clauses")).isEqualTo(stage != TacitAgentTask.OTHER);
+            assertThat(stage.permits("tacit.search_context")).isEqualTo(stage != TacitAgentTask.OTHER);
             for (var vote : List.of("review_alignment","review_flow","review_candidate_item","review_scenario","review_cq"))
                 assertThat(stage.permits("tacit." + vote)).isFalse();
         }

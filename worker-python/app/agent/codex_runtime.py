@@ -7,7 +7,8 @@ from pathlib import Path
 
 from ..config import settings
 from ..llm import llm
-from .opencode_runtime import stop_process, task_prompt
+from .opencode_bridge import mcp_tool_names
+from .opencode_runtime import stop_process, task_prompt, gateway_payload
 from .activity import ActivityWatch
 
 
@@ -20,7 +21,13 @@ def codex_failure_message(detail):
         return "模型登录凭证不可用，请重新登录当前模型账号后重试；本轮未完成"
     if any(word in raw for word in ("model_not_found", "model not found", "not supported", "unsupported model")):
         return "当前配置的模型不可用，请选择账号支持的模型后重试；本轮未完成"
-    if any(word in raw for word in ("timeout", "timed out", "connection", "connect", "network", "dns", "stream disconnected")):
+    if any(word in raw for word in ("超时", "生成达到总时限", "response deadline", "timed out", "timeout")):
+        if "两次超时" in raw:
+            return "固定工序模型生成两次超时，未保存成果；可继续执行"
+        if "总时限" in raw:
+            return "固定工序模型生成达到总时限，未保存成果；可继续执行"
+        return "模型生成超时，未保存本步成果；可继续执行"
+    if any(word in raw for word in ("connection", "connect", "network", "dns", "stream disconnected")):
         return "模型服务连接失败或中断，请检查网络后重试；本轮未完成，不会自动重跑"
     if "mcp" in raw:
         return "Agent 工具连接未成功建立，请检查工具服务后重试；本轮未完成"
@@ -38,7 +45,7 @@ def codex_command(executable, root, request):
         "mcp_servers.finflow.command": sys.executable,
         "mcp_servers.finflow.args": [str(Path(__file__).with_name("opencode_bridge.py")), str(root / "gateway.json")],
         "mcp_servers.finflow.required": True,
-        "mcp_servers.finflow.enabled_tools": ["catalog", "execute", "workflow_status"],
+        "mcp_servers.finflow.enabled_tools": mcp_tool_names(),
         "mcp_servers.finflow.default_tools_approval_mode": "approve",
         "mcp_servers.finflow.tool_timeout_sec": request.tool_timeout_seconds,
     }
@@ -64,7 +71,7 @@ async def run_codex_stream(request):
     with tempfile.TemporaryDirectory(prefix="finflow-codex-agent-") as directory:
         root = Path(directory)
         gateway = root / "gateway.json"
-        gateway.write_text(request.model_dump_json(by_alias=True), encoding="utf-8")
+        gateway.write_text(gateway_payload(request), encoding="utf-8")
         gateway.chmod(0o600)
         inherited = llm._codex_cli_environment(root)
         env = {k: v for k, v in inherited.items() if k in {

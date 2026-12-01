@@ -41,6 +41,8 @@ def test_prompt_keeps_goal_without_keyword_routing_or_gateway_secret():
     assert '核对销售，不要生成PPT' in prompt
     assert 'private-token' not in prompt
     assert 'work.update' in prompt
+    assert 'business-knowledge-modeling:' in prompt
+    assert 'find_skills' in prompt
     assert 'WAITING_INPUT' in prompt
     assert 'My Work is the user-facing workflow' in prompt
     assert 'Do not create a separate legacy node/edge workflow' in prompt
@@ -85,7 +87,7 @@ def test_bridge_mcp_handshake_and_errors(tmp_path):
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))) as client:
         bridge = GatewayBridge(request().model_dump(), client, tmp_path / 'approval.json')
         assert dispatch(bridge, {'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}})['protocolVersion'] == '2025-03-26'
-        assert len(dispatch(bridge, {'method': 'tools/list'})['tools']) == 3
+        assert {tool['name'] for tool in dispatch(bridge, {'method': 'tools/list'})['tools']} == {'catalog', 'execute', 'workflow_status', 'find_skills'}
         assert dispatch(bridge, {'method': 'tools/call', 'params': {'name': 'execute', 'arguments': {'tool': 'unknown'}}})['isError']
 
 
@@ -245,3 +247,28 @@ def test_bridge_non_json_failure_has_safe_fallback(tmp_path):
                     'arguments':{'tool':'browser.finalize','arguments':{}}}})
         assert result['isError'] and 'secret' not in str(result)
         assert json.loads(result['content'][0]['text'])['status'] == 502
+
+
+def test_business_modeling_skill_is_discoverable_by_cli_without_gateway_calls(tmp_path):
+    from app.agent.opencode_runtime import gateway_payload
+    config = json.loads(gateway_payload(request()))
+    def unexpected(request):
+        raise AssertionError("Skill discovery must not call the project gateway")
+    with httpx.Client(transport=httpx.MockTransport(unexpected)) as client:
+        bridge = GatewayBridge(config, client, tmp_path / 'approval.json')
+        index = bridge.call('find_skills', {})
+        assert all(set(item) == {'name', 'description'} for item in index)
+        assert any(item['name'] == 'business-knowledge-modeling' for item in index)
+        [skill] = bridge.call('find_skills', {'name': 'business-knowledge-modeling'})
+        for name in ('业务流程图.md', '业务缺口报告.md', '业务梳理报告.md'):
+            assert name in skill['instructions']
+        assert 'resource.read' in skill['instructions']
+        assert 'work.execute_implementation' in skill['instructions']
+        [entry] = bridge.call('catalog', {'query': 'find_skills'})
+        assert entry['id'] == 'find_skills' and entry['mode'] == 'READ'
+        assert entry['inputSchema']['properties']['name']['type'] == 'string'
+        assert bridge.call('execute', {'tool': 'find_skills', 'arguments': {'name': skill['name']}}) == [skill]
+        assert bridge.call('find_skills', {'name': '../.env'}) == []
+        assert bridge.call('execute', {'tool': 'find_skills', 'arguments': {'name': '../.env'}}) == []
+        assert bridge.calls == 0
+        assert not (tmp_path / 'approval.json').exists()

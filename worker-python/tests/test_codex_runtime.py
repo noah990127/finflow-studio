@@ -32,6 +32,24 @@ def test_command_exposes_only_platform_mcp_and_restricts_host_tools(monkeypatch)
     assert 'private-token' not in str(command)
 
 
+def test_codex_exposes_every_registered_mcp_tool(monkeypatch, tmp_path):
+    import httpx
+    from app.agent.opencode_bridge import GatewayBridge, dispatch
+    from app.agent.opencode_runtime import gateway_payload
+    monkeypatch.setattr(llm, '_codex_cli_model', lambda: '')
+    req = request()
+    command = codex_command('/codex', tmp_path, req)
+    enabled = next(arg.split('=', 1)[1] for arg in command if arg.startswith('mcp_servers.finflow.enabled_tools='))
+    with httpx.Client() as client:
+        bridge = GatewayBridge(json.loads(gateway_payload(req)), client, tmp_path / 'approval.json')
+        registered = dispatch(bridge, {'method': 'tools/list'})['tools']
+        assert set(json.loads(enabled)) == {tool['name'] for tool in registered}
+        assert 'find_skills' in json.loads(enabled)
+        response = dispatch(bridge, {'method': 'tools/call', 'params': {'name': 'find_skills', 'arguments': {'name': 'business-knowledge-modeling'}}})
+        assert not response.get('isError')
+        assert '业务梳理报告.md' in json.loads(response['content'][0]['text'])[0]['instructions']
+
+
 class Input:
     def write(self, value):
         assert b'private-token' not in value
@@ -114,6 +132,9 @@ async def test_missing_codex_does_not_fall_back(monkeypatch):
     ("401 unauthorized", "登录凭证"),
     ("model not found", "模型不可用"),
     ("stream disconnected", "连接失败"),
+    ("Codex CLI 生成超时", "模型生成超时"),
+    ("固定工序模型生成两次超时", "两次超时"),
+    ("固定工序模型生成达到总时限", "总时限"),
     ("MCP initialization failed", "工具连接"),
 ])
 def test_failure_classification_is_actionable_without_secrets(detail, expected):

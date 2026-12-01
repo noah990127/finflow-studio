@@ -1,5 +1,11 @@
 import type { AgentWork, ArtifactRef, ArtifactReview, WorkspaceResource, WorkStage } from '../api/client'
 
+// A running conversation, not the last selected historical work, owns the live canvas.
+export function activeAgentWorkContext(agent: { canInterrupt: boolean; sessionId: string; activeTaskProjectId: string; sessionProjectId: string }) {
+  const projectId = agent.activeTaskProjectId || agent.sessionProjectId
+  return agent.canInterrupt && projectId && agent.sessionId ? { projectId, sessionId: agent.sessionId } : null
+}
+
 export function primaryArtifacts(refs: ArtifactRef[]): ArtifactRef[] {
   return refs.filter(ref => !ref.role || ref.role === 'PRIMARY')
 }
@@ -18,6 +24,7 @@ export function workStatus(work: AgentWork): string {
   if (['FAILED', 'CANCELED'].includes(work.status) && work.result?.workStatus === 'BROWSER_PARTIAL') return 'PARTIAL'
   if (['FAILED', 'CANCELED', 'ROLLED_BACK', 'WAITING_CONFIRMATION'].includes(work.status)) return work.status
   if (work.stages.some(s => s.status === 'WAITING_INPUT')) return 'WAITING_INPUT'
+  if (['RUNNING', 'QUEUED', 'CANCEL_REQUESTED'].includes(work.status)) return work.status
   if (work.stages.some(s => s.status === 'STALE')) return 'STALE'
   if (work.stages.some(s => s.status === 'FAILED')) return 'FAILED'
   if (work.status === 'SUCCEEDED' && work.stages.some(s => s.status !== 'SUCCEEDED')) return 'INCOMPLETE'

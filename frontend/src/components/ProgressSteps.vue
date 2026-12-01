@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { LoaderCircle } from 'lucide-vue-next'
 import { progressStepState, type ProgressStep } from '../domain/progressSteps'
 
 const props = defineProps<{ steps: ProgressStep[]; label: string; selectable?: boolean; selectedId?: string }>()
@@ -16,7 +17,10 @@ const items = computed(() => props.steps.map(step => ({ ...step, state: progress
           :class="{ selected: selectable && selectedId === item.id }"
           :aria-pressed="selectable ? selectedId === item.id : undefined"
           @click="selectable && emit('select', item.id)">
-          <span class="progress-step-marker" aria-hidden="true">{{ item.state.marker || index + 1 }}</span>
+          <span class="progress-step-marker" aria-hidden="true">
+            <LoaderCircle v-if="item.state.tone === 'running'" class="progress-step-spinner" :size="17" :stroke-width="2.4" />
+            <template v-else>{{ item.state.marker || index + 1 }}</template>
+          </span>
           <span class="progress-step-copy">
             <strong class="progress-step-title">{{ item.title }}</strong>
             <span class="progress-step-status">{{ item.state.label }}<span v-if="selectable && selectedId === item.id" class="progress-step-selection"> · 当前查看</span></span>
@@ -44,7 +48,11 @@ button.progress-step-content:hover .progress-step-title { color: #236dcc; }
 .progress-step-selection { color: #627895; }
 .selected .progress-step-title { text-decoration: underline; text-decoration-color: #b8c6d6; text-underline-offset: 4px; }
 .succeeded .progress-step-marker { color: #2c8065; background: #eaf5ee; }
-.running .progress-step-marker { color: white; background: #236dcc; }
+.running .progress-step-marker { color: #236dcc; background: #eaf2ff; box-shadow: 0 0 0 3px #f3f7fe; }
+.running .progress-step-status { color: #236dcc; font-weight: 500; }
+.progress-step-spinner { animation: progress-spin 1.1s linear infinite; }
+@keyframes progress-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .progress-step-spinner { animation: none; } }
 .waiting .progress-step-marker, .stopped .progress-step-marker { color: #947135; background: #fdf4e5; }
 .failed .progress-step-marker { color: #b54747; background: #fceeee; }
 @container (max-width: 620px) {

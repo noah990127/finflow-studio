@@ -28,3 +28,11 @@ test('new Agent revision takes precedence over an older fixed execution', () => 
   assert.equal(withFixedExecution(revised, { runs: [run] }), revised)
   assert.equal(withFixedExecution(work, null), work)
 })
+
+
+test('failed fixed execution remains historical while Agent continues recovering', () => {
+  const live = {...work, status: 'RUNNING', stages: [{id:'business', title:'整理资料', status:'RUNNING', inputs:[], outputs:[]}]}
+  const failed = {...run, status: 'FAILED', error: '模型生成超时', stages:[{...run.stages[0],status:'FAILED'}]}
+  assert.equal(withFixedExecution(live, {runs:[failed]}), live)
+  assert.equal(withFixedExecution({...live,status:'FAILED'}, {runs:[failed]}).stages[0].status, 'FAILED')
+})
