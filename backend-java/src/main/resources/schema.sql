@@ -105,6 +105,7 @@ create table if not exists assistant_run (
     finished_at timestamp with time zone
 );
 
+alter table assistant_plan_step add column if not exists error_detail text not null default '';
 alter table assistant_run add column if not exists effects_json text not null default '{}';
 alter table assistant_run add column if not exists gateway_token varchar(128) not null default '';
 alter table assistant_run add column if not exists continuous_agent boolean not null default false;
@@ -610,6 +611,12 @@ create table if not exists technical_step_execution (
     primary key(run_id, step_id)
 );
 
+alter table technical_step_execution add column if not exists replay_safe boolean not null default false;
+alter table technical_step_execution add column if not exists progress_json text not null default '{}';
+
+alter table browser_agent_task add column if not exists attachment_refs_json text not null default '[]';
+alter table browser_agent_task add column if not exists bound_stage_ids text not null default '[]';
+alter table browser_agent_task add column if not exists base_definition_id varchar(64) not null default '';
 alter table browser_agent_task add column if not exists reconciled boolean not null default false;
 alter table browser_agent_task add column if not exists reconciliation_error text not null default '';
 alter table browser_agent_task add column if not exists reconciliation_checked_at timestamp with time zone;
@@ -860,4 +867,96 @@ create table if not exists business_automation_fire (
  first_run_id varchar(64) not null default '', run_id varchar(64) not null default '',
  retry_count integer not null default 0, error text not null default '', updated_at timestamp with time zone not null,
  unique(automation_id,scheduled_at)
+);
+
+
+-- Durable, unpublished generation plans and exact phase receipts. Separate
+-- from published fixed definitions and from the lifetime of an Agent process.
+create table if not exists document_generation_job (
+    id varchar(64) primary key,
+    project_id varchar(64) not null,
+    session_id varchar(64) not null,
+    actor_id varchar(100) not null,
+    stage_id varchar(80) not null,
+    original_run_id varchar(64) not null,
+    last_run_id varchar(64) not null,
+    arguments_json text not null,
+    plan_json text not null,
+    snapshot_json text not null,
+    stages_json text not null,
+    status varchar(32) not null,
+    last_error text not null default '',
+    created_at timestamp with time zone not null,
+    updated_at timestamp with time zone not null
+);
+create unique index if not exists document_generation_run_stage on document_generation_job(last_run_id, stage_id);
+create index if not exists document_generation_resume on document_generation_job(session_id,actor_id,last_run_id,status);
+
+-- Version-bound artifact quality lifecycle, shared by initial generation and
+-- fixed execution. A failed review/revision resumes from these receipts.
+create table if not exists artifact_quality_checkpoint (
+    id varchar(160) primary key,
+    project_id varchar(64) not null,
+    session_id varchar(64) not null,
+    actor_id varchar(100) not null,
+    contract_hash varchar(100) not null,
+    original_json text not null,
+    candidates_json text not null,
+    findings_json text not null,
+    revised_json text not null,
+    round_number integer not null,
+    status varchar(32) not null,
+    receipt_json text not null default '',
+    updated_at timestamp with time zone not null
+);
+create table if not exists artifact_quality_event (
+    id varchar(64) primary key,
+    checkpoint_id varchar(160) not null references artifact_quality_checkpoint(id) on delete cascade,
+    round_number integer not null,
+    event_type varchar(40) not null,
+    details_json text not null,
+    created_at timestamp with time zone not null
+);
+create index if not exists artifact_quality_event_lookup on artifact_quality_event(checkpoint_id,created_at);
+
+-- The business workflow is retained independently of executable publication.
+-- Each changed snapshot is immutable and identifies the original execution receipts.
+create table if not exists workflow_capture (
+    project_id varchar(64) not null references project(id) on delete cascade,
+    session_id varchar(64) not null references assistant_session(id) on delete cascade,
+    revision integer not null,
+    content_hash varchar(100) not null,
+    capture_json text not null,
+    updated_at timestamp with time zone not null,
+    primary key(project_id, session_id)
+);
+create table if not exists workflow_capture_revision (
+    project_id varchar(64) not null,
+    session_id varchar(64) not null,
+    revision integer not null,
+    content_hash varchar(100) not null,
+    capture_json text not null,
+    created_at timestamp with time zone not null,
+    primary key(project_id, session_id, revision),
+    foreign key(project_id, session_id) references workflow_capture(project_id, session_id) on delete cascade
+);
+
+-- Immutable first-execution component contract and per-run dispatch receipts.
+create table if not exists technical_workflow_plan (
+    run_id varchar(64) primary key references assistant_run(id) on delete cascade,
+    plan_hash varchar(128) not null,
+    plan_json text not null,
+    created_at timestamp with time zone not null
+);
+create table if not exists technical_component_execution (
+    run_id varchar(64) not null references technical_workflow_plan(run_id) on delete cascade,
+    component_id varchar(80) not null,
+    component_order integer not null,
+    status varchar(32) not null,
+    step_id varchar(64) not null default '',
+    bound_args_json text not null default '{}',
+    output_json text not null default '{}',
+    error_detail text not null default '',
+    updated_at timestamp with time zone not null,
+    primary key(run_id,component_id)
 );

@@ -31,6 +31,9 @@ docs/*
 !docs/Docker 部署指南.md
 !docs/auto-ontology.md
 !docs/browser-remote-view.md
+!docs/fixed-model-execution.md
+!docs/browser-human-teaching.md
+!docs/browser-execution-recovery.md
 
 /data/
 *.log

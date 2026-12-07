@@ -91,8 +91,7 @@ public class FixedToolExecutor {
         if("table.update".equals(call.tool())) return workbook.apply(project,bound.get(args.get("input")),args,actor,check);
         if ("browser.replay".equals(call.tool())) {
             if (session.isBlank() || run.isBlank()) throw new IllegalArgumentException("浏览器重放缺少执行上下文");
-            var result = browserAgent.replayResult(args.get("sourceTask").toString(), args.get("hash").toString(),
-                    (Map<String, Object>)args.get("parameters"), session, run + ":" + step.id(), check, task -> {
+            java.util.function.Consumer<Map<String,Object>> observer=task -> {
                         var status = (Map<?, ?>)task.get("status");
                         var meta = task.get("metadata") instanceof Map<?, ?> value ? value : Map.of();
                         String message = "";
@@ -103,7 +102,22 @@ public class FixedToolExecutor {
                                 "input-required".equals(status.get("state")) ? "WAITING_INPUT" : "RUNNING", message,
                                 Boolean.TRUE.equals(meta.get("canFocus")),
                                 meta.get("interaction") instanceof Map<?, ?> pending ? Objects.toString(pending.get("kind"), "INPUT") : "INPUT"));
-                    });
+                    };
+            var fileAliases=FixedToolCall.attachmentBindings(args);
+            BrowserAgentService.ReplayResult result;
+            if (fileAliases.isEmpty()) {
+                result=browserAgent.replayResult(args.get("sourceTask").toString(),args.get("hash").toString(),
+                        (Map<String,Object>)args.get("parameters"),session,run+":"+step.id(),check,observer);
+            } else {
+                var refs=fileAliases.entrySet().stream().map(entry->{
+                    var file=bound.get(entry.getValue());
+                    if(file==null || !"FILE".equals(file.type())) throw new IllegalStateException("本轮附件不是有效项目文件");
+                    return new BrowserAttachmentSupport.Ref(entry.getKey(),file.resourceId(),file.version());
+                }).toList();
+                var transfer=BrowserAttachmentSupport.prepare(knowledge,project,refs);
+                result=browserAgent.replayResult(args.get("sourceTask").toString(),args.get("hash").toString(),
+                        (Map<String,Object>)args.get("parameters"),session,run+":"+step.id(),check,observer,transfer);
+            }
             check.run();
             var file = knowledge.importBytes(project, "浏览器执行记录.md", "text/markdown", result.summary().getBytes(StandardCharsets.UTF_8));
             return FixedWorkService.Bound.browserOutput(result.files(),
@@ -126,6 +140,28 @@ public class FixedToolExecutor {
             if (result.get("screenshotBase64") instanceof String screenshot && !screenshot.isBlank())
                 knowledge.importBytes(project, name + "-页面凭证" + suffix + ".png", "image/png", Base64.getDecoder().decode(screenshot));
             return new FixedWorkService.Bound(output.id(), output.currentVersion(), output.name(), "FILE");
+        }
+        if (Set.of("document.markdown","document.model_view").contains(call.tool())) {
+            String content;
+            if("document.model_view".equals(call.tool())){
+                var modelAlias=Objects.toString(((Map<?,?>)call.arguments().get("model")).get("$input"),"");
+                var receiptAlias=Objects.toString(((Map<?,?>)call.arguments().get("receipt")).get("$input"),"");
+                var modelRef=bound.get(modelAlias);var receipt=(Map<?,?>)args.get("receipt");
+                if(modelRef==null||!Boolean.TRUE.equals(receipt.get("accepted"))||!(receipt.get("versions") instanceof Map<?,?> versions)||!versions.values().stream().anyMatch(v->v instanceof Map<?,?> ref&&modelRef.resourceId().equals(ref.get("resourceId"))&&ref.get("version") instanceof Number number&&number.intValue()==modelRef.version()))
+                    throw new IllegalStateException("结构化成果缺少当前模型版本的成功验收凭据，不能生成");
+                var sourceTexts=new LinkedHashMap<String,String>();var sources=new LinkedHashMap<String,String>();
+                for(var entry:inputs.entrySet())if(!entry.getKey().equals(modelAlias)&&!entry.getKey().equals(receiptAlias)){
+                    var alias="source_evidence_"+sourceTexts.size();sourceTexts.put(alias,entry.getValue());var ref=bound.get(entry.getKey());
+                    if(ref!=null)sources.put(alias,ref.name()+" · v"+ref.version());
+                }
+                var model=EvidenceModel.validate(args.get("model"),sourceTexts,json);
+                var locations=new LinkedHashMap<String,String>();for(var fact:model.facts())locations.put(fact.id(),EvidenceModel.locate(fact,sourceTexts.get(fact.source()),json));
+                content=EvidenceModel.render(model,Objects.toString(args.get("view")),step.outputName(),sources,locations);
+            }else content=(String)args.get("content");
+            if(content.isBlank())throw new IllegalArgumentException("Markdown成果不能为空");
+            var name=step.outputName().replaceFirst("(?i)\\.md$","")+".md";
+            var file=knowledge.importBytes(project,name,"text/markdown",content.getBytes(StandardCharsets.UTF_8));
+            return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
         }
         if ("presentation.render".equals(call.tool())) {
             var content = json.writeValueAsString(args.get("document"));

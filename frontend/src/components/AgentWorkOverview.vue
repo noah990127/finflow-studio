@@ -31,14 +31,14 @@ const goalOpen = ref(false)
 const execution = ref<InstanceType<typeof WorkExecution>>()
 const repairing = ref(false)
 async function repairWithAgent(result: WorkRepairResult) {
-  if (result.nextAction !== 'CONTINUE_BUSINESS' || repairing.value || !work.value) return
+  if (!['CONTINUE_BUSINESS','RESUME_GENERATION'].includes(result.nextAction || '') || repairing.value || !work.value) return
   const project=props.project.id, session=work.value.sessionId
   repairing.value=true
   try {
     if (!await talk() || props.project.id!==project || work.value?.sessionId!==session) return
     if (assistant.canInterrupt) { error.value='当前任务正在处理，请稍候查看对话。'; return }
     const draft=assistant.input
-    const request=`继续完成原业务任务：${result.sourceGoal || work.value.goal}。原浏览器任务编号：${result.sourceTaskId || '请从当前对话核对'}。本次用户已选择继续业务。先读取已有成果和错误记录，仅补齐缺失内容；若数据变化则保证同一批结果的一致性。新增网站按正常授权流程处理，不重复已完成的对外提交。完成后系统自动保存可重复执行的工序。`
+    const request=result.nextAction === 'RESUME_GENERATION' ? '继续执行' : `继续完成原业务任务：${result.sourceGoal || work.value.goal}。原浏览器任务编号：${result.sourceTaskId || '请从当前对话核对'}。本次用户已选择继续业务。先读取已有成果和错误记录，仅补齐缺失内容；若数据变化则保证同一批结果的一致性。新增网站按正常授权流程处理，不重复已完成的对外提交。完成后系统自动保存可重复执行的工序。`
     await assistant.send(project,request)
     if (assistant.sessionId===session && draft && (!assistant.input || assistant.input===request)) assistant.input=draft
     if (assistant.error) error.value=assistant.error
@@ -157,9 +157,9 @@ function readable(text: string) {
 
       <div class="work-progress-row">
         <details v-if="stages.length" class="work-progress-disclosure work-disclosure" :key="work.sessionId" open>
-          <summary><span class="progress-label">工作进展</span><strong>{{ browserSummary || stage?.title }}</strong><span v-if="stages.length > 1" class="progress-count">{{ stages.filter(s => s.status === 'SUCCEEDED').length }}/{{ stages.length }}</span></summary>
-      <BrowserExecutionProgress v-if="!shared && hasBrowserExecution && browserRun && baseWork" :key="`${baseWork.sessionId}:${browserRun.id}`" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" @summary="browserSummary = $event" @open-viewer="emit('openBrowserView',$event)"/>
-      <ProgressSteps v-if="stages.length > 1 || !hasBrowserExecution || shared || !browserRun" :steps="progressSteps" label="业务工序" selectable :selected-id="stage?.id" @select="stageId = $event; artifactId = ''"/>
+          <summary><span class="progress-label">工作进展</span><strong>{{ stage?.title }}</strong><span v-if="stages.length > 1" class="progress-count">{{ stages.filter(s => s.status === 'SUCCEEDED').length }}/{{ stages.length }}</span></summary>
+          <ProgressSteps :steps="progressSteps" label="业务工序" selectable :selected-id="stage?.id" @select="stageId = $event; artifactId = ''"/>
+
         </details>
         <span v-else class="progress-label">当前成果</span>
         <button class="text-button progress-talk" @click="talk"><MessageSquare :size="14"/>{{ assistant.open ? '修改要求' : '打开对话' }}</button>
@@ -186,6 +186,10 @@ function readable(text: string) {
           <details v-if="stage.summary && outputRefs.length" class="stage-summary-disclosure work-disclosure"><summary>工序摘要</summary><p class="stage-summary">{{ readable(stage.summary) }}</p></details><template v-else-if="stage.summary && (stage.summary.length > 240 || stage.status === 'FAILED')"><p v-if="stage.status !== 'FAILED'" class="stage-summary">{{ stage.status === 'FAILED' ? '本次任务未完成，请核对实际结果，不要重复提交。' : '本次处理记录已保存，可展开查看。' }}<template v-if="/旧值|错值|旧报价|正文.*不一致/.test(stage.summary)"> 正文数据可能与本次查询不一致，需要核对。</template></p><details class="stage-summary-disclosure work-disclosure"><summary>查看详细记录</summary><p class="stage-summary">{{ readable(stage.summary) }}</p></details></template><p v-else-if="stage.summary" class="stage-summary">{{ readable(stage.summary) }}</p>
         <details v-if="stage.inputs.length" class="supporting-artifacts work-disclosure"><summary>参考资料<span v-if="stage.inputs.length"> · {{ stage.inputs.length }}</span></summary><div v-for="item in stage.inputs" :key="item.resourceId" class="stage-input"><Paperclip :size="16"/><span>{{ title(item) }}<small>第 {{ item.version }} 版{{ resolveArtifact(item, resources).stale ? ' · 来源已变化' : '' }}</small></span><button class="text-button" :disabled="resolveArtifact(item, resources).missing" @click="emit('openResource', item.resourceId)">查看</button></div><p v-if="!stage.inputs.length" class="work-empty">此步尚未登记输入，可从左侧资料选择补充。</p><details v-if="!shared"><summary>从项目资料选择</summary><button v-for="resource in resources" :key="resource.id" class="stage-input" @click="emit('useAsInput', resource)"><Paperclip :size="15"/>{{ resource.name }} · 第 {{ resource.currentVersion }} 版<ArrowRight :size="14"/></button></details><button v-if="!shared" class="text-button" @click="emit('addInput')"><Paperclip :size="15"/>上传新资料到项目</button></details>
       </template>
+      <details v-if="!shared && hasBrowserExecution && browserRun && baseWork" class="browser-progress-detail work-disclosure" :key="`${baseWork.sessionId}:${browserRun.id}`">
+            <summary><span>技术执行记录 · 浏览器</span><span v-if="browserSummary" class="browser-progress-summary">{{ browserSummary }}</span></summary>
+            <BrowserExecutionProgress :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" @summary="browserSummary = $event" @open-viewer="emit('openBrowserView',$event)"/>
+      </details>
       <ExecutionReceipt @saved="reviewSaved" v-if="!shared && browserRun && baseWork" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" :runs="resultState?.runs"/>
     </template>
     <template v-else-if="awaitingActiveWork"><header class="agent-work-heading"><h1>正在执行</h1></header><div class="work-start-empty" role="status"><LoaderCircle class="pending-work-spinner" :size="20"/>正在同步当前工作进展，成果将在这里展示。</div></template>
@@ -217,6 +221,7 @@ function readable(text: string) {
 @keyframes pending-work-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.pending-work-spinner{animation:none}}
 .progress-label{font-size:12px;color:#627895;white-space:nowrap;line-height:28px}
+.browser-progress-detail{margin:12px 0 0;padding-top:8px;border-top:1px solid #edf0f4}.browser-progress-detail>summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.browser-progress-summary{font-size:11px;color:#748399;overflow-wrap:anywhere}
 .work-progress-disclosure>summary>strong{font-size:12px;font-weight:500;color:#43566d;overflow-wrap:anywhere}
 .progress-count{font-size:12px;color:#8a97a7;white-space:nowrap}
 .progress-talk{margin-left:auto;white-space:nowrap;color:#71849b}

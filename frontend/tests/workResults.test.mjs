@@ -91,6 +91,29 @@ test('publishing without replay preserves source-run artifacts and original exec
   assert.equal(state.runs.length, 0)
 })
 
+test('partially completed workflow retains all accepted first-stage files after publication', () => {
+  const source = { ...work, status: 'FAILED', result: { workStatus: 'MIXED_PARTIAL' }, stages: [
+    { id: 'model', status: 'SUCCEEDED', outputs: [output('flow', 3), output('gaps', 3), output('report', 3), { ...output('private'), role: 'INTERNAL' }] },
+    { id: 'delivery', status: 'FAILED', outputs: [] },
+  ] }
+  const def = { id: 'published', implementation: {
+    steps: ['flow', 'gaps', 'report', 'send'].map(id => ({ id, outputName: id })),
+    businessStages: [
+      { id: 'model', outcomes: ['flow', 'gaps', 'report'].map(stepId => ({ stepId, role: 'PRIMARY' })) },
+      { id: 'delivery', outcomes: [{ stepId: 'send', role: 'PRIMARY' }] },
+    ],
+  } }
+  const state = { definition: def, runs: [], preparation: { state: 'NEEDS_VERIFICATION' } }
+  const results = workResults(source, state, 'model')
+  assert.deepEqual(results.map(r => r.versions[0].ref.resourceId).sort(), ['flow', 'gaps', 'report'])
+  assert.ok(results.every(r => r.scope === 'PER_RUN' && r.versions[0].ref.version === 3 && r.versions[0].status === 'SUCCEEDED' && r.versions[0].runId === source.id))
+  assert.ok(workResults(source, state, 'delivery').every(r => r.versions.length === 0))
+  const unrelated = { ...run('delivery-attempt', 'FAILED', 1), definitionId: def.id, stages: [{ id: 'send', output: output('delivery-receipt'), status: 'FAILED', inputs: [] }] }
+  assert.deepEqual(workResults(source, { ...state, runs: [unrelated] }, 'model'), results)
+  const replay = { ...run('replay', 'SUCCEEDED', 4), definitionId: def.id, stages: ['flow', 'gaps', 'report'].map(id => ({ id, output: output(`new-${id}`, 4), status: 'SUCCEEDED', inputs: [] })) }
+  assert.deepEqual(workResults(source, { ...state, runs: [replay] }, 'model').map(r => r.versions[0].ref.resourceId).sort(), ['new-flow', 'new-gaps', 'new-report'])
+})
+
 test('browser replay displays actual delivered files and preserves their execution versions', () => {
   const recent = run('log2', 'SUCCEEDED', 2)
   recent.stages[0].output.deliverables = [output('hot_list_today'), output('table_today')]
@@ -108,4 +131,11 @@ test('successful browser action without files never promotes its execution log t
   const current = run('log', 'SUCCEEDED', 2)
   current.stages[0].output.deliverables = []
   assert.deepEqual(workResults(work, { definition, runs: [current] }), [])
+})
+test('unfinished generation shows its committed files rather than old fixed run files', () => {
+  const current={...work,id:'generation-run',stages:[{id:'model',status:'FAILED',outputs:[{...output('saved-report'),role:'PRIMARY'},{...output('shared-facts'),role:'INTERNAL'}]}]}
+  const result=workResults(current,{definition,runs:[run('old','SUCCEEDED',1)],preparation:{state:'RESUME_GENERATION'}})
+  assert.equal(result.length,1)
+  assert.equal(result[0].versions[0].ref.resourceId,'saved-report')
+  assert.equal(result[0].versions[0].status,'PARTIAL')
 })

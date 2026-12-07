@@ -58,11 +58,17 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
   <section v-if="visibleTasks.length || error" class="browser-tasks" aria-label="浏览器任务">
     <div v-for="task in visibleTasks" :key="task.id" class="browser-task">
       <LoaderCircle v-if="['working', 'submitted'].includes(task.status.state) || (task.procedureState || task.metadata?.procedureState) === 'FINALIZING'" class="spinning" :size="14" />
-      <span>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '网页操作已完成，正在整理固定工序' : task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'submitted' ? '等待浏览器资源' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '已停止 · 已保留成果' : '执行已停止') : task.status.state === 'failed' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '部分完成' : '执行未完成') : '正在处理网页操作' }}</span>
-      <details v-if="task.status.state === 'completed'" class="procedure-state">
-        <summary>{{ procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
+      <span>{{ task.metadata?.verificationOnly ? (task.status.state === 'completed' ? '只读核验已结束 · 原业务状态不变' : task.status.state === 'failed' ? '只读核验未完成' : '正在核对上次业务结果') : (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '网页操作已完成，正在整理固定工序' : task.status.state === 'completed' ? '网页操作已完成' : task.status.state === 'submitted' ? '等待浏览器资源' : task.status.state === 'input-required' ? '需要你完成网页操作' : task.status.state === 'canceled' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '已停止 · 已保留成果' : '执行已停止') : task.status.state === 'failed' ? (task.files?.some(f => !f.name.startsWith('browser-procedure')) ? '部分完成' : '执行未完成') : '正在处理网页操作' }}</span>
+      <div v-if="task.metadata?.attachmentCheckpoint" class="attachment-checkpoint">
+        附件：平台已选择 {{ task.metadata.attachmentCheckpoint.files.filter(f => ['SELECTED','DRAFT_VERIFIED'].includes(f.state)).length }}/{{ task.metadata.attachmentCheckpoint.files.length }}
+        · 已核验 {{ task.metadata.attachmentCheckpoint.files.filter(f => f.state === 'DRAFT_VERIFIED').length }}/{{ task.metadata.attachmentCheckpoint.files.length }}
+        · {{ task.metadata.attachmentCheckpoint.submissionState === 'NOT_DISPATCHED' ? '尚未执行最终提交' : task.metadata.attachmentCheckpoint.submissionState === 'BUSINESS_VERIFIED' ? '业务结果已核验' : ['DISPATCHING','UNCERTAIN','UNKNOWN'].includes(task.metadata.attachmentCheckpoint.submissionState) ? '提交结果待核对，不要重复提交' : '已派发，结果以业务核验为准' }}
+      </div>
+      <details v-if="(task.status.state === 'completed' && !task.metadata?.verificationOnly) || task.metadata?.componentDelivery" class="procedure-state">
+        <summary>{{ task.status.state !== 'completed' && task.metadata?.componentDelivery ? '执行记录已保留 · 尚未发布脚本' : procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
+        <div v-if="task.metadata?.componentDelivery">已记录 {{ task.metadata.componentDelivery.recordedDispatches || task.metadata.componentDelivery.recordedActions }} 个动作。执行记录与业务结果独立保存。</div>
         <div>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '正在从操作记录中整理最终步骤和数据绑定，校验通过后自动保存；不会重复执行网页操作。' : task.procedureIssue || task.procedureError || task.metadata?.procedureError || '已保存固定工具与输入绑定；不会为验证而自动重复提交。' }}</div>
-        <a v-for="file in task.files?.filter(file => file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name">查看技术实现</a>
+        <a v-for="file in task.files?.filter(file => file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name">{{ file.name === 'browser-procedure-handoff.json' ? '查看执行记录与交付凭据' : file.name === 'browser-procedure-candidate.json' ? '查看待校验草稿' : '查看可重放脚本' }}</a>
       </details>
       <a v-for="file in task.files?.filter(file => !file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name" :title="file.name" class="download"><Download :size="14" />{{ file.name }}</a>
       <button v-if="task.status.state === 'input-required' && !isApproval(task)" class="continue-action" :disabled="!!busy" @click="control(task.id, browserInteraction(task.metadata?.interaction?.kind).action, task.metadata?.promptId)"><Play :size="14" />{{ browserInteraction(task.metadata?.interaction?.kind).label }}</button>
@@ -72,7 +78,7 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
       <template v-if="message(task) && !isApproval(task)">
         <AssistantRichText v-if="message(task).length <= 240" class="task-reply" :content="message(task)" />
         <template v-else>
-          <p class="task-summary">{{ task.status.state === 'failed' ? '本次任务未完成，请先核对实际结果，不要重复提交。' : task.status.state === 'completed' ? '本次操作已完成，结果与附件见下方详情。' : '任务需要处理，请查看详情。' }}</p>
+          <p class="task-summary">{{ task.status.state === 'failed' ? (task.metadata?.attachmentCheckpoint?.submissionState === 'NOT_DISPATCHED' ? '本轮尚未提交，已有成果已保留，可从准备阶段继续。' : '本次任务未完成，请先核对实际结果，不要重复提交。') : task.status.state === 'completed' ? '本次操作已完成，结果与附件见下方详情。' : '任务需要处理，请查看详情。' }}</p>
           <details class="task-details"><summary>查看详细记录</summary><AssistantRichText class="task-reply" :content="message(task)" /></details>
         </template>
       </template>
@@ -82,6 +88,7 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
 </template>
 
 <style scoped>
+.attachment-checkpoint { flex-basis: 100%; color: #64748b; font-size: 12px; }
 .task-summary { flex-basis: 100%; margin: 4px 0; color: var(--text-body, #334155); }
 .task-details { flex-basis: 100%; min-width: 0; }
 .task-details summary { cursor: pointer; color: #64748b; }

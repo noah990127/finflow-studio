@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     codex_cli_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "low"
     codex_cli_force_http: bool = False
     codex_cli_timeout_seconds: float = 240.0
+    # Fixed, tool-free reports have a separate idle and absolute budget.
+    fixed_model_provider: Literal["auto", "openai", "deepseek"] = "auto"
+    fixed_model_thinking: Literal["disabled", "low", "high"] = "disabled"
+    fixed_model_first_token_seconds: float = Field(default=45.0, gt=0)
+    fixed_model_idle_seconds: float = Field(default=60.0, gt=0)
+    fixed_model_total_seconds: float = Field(default=240.0, gt=0)
+    fixed_model_max_output_tokens: int = Field(default=12000, gt=0, le=32000)
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_chat_model: str = "deepseek-v4-flash"

@@ -81,8 +81,8 @@ class BusinessServiceTest {
  @Test void transientScheduledFailureResumesOnceAndKeepsHistory() throws Exception {
   var session=assistant.createSession(project,"模型恢复").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","根据输入生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));
   var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("模型恢复",List.of(step),Map.of()),"expected_version",0));
-  when(worker.fixedWorkModel(eq("execute"),any())).thenReturn(Map.of("content","已验证报告"));verify(session,d);
-  when(worker.fixedWorkModel(eq("execute"),any())).thenThrow(new IllegalStateException("模型生成超时")).thenReturn(Map.of("content","恢复后生成的报告"));
+  when(worker.fixedWorkModelStreaming(any(),any())).thenReturn(Map.of("content","已验证报告"));verify(session,d);
+  when(worker.fixedWorkModelStreaming(any(),any())).thenThrow(new IllegalStateException("模型生成超时")).thenReturn(Map.of("content","恢复后生成的报告"));
   var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"调度恢复",1,true));due(b.id());
   for(int i=0;i<200;i++){automation.tick();var history=automation.history(project,b.id());if(!history.isEmpty()&&history.getFirst().status().equals("SUCCEEDED"))break;Thread.sleep(25);}
   var h=automation.history(project,b.id()).getFirst();assertThat(h.status()).isEqualTo("SUCCEEDED");assertThat(h.retryCount()).isEqualTo(1);assertThat(h.runId()).isNotEqualTo(h.firstRunId());
@@ -91,9 +91,9 @@ class BusinessServiceTest {
  }
  @Test void busyManualRunSkipsPeriodicSlotInsteadOfQueuingAnother() throws Exception {
   var session=assistant.createSession(project,"并发保护").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("并发保护",List.of(step),Map.of()),"expected_version",0));
-  when(worker.fixedWorkModel(eq("execute"),any())).thenReturn(Map.of("content","已验证"));verify(session,d);var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"周期",1,true));
+  when(worker.fixedWorkModelStreaming(any(),any())).thenReturn(Map.of("content","已验证"));verify(session,d);var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"周期",1,true));
   var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
-  when(worker.fixedWorkModel(eq("execute"),any())).thenAnswer(x->{entered.countDown();release.await(5,java.util.concurrent.TimeUnit.SECONDS);return Map.of("content","手动报告");});
+  when(worker.fixedWorkModelStreaming(any(),any())).thenAnswer(x->{entered.countDown();release.await(5,java.util.concurrent.TimeUnit.SECONDS);return Map.of("content","手动报告");});
   fixed.start(project,session,new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
   try {due(b.id());automation.tick();assertThat(automation.history(project,b.id()).getFirst().status()).isEqualTo("SKIPPED");assertThat(fixed.state(project,session).runs()).hasSize(2);}finally {release.countDown();}awaitRun(session);
  }

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from .finalization_jobs import persist
 from .procedure import digest, bind_procedure
+from .attachments import goal_dict
 from .finalization import evidence, assemble, FinalFlow, FinalStep, DATA_TOOLS, PAGE_TOOLS
 
 active_draft = contextvars.ContextVar('browser_live_draft', default=None)
@@ -19,7 +20,7 @@ class LiveDraft:
     def __init__(self, path: Path, owner: str, goal, history_path: Path):
         self.path, self.owner, self.goal, self.history_path = path, owner, goal, history_path
         self.state = {'version':1,'owner':owner,'state':'BUILDING','completedSteps':0,
-                      'dispatches':[],'goal':goal.model_dump(),'goalHash':digest(goal.model_dump()),'excluded':[],'validation':{'static':'pending','sourceExecution':'in_progress'},'issue':''}
+                      'dispatches':[],'goal':goal_dict(goal),'goalHash':digest(goal_dict(goal)),'excluded':[],'validation':{'static':'pending','sourceExecution':'in_progress'},'issue':''}
         self.save()
 
     def save(self):
@@ -28,7 +29,7 @@ class LiveDraft:
 
     def dispatch(self, action):
         name,args=next(iter(action.items()))
-        write=name in {'workflow_click','workflow_keys'} and args.get('effect')=='write'
+        write=name=='workflow_attach' or name in {'workflow_click','workflow_keys'} and args.get('effect')=='write'
         index=len(self.state['dispatches'])
         self.state['dispatches'].append({'id':index+1,'tool':name,'effect':'write' if write else 'read',
                                          'argumentHash':digest(action),'state':'DISPATCHING'})
@@ -38,7 +39,7 @@ class LiveDraft:
     def receipt(self, index, result):
         entry=self.state['dispatches'][index]
         meta=result.metadata or {}
-        entry['state']=('REJECTED' if meta.get('preflightRejected') else
+        entry['state']=('REJECTED' if meta.get('preflightRejected') or (meta.get('submissionOutcome',{}).get('state')=='rejected' and meta.get('submissionOutcome',{}).get('verified') is True) else
                         'UNCERTAIN' if result.error and entry['effect']=='write' else
                         'FAILED' if result.error else 'SUCCEEDED')
         self.save()
@@ -51,7 +52,7 @@ class LiveDraft:
             if record['failed'] or source in self.state['excluded']:
                 continue
             name,args=record['tool'],record['args']
-            if name in {'workflow_outputs','workflow_draft_status','workflow_draft_discard','find_elements','find_text','search_page','dropdown_options','screenshot'}:
+            if name in {'workflow_outputs','workflow_draft_status','workflow_draft_discard','workflow_compare_prior_attachments','find_elements','find_text','search_page','dropdown_options','screenshot'}:
                 continue
             if name=='request_human' and args.get('kind')=='LOGIN':
                 continue
@@ -60,6 +61,16 @@ class LiveDraft:
             entries.append(FinalStep(source=source,tool=name,arguments_json=json.dumps(args,ensure_ascii=False)))
         if not entries:
             raise ValueError('等待有效步骤')
+        # Discard only aliases with no actual reference AND an identical
+        # retained declared value. Audit history remains unchanged.
+        referenced=set()
+        for item in entries:
+            args=json.loads(item.arguments_json)
+            if 'binding_json' in args:referenced.add(json.loads(args['binding_json'])['source'])
+            if 'bindings_json' in args:referenced.update(ref['source'] for ref in json.loads(args['bindings_json']).values())
+        active_values={json.loads(item.arguments_json)['value'] for item in entries if item.tool=='workflow_input' and json.loads(item.arguments_json)['name'] in referenced}
+        entries=[item for item in entries if not (item.tool=='workflow_input' and json.loads(item.arguments_json)['name'] not in referenced and json.loads(item.arguments_json)['value'] in active_values)]
+
         # Discard superseded, unused pure intermediate values only when a
         # concrete artifact exists. Page reads and all external steps stay.
         if not writes and any(item.tool=='workflow_artifact' for item in entries):
@@ -90,8 +101,9 @@ class LiveDraft:
             self.state['activeStageId']=markers[-1] if markers else ''
             plan=self.plan(records,writes)
             self.state['candidate'] = plan.model_dump()
-            if writes and self.goal.approval_mode!='CONFIRM':
-                raise ValueError('对外操作需要检查用户目标中的确认要求')
+            # The original explicit policy is preserved by assemble. An AUTO
+            # task may build a static draft but must still prove the business
+            # outcome before publication; mode alone is not a missing receipt.
             bundle=assemble(plan,records,writes,history,self.goal,source_succeeded=False)
             self.state.update(state='VALIDATED_DRAFT',bundle=bundle,validation=bundle['validation'])
         except (ValueError,KeyError,TypeError) as error:
@@ -122,7 +134,7 @@ class LiveDraft:
             raise ValueError('一次最多调整20个明确的旧步骤')
         for source in sources:
             record=records.get(source)
-            if not record or record['failed'] or source in writes or record['tool'] in {'workflow_input','workflow_review','workflow_artifact','request_human','workflow_stage'}:
+            if not record or record['failed'] or source in writes or record['tool'] in {'workflow_input','workflow_review','workflow_artifact','request_human','workflow_stage','workflow_attach','workflow_verify_attachments'}:
                 raise ValueError('不能丢弃未知步骤、用户输入、产物、确认或提交：'+source)
         old=list(self.state['excluded'])
         self.state['excluded']=sorted(set(old+sources))
@@ -137,9 +149,11 @@ class LiveDraft:
     def seal(self,history):
         # Reuse the draft that was validated during execution, without another
         # model or browser invocation. Require a real terminal success receipt.
-        evidence(history)
+        _,writes=evidence(history)
         if any(d['effect']=='write' and d['state'] in {'DISPATCHING','UNCERTAIN'} for d in self.state['dispatches']):
             raise ValueError('存在未确认的对外操作凭据，不能自动发布')
+        if writes and self.state.get('businessVerification')!='independent_verifier_passed':
+            raise ValueError('对外操作缺少独立业务结果核验，不能发布')
         if self.state.get('sourceHistoryHash')!=digest(history):
             self.observe(history)
         if self.state.get('state')!='VALIDATED_DRAFT' or not self.state.get('bundle'):

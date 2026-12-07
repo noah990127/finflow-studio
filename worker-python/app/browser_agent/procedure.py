@@ -99,6 +99,8 @@ def bind_procedure(bundle, parameters):
                 name, args = next(iter(action.items()))
                 if name in FLOW_ACTIONS:
                     check_action(values, name, args)
+    from .attachments import validate_attachment_actions
+    validate_attachment_actions(history,bundle.get('attachmentAliases',[]))
     from .page_dependencies import validate_pages
     validate_pages(history, bundle['url'])
     return history

@@ -175,11 +175,13 @@ final class AssistantToolContracts {
             case "tacit.finalize" -> List.of("expected_revision", "completion");
             case "tacit.generate_flow", "tacit.build_candidate", "tacit.generate_cqs", "tacit.validate_ontology" -> List.of("expected_revision");
             case "browser.delegate" -> List.of("url", "goal");
-            case "browser.task_status", "browser.finalize" -> List.of("task_id");
+            case "browser.task_status", "browser.finalize", "browser.verify_source" -> List.of("task_id");
             case "browser.open" -> List.of();
             case "browser.observe", "browser.close", "browser.login", "browser.resume" -> List.of("session");
             case "browser.act" -> List.of("session", "action", "target");
             case "browser.commit" -> List.of("session", "pending");
+            case "document.generate_bundle" -> List.of("stage_id","title","instruction","source_refs","output_specs");
+            case "work.plan_components" -> List.of("title","components","businessStages");
             case "work.publish_implementation" -> List.of("implementation", "expected_version");
             case "work.schedule_configure" -> List.of("definition_id", "schedule_type");
             case "browser.inspect" -> List.of("site");
@@ -233,6 +235,29 @@ final class AssistantToolContracts {
     }
 
     private static Map<String, Object> property(String tool, String name) {
+        if("work.plan_components".equals(tool)){
+            if("title".equals(name))return Map.of("type","string","minLength",1,"maxLength",40);
+            if("components".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
+                    "id",string("稳定技术组件ID"),"tool",enumeration("组件适配器",List.of("document.generate_bundle","browser.delegate")),
+                    "arguments",Map.of("type","object","additionalProperties",true,"description","原工具参数（不包含stage_id/stage_ids）；动态引用为{$component:前序ID,path:JSON Pointer}"),
+                    "dependsOn",boundedArray(string("前序技术组件ID"),0,20)),
+                    "required",List.of("id","tool","arguments","dependsOn"),"additionalProperties",false),1,20);
+            if("businessStages".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
+                    "id",string("稳定业务分组ID"),"title",string("用户可理解的工序名称"),
+                    "goal",string("业务目标"),"acceptance",string("业务验收义务"),"componentIds",boundedArray(string("已声明组件ID"),1,20)),
+                    "required",List.of("id","title","goal","acceptance","componentIds"),"additionalProperties",false),1,20);
+        }
+        if("document.generate_bundle".equals(tool)) {
+            if("stage_id".equals(name))return Map.of("type","string","pattern","^[A-Za-z0-9_-]{1,80}$");
+            if("title".equals(name))return Map.of("type","string","minLength",1,"maxLength",120);
+            if("instruction".equals(name))return Map.of("type","string","minLength",1,"maxLength",40000);
+            if("source_refs".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
+                    "alias",Map.of("type","string","pattern","^[A-Za-z_][A-Za-z0-9_]{0,63}$"),"resourceId",string("当前项目资源ID"),"version",integer("准确资源版本",1)),
+                    "required",List.of("alias","resourceId","version"),"additionalProperties",false),1,20);
+            if("output_specs".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
+                    "key",Map.of("type","string","pattern","^[A-Za-z][A-Za-z0-9_]{0,31}$"),"fileName",Map.of("type","string","minLength",4,"maxLength",180),"instruction",Map.of("type","string","maxLength",4000),"view",enumeration("结构化证据模型的确定性视图；同一生成合同全部成果均应指定或全部不指定",List.of("FLOW","GAPS","REPORT"))),
+                    "required",List.of("key","fileName"),"additionalProperties",false),1,8);
+        }
         if (tool.startsWith("tacit.")) {
             if ("base_children_digest".equals(name)) return Map.of("type","object","properties",Map.of(),
                     "additionalProperties", string("最近一次完整读取末页返回的 children_digest"),
@@ -267,6 +292,10 @@ final class AssistantToolContracts {
             }
         }
         if (tool.startsWith("browser.")) {
+            if ("attachment_refs".equals(name)) return boundedArray(Map.of("type","object","properties",Map.of(
+                    "alias",Map.of("type","string","pattern","^[A-Za-z][A-Za-z0-9_-]{0,39}$"),"resourceId",string("已登记的项目文件ID"),"version",integer("准确的文件版本",1)),
+                    "required",List.of("alias","resourceId","version"),"additionalProperties",false),1,10);
+            if ("stage_ids".equals(name)) return Map.of("type","array","minItems",1,"maxItems",30,"items",Map.of("type","string","pattern","^[A-Za-z0-9_-]{1,80}$"));
             if ("allowed_domains".equals(name)) return Map.of("type", "array", "maxItems", 10,
                     "items", Map.of("type", "string", "minLength", 3, "maxLength", 253,
                             "pattern", "(?:\\*\\.)?[a-zA-Z0-9-]+(?:\\.[a-zA-Z0-9-]+)+"));
@@ -313,7 +342,7 @@ final class AssistantToolContracts {
                     "resourceId", string("项目资源ID"), "stepId", string("前序工序ID"), "previousOutput", string("上轮产物工序ID")),
                     "required", List.of("alias"), "additionalProperties", false);
             var step = Map.<String, Object>of("type", "object", "properties", Map.of("id", string("稳定工序ID"), "title", string("工序名称"),
-                    "kind", enumeration("固定执行类型", List.of("SQL", "PROMPT", "TOOL")), "code", string(com.finflow.studio.business.BusinessComponents.prompt() + "\n完整固定SQL、系统提示词或工具JSON：{tool,version:1,arguments}。工具支持table.update(input,sheet,keyColumn,ownerColumn,columns,scope,changes)更新Excel台账：input为已绑定xlsx别名，scope为OWN仅本人或ALL，changes为[{id:现有行ID或空字符串新增,values:{列名:文本}}]；keyColumn和ownerColumn由服务器管理，不允许写入；可将PROMPT返回的JSON通过字段绑定作为changes。成果展示支持presentation.render(document)，document为{version:1,type,title,tasks|chart|content}。type支持tasks、chart、markdown、mermaid、html、heatmap、table；heatmap的matrix={rows:行名数组,columns:列名数组,values:二维数字或null数组}，table为fields:[{key,label}]及rows记录数组；tasks包含id,parentId,title,owner,status,start,end,progress；chart为{kind:bar|line|pie,labels,series:[{name,values}]}；其余使用content文本。输出名称使用.view.json。任务视图与Excel底稿应绑定同一份本轮数据，不能复制旧结果。业务工序PRIMARY默认展示，底稿标SUPPORTING。工具也支持research.discover(topic,maxSources)、research.fetch(url)、research.collect(sources,maxSources)、document.render(format,pptSkill,document)、browser.run(script,parameters)。浏览器script为固定对象{version:1,site,steps:[{action,target:{by,name,role},value}]}；parameters可用{$input:别名,as:json}绑定参数文件。"),
+                    "kind", enumeration("固定执行类型", List.of("SQL", "PROMPT", "TOOL")), "code", string(com.finflow.studio.business.BusinessComponents.prompt() + "\n完整固定SQL、系统提示词或工具JSON：{tool,version:1,arguments}。工具支持table.update(input,sheet,keyColumn,ownerColumn,columns,scope,changes)更新Excel台账：input为已绑定xlsx别名，scope为OWN仅本人或ALL，changes为[{id:现有行ID或空字符串新增,values:{列名:文本}}]；keyColumn和ownerColumn由服务器管理，不允许写入；可将PROMPT返回的JSON通过字段绑定作为changes。成果展示支持presentation.render(document)，document为{version:1,type,title,tasks|chart|content}。type支持tasks、chart、markdown、mermaid、html、heatmap、table；heatmap的matrix={rows:行名数组,columns:列名数组,values:二维数字或null数组}，table为fields:[{key,label}]及rows记录数组；tasks包含id,parentId,title,owner,status,start,end,progress；chart为{kind:bar|line|pie,labels,series:[{name,values}]}；其余使用content文本。输出名称使用.view.json。任务视图与Excel底稿应绑定同一份本轮数据，不能复制旧结果。业务工序PRIMARY默认展示，底稿标SUPPORTING。PROMPT的outputName以.json结尾时需严格输出JSON对象（不加Markdown围栏），可用后续TOOL document.markdown(content)将绑定的JSON字符串字段保存成独立Markdown成果，复用同一结构化分析而不重复调用模型。工具也支持research.discover(topic,maxSources)、research.fetch(url)、research.collect(sources,maxSources)、document.render(format,pptSkill,document)、browser.run(script,parameters)。浏览器script为固定对象{version:1,site,steps:[{action,target:{by,name,role},value}]}；parameters可用{$input:别名,as:json}绑定参数文件。"),
                     "outputName", string("产物文件名"), "inputs", array(input)), "required", List.of("id", "title", "kind", "code", "outputName", "inputs"), "additionalProperties", false);
             var outcome = Map.<String, Object>of("type", "object", "properties", Map.of(
                     "stepId", string("本业务工序内产生此成果的技术步骤ID"),

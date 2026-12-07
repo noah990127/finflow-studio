@@ -22,9 +22,15 @@ class RemoteView:
             return {'available': False,'state':state}
         if state not in {'working', 'input-required'} or execution.task.metadata.get('procedureState') == 'FINALIZING':
             return {'available': False,'state':state}
-        interactive = state == 'input-required' and execution.interaction.get('kind') in {'LOGIN', 'INPUT', 'VERIFICATION'}
+        interactive = state == 'input-required' and execution.interaction.get('kind') in {'LOGIN', 'INPUT', 'VERIFICATION', 'PREPARE'}
+        teaching_result = execution.task.metadata.get('teachingResult')
+        recovery = execution.task.metadata.get('humanRecovery')
+        review_mode = 'verification' if execution.task.metadata.get('verificationOnly') or execution.task.metadata.get('manualOutcome') else 'fixed' if execution.replay else None
         return {'available': True, 'interactive': interactive, 'promptId': execution.prompt_id,
-                'state': state, 'takeoverRequested': execution.takeover_requested, 'canTakeover': state == 'working' and not execution.replay}
+                **({'teachingResult': teaching_result} if teaching_result else {}),
+                **({'humanRecovery': recovery} if recovery else {}),
+                **({'takeoverMode': review_mode} if review_mode else {}),
+                'state': state, **({'preparationHandoff': True} if interactive and execution.interaction.get('kind')=='PREPARE' else {}), **({'teaching': True} if interactive and getattr(execution,'teaching_active',False) else {}), 'takeoverRequested': execution.takeover_requested, 'canTakeover': state == 'working'}
 
     async def revoke(self, task_id, *, all_views=False):
         # Close the socket to the interactive VNC server BEFORE the Agent resumes.

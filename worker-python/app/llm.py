@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -54,6 +55,25 @@ def extract_codex_stream_text(event: dict[str, Any]) -> str:
 
 class CodexCliTimeout(RuntimeError):
     """A tool-free text generation attempt exceeded its response deadline."""
+    def __init__(self, message: str, *, kind: str = "idle"):
+        super().__init__(message)
+        self.kind = kind
+
+
+def codex_progress_kind(event: dict[str, Any]) -> str | None:
+    """Only actual inference activity resets the idle timer; never log its content."""
+    kind = event.get("type")
+    if kind == "response.output_text.delta" and event.get("delta"):
+        return "generating"
+    if kind in {"response.reasoning_summary_text.delta", "response.reasoning_text.delta"} and event.get("delta"):
+        return "reasoning"
+    item = event.get("item")
+    if kind in {"item.updated", "item.completed"} and isinstance(item, dict):
+        if item.get("type") in {"reasoning", "agent_message"} and (item.get("text") or item.get("delta") or item.get("content")):
+            return "reasoning" if item["type"] == "reasoning" else "generating"
+    if kind == "turn.completed":
+        return "finishing"
+    return None
 
 
 class LlmGateway:
@@ -199,16 +219,20 @@ class LlmGateway:
         errors = [line for line in lines if " error" in line.lower() or line.lower().startswith("error")]
         return (errors or lines or [""])[-1][:1000]
 
-    async def _complete_codex_cli(self, system: str, user: str) -> Optional[str]:
+    async def _codex_cli_events(self, system: str, user: str, *, idle_seconds: float, total_seconds: float):
+        """Shared isolated subprocess transport for text completion and streaming.
+
+        No host tools; successful final file is authoritative. Heartbeats, startup
+        and transport errors are not inference progress.
+        """
         executable = self._codex_cli_path()
         if not executable:
-            return None
-        with tempfile.TemporaryDirectory(prefix="finflow-codex-") as directory:
+            raise RuntimeError("Codex CLI executable unavailable")
+        with tempfile.TemporaryDirectory(prefix="finflow-codex-text-") as directory:
             output_path = Path(directory) / "result.txt"
             command = [
-                executable, "exec", "--ephemeral", "--ignore-rules", "--skip-git-repo-check",
-                "--ignore-user-config", "--disable", "plugins",
-                "--sandbox", "read-only", "-C", directory,
+                executable, "exec", "--json", "--ephemeral", "--ignore-rules", "--skip-git-repo-check",
+                "--ignore-user-config", "--disable", "plugins", "--sandbox", "read-only", "-C", directory,
                 "-c", 'model_reasoning_effort="%s"' % settings.codex_cli_reasoning_effort,
             ]
             if settings.codex_cli_force_http:
@@ -226,108 +250,143 @@ class LlmGateway:
             if model:
                 command.extend(["--model", model])
             command.append("-")
-            prompt = self._codex_cli_prompt(system, user)
+            loop = asyncio.get_running_loop()
+            started = last = loop.time()
+            last_kind = "waiting"
+            last_item = None
+            completed = False
             process = await asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, env=self._codex_cli_environment(Path(directory)),
+                limit=8 * 1024 * 1024,
             )
-            try:
-                _, stderr = await asyncio.wait_for(
-                process.communicate(prompt.encode("utf-8", errors="replace")), timeout=settings.codex_cli_timeout_seconds
-                )
-            except asyncio.TimeoutError as exception:
-                process.kill()
-                await process.wait()
-                raise CodexCliTimeout(f"Codex CLI 文本生成超时（{settings.codex_cli_timeout_seconds:g} 秒）") from exception
-            except asyncio.CancelledError:
-                if process.returncode is None:
-                    process.kill()
-                await process.wait()
-                raise
-            if process.returncode != 0:
-                detail = self._codex_cli_error(stderr)
-                raise RuntimeError("Codex CLI 调用失败" + ("：" + detail if detail else ""))
-            if not output_path.exists() or not output_path.read_text(encoding="utf-8").strip():
-                raise RuntimeError("Codex CLI 没有返回可用内容")
-            return output_path.read_text(encoding="utf-8").strip()
-
-    async def _stream_codex_cli(self, system: str, user: str) -> AsyncIterator[str]:
-        executable = self._codex_cli_path()
-        if not executable:
-            return
-        with tempfile.TemporaryDirectory(prefix="finflow-codex-stream-") as directory:
-            output_path = Path(directory) / "result.txt"
-            command = [
-                executable, "exec", "--json", "--ephemeral", "--ignore-rules", "--skip-git-repo-check",
-                "--ignore-user-config", "--disable", "plugins",
-                "--sandbox", "read-only", "-C", directory,
-                "-c", 'model_reasoning_effort="%s"' % settings.codex_cli_reasoning_effort,
-            ]
-            if settings.codex_cli_force_http:
-                command.extend([
-                    "-c", 'model_provider="finflow-http"',
-                    "-c", 'model_providers.finflow-http.name="OpenAI HTTPS"',
-                    "-c", "model_providers.finflow-http.requires_openai_auth=true",
-                    "-c", "model_providers.finflow-http.supports_websockets=false",
-                ])
-            command.extend(["-o", str(output_path)])
-            model = self._codex_cli_model()
-            if model:
-                command.extend(["--model", model])
-            command.append("-")
-            process = await asyncio.create_subprocess_exec(
-                *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, env=self._codex_cli_environment(Path(directory)),
-            )
-            emitted = ""
-            stderr = b""
-            stderr_task: asyncio.Task[bytes] | None = None
-            try:
-                assert process.stdin is not None
-                assert process.stdout is not None
-                assert process.stderr is not None
+            stderr_buffer = b""
+            async def stderr_tail():
+                nonlocal stderr_buffer
+                while chunk := await process.stderr.read(8192):
+                    stderr_buffer = (stderr_buffer + chunk)[-32768:]
+                return stderr_buffer
+            stderr_task = asyncio.create_task(stderr_tail())
+            async def feed():
                 process.stdin.write(self._codex_cli_prompt(system, user).encode("utf-8"))
                 await process.stdin.drain()
                 process.stdin.close()
-                stderr_task = asyncio.create_task(process.stderr.read())
-                async with asyncio.timeout(settings.codex_cli_timeout_seconds):
-                    async for raw_line in process.stdout:
-                        try:
-                            event = json.loads(raw_line.decode("utf-8"))
-                        except (UnicodeDecodeError, json.JSONDecodeError):
-                            continue
-                        text = extract_codex_stream_text(event)
-                        if not text:
-                            continue
-                        chunk = text[len(emitted):] if text.startswith(emitted) else text
-                        if chunk:
-                            emitted += chunk
-                            yield chunk
-                    await process.wait()
-                stderr = await stderr_task
-            except TimeoutError as exception:
-                process.kill()
-                await process.wait()
-                if stderr_task is not None:
-                    await stderr_task
-                raise RuntimeError("Codex CLI 生成超时") from exception
-            except asyncio.CancelledError:
-                if process.returncode is None:
-                    process.kill()
-                await process.wait()
-                if stderr_task is not None:
-                    await stderr_task
+            feed_task = asyncio.create_task(feed())
+            def remaining():
+                now = loop.time()
+                if now - started >= total_seconds:
+                    raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行", kind="total")
+                if now - last >= idle_seconds:
+                    raise CodexCliTimeout(f"模型生成超时：连续 {idle_seconds:g} 秒未返回有效进展，未保存成果；可继续执行")
+                return min(total_seconds - (now - started), idle_seconds - (now - last))
+            try:
+                logging.getLogger(__name__).info("Text inference started model=%s input_chars=%d idle=%gs total=%gs", model, len(system)+len(user), idle_seconds, total_seconds)
+                yield {"type": "progress", "phase": "waiting", "elapsedSeconds": 0}
+                while True:
+                    try:
+                        raw = await asyncio.wait_for(process.stdout.readline(), remaining())
+                    except asyncio.TimeoutError:
+                        remaining()
+                        raise
+                    if not raw:
+                        break
+                    try:
+                        event = json.loads(raw)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("type") in {"turn.failed", "response.failed"}:
+                        raise RuntimeError("Codex CLI 调用失败：" + str(event.get("error", ""))[:1000])
+                    event_type = event.get("type")
+                    if event_type in {"thread.started", "turn.started"}:
+                        # Startup is useful diagnostic evidence, not proof of
+                        # model generation and never a reset of the idle clock.
+                        last_kind = "connected" if event_type == "thread.started" else "model_started"
+                        yield {"type": "progress", "phase": last_kind, "elapsedSeconds": round(loop.time()-started, 1)}
+                    kind = codex_progress_kind(event)
+                    # Repeated cumulative item events do not count as new activity.
+                    item = event.get("item")
+                    duplicate = isinstance(item, dict) and item == last_item
+                    if kind and not duplicate:
+                        last = loop.time()
+                        last_kind = kind
+                        if isinstance(item, dict):
+                            last_item = item
+                        yield {"type": "progress", "phase": kind, "elapsedSeconds": round(last-started, 1)}
+                    if event.get("type") == "turn.completed":
+                        completed = True
+                    chunk = extract_codex_stream_text(event)
+                    if chunk:
+                        yield {"type": "text", "text": chunk}
+                try:
+                    await asyncio.wait_for(process.wait(), remaining())
+                except asyncio.TimeoutError:
+                    remaining()
+                    raise
+                stderr = await asyncio.wait_for(stderr_task, remaining())
+                await asyncio.wait_for(feed_task, remaining())
+                if process.returncode != 0:
+                    raise RuntimeError("Codex CLI 调用失败：" + self._codex_cli_error(stderr))
+                final = output_path.read_text(encoding="utf-8").strip() if output_path.exists() else ""
+                if not completed or not final:
+                    raise RuntimeError("Codex CLI 没有返回完整可用内容")
+                logging.getLogger(__name__).info("Text inference completed model=%s elapsed=%.1fs output_chars=%d", model, loop.time()-started, len(final))
+                yield {"type": "complete", "content": final}
+            except CodexCliTimeout:
+                # Do not retain or expose raw stderr (may contain source data).
+                diagnostic = stderr_buffer.decode("utf-8", errors="replace").lower()
+                categories = [name for name, markers in {
+                    "connectivity": ("connection reset", "stream disconnected", "could not connect", "network"),
+                    "auth": ("unauthorized", "401", "token expired"),
+                    "rate_limit": ("429", "rate limit", "quota"),
+                    "provider_error": ("502", "503", "504"),
+                    "provider_timeout": ("timed out", "timeout"),
+                }.items() if any(marker in diagnostic for marker in markers)]
+                logging.getLogger(__name__).warning("Text inference timeout model=%s elapsed=%.1fs last_phase=%s idle=%.1fs diagnostics=%s", model, loop.time()-started, last_kind, loop.time()-last, ",".join(categories) or "no-provider-diagnostic")
                 raise
-            if process.returncode != 0:
-                detail = self._codex_cli_error(stderr)
-                raise RuntimeError("Codex CLI 调用失败" + ("：" + detail if detail else ""))
-            final = output_path.read_text(encoding="utf-8").strip() if output_path.exists() else ""
-            if final.startswith(emitted):
-                final = final[len(emitted):]
-            if final:
-                yield final
-            elif not emitted:
-                raise RuntimeError("Codex CLI 没有返回可用内容")
+            finally:
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                await process.wait()
+                for task in (feed_task, stderr_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(feed_task, stderr_task, return_exceptions=True)
+
+    async def _complete_codex_cli(self, system: str, user: str, *, idle_seconds=None, total_seconds=None, on_progress=None) -> Optional[str]:
+        from contextlib import aclosing
+        idle = settings.codex_cli_timeout_seconds if idle_seconds is None else idle_seconds
+        total = settings.codex_cli_timeout_seconds if total_seconds is None else total_seconds
+        async with aclosing(self._codex_cli_events(system, user, idle_seconds=idle, total_seconds=total)) as events:
+            async for event in events:
+                if event["type"] == "progress" and on_progress:
+                    on_progress(event)
+                if event["type"] == "complete":
+                    return event["content"]
+        raise RuntimeError("Codex CLI 没有返回完整可用内容")
+
+    async def _stream_codex_cli(self, system: str, user: str) -> AsyncIterator[str]:
+        from contextlib import aclosing
+        emitted = ""
+        async with aclosing(self._codex_cli_events(system, user, idle_seconds=settings.codex_cli_timeout_seconds,
+                                                   total_seconds=settings.codex_cli_timeout_seconds)) as events:
+            async for event in events:
+                if event["type"] == "text":
+                    text = event["text"]
+                    chunk = text[len(emitted):] if text.startswith(emitted) else text
+                    if chunk:
+                        emitted += chunk
+                        yield chunk
+                elif event["type"] == "complete":
+                    final = event["content"]
+                    if final.startswith(emitted):
+                        final = final[len(emitted):]
+                    if final:
+                        yield final
 
     def _codex_cli_prompt(self, system: str, user: str) -> str:
         return (

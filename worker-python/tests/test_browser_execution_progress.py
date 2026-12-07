@@ -157,3 +157,14 @@ def test_truncated_exploration_batch_only_allows_read_only_tail():
             {'model_output': {'action': [end]}, 'result': [{'metadata': {'executedAction': end}}]}]})
     assert classify({'find_elements': {}}) == 'NOT_STARTED'
     assert classify({'workflow_click': {'effect': 'write'}}) == 'UNKNOWN'
+
+def test_uploads_are_preparation_not_final_business_submission():
+    tracker=ExecutionProgress({'history':{'history':[
+        {'model_output':{'action':[{'workflow_attach':{'aliases':['report']}}]}},
+        {'model_output':{'action':[{'workflow_verify_attachments':{}}]}},
+        {'model_output':{'action':[{'workflow_click':{'effect':'write'}}]}}
+    ]}})
+    tracker.event('completed');tracker.event('completed')
+    assert tracker.snapshot()['submissionState']=='NOT_STARTED'
+    assert phase(tracker.snapshot(),'prepare')['status']=='SUCCEEDED'
+    assert phase(tracker.snapshot(),'submit')['status']=='PENDING'

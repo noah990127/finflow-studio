@@ -27,6 +27,8 @@ class FixedWorkServiceTest {
     @Autowired tools.jackson.databind.ObjectMapper json;
     @org.junit.jupiter.api.BeforeEach void resetGenerator() { worker.generate = request -> Map.of("content","result"); }
     @Autowired FixedWorkService fixed;
+    @Autowired AssistantExecutionService execution;
+    @Autowired AgentWorkService works;
     @Autowired ExecutionReviewController reviews;
     @MockitoBean BrowserAgentService browserValidation;
     @Autowired ProjectService projects;
@@ -38,6 +40,607 @@ class FixedWorkServiceTest {
     @Autowired TechnicalArtifactService technicalArtifacts;
     @Autowired TechnicalExecutionJournal journal;
     @Autowired com.finflow.studio.workspace.ResourceVisibilityService visibility;
+
+    @Autowired TechnicalWorkflowPlanService technicalPlans;
+
+    @Test void technicalFirstPlansBeforeBusinessProjectionAndExecutesGenerationWithoutAgentUpdates() throws Exception {
+        var c=seed();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{
+            // The frozen outer contract and actual native generation subgraph
+            // both exist before any model invocation.
+            assertThat(technicalPlans.get(c.run())).isPresent();
+            assertThat(jdbc.sql("select count(*) from document_generation_job where last_run_id=:r")
+                    .param("r",c.run()).query(Integer.class).single()).isEqualTo(1);
+            calls.incrementAndGet();
+            String prompt=request.get("prompt").toString();
+            if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
+            return Map.of("content",prompt.contains("阶段1：")?facts():"# R01 approved artifact");
+        };
+        var plan=Map.<String,Object>of("title","采购知识建模","components",List.of(
+                Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),
+                        "arguments",Map.of("title","采购知识建模","instruction","Use exact evidence",
+                                "source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
+                                "output_specs",List.of(Map.of("key","flow","fileName","flow.md"),Map.of("key","gaps","fileName","gaps.md"),Map.of("key","report","fileName","report.md"))))),
+                "businessStages",List.of(Map.of("id","analysis","title","业务知识建模","goal","生成三个成果","acceptance","核对原文","componentIds",List.of("generate"))));
+        var installed=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan));
+        assertThat(installed.get("success")).isEqualTo(true);
+        var hash=technicalPlans.get(c.run()).orElseThrow().hash();
+        assertThat(calls.get()).isZero();
+        assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::status).containsExactly("PENDING");
+        var fake=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.update","arguments",Map.of("stages",List.of(Map.of("id","fake","status","SUCCEEDED")))));
+        assertThat(fake.get("success")).isEqualTo(true);
+        assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::id).containsExactly("analysis");
+        var result=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(result.get("success")).isEqualTo(true);
+        assertThat(calls.get()).isEqualTo(5);
+        var receipts=technicalPlans.get(c.run()).orElseThrow();
+        assertThat(receipts.hash()).isEqualTo(hash);
+        assertThat(receipts.receipts()).extracting(TechnicalWorkflowPlanService.Receipt::status).containsExactly("SUCCEEDED");
+        assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::status).containsExactly("SUCCEEDED");
+        assertThat(works.stages(c.run()).getFirst().outputs()).hasSize(3);
+        var def=fixed.state(c.project(),c.session()).definition();
+        assertThat(def).isNotNull();
+        assertThat(def.implementation().steps()).hasSize(5);
+        var again=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(again.get("success")).isEqualTo(true);
+        assertThat(calls.get()).isEqualTo(5);
+        assertThat(fixed.state(c.project(),c.session()).definition().id()).isEqualTo(def.id());
+        completeAgent(c);fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),UUID.randomUUID().toString()));
+        assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+        assertThat(fixed.state(c.project(),c.session()).definition().hash()).isEqualTo(def.hash());
+        assertThat(calls.get()).isEqualTo(10);
+    }
+
+    @Test void structuredViewsUseOneReviewedModelAndSameFixedReplayDefinition() throws Exception {
+        var c=seed();var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{calls.incrementAndGet();var prompt=r.get("prompt").toString();
+            if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
+            assertThat(prompt).startsWith(EvidenceModel.MARKER);return Map.of("content",json.writeValueAsString(EvidenceModelTest.model()));};
+        var plan=Map.<String,Object>of("title","共享建模", "components",List.of(Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of("title","业务梳理","instruction","依原文建模，不猜测顺序","source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),"output_specs",List.of(Map.of("key","flow","fileName","flow.md","view","FLOW"),Map.of("key","gaps","fileName","gaps.md","view","GAPS"),Map.of("key","report","fileName","report.md","view","REPORT"))))),"businessStages",List.of(Map.of("id","analysis","title","建模","goal","生成三份视图","acceptance","核对原文","componentIds",List.of("generate"))));
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan)).get("success")).isEqualTo(true);
+        var result=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(result.get("success")).withFailMessage(result.toString()).isEqualTo(true);assertThat(calls.get()).isEqualTo(2);
+        var def=fixed.state(c.project(),c.session()).definition();assertThat(def.implementation().steps()).extracting(FixedWorkDefinition.Step::kind).containsExactly("PROMPT","QUALITY","TOOL","TOOL","TOOL");
+        var outputs=works.stages(c.run()).getFirst().outputs();assertThat(outputs).hasSize(3);
+        for(var ref:outputs){var content=java.nio.file.Files.readString(files.filePath(ref.resourceId(),ref.version()));assertThat(content).contains("F01","G01","input.csv · v1");}
+        completeAgent(c);fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),UUID.randomUUID().toString()));
+        var replay=waitRun(c);assertThat(replay.status()).withFailMessage(replay.error()).isEqualTo("SUCCEEDED");assertThat(calls.get()).isEqualTo(4);
+        assertThat(fixed.state(c.project(),c.session()).definition().hash()).isEqualTo(def.hash());
+    }
+
+    @Test void structuredReviewRepairsInvalidCitationProtocolAndAppliesOnlyRecordPatch() throws Exception {
+        var c=seed();var calls=new java.util.concurrent.atomic.AtomicInteger();var reviews=new java.util.concurrent.atomic.AtomicInteger();
+        var original=EvidenceModelTest.model();var f=original.facts().getFirst();
+        var wrong=new EvidenceModel.Model(original.schema(),original.scope(),List.of(new EvidenceModel.Fact(f.id(),f.kind(),"原文金额为20",f.source(),"@E0001","编号")),original.nodes(),original.relationships(),original.uncertainties(),original.checks());
+        worker.generate=r->{calls.incrementAndGet();var prompt=r.get("prompt").toString();
+            if(prompt.startsWith("质量验收：")){
+                int n=reviews.incrementAndGet();if(n>5)return Map.of("content",accepted());
+                var inputs=(Map<?,?>)r.get("inputs");assertThat(inputs.get("source_evidence_0").toString()).contains("@E0001");
+                assertThat(inputs.get("prior_review_decisions")).isNull();
+                assertThat(prompt).contains("唯一编号协议");
+                return Map.of("content",json.writeValueAsString(Map.of("findings",List.of(Map.of("artifact","artifact_1","severity","BLOCKER","issue","F01金额错误","revision","F01改为10","observed","artifact_1:F01","basis",n==1?"不存在的引文":"source_evidence_0:@E0001","criterion","SOURCE_CONFLICT","claimField","text","claimValue",json.readTree(inputs.get("artifact_1").toString()).path("facts").get(0).path("text").asText())))));
+            }
+            if(prompt.startsWith("质量修订：")){assertThat(prompt).contains("仅允许编号级编辑");return Map.of("content",json.writeValueAsString(Map.of("edits",List.of(Map.of("collection","facts","id","F01","record",new EvidenceModel.Fact(f.id(),f.kind(),f.text(),f.source(),"@E0001","编号"))))));}
+            return Map.of("content",json.writeValueAsString(wrong));};
+        var args=new LinkedHashMap<>(seedGeneration(c,c.input()));
+        args.put("output_specs",List.of(Map.of("key","flow","fileName","flow.md","view","FLOW"),Map.of("key","gaps","fileName","gaps.md","view","GAPS"),Map.of("key","report","fileName","report.md","view","REPORT")));
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});assertThat(calls.get()).isEqualTo(9);assertThat(reviews.get()).isEqualTo(6);
+        for(var raw:(List<?>)result.get("artifacts")){var ref=(Map<?,?>)raw;var content=java.nio.file.Files.readString(files.filePath(ref.get("resourceId").toString(),((Number)ref.get("version")).intValue()));assertThat(content).contains("原文金额为10").doesNotContain("原文金额为20");}
+        assertThat(jdbc.sql("select count(*) from artifact_quality_event where event_type='STALE_FINDINGS_RECHECK'").query(Integer.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("select status from artifact_quality_checkpoint where session_id=:s").param("s",c.session()).query(String.class).single()).isEqualTo("PASSED");
+    }
+
+    @Test void technicalPlanRecoveryKeepsFrozenGraphAndAlreadyGeneratedReceipts(){
+        var c=seed();
+        var plan=Map.<String,Object>of("title","恢复测试","components",List.of(
+                Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),
+                        "arguments",Map.of("title","采购知识建模","instruction","Use exact evidence",
+                                "source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
+                                "output_specs",List.of(Map.of("key","flow","fileName","flow.md"),Map.of("key","gaps","fileName","gaps.md"),Map.of("key","report","fileName","report.md"))))),
+                "businessStages",List.of(Map.of("id","analysis","title","业务知识建模","goal","生成三个成果","acceptance","核对原文","componentIds",List.of("generate"))));
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan)).get("success")).isEqualTo(true);
+        var hash=technicalPlans.get(c.run()).orElseThrow().hash();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{
+            String prompt=request.get("prompt").toString();
+            if(prompt.contains("阶段1："))return Map.of("content",facts());
+            if(prompt.contains("gaps.md"))throw new IllegalStateException("simulated unavailable model");
+            calls.incrementAndGet();return Map.of("content","# R01 approved artifact");
+        };
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of())).get("success")).isEqualTo(false);
+        var original=works.stages(c.run()).getFirst().outputs();
+        assertThat(original).hasSize(1);
+        var jobId=jdbc.sql("select id from document_generation_job where last_run_id=:r").param("r",c.run()).query(String.class).single();
+        var next=newGenerationRun(c,"FAILED");
+        assertThat(fixed.prepareGenerationResume(next.run())).isPresent();
+        technicalPlans.adoptGenerationResume(next.run(),c.run());
+        worker.generate=request->{
+            String prompt=request.get("prompt").toString();
+            assertThat(prompt).doesNotContain("当前阶段只生成一个最终成果：flow.md","阶段1：");
+            if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
+            return Map.of("content","# R01 approved artifact");
+        };
+        assertThat(execution.callContinuousTool(next.run(),"token",Map.of("tool","work.run_components","arguments",Map.of())).get("success")).isEqualTo(true);
+        assertThat(technicalPlans.get(next.run()).orElseThrow().hash()).isEqualTo(hash);
+        assertThat(jdbc.sql("select id from document_generation_job where last_run_id=:r").param("r",next.run()).query(String.class).single()).isEqualTo(jobId);
+        assertThat(works.stages(next.run()).getFirst().outputs()).containsAll(original).hasSize(3);
+    }
+
+    @Test void technicalPlanResolvesExactAcceptedVersionHandoffAndDoesNotBypassBrowserAuthorization(){
+        var c=seed();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{calls.incrementAndGet();String prompt=request.get("prompt").toString();
+            return Map.of("content",prompt.startsWith("质量验收：")?accepted():prompt.contains("阶段1：")?facts():"# R01 approved");};
+        var attachments=new ArrayList<Map<String,Object>>();
+        for(int i=0;i<3;i++)attachments.add(Map.of("alias","file"+i,"resourceId",Map.of("$component","generate","path","/artifacts/"+i+"/resourceId"),
+                "version",Map.of("$component","generate","path","/artifacts/"+i+"/version")));
+        var plan=Map.<String,Object>of("title","采购知识建模与交付","components",List.of(
+                Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of(
+                        "title","采购知识建模","instruction","Use exact evidence","source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
+                        "output_specs",List.of(Map.of("key","flow","fileName","flow.md"),Map.of("key","gaps","fileName","gaps.md"),Map.of("key","report","fileName","report.md")))),
+                Map.of("id","deliver","tool","browser.delegate","dependsOn",List.of("generate"),"arguments",Map.of(
+                        "url","https://mail-technical-fixture.invalid/","goal","仅测试计划中三份文件的附件交付","human_login",false,"allowed_domains",List.of("mail-technical-fixture.invalid"),"attachment_refs",attachments))),
+                "businessStages",List.of(Map.of("id","analysis","title","业务建模","goal","生成三个成果","acceptance","核对原文","componentIds",List.of("generate")),
+                        Map.of("id","delivery","title","成果交付","goal","交付三个成果","acceptance","核对实际结果","componentIds",List.of("deliver"))));
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan)).get("success")).isEqualTo(true);
+        var result=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(result.get("failureType")).isEqualTo("COMPONENT_AUTHORIZATION_REQUIRED");
+        var action=(Map<?,?>)result.get("requiredAction");assertThat(action.get("tool")).isEqualTo("browser.delegate");
+        var actual=(Map<?,?>)action.get("arguments");var refs=(List<?>)actual.get("attachment_refs");
+        var generated=works.stages(c.run()).getFirst().outputs();
+        assertThat(refs).hasSize(3);
+        for(int i=0;i<3;i++){var ref=(Map<?,?>)refs.get(i);assertThat(ref.get("resourceId")).isEqualTo(generated.get(i).resourceId());assertThat(ref.get("version")).isEqualTo(generated.get(i).version());}
+        assertThat(technicalPlans.get(c.run()).orElseThrow().receipts()).extracting(TechnicalWorkflowPlanService.Receipt::status).containsExactly("SUCCEEDED","READY");
+        assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::id).containsExactly("analysis","delivery");
+        assertThat(works.stages(c.run()).getLast().inputs()).isEqualTo(generated);
+        assertThat(calls.get()).isEqualTo(5);
+        execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(calls.get()).isEqualTo(5);
+        verify(browserValidation,never()).start(anyString(),anyMap());
+    }
+
+    @Test void terminalBrowserHandoffIsArchivedAndLinkedEvenWhenBusinessNeedsVerification(){
+        var c=seed();var taskId=UUID.randomUUID().toString();var stepId=UUID.randomUUID().toString();
+        var plan=Map.<String,Object>of("title","测试浏览器交付","components",List.of(Map.of("id","browser","tool","browser.delegate","arguments",Map.of("url","https://fixture.invalid/","goal","模拟核验","allowed_domains",List.of("fixture.invalid")),"dependsOn",List.of())),
+                "businessStages",List.of(Map.of("id","delivery","title","交付","goal","模拟交付","acceptance","核对本次结果","componentIds",List.of("browser"))));
+        technicalPlans.install(c.run(),plan);
+        String planId=jdbc.sql("select plan_id from assistant_run where id=:run").param("run",c.run()).query(String.class).single();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values(:id,:p,1,'browser.delegate','WRITE','交付','','{}','READ_ONLY',false,'SUCCEEDED')").param("id",stepId).param("p",planId).update();
+        jdbc.sql("update technical_component_execution set step_id=:step,status='DELEGATED',output_json=:output where run_id=:run and component_id='browser'").param("step",stepId).param("output",json.writeValueAsString(Map.of("taskId",taskId))).param("run",c.run()).update();
+        var actor=ActorContext.current();var format="browser-component-delivery-v1";var artifactName="browser-procedure-handoff.json";
+        var payload=json.writeValueAsString(Map.of("format",format,"taskId",taskId,"execution",Map.of("state","failed","submissionState","DISPATCHED"),"trace",Map.of("steps",List.of(Map.of("tool","workflow_click"))),"script",Map.of("state","DRAFT_RETAINED","executable",false)));
+        var raw=Map.<String,Object>of("id",taskId,"status",Map.of("state","failed"),"metadata",Map.of("sourceSubmissionState","DISPATCHED","componentDelivery",Map.of("format",format,"artifact",artifactName,"hash",HashSupport.sha256(payload),"scriptState","DRAFT_RETAINED")),
+                "artifacts",List.of(Map.of("artifactId","component-delivery","parts",List.of(Map.of("file",Map.of("name",artifactName,"bytes",Base64.getEncoder().encodeToString(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8))))))));
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,:actor,:session,:result)").param("id",taskId).param("step",stepId).param("actor",actor).param("session",c.session()).param("result",json.writeValueAsString(raw)).update();
+        var service=new BrowserAgentService(jdbc,json,null,"http://127.0.0.1:1","test-token-".repeat(4));
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"knowledge",files);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"fixedWorks",fixed);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"technicalArtifacts",technicalArtifacts);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"componentPlans",technicalPlans);
+        var status=service.status(taskId);assertThat(status).containsKey("componentDeliveryArchive").doesNotContainKey("savedProcedure");
+        var archive=technicalArtifacts.list("BROWSER_HANDOFF",taskId);assertThat(archive).hasSize(1);assertThat(technicalArtifacts.read(archive.getFirst())).isEqualTo(payload);
+        assertThat(visibility.internalIds(c.project())).contains(archive.getFirst().resourceId());
+        var receipt=technicalPlans.get(c.run()).orElseThrow().receipts().getFirst();
+        assertThat(receipt.status()).isEqualTo("NEEDS_VERIFICATION");assertThat(receipt.output()).containsKeys("taskId","componentDelivery").doesNotContainKey("procedure");
+        service.status(taskId);assertThat(technicalArtifacts.list("BROWSER_HANDOFF",taskId)).isEqualTo(archive);
+        assertThat(technicalPlans.get(c.run()).orElseThrow().receipts().getFirst().status()).isEqualTo("NEEDS_VERIFICATION");
+    }
+
+    @Test void directFirstRunUsesParsedPdfAndGeneratesReusableLogicOnlyAfterRealFiles() throws Exception {
+        var c=seed();
+        var source=files.importBytes(c.project(),"synthetic.pdf","application/pdf","synthetic test".getBytes());
+        for(int i=0;i<100 && !"READY".equals(files.get(source.id()).parseStatus());i++)Thread.sleep(20);
+        var versionId=jdbc.sql("select id from file_version where resource_id=:id and version_number=1").param("id",source.id()).query(String.class).single();
+        jdbc.sql("insert into knowledge_ref(id,project_id,resource_id,file_version_id,version_number,chunk_index,source_name,text_content,location_json,content_hash,created_at) values(:ref,:project,:resource,:version,1,0,'synthetic.pdf','R01 sample evidence','{\"page\":1}','fixture',current_timestamp)")
+                .param("ref",source.id()+":v1:0").param("project",c.project()).param("resource",source.id()).param("version",versionId).update();
+        var args=seedGeneration(c,source.id());
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{
+            calls.incrementAndGet();
+            if(request.get("prompt").toString().startsWith("质量验收："))return Map.of("content",accepted());
+            assertThat(request.get("inputs").toString()).contains("R01 sample evidence","page","version");
+            if(request.get("prompt").toString().contains("阶段1："))return Map.of("content",facts());
+            assertThat(request.get("inputs").toString()).contains("_shared_facts","R01");
+            return Map.of("content","# 独立报告 R01");
+        };
+        AssistantToolContracts.validate("document.generate_bundle",args);
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(calls.get()).isEqualTo(5);
+        assertThat((List<?>)result.get("artifacts")).hasSize(3);
+        var implementation=(FixedWorkDefinition)result.get("implementation");
+        assertThat(implementation.steps()).hasSize(5);
+        assertThat(implementation.steps().getLast().kind()).isEqualTo("QUALITY");
+        assertThat(implementation.steps().getFirst().inputs().getFirst().resourceId()).isEqualTo(source.id());
+        assertThat(implementation.steps().getFirst().code()).doesNotContain("R01 sample evidence");
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        var d=fixed.publish(c.run(),Map.of("implementation",implementation,"expected_version",0));
+        completeAgent(c);fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+        assertThat(calls.get()).isEqualTo(10);
+    }
+
+    private String accepted(){return "{\"accepted\":true,\"findings\":[]}";}
+    private String facts(){return "{\"facts\":[{\"id\":\"R01\",\"evidence\":\"synthetic\"}],\"uncertainties\":[],\"relationships\":[]}";}
+
+    private Map<String,Object> seedGeneration(Context c,String source){
+        var stage=new AgentWorkService.Stage("model","通用成果生成","RUNNING","","",List.of(new AgentWorkService.ResourceRef(source,1)),List.of());
+        jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run",c.run()).param("stages",json.writeValueAsString(List.of(stage))).update();
+        return Map.of("stage_id","model","title","通用成果生成","instruction","Use exact evidence",
+                "source_refs",List.of(Map.of("alias","source","resourceId",source,"version",1)),
+                "output_specs",List.of(Map.of("key","report","fileName","report.md"),Map.of("key","flow","fileName","flow.md"),Map.of("key","gaps","fileName","gaps.md","instruction","include uncertainty")));
+    }
+
+    private Context newGenerationRun(Context c,String previousStatus){
+        jdbc.sql("update assistant_run set status=:status where id=:id").param("status",previousStatus).param("id",c.run()).update();
+        var id=UUID.randomUUID().toString();
+        jdbc.sql("insert into assistant_context_snapshot(id,session_id,project_id,page,selection_json,allowed_resource_ids_json,resource_versions_json,context_hash,expires_at,created_at) values(:id,:s,:p,'project-home','{}','[]','{}','hash',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+                .param("id",id).param("s",c.session()).param("p",c.project()).update();
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at,execution_mode) values(:id,:s,:id,'继续执行','',1,'hash','READ_ONLY','RUNNING','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'AUTO')")
+                .param("id",id).param("s",c.session()).update();
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token) values(:id,:s,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token')")
+                .param("id",id).param("s",c.session()).update();
+        return new Context(c.project(),c.session(),id,c.input());
+    }
+
+    @Test void failedPhaseResumesAcrossAgentRunsWithoutRegeneratingSavedOutputs() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        var calls=new ArrayList<String>();
+        worker.generate=request->{var prompt=request.get("prompt").toString();calls.add(prompt);
+            if(prompt.contains("阶段1："))return Map.of("content",facts());
+            if(prompt.contains("flow.md（flow）"))throw new IllegalStateException("模型输出上限");
+            return Map.of("content","# " + prompt.substring(prompt.indexOf("当前阶段只生成一个最终成果"),Math.min(prompt.length(),prompt.indexOf("当前阶段只生成一个最终成果")+40)));};
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->fixed.generateMarkdownBundle(c.run(),args,()->{},e->{})).hasMessageContaining("输出上限");
+        assertThat(calls).hasSize(3);
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        var old=jdbc.sql("select stages_json from agent_work where run_id=:id").param("id",c.run()).query(String.class).single();
+        var first=json.readValue(old,AgentWorkService.Stage[].class)[0].outputs().getFirst();
+        var resumed=newGenerationRun(c,"FAILED");
+        var stored=fixed.prepareGenerationResume(resumed.run()).orElseThrow();
+        assertThat((tools.jackson.databind.JsonNode)json.valueToTree(stored)).isEqualTo(json.valueToTree(args));
+        worker.generate=request->{var prompt=request.get("prompt").toString();calls.add(prompt);
+            if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
+            assertThat(prompt).doesNotContain("阶段1：","report.md（report）");
+            assertThat(request.get("inputs").toString()).contains("R01");
+            return Map.of("content","# resumed report");};
+        var result=fixed.generateMarkdownBundle(resumed.run(),stored,()->{},e->{});
+        assertThat(calls).hasSize(6);
+        var outputs=(List<?>)result.get("artifacts");
+        assertThat(outputs).hasSize(3);
+        assertThat(((Map<?,?>)outputs.getFirst()).get("resourceId")).isEqualTo(first.resourceId());
+        assertThat(jdbc.sql("select count(*) from document_generation_job where session_id=:s").param("s",c.session()).query(Integer.class).single()).isEqualTo(1);
+        assertThat(fixed.generateMarkdownBundle(resumed.run(),stored,()->{},e->{}).get("artifacts")).isEqualTo(outputs);
+        assertThat(calls).hasSize(6);
+    }
+
+    @Test void legacyUnpublishedGenerationCanRecoverOriginalContractWithoutReplanning() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status,error_detail) values(:id,:plan,1,'document.generate_bundle','WRITE','旧生成','',:args,'CREATE_VERSION',false,'FAILED','输出上限；未保存不完整成果')")
+                .param("id",UUID.randomUUID().toString()).param("plan",c.run()).param("args",json.writeValueAsString(args)).update();
+        jdbc.sql("update assistant_run set status='FAILED' where id=:id").param("id",c.run()).update();
+        assertThat(fixed.state(c.project(),c.session()).preparation().state()).isEqualTo("RESUME_GENERATION");
+        var next=newGenerationRun(c,"FAILED");var request=fixed.prepareGenerationResume(next.run()).orElseThrow();
+        worker.generate=model->Map.of("content",model.get("prompt").toString().startsWith("质量验收：")?accepted():model.get("prompt").toString().contains("阶段1：")?facts():"# 独立成果");
+        assertThat((List<?>)fixed.generateMarkdownBundle(next.run(),request,()->{},e->{}).get("artifacts")).hasSize(3);
+    }
+
+    @Test void fixedReplayCanResumeIndividualGeneratedReport() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        worker.generate=r->Map.of("content",r.get("prompt").toString().startsWith("质量验收：")?accepted():r.get("prompt").toString().contains("阶段1：")?facts():"# 初次成果");
+        var first=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        var d=fixed.publish(c.run(),Map.of("implementation",first.get("implementation"),"expected_version",0));completeAgent(c);
+        var calls=new ArrayList<String>();
+        worker.generate=r->{var p=r.get("prompt").toString();calls.add(p);
+            if(p.contains("flow.md（flow）"))throw new IllegalStateException("生成中断");
+            return Map.of("content",p.contains("阶段1：")?facts():"# 新报告");};
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var failed=waitRun(c);assertThat(failed.status()).isEqualTo("FAILED");assertThat(failed.canResume()).isTrue();assertThat(calls).hasSize(3);
+        var saved=failed.stages().get(1).output().resourceId();
+        worker.generate=r->{var p=r.get("prompt").toString();calls.add(p);if(p.startsWith("质量验收："))return Map.of("content",accepted());assertThat(p).doesNotContain("阶段1：","report.md（report）");return Map.of("content","# 恢复成果");};
+        fixed.resume(c.project(),c.session(),failed.id(),new FixedWorkService.Resume(UUID.randomUUID().toString()));
+        var done=waitRun(c);assertThat(done.status()).isEqualTo("SUCCEEDED");assertThat(calls).hasSize(6);
+        assertThat(done.stages().get(1).output().resourceId()).isEqualTo(saved);
+    }
+
+    @Test void reviewRevisesOnlyAffectedFilesAndResumePreservesCommittedRevision() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        var calls=new ArrayList<String>();
+        var review=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{
+            var prompt=r.get("prompt").toString();calls.add(prompt);
+            if(prompt.contains("阶段1："))return Map.of("content",facts());
+            if(prompt.startsWith("质量验收：")){
+                if(review.incrementAndGet()==1)return Map.of("content","{\"accepted\":false,\"findings\":[{\"artifact\":\"artifact_1\",\"issue\":\"编号不一致\",\"revision\":\"对齐R01\",\"severity\":\"BLOCKER\",\"observed\":\"初稿\",\"basis\":\"synthetic\"},{\"artifact\":\"artifact_2\",\"issue\":\"流程遗漏\",\"revision\":\"补充已知分支\",\"severity\":\"BLOCKER\",\"observed\":\"初稿\",\"basis\":\"synthetic\"}]}");
+                return Map.of("content",accepted());
+            }
+            if(prompt.startsWith("质量修订：只修订成果 artifact_1"))return Map.of("content","# 修订后的报告 R01");
+            if(prompt.startsWith("质量修订：只修订成果 artifact_2"))throw new IllegalStateException("本阶段超时");
+            return Map.of("content","# 初稿 R01");
+        };
+        assertThatThrownBy(()->fixed.generateMarkdownBundle(c.run(),args,()->{},e->{})).hasMessageContaining("超时");
+        assertThat(calls).hasSize(7);assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        var saved=json.readValue(jdbc.sql("select stages_json from agent_work where run_id=:id").param("id",c.run()).query(String.class).single(),AgentWorkService.Stage[].class)[0];
+        assertThat(saved.outputs()).hasSize(3);
+        assertThat(saved.outputs().getFirst().version()).isEqualTo(2);
+        var resumed=newGenerationRun(c,"FAILED");
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        var contract=fixed.prepareGenerationResume(resumed.run()).orElseThrow();
+        worker.generate=r->{var p=r.get("prompt").toString();calls.add(p);
+            if(p.startsWith("质量验收："))return Map.of("content",accepted());
+            assertThat(p).startsWith("质量修订：只修订成果 artifact_2");
+            var frozen=(Map<?,?>)r.get("inputs");
+            assertThat(frozen.get("artifact_1")).isEqualTo("# 初稿 R01");
+            assertThat(frozen.get("bundle_repair_decisions").toString()).contains("编号不一致","流程遗漏");
+            return Map.of("content","# 修订后的流程 R01");};
+        var result=fixed.generateMarkdownBundle(resumed.run(),contract,()->{},e->{});
+        assertThat(calls).hasSize(9);
+        var outputs=(List<?>)result.get("artifacts");
+        assertThat(((Map<?,?>)outputs.get(0)).get("resourceId")).isEqualTo(saved.outputs().get(0).resourceId());
+        assertThat(((Map<?,?>)outputs.get(0)).get("version")).isEqualTo(2);
+        assertThat(((Map<?,?>)outputs.get(1)).get("version")).isEqualTo(2);
+        assertThat(((Map<?,?>)outputs.get(2)).get("version")).isEqualTo(1);
+        assertThat(fixed.publish(resumed.run(),Map.of("implementation",result.get("implementation"),"expected_version",0)).implementation().steps().getLast().kind()).isEqualTo("QUALITY");
+    }
+
+    @Test void advisoryFindingsNeverBlockDeliveryOrTriggerAnotherRewrite() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        var calls=new ArrayList<String>();
+        worker.generate=r->{
+            var p=r.get("prompt").toString();calls.add(p);
+            if(p.startsWith("质量验收："))return Map.of("content",json.writeValueAsString(Map.of("accepted",false,"findings",List.of(
+                    Map.of("artifact","artifact_1","severity","ADVISORY","issue","三份成果一致，建议增加非必要交叉引用","revision","可选优化"),
+                    Map.of("artifact","artifact_2","severity","ADVISORY","issue","未发现实质冲突，无需修订")))));
+            if(p.contains("阶段1："))return Map.of("content",facts());
+            assertThat(p).doesNotStartWith("质量修订");
+            return Map.of("content","# 已完成成果");
+        };
+        var generated=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(calls).hasSize(5);
+        var outputs=(List<?>)generated.get("artifacts");
+        assertThat(outputs).allMatch(o->Objects.equals(((Map<?,?>)o).get("version"),1));
+        var receipt=jdbc.sql("select details_json from artifact_quality_event where checkpoint_id in (select id from artifact_quality_checkpoint where session_id=:s) and event_type='ACCEPTED'")
+                .param("s",c.session()).query(String.class).single();
+        assertThat(receipt).contains("advisories","无需修订");
+        var definition=fixed.publish(c.run(),Map.of("implementation",generated.get("implementation"),"expected_version",0));
+        assertThat(definition.verified()).isFalse();
+        assertThat(fixed.state(c.project(),c.session()).runs()).isEmpty();
+    }
+
+    @Test void finalAdjudicationSeparatesPersistentBlockersFromNonBlockingAdvice() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        var reviews=new java.util.concurrent.atomic.AtomicInteger();
+        var revisions=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{
+            var prompt=r.get("prompt").toString();
+            if(prompt.contains("阶段1："))return Map.of("content",facts());
+            if(prompt.startsWith("质量验收：")){
+                reviews.incrementAndGet();
+                var inputs=(Map<?,?>)r.get("inputs");
+                if(inputs.containsKey("remaining_blockers")){
+                    assertThat(prompt).contains("最终阻断项裁决");
+                    return Map.of("content",json.writeValueAsString(Map.of("findings",List.of(Map.of("artifact","artifact_1","severity","ADVISORY","issue","实际要求已经满足，仅为措辞建议")))));
+                }
+                return Map.of("content",json.writeValueAsString(Map.of("findings",List.of(Map.of("artifact","artifact_1","severity","BLOCKER","issue","需要对齐依据","revision","核查 R01","observed","R01","basis","synthetic")))));
+            }
+            if(prompt.startsWith("质量修订：")){return Map.of("content","# R01 成果 修订"+revisions.incrementAndGet());}
+            return Map.of("content","# R01 成果");
+        };
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(((List<?>)result.get("artifacts"))).hasSize(3);
+        assertThat(reviews.get()).isEqualTo(4);
+        assertThat(revisions.get()).isEqualTo(2);
+        assertThat(((List<?>)result.get("artifacts"))).anyMatch(o->Objects.equals(((Map<?,?>)o).get("version"),3));
+        assertThat(jdbc.sql("select count(*) from artifact_quality_event where checkpoint_id in (select id from artifact_quality_checkpoint where session_id=:s) and event_type='BLOCKER_ADJUDICATION'").param("s",c.session()).query(Integer.class).single()).isEqualTo(1);
+    }
+
+    @Test void persistentMaterialDefectStaysBlockedEvenWhenModelClaimsAccepted() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        worker.generate=r->{
+            var prompt=r.get("prompt").toString();
+            if(prompt.contains("阶段1："))return Map.of("content",facts());
+            if(prompt.startsWith("质量验收："))
+                return Map.of("content",json.writeValueAsString(Map.of("accepted",true,"findings",List.of(Map.of("artifact","artifact_1","severity","BLOCKER","issue","原文依据缺失","revision","补充 R01","observed","初稿","basis","synthetic")))));
+            return Map.of("content","# 初稿");
+        };
+        assertThatThrownBy(()->fixed.generateMarkdownBundle(c.run(),args,()->{},e->{})).hasMessageContaining("1 项实质性阻断问题","原文依据缺失");
+        assertThat(jdbc.sql("select round_number from artifact_quality_checkpoint where session_id=:s").param("s",c.session()).query(Integer.class).single()).isZero();
+        assertThat(jdbc.sql("select count(*) from artifact_quality_event where checkpoint_id in (select id from artifact_quality_checkpoint where session_id=:s) and event_type='REVISION_STALLED'").param("s",c.session()).query(Integer.class).single()).isEqualTo(1);
+        assertThat(fixed.state(c.project(),c.session()).definition()).isNull();
+        assertThat(jdbc.sql("select status from artifact_quality_checkpoint where session_id=:s").param("s",c.session()).query(String.class).single()).isEqualTo("NEEDS_REVIEW");
+        // Simulate a legacy checkpoint with unclassified findings, including
+        // the exact shape of historical review failures. No draft is regenerated.
+        jdbc.sql("update artifact_quality_checkpoint set findings_json=:f where session_id=:s")
+                .param("f",json.writeValueAsString(List.of(Map.of("artifact","artifact_1","issue","无实质冲突，仅可读性建议","revision","无需修订"))))
+                .param("s",c.session()).update();
+        var next=newGenerationRun(c,"FAILED");
+        var resumed=fixed.prepareGenerationResume(next.run()).orElseThrow();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{calls.incrementAndGet();assertThat(r.get("prompt").toString()).startsWith("质量验收：");
+            return Map.of("content",json.writeValueAsString(Map.of("accepted",false,"findings",List.of(Map.of("artifact","artifact_1","severity","ADVISORY","issue","无需修订")))));};
+        var result=fixed.generateMarkdownBundle(next.run(),resumed,()->{},e->{});
+        assertThat(calls.get()).isEqualTo(1);
+        assertThat(((List<?>)result.get("artifacts"))).allMatch(o->Objects.equals(((Map<?,?>)o).get("version"),1));
+        assertThat(fixed.publish(next.run(),Map.of("implementation",result.get("implementation"),"expected_version",0)).verified()).isFalse();
+    }
+
+    @Test void invalidReviewAnchorAutomaticallyRetriesWithSpecificFeedback() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());var reviews=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{
+            var p=r.get("prompt").toString();
+            if(p.contains("阶段1："))return Map.of("content",facts());
+            if(p.startsWith("质量验收：")){
+                if(reviews.incrementAndGet()==1)return Map.of("content",json.writeValueAsString(Map.of("findings",List.of(Map.of("artifact","artifact_1","severity","BLOCKER","issue","编号错误","revision","修订编号","observed","不存在的文本","basis","synthetic")))));
+                var inputs=(Map<?,?>)r.get("inputs");
+                assertThat(inputs.get("validation_feedback").toString()).contains("artifact_1","observed");
+                assertThat(inputs.get("invalid_review_response").toString()).contains("不存在的文本");
+                return Map.of("content",accepted());
+            }
+            assertThat(p).doesNotStartWith("质量修订");
+            return Map.of("content","# 初稿");
+        };
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(reviews.get()).isEqualTo(2);
+        assertThat(((List<?>)result.get("artifacts"))).allMatch(o->Objects.equals(((Map<?,?>)o).get("version"),1));
+    }
+
+    @Autowired ArtifactQualityGate artifactQualityGate;
+    @Test void reviewProtocolRejectsWrongArtifactAndDerivesAcceptanceFromSeverity() {
+        var contract=new ArtifactQualityGate.Contract("必须注明原文依据","evidence",List.of("artifact_1","artifact_2"),2);
+        var input=Map.of("shared_evidence","编号 R01","artifact_1","报告使用R03","artifact_2","使用R01");
+        var blocker=Map.of("artifact","artifact_1","severity","BLOCKER","issue","编号错误","revision","改为R01","observed","报告使用R03","basis","编号 R01");
+        var verdict=artifactQualityGate.verdict(json.writeValueAsString(Map.of("accepted",true,"findings",List.of(blocker))),contract,input);
+        assertThat(verdict.accepted()).isFalse();
+        assertThat(verdict.findings()).hasSize(1);
+        var wrong=new LinkedHashMap<String,String>(blocker);wrong.put("artifact","artifact_2");
+        assertThatThrownBy(()->artifactQualityGate.verdict(json.writeValueAsString(Map.of("findings",List.of(wrong))),contract,input)).hasMessageContaining("原文引文");
+    }
+
+    @Test void reviewLineReferencesMustBelongToCurrentBoundArtifactAndSource() {
+        var contract=new ArtifactQualityGate.Contract("必须引用原文","evidence",List.of("artifact_1","artifact_2"),2);
+        var input=Map.of("shared_evidence","共享底稿","artifact_1","标题\n使用编号R03","artifact_2","同级成果 R01","source_evidence_0","原文\n编号应为R01");
+        var finding=new LinkedHashMap<String,String>(Map.of("artifact","artifact_1","severity","BLOCKER","issue","编号错误","revision","改为R01","observed","artifact_1： L2","basis","source_evidence_0:L2"));
+        var result=artifactQualityGate.verdict(json.writeValueAsString(Map.of("findings",List.of(finding))),contract,input);
+        assertThat(result.findings().getFirst().observed()).isEqualTo("使用编号R03");
+        assertThat(result.findings().getFirst().basis()).isEqualTo("编号应为R01");
+        finding.put("observed","artifact_2:L1");
+        assertThatThrownBy(()->artifactQualityGate.verdict(json.writeValueAsString(Map.of("findings",List.of(finding))),contract,input)).hasMessageContaining("原文引文");
+        finding.put("observed","artifact_1:L999");
+        assertThatThrownBy(()->artifactQualityGate.verdict(json.writeValueAsString(Map.of("findings",List.of(finding))),contract,input)).hasMessageContaining("原文引文");
+    }
+
+    @Test void malformedAggregateReviewFallsBackToEachArtifactWithCompletePeerEvidence() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        var reviewed=new java.util.ArrayList<String>();var aggregate=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{
+            var p=r.get("prompt").toString();if(p.contains("阶段1："))return Map.of("content",facts());
+            if(p.startsWith("质量验收：")){
+                var inputs=(Map<?,?>)r.get("inputs");
+                for(var alias:List.of("artifact_1","artifact_2","artifact_3"))assertThat(inputs.containsKey(alias)).isTrue();
+                for(var alias:List.of("artifact_1","artifact_2","artifact_3"))
+                    if(p.contains("本次仅审核 "+alias)){reviewed.add(alias);return Map.of("content","PASS");}
+                aggregate.incrementAndGet();return Map.of("content","{\"findings\":[");
+            }
+            assertThat(p).doesNotStartWith("质量修订");
+            return Map.of("content","# 原稿");
+        };
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(aggregate).hasValue(2);
+        assertThat(reviewed).containsExactly("artifact_1","artifact_2","artifact_3");
+        assertThat(((List<?>)result.get("artifacts"))).hasSize(3);
+    }
+
+    @Test void externalReviewReopensOnlyQualityAndUpdatesDependentInputVersions() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        worker.generate=r->Map.of("content",r.get("prompt").toString().startsWith("质量验收：")?accepted():r.get("prompt").toString().contains("阶段1：")?facts():"# 原始初稿");
+        var first=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        var primary=works.stages(c.run()).getFirst();
+        var flagged=new AgentWorkService.Stage(primary.id(),primary.title(),"FAILED","后续复核发现原文明确要求遗漏","",primary.inputs(),primary.outputs());
+        var next=new AgentWorkService.Stage("delivery","后续交付","PENDING","","",primary.outputs(),List.of());
+        works.update(c.run(),Map.of("stages",List.of(flagged,next)));
+        assertThat(fixed.hasIncompleteGeneration(c.run())).isTrue();
+        var active=fixed.reopenGenerationReview(c.run(),works.stages(c.run())).orElseThrow();
+        assertThat(fixed.reopenGenerationReview(c.run(),works.stages(c.run()))).isEmpty();
+        var reviews=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{
+            var prompt=r.get("prompt").toString();var input=(Map<?,?>)r.get("inputs");
+            if(prompt.startsWith("质量验收：")){
+                assertThat(input.get("external_review_observations").toString()).contains("原文明确要求遗漏");
+                assertThat(input.get("source_evidence_0").toString()).contains("amount");
+                if(reviews.incrementAndGet()==1)return Map.of("content",json.writeValueAsString(Map.of("findings",List.of(Map.of("artifact","artifact_1","severity","BLOCKER","issue","缺少依据","revision","补充原文金额","observed","原始初稿","basis","amount")))));
+                return Map.of("content",accepted());
+            }
+            assertThat(prompt).startsWith("质量修订：只修订成果 artifact_1");
+            return Map.of("content","# 修订后原文金额");
+        };
+        var recovered=fixed.generateMarkdownBundle(c.run(),active,()->{},e->{});
+        var stages=works.stages(c.run());
+        assertThat(stages.getFirst().status()).isEqualTo("SUCCEEDED");
+        assertThat(stages.getFirst().outputs().getFirst().version()).isEqualTo(2);
+        assertThat(stages.getLast().inputs()).isEqualTo(stages.getFirst().outputs());
+        assertThat(fixed.hasIncompleteGeneration(c.run())).isFalse();
+        assertThat(((List<?>)recovered.get("artifacts"))).hasSize(3);
+    }
+
+    @Test void completedOlderDraftWithEditsResumesOnlyQualityValidation() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        worker.generate=r->Map.of("content",r.get("prompt").toString().startsWith("质量验收：")?accepted():r.get("prompt").toString().contains("阶段1：")?facts():"# 初稿");
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        var outputs=(List<?>)result.get("artifacts");var first=(Map<?,?>)outputs.getFirst();
+        var id=Objects.toString(first.get("resourceId"));files.createTextVersion(id,1,"# 人工修订".getBytes());
+        // Simulate a historical pre-quality job; the new engine must adopt the
+        // latest edited candidate version, not regenerate the draft or trust it blindly.
+        var plan=(FixedWorkDefinition)result.get("implementation");
+        var group=plan.businessStages().getFirst();
+        var old=new FixedWorkDefinition(plan.title(),plan.steps().subList(0,4),plan.modelSnapshot(),
+                List.of(new FixedWorkDefinition.BusinessStage(group.id(),group.title(),group.goal(),group.acceptance(),group.stepIds().subList(0,4),group.outcomes().subList(0,3))),
+                plan.results(),plan.inputGuide(),plan.checks().stream().filter(x->!x.stepId().equals(plan.steps().getLast().id())).toList());
+        var phases=Arrays.asList(json.readValue(jdbc.sql("select stages_json from document_generation_job where last_run_id=:r").param("r",c.run()).query(String.class).single(),FixedWorkService.StageResult[].class));
+        jdbc.sql("update document_generation_job set plan_json=:plan,stages_json=:phases where last_run_id=:r")
+                .param("plan",json.writeValueAsString(old)).param("phases",json.writeValueAsString(phases.subList(0,4))).param("r",c.run()).update();
+        jdbc.sql("delete from artifact_quality_checkpoint where id like :key").param("key","generation:"+result.get("generationId")+":%").update();
+        jdbc.sql("update assistant_run set status='FAILED' where id=:id").param("id",c.run()).update();
+        assertThat(fixed.state(c.project(),c.session()).preparation().state()).isEqualTo("RESUME_GENERATION");
+        var next=newGenerationRun(c,"FAILED");var restored=fixed.prepareGenerationResume(next.run()).orElseThrow();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=r->{calls.incrementAndGet();assertThat(r.get("prompt").toString()).startsWith("质量验收：");assertThat(r.get("inputs").toString()).contains("人工修订");return Map.of("content",accepted());};
+        var done=fixed.generateMarkdownBundle(next.run(),restored,()->{},e->{});
+        assertThat(calls).hasValue(1);
+        var finalRef=(Map<?,?>)((List<?>)done.get("artifacts")).getFirst();
+        assertThat(finalRef.get("resourceId")).isEqualTo(id);assertThat(finalRef.get("version")).isEqualTo(2);
+    }
+
+    @Test void fixedQualityRecoveryKeepsPreviouslyRevisedVersionAndNeverRerunsDrafts() throws Exception {
+        var c=seed();var args=seedGeneration(c,c.input());
+        worker.generate=r->Map.of("content",r.get("prompt").toString().startsWith("质量验收：")?accepted():r.get("prompt").toString().contains("阶段1：")?facts():"# 初稿");
+        var original=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        var d=fixed.publish(c.run(),Map.of("implementation",original.get("implementation"),"expected_version",0));completeAgent(c);
+        var calls=new ArrayList<String>();
+        worker.generate=r->{var prompt=r.get("prompt").toString();calls.add(prompt);
+            if(prompt.startsWith("质量验收："))return Map.of("content","{\"accepted\":false,\"findings\":[{\"artifact\":\"artifact_1\",\"issue\":\"A\",\"revision\":\"fix A\",\"severity\":\"BLOCKER\",\"observed\":\"初稿\",\"basis\":\"synthetic\"},{\"artifact\":\"artifact_2\",\"issue\":\"B\",\"revision\":\"fix B\",\"severity\":\"BLOCKER\",\"observed\":\"初稿\",\"basis\":\"synthetic\"}]}");
+            if(prompt.startsWith("质量修订：只修订成果 artifact_1"))return Map.of("content","# 修订A");
+            if(prompt.startsWith("质量修订：只修订成果 artifact_2"))throw new IllegalStateException("修订中断");
+            return Map.of("content",prompt.contains("阶段1：")?facts():"# 初稿");};
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var failed=waitRun(c);assertThat(failed.status()).isEqualTo("FAILED");assertThat(failed.canResume()).isTrue();
+        assertThat(failed.stages().get(1).output().version()).isEqualTo(2);assertThat(calls).hasSize(7);
+        worker.generate=r->{var p=r.get("prompt").toString();calls.add(p);
+            if(p.startsWith("质量验收："))return Map.of("content",accepted());
+            assertThat(p).startsWith("质量修订：只修订成果 artifact_2");return Map.of("content","# 修订B");};
+        fixed.resume(c.project(),c.session(),failed.id(),new FixedWorkService.Resume(UUID.randomUUID().toString()));
+        var done=waitRun(c);assertThat(done.status()).isEqualTo("SUCCEEDED");assertThat(calls).hasSize(9);
+        assertThat(done.stages().get(1).output()).isEqualTo(failed.stages().get(1).output());
+        assertThat(done.stages().get(2).output().version()).isEqualTo(2);
+        assertThat(done.quality().status()).isEqualTo("PASSED");
+    }
+
+    @Test void singleStructuredInferenceProducesThreeRealMarkdownFiles() throws Exception {
+        var c=seed();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request -> {calls.incrementAndGet();return Map.of("content","{\"report\":\"# 报告 R01\",\"flow\":\"# 流程 R01\",\"gaps\":\"# 缺口 R01\"}");};
+        var steps=new ArrayList<FixedWorkDefinition.Step>();
+        steps.add(new FixedWorkDefinition.Step("bundle","共享业务分析","PROMPT","Return one JSON object","bundle.json",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null))));
+        for(var key:List.of("report","flow","gaps")) {
+            var code=json.writeValueAsString(Map.of("tool","document.markdown","version",1,
+                    "arguments",Map.of("content",Map.of("$input","bundle","as","json","path","/"+key))));
+            steps.add(new FixedWorkDefinition.Step(key,key,"TOOL",code,key+".md",List.of(new FixedWorkDefinition.Input("bundle",null,"bundle",null))));
+        }
+        var group=new FixedWorkDefinition.BusinessStage("model","统一业务分析","生成三份报告","检验一致性",
+                steps.stream().map(FixedWorkDefinition.Step::id).toList(),List.of(new FixedWorkDefinition.Outcome("report","PRIMARY"),
+                new FixedWorkDefinition.Outcome("flow","PRIMARY"),new FixedWorkDefinition.Outcome("gaps","PRIMARY")));
+        var d=fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("统一业务分析",steps,Map.of(),List.of(group)),"expected_version",0));
+        completeAgent(c);
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var finished=waitRun(c);
+        assertThat(finished.status()).isEqualTo("SUCCEEDED");
+        assertThat(calls.get()).isEqualTo(1);
+        assertThat(finished.stages()).hasSize(4);
+        assertThat(finished.stages().getFirst().output().name()).endsWith(".json");
+        for(var stage:finished.stages().subList(1,4)) {
+            assertThat(stage.output().name()).endsWith(".md");
+            assertThat(java.nio.file.Files.readString(files.filePath(stage.output().resourceId(),stage.output().version()))).contains("R01");
+        }
+    }
 
     @Test void reviewsAreIdempotentOwnerScopedAndNeverAlterExecution() throws Exception {
         var c=seed();files.createTextVersion(c.input(),1,"https://example.org/quote".getBytes());var definition=publish(c,"TOOL","{\"tool\":\"research.fetch\",\"version\":1,\"arguments\":{\"url\":{\"$input\":\"source\"}}}");completeAgent(c);
@@ -161,6 +764,20 @@ class FixedWorkServiceTest {
         verify(browser, times(1)).status(id);
     }
 
+    @Test void failedBusinessDoesNotStopHandoffArchiveRetry(){
+        var browser=mock(BrowserAgentService.class);var reconciler=new TechnicalArchiveReconciler(jdbc,browser,journal);
+        var id=UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:id,'default','background-test','{}')").param("id",id).update();
+        var status=Map.of("state","failed");var metadata=Map.of("componentDelivery",Map.of("hash","receipt"));
+        when(browser.status(id)).thenReturn(Map.of("status",status,"metadata",metadata,"componentDeliveryIssue","temporary failure"),
+                Map.of("status",status,"metadata",metadata,"componentDeliveryArchive",Map.of("resourceId","saved")));
+        reconciler.reconcileBrowser(id);
+        assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id",id).query(Boolean.class).single()).isFalse();
+        reconciler.reconcileBrowser(id);
+        assertThat(jdbc.sql("select reconciled from browser_agent_task where task_id=:id").param("id",id).query(Boolean.class).single()).isTrue();
+        verify(browser,times(2)).status(id);verifyNoMoreInteractions(browser);
+    }
+
     @Test void backgroundKeepsFollowingFinalizationAfterBusinessCompletion() {
         var browser = mock(BrowserAgentService.class);
         var reconciler = new TechnicalArchiveReconciler(jdbc, browser, journal);
@@ -214,14 +831,28 @@ class FixedWorkServiceTest {
         var d = publish(c, "PROMPT", "固定提示词");
         var id = UUID.randomUUID().toString();
         var step = d.implementation().steps().getFirst();
-        journal.begin(id, d.id(), d.implementation(), step, 0, Map.of());
-        assertThatThrownBy(() -> journal.begin(id, d.id(), d.implementation(), step, 0, Map.of()))
+        journal.begin(id, d.id(), d.implementation(), step, 0, Map.of(), false);
+        assertThatThrownBy(() -> journal.begin(id, d.id(), d.implementation(), step, 0, Map.of(), false))
                 .isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
         journal.interrupted(id, "未收到明确结果，不自动重试");
         journal.archive(c.project(), id);
         assertThat(journal.entries(id).getFirst().get("status")).isEqualTo("NEEDS_VERIFICATION");
         assertThat(technicalArtifacts.list("EXECUTION", id)).hasSize(1);
     }
+    @Test void textGenerationFailureIsRecoverableAndKeepsSafeProgressMetadata() {
+        var c = seed();
+        var d = publish(c, "PROMPT", "固定提示词");
+        var id = UUID.randomUUID().toString();
+        var step = d.implementation().steps().getFirst();
+        journal.begin(id, d.id(), d.implementation(), step, 0, Map.of());
+        journal.modelProgress(id, step.id(), Map.of("phase","generating","attempt",2,"elapsedSeconds",500,"text","private content"));
+        journal.interrupted(id, "模型连续 420 秒未返回有效进展");
+        var entry = journal.entries(id).getFirst();
+        assertThat(entry.get("status")).isEqualTo("FAILED");
+        assertThat(entry.get("replaySafe")).isEqualTo(true);
+        assertThat(entry.get("progress").toString()).contains("generating", "500").doesNotContain("private content");
+    }
+
     @org.springframework.boot.test.context.TestConfiguration
     static class Config {
         @org.springframework.context.annotation.Bean
@@ -238,6 +869,11 @@ class FixedWorkServiceTest {
         FakeWorker() { super("http://127.0.0.1:1"); }
         @Override public ParsedDocument parse(java.nio.file.Path path, String name) {
             return new ParsedDocument(name,"text/plain",name,0,List.of(),List.of());
+        }
+        @Override @SuppressWarnings("unchecked")
+        public Map<String,Object> fixedWorkModelStreaming(Object request, java.util.function.Consumer<Map<String,Object>> progress) {
+            progress.accept(Map.of("type","progress","phase","generating","attempt",1,"elapsedSeconds",1));
+            return generate.apply((Map<String,Object>)request);
         }
         @Override @SuppressWarnings("unchecked")
         public Map<String,Object> fixedWorkModel(String operation, Object request) {
@@ -386,6 +1022,184 @@ class FixedWorkServiceTest {
                     .param("id", current.run()).update();
             assertThatThrownBy(() -> fixed.requirePublished(current.run())).hasMessageContaining("不属于当前工作");
         }
+    }
+
+    @Test void firstPassRetainsWholeWorkflowBeforePublicationAndWithoutSecondRun() {
+        var c=seed();
+        var r=new AgentWorkService.ResourceRef(c.input(),1);
+        var before=List.of(new AgentWorkService.Stage("prepare","准备材料","PENDING","依据输入生成材料","",List.of(r),List.of()),
+                new AgentWorkService.Stage("review","验收材料","PENDING","检查成果完整","",List.of(),List.of()));
+        works.update(c.run(),Map.of("stages",before));
+        var initial=fixed.state(c.project(),c.session()).capture();
+        assertThat(initial.totalStages()).isEqualTo(2);
+        assertThat(initial.readyStages()).isZero();
+        assertThat(initial.state()).isEqualTo("CAPTURED");
+        var first=new FixedWorkDefinition.Step("prepare","准备材料","PROMPT","处理输入","初稿.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null)));
+        var second=new FixedWorkDefinition.Step("review","验收材料","PROMPT","核对成果","最终.md",List.of(new FixedWorkDefinition.Input("draft",null,"prepare",null)));
+        var group1=new FixedWorkDefinition.BusinessStage("prepare","准备材料","依据输入生成材料","核对材料",List.of("prepare"),List.of(new FixedWorkDefinition.Outcome("prepare","PRIMARY")));
+        var group2=new FixedWorkDefinition.BusinessStage("review","验收材料","检查成果完整","核对最终成果",List.of("review"),List.of(new FixedWorkDefinition.Outcome("review","PRIMARY")));
+        var result=files.importBytes(c.project(),"初稿.md","text/markdown","sample".getBytes());
+        var out=new AgentWorkService.ResourceRef(result.id(),1);
+        var completed=new AgentWorkService.Stage("prepare","准备材料","SUCCEEDED","已完成","",List.of(r),List.of(out));
+        works.update(c.run(),Map.of("stages",List.of(completed,before.getLast())));
+        fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("示例",List.of(first),Map.of(),List.of(group1)),"expected_version",0));
+        var partial=fixed.state(c.project(),c.session()).capture();
+        assertThat(partial.totalStages()).isEqualTo(2);
+        assertThat(partial.readyStages()).isEqualTo(1);
+        assertThat(partial.stages().getFirst().goal()).isEqualTo("依据输入生成材料");
+        assertThat(partial.revision()).isGreaterThan(initial.revision());
+        works.update(c.run(),Map.of("stages",List.of(new AgentWorkService.Stage("review","验收材料","SUCCEEDED","","",List.of(out),List.of(out)))));
+        var definition=fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("示例",List.of(first,second),Map.of(),List.of(group1,group2)),"expected_version",1));
+        completeAgent(c);
+        var finalState=fixed.state(c.project(),c.session());
+        assertThat(finalState.capture().state()).isEqualTo("READY");
+        assertThat(finalState.capture().readyStages()).isEqualTo(2);
+        assertThat(finalState.runs()).isEmpty();
+        assertThat(definition.verified()).isFalse();
+        assertThat(fixed.state(c.project(),c.session()).capture().revision()).isEqualTo(finalState.capture().revision());
+        assertThat(jdbc.sql("select count(*) from workflow_capture_revision where session_id=:s").param("s",c.session()).query(Integer.class).single()).isEqualTo(finalState.capture().revision());
+    }
+
+    @Test void captureRetainsUnconfirmedExternalStageWithoutPublishingIt() {
+        var c=seed();
+        var result=files.importBytes(c.project(),"材料.md","text/markdown","sample".getBytes());
+        var ref=new AgentWorkService.ResourceRef(result.id(),1);
+        works.update(c.run(),Map.of("stages",List.of(new AgentWorkService.Stage("prepare","准备材料","SUCCEEDED","","",List.of(),List.of(ref)),
+                new AgentWorkService.Stage("deliver","外部交付","RUNNING","交付本轮材料","",List.of(ref),List.of()))));
+        var step=new FixedWorkDefinition.Step("prepare","准备材料","PROMPT","生成材料","材料.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null)));
+        var group=new FixedWorkDefinition.BusinessStage("prepare","准备材料","生成材料","核对材料",List.of("prepare"),List.of(new FixedWorkDefinition.Outcome("prepare","PRIMARY")));
+        var prefix=fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("示例",List.of(step),Map.of(),List.of(group)),"expected_version",0));
+        var task=UUID.randomUUID().toString();var sourceStep=UUID.randomUUID().toString();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values(:id,:plan,1,'browser.delegate','WRITE','交付','','{}','READ_ONLY',true,'SUCCEEDED')")
+                .param("id",sourceStep).param("plan",c.run()).update();
+        jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result,bound_stage_ids,reconciled) values(:task,:step,:owner,:session,:result,:stages,true)")
+                .param("task",task).param("step",sourceStep).param("owner",ActorContext.current()).param("session",c.session())
+                .param("result",json.writeValueAsString(Map.of("status",Map.of("state","failed"),"metadata",Map.of("sourceSubmissionState","UNKNOWN"))))
+                .param("stages",json.writeValueAsString(List.of("deliver"))).update();
+        completeAgent(c);
+        var state=fixed.state(c.project(),c.session());
+        assertThat(state.capture().state()).isEqualTo("VERIFY_REQUIRED");
+        assertThat(state.capture().totalStages()).isEqualTo(2);
+        assertThat(state.capture().readyStages()).isEqualTo(1);
+        assertThat(state.capture().stages().getLast().sourceTaskId()).isEqualTo(task);
+        assertThat(state.capture().stages().getLast().sourceStepId()).isEqualTo(sourceStep);
+        assertThat(state.capture().stages().getLast().inputs()).containsExactly(ref);
+        assertThat(state.definition().id()).isEqualTo(prefix.id());
+        assertThat(state.runs()).isEmpty();
+    }
+
+    @Test void mixedBrowserAttachmentReplayUsesCurrentFileRatherThanArchivedBytes() throws Exception {
+        var c=seed();
+        var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null)));
+        var group=new FixedWorkDefinition.BusinessStage("report","生成报告","生成报告","核对报告",List.of("report"),List.of(new FixedWorkDefinition.Outcome("report","PRIMARY")));
+        var old=fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("混合业务",List.of(step),Map.of(),List.of(group)),"expected_version",0));
+        fixed.startForAgent(c.run());var first=waitRun(c);assertThat(first.status()).isEqualTo("SUCCEEDED");
+        var output=first.stages().getFirst().output();
+        var ref=new AgentWorkService.ResourceRef(output.resourceId(),output.version());
+        var plan=List.of(new AgentWorkService.Stage("report","生成报告","SUCCEEDED","","",List.of(),List.of(ref)),
+                new AgentWorkService.Stage("delivery","网页交付","SUCCEEDED","","",List.of(ref),List.of()));
+        jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run",c.run()).param("stages",json.writeValueAsString(plan)).update();
+        var parameters=files.importBytes(c.project(),"参数.json","application/json","{}".getBytes()).id();
+        var task=UUID.randomUUID().toString();var hash="a".repeat(64);
+        var refs=List.of(new BrowserAttachmentSupport.Ref("report",output.resourceId(),output.version()));
+        var merged=fixed.retainBrowser(c.run(),task,hash,parameters,List.of("delivery"),old.id(),refs);
+        var browser=merged.implementation().steps().getLast();
+        assertThat(browser.inputs()).anyMatch(input->"report".equals(input.stepId()));
+        assertThat(FixedToolCall.attachmentBindings(FixedToolCall.parse(json,browser).arguments())).containsEntry("report","file1");
+        assertThat(browser.code()).doesNotContain("result",output.resourceId());
+        assertThat(merged.verified()).isFalse();
+        completeAgent(c);
+        var captured=new java.util.concurrent.atomic.AtomicReference<BrowserAttachmentSupport.Transfer>();
+        when(browserValidation.replayResult(eq(task),eq(hash),anyMap(),eq(c.session()),anyString(),any(),any(),any(BrowserAttachmentSupport.Transfer.class))).thenAnswer(call->{
+            captured.set(call.getArgument(7));
+            return new BrowserAgentService.ReplayResult("模拟交付验证",List.of());
+        });
+        worker.generate=request->Map.of("content","new report bytes");
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(merged.id(),UUID.randomUUID().toString()));
+        var repeated=waitRun(c);
+        assertThat(repeated.status()).isEqualTo("SUCCEEDED");
+        assertThat(captured.get()).isNotNull();
+        assertThat(new String(Base64.getDecoder().decode(captured.get().payloads().get("report")),java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("new report bytes");
+        assertThat(captured.get().manifest().getFirst().get("name")).isEqualTo("报告.md");
+    }
+
+    @Test void attachmentSelectionRejectsUnrelatedFilesAndUsesExactVersion() {
+        var c=seed();
+        var file=files.importBytes(c.project(),"模拟附件.md","text/markdown","first".getBytes());
+        files.createTextVersion(file.id(),1,"second".getBytes());
+        var stage=new AgentWorkService.Stage("deliver","交付","RUNNING","","",List.of(new AgentWorkService.ResourceRef(file.id(),1)),List.of());
+        var allowed=BrowserAttachmentSupport.parse(List.of(Map.of("alias","report","resourceId",file.id(),"version",1)),List.of(stage));
+        var transfer=BrowserAttachmentSupport.prepare(files,c.project(),allowed);
+        assertThat(new String(Base64.getDecoder().decode(transfer.payloads().get("report")))).isEqualTo("first");
+        assertThat(transfer.manifest().getFirst()).containsEntry("name","模拟附件.md").containsKey("sha256");
+        assertThatThrownBy(()->BrowserAttachmentSupport.parse(List.of(Map.of("alias","report","resourceId",file.id(),"version",2)),List.of(stage))).hasMessageContaining("已登记");
+        assertThatThrownBy(()->BrowserAttachmentSupport.prepare(files,"another-project",allowed)).hasMessageContaining("当前项目");
+    }
+
+    @Test void mixedBrowserArchivalAppendsScopedStageAndBindsCurrentUpstreamText() throws Exception {
+        var c=seed();
+        var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",c.input(),null,null)));
+        var group=new FixedWorkDefinition.BusinessStage("report","生成报告","生成报告","核对报告",List.of("report"),List.of(new FixedWorkDefinition.Outcome("report","PRIMARY")));
+        var old=fixed.publish(c.run(),Map.of("implementation",new FixedWorkDefinition("混合业务",List.of(step),Map.of(),List.of(group)),"expected_version",0));
+        fixed.startForAgent(c.run());var run=waitRun(c);assertThat(run.status()).isEqualTo("SUCCEEDED");
+        var output=run.stages().getFirst().output();
+        var report=new AgentWorkService.ResourceRef(output.resourceId(),output.version());
+        var plan=List.of(new AgentWorkService.Stage("report","生成报告","SUCCEEDED","","",List.of(),List.of(report)),
+                new AgentWorkService.Stage("delivery","浏览器交付","SUCCEEDED","","",List.of(report),List.of()));
+        var incomplete=new AgentWorkService.Work(c.run(),c.session(),"混合业务","FAILED","交付未完成","混合业务",Instant.now().minusSeconds(60),
+                List.of(plan.getFirst(),new AgentWorkService.Stage("delivery","浏览器交付","FAILED","交付未完成","",List.of(report),List.of())),Map.of("fixedRunId",run.id()));
+        var projected=fixed.overlay(c.project(),incomplete);
+        assertThat(projected.status()).isEqualTo("FAILED");
+        assertThat(projected.stages()).containsExactlyElementsOf(incomplete.stages());
+        assertThat(projected.result()).containsEntry("workStatus","MIXED_PARTIAL");
+        jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run",c.run()).param("stages",json.writeValueAsString(plan)).update();
+        var parameters=files.importBytes(c.project(),"参数.json","application/json","{\"body\":\"result\",\"subject\":\"报告\"}".getBytes()).id();
+        var task=UUID.randomUUID().toString();var hash="a".repeat(64);
+        assertThatThrownBy(()->fixed.retainBrowser(c.run(),task,hash,parameters,List.of("delivery"),"outdated")).hasMessageContaining("版本");
+        var merged=fixed.retainBrowser(c.run(),task,hash,parameters,List.of("delivery"),old.id());
+        assertThat(merged.version()).isEqualTo(old.version()+1);assertThat(merged.verified()).isFalse();
+        assertThat(merged.implementation().steps().getFirst()).isEqualTo(old.implementation().steps().getFirst());
+        assertThat(merged.implementation().modelSnapshot()).isEqualTo(old.implementation().modelSnapshot());
+        assertThat(merged.implementation().businessStages()).extracting(FixedWorkDefinition.BusinessStage::id).containsExactly("report","delivery");
+        var browser=merged.implementation().steps().getLast();
+        assertThat(browser.inputs()).anyMatch(input->"report".equals(input.stepId()));
+        var call=FixedToolCall.parse(json,browser);
+        var resolved=(Map<?,?>)FixedToolCall.bind(call.arguments(),Map.of("parameters","{\"body\":\"result\",\"subject\":\"报告\"}","upstream1","本轮新成果"),json);
+        assertThat(resolved.get("parameters")).isEqualTo(Map.of("body","本轮新成果","subject","报告"));
+        assertThat(fixed.retainBrowser(c.run(),task,hash,parameters,List.of("delivery"),old.id()).id()).isEqualTo(merged.id());
+        assertThat(fixed.state(c.project(),c.session()).runs()).hasSize(1); // archival never replays
+    }
+
+    @Test void archiveOnlyReviewPreservesFailedExecutionAndDoesNotInvokeModel() throws Exception {
+        var c = seed(); var d = publish(c,"PROMPT","固定提示词");
+        worker.generate = request -> { throw new IllegalStateException("模型生成超时"); };
+        fixed.startForAgent(c.run()); var failed = waitRun(c);
+        assertThat(failed.status()).isEqualTo("FAILED");
+        completeAgent(c);
+        var maintenance = UUID.randomUUID().toString();
+        jdbc.sql("""
+                insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at,execution_mode)
+                values (:id,:session,:context,'固化工序','',1,'hash','READ_ONLY','RUNNING','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'AUTO')
+                """).param("id",maintenance).param("session",c.session()).param("context",c.run()).update();
+        jdbc.sql("""
+                insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token)
+                values (:id,:session,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token')
+                """).param("id",maintenance).param("session",c.session()).update();
+        jdbc.sql("""
+                insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status)
+                values(:id,:plan,1,'agent.execute','READ','自主处理任务','','{}','READ_ONLY',false,'PENDING')
+                """).param("id",UUID.randomUUID().toString()).param("plan",maintenance).update();
+        assertThat(execution.completeExistingImplementationOnly(execution.get(maintenance),"固化工序",new LinkedHashMap<>())).isTrue();
+        var completed=execution.get(maintenance);
+        assertThat(completed.status()).isEqualTo("SUCCEEDED");
+        assertThat(completed.resultSummary()).contains("第 1 版已发布", "尚未通过成功运行验证", "未重新执行业务");
+        assertThat(completed.result()).containsEntry("workStatus","IMPLEMENTATION_ONLY");
+        var current=fixed.state(c.project(),c.session());
+        assertThat(current.definition().id()).isEqualTo(d.id());
+        assertThat(current.runs()).hasSize(1);
+        assertThat(current.runs().getFirst().id()).isEqualTo(failed.id());
+        assertThat(current.runs().getFirst().status()).isEqualTo("FAILED");
+        assertThat(works.list(c.project()).stream().filter(work -> work.sessionId().equals(c.session())).findFirst().orElseThrow().status()).isEqualTo("FAILED");
     }
 
     @Test void failedFixedAttemptDoesNotReplaceActiveAgentRecovery() throws Exception {

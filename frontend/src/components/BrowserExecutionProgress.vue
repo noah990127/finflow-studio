@@ -2,8 +2,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { Monitor } from 'lucide-vue-next'
 import { api, type BrowserExecutionProgress, type FixedRun } from '../api/client'
-import ProgressSteps from './ProgressSteps.vue'
-import { browserProgressSteps } from '../domain/progressSteps'
+import { browserProgressSteps, progressStepState } from '../domain/progressSteps'
 
 const props = defineProps<{ projectId: string; sessionId: string; run: FixedRun }>()
 const emit = defineEmits<{ summary: [text: string]; openViewer: [taskId: string] }>()
@@ -44,7 +43,12 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
     <div v-for="record in records" :key="record.taskId">
       <button v-if="record.remoteViewer?.available" class="viewer-link" @click="emit('openViewer',record.taskId)"><Monitor :size="14"/> 查看实时浏览器</button>
       <p v-if="!record.phases.length">{{ record.summary }}</p>
-      <ProgressSteps v-else :steps="browserProgressSteps(record.phases)" label="浏览器执行阶段"/>
+      <ul v-else class="browser-operation-log" aria-label="浏览器执行记录">
+        <li v-for="entry in browserProgressSteps(record.phases)" :key="entry.id">
+          <div><span>{{ entry.title }}</span><strong :class="progressStepState(entry).tone">{{ progressStepState(entry).label }}</strong></div>
+          <p v-if="entry.detail">{{ entry.detail }}</p>
+        </li>
+      </ul>
     </div>
   </section>
 </template>
@@ -53,4 +57,5 @@ onBeforeUnmount(() => { generation++; clearTimeout(timer) })
 .browser-execution-progress{padding:4px 0 8px;font-size:12px;color:#748399;line-height:1.6}
 .run-context{font-size:11px;color:#8996a7;margin:6px 0 0}
 button{border:0;background:none;color:#236dcc;font:inherit;cursor:pointer;padding:0 4px}.viewer-link{display:inline-flex;align-items:center;gap:5px;margin:5px 0}
+.browser-operation-log{list-style:none;margin:10px 0 0;padding:0}.browser-operation-log li{padding:9px 0;border-bottom:1px solid #edf0f4}.browser-operation-log li:last-child{border-bottom:0}.browser-operation-log li>div{display:flex;gap:12px;align-items:baseline;justify-content:space-between}.browser-operation-log li>div>span{color:#43566d}.browser-operation-log strong{font-size:11px;font-weight:500}.browser-operation-log strong.succeeded{color:#29816b}.browser-operation-log strong.failed{color:#b65858}.browser-operation-log strong.running{color:#236dcc}.browser-operation-log p{margin:4px 0 0;overflow-wrap:anywhere}
 </style>

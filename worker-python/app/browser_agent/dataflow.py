@@ -114,7 +114,7 @@ class Values:
 
 
 FLOW_ACTIONS = {"workflow_input", "workflow_time", "workflow_extract", "workflow_render",
-                "workflow_fill", "workflow_review", "workflow_artifact", "workflow_click", "workflow_keys", "workflow_tab", "workflow_transform", "workflow_calculate", "workflow_navigate", "workflow_query", "workflow_collect", "workflow_stage"}
+                "workflow_fill", "workflow_review", "workflow_artifact", "workflow_click", "workflow_keys", "workflow_tab", "workflow_transform", "workflow_calculate", "workflow_navigate", "workflow_query", "workflow_collect", "workflow_stage", "workflow_attach", "workflow_verify_attachments"}
 
 
 def check_action(values, name, args):
@@ -169,6 +169,13 @@ def check_action(values, name, args):
                 raise ValueError("产物名称或格式不受支持")
             if args['format'] != 'json' and contract.get('type') != 'string':
                 raise ValueError("文本产物必须引用字符串输出")
+    elif name == 'workflow_attach':
+        from .attachments import ALIAS
+        aliases=args.get('aliases')
+        if type(args.get('index')) is not int or not isinstance(aliases,list) or not 1<=len(aliases)<=10 or len(set(aliases))!=len(aliases) or not all(isinstance(alias,str) and ALIAS.fullmatch(alias) for alias in aliases):
+            raise ValueError("附件动作必须绑定合法别名和实际控件")
+    elif name == 'workflow_verify_attachments':
+        if args:raise ValueError("附件核验不接受任意参数")
     elif name in {'workflow_click', 'workflow_keys'}:
         from .conditions import validate_conditions
         validate_conditions(args)

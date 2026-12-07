@@ -80,6 +80,35 @@ public class WorkerClient {
         return result;
     }
 
+    // Heartbeats protect the transport; the worker owns inference idle/total
+    // deadlines. The separate absolute limit prevents infinite heartbeat lifetimes.
+    @Value("${finflow.fixed-work.model-transport-seconds:330}")
+    private long fixedModelTransportSeconds = 330;
+
+    public Map<String, Object> fixedWorkModelStreaming(Object request, Consumer<Map<String, Object>> progress) {
+        var result = new AtomicReference<Map<String, Object>>();
+        client.post().uri("/v1/fixed-work/model-execute-stream")
+                .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_NDJSON).bodyValue(request)
+                .retrieve()
+                .bodyToFlux(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
+                .timeout(Duration.ofSeconds(60))
+                .publishOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                .doOnNext(event -> {
+                    switch (String.valueOf(event.get("type"))) {
+                        case "progress" -> progress.accept(event);
+                        case "complete" -> result.set(event);
+                        case "error" -> throw new IllegalStateException(String.valueOf(event.getOrDefault("message", "固定模型执行失败")));
+                        default -> { /* heartbeat is transport only */ }
+                    }
+                })
+                .then().timeout(Duration.ofSeconds(fixedModelTransportSeconds))
+                .onErrorMap(java.util.concurrent.TimeoutException.class, e -> new IllegalStateException("固定模型服务连接或执行超时，未保存本步成果；可继续执行", e))
+                .block();
+        if (result.get() == null || !(result.get().get("content") instanceof String text) || text.isBlank())
+            throw new IllegalStateException("固定模型服务未返回完整成果；可继续执行");
+        return result.get();
+    }
+
     public static final class TacitUnavailable extends RuntimeException {
         public TacitUnavailable(String message) { super(message); }
     }

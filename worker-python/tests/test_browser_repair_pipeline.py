@@ -46,6 +46,9 @@ def test_verified_rejection_can_be_omitted_but_unknown_submission_cannot():
  h,goal=repeated_writes();first=h['history'][-3]['result'][0]
  first['metadata']['submissionOutcome']={'state':'rejected','verified':True,'evidence':'服务器拒绝：收件地址无效'}
  records,writes=evidence(h);assert writes==['8:0'] and records['7:0']['failed']
+ first['error']='当前表单明确拒绝输入校验'
+ records,writes=evidence(h);assert writes==['8:0'] and records['7:0']['failed']
+ first.pop('error')
  first['metadata']['submissionOutcome']['verified']=False
  with pytest.raises(ValueError,match='逐次业务结果'):evidence(h)
 

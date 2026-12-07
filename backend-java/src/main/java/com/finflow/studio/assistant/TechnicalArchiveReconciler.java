@@ -15,11 +15,14 @@ public class TechnicalArchiveReconciler {
     private final JdbcClient jdbc;
     private final BrowserAgentService browsers;
     private final TechnicalExecutionJournal journal;
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkflowCaptureService workflowCaptures;
     public TechnicalArchiveReconciler(JdbcClient jdbc, BrowserAgentService browsers, TechnicalExecutionJournal journal) {
         this.jdbc = jdbc; this.browsers = browsers; this.journal = journal;
     }
     @Scheduled(initialDelayString = "${finflow.execution.reconcile-initial-delay-ms:60000}", fixedDelayString = "${finflow.execution.reconcile-delay-ms:15000}")
     public void reconcile() {
+        if(workflowCaptures!=null)workflowCaptures.reconcileMissing();
         jdbc.sql("""
                 select b.task_id,b.owner_id from browser_agent_task b
                 where b.reconciled=false
@@ -58,9 +61,14 @@ public class TechnicalArchiveReconciler {
                 boolean finished = !"completed".equals(status.get("state"))
                         || java.util.Set.of("PUBLISHED", "REPLAY_SUCCEEDED", "RECOVERY_SUCCEEDED").contains(procedure);
                 boolean blocked = "NEEDS_REVIEW".equals(procedure);
+                var metadata=task.get("metadata") instanceof Map<?,?> m?m:Map.of();
+                // Terminal business status must not suppress a failed technical
+                // archive. Retry persistence only, including failed/canceled tasks.
+                boolean handoffPending=task.containsKey("componentDeliveryIssue")||metadata.containsKey("componentDeliveryError")
+                        ||metadata.containsKey("componentDelivery")&&!task.containsKey("componentDeliveryArchive");
                 jdbc.sql("update browser_agent_task set reconciled=:done,reconciliation_error=:error where task_id=:id")
-                        .param("id", id).param("done", finished || blocked)
-                        .param("error", blocked ? (Boolean.TRUE.equals(task.get("procedureValidationBlocked")) ? "STATIC_VALIDATION: " : "")
+                        .param("id", id).param("done", (finished || blocked)&&!handoffPending)
+                        .param("error", handoffPending ? "浏览器组件交付记录归档待恢复，不重复执行" : blocked ? (Boolean.TRUE.equals(task.get("procedureValidationBlocked")) ? "STATIC_VALIDATION: " : "")
                                 + java.util.Objects.toString(task.get("procedureIssue"), "自动固化受阻") : "").update();
             }
         } catch (RuntimeException error) {
@@ -69,6 +77,7 @@ public class TechnicalArchiveReconciler {
         } finally {
             jdbc.sql("update browser_agent_task set reconciliation_checked_at=:now where task_id=:id")
                     .param("id", id).param("now", java.time.Instant.now()).update();
+            if(workflowCaptures!=null)workflowCaptures.refreshBrowser(id);
         }
     }
 }

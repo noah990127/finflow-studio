@@ -68,6 +68,9 @@ finflow:
     fetch-size: ${FINFLOW_EXTRACT_FETCH_SIZE:5000}
     progress-interval: ${FINFLOW_EXTRACT_PROGRESS_INTERVAL:10000}
     query-timeout-seconds: ${FINFLOW_EXTRACT_QUERY_TIMEOUT_SECONDS:3600}
+  fixed-work:
+    max-run-seconds: ${FINFLOW_FIXED_WORK_MAX_RUN_SECONDS:3600}
+    model-transport-seconds: ${FINFLOW_FIXED_MODEL_TRANSPORT_SECONDS:330}
   worker:
     base-url: ${WORKER_BASE_URL:http://localhost:8001}
   office:

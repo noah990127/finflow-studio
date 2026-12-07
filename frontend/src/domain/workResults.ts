@@ -3,6 +3,16 @@ import type { AgentWork, ArtifactRef, FixedWorkState } from '../api/client'
 export type WorkResult = { key: string; title: string; scope: 'CURRENT' | 'PER_RUN'; versions: Array<{ ref: ArtifactRef; runId: string; createdAt: string; status?: string }> }
 export type ResultTableView = { sheet: string; hiddenColumns: string[] }
 
+/** A saved stage owns its actual outputs even when another stage is unfinished. */
+function savedStageResults(work: AgentWork, stageId?: string): WorkResult[] {
+  return work.stages.filter(s => !stageId || s.id === stageId).flatMap(s =>
+    [...s.outputs.filter(r => !r.role || r.role === 'PRIMARY')].reverse().map((ref,index) => ({
+      key: `source/${s.id}/${index}`, title: '', scope: 'PER_RUN' as const,
+      versions: [{ ref, runId: work.id, createdAt: work.createdAt,
+        status: (s.status ?? work.status) === 'SUCCEEDED' ? 'SUCCEEDED' : 'PARTIAL' }]
+    })))
+}
+
 export function resultTableView(state: FixedWorkState | null | undefined, stepId?: string): ResultTableView | undefined {
   const step = state?.definition?.implementation.steps.find(s => s.id === stepId)
   if (step?.kind !== 'TOOL') return
@@ -16,6 +26,11 @@ export function resultTableView(state: FixedWorkState | null | undefined, stepId
 /** Stable slots come from the definition, never from filenames or business-specific rules. */
 export function workResults(work: AgentWork, state?: FixedWorkState | null, stageId?: string): WorkResult[] {
   const definition = state?.definition
+  // An unfinished new generation is not the last published definition's run.
+  // Surface its committed exact-version outputs even alongside an older definition.
+  if (['GENERATING','RESUME_GENERATION'].includes(state?.preparation?.state || '')) {
+    return savedStageResults(work, stageId)
+  }
   if (definition) {
     const implementation = definition.implementation
     const availableRuns = (state?.runs ?? []).filter(r => r.definitionId === definition.id && r.stages.some(s => s.output)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -28,9 +43,8 @@ export function workResults(work: AgentWork, state?: FixedWorkState | null, stag
     const contracts = implementation.results?.length ? implementation.results : [...maintained, ...primary.filter(p => !maintained.some(m => m.stepId === p.stepId))]
     // Publishing a recorded execution must not hide its source artifacts while no
     // fixed replay exists. These remain source-run results, not replay validation.
-    const sourceArtifacts = work.status === 'SUCCEEDED' && work.stages.some(s =>
-      (!stageId || s.id === stageId) && s.outputs.some(o => !o.role || o.role === 'PRIMARY'))
-    if (contracts.length && (availableRuns.length || !sourceArtifacts)) {
+    const sourceArtifacts = savedStageResults(work, stageId)
+    if (contracts.length && (availableRuns.length || !sourceArtifacts.length)) {
       const runs = availableRuns
       const stage = implementation.businessStages?.find(s => s.id === stageId)
       const stageOutputs = work.stages.find(s => s.id === stageId)?.outputs ?? []
@@ -40,7 +54,7 @@ export function workResults(work: AgentWork, state?: FixedWorkState | null, stag
         : contract.stepId === stageId || availableRuns.some(run => run.stages.some(s => s.id === contract.stepId && s.output && stageOutputs.some(o => o.resourceId === s.output!.resourceId))))
       const primaryIds = new Set((stage ? [stage] : implementation.businessStages ?? []).flatMap(s => s.outcomes.filter(o => o.role === 'PRIMARY').map(o => o.stepId)))
       const ordered = [...scopedContracts].sort((a,b) => Number(primaryIds.has(b.stepId))-Number(primaryIds.has(a.stepId)) || implementation.steps.findIndex(s=>s.id===b.stepId)-implementation.steps.findIndex(s=>s.id===a.stepId))
-      return ordered.flatMap(contract => {
+      const results = ordered.flatMap(contract => {
         const outputs = runs.flatMap(run => {
           const stage = run.stages.find(s => s.id === contract.stepId && s.output)
           if (!stage?.output) return []
@@ -60,13 +74,18 @@ export function workResults(work: AgentWork, state?: FixedWorkState | null, stag
         return [{ key: contract.stepId, title: contract.title, scope: contract.scope,
           versions: outputs.map(o => ({ ref: o.file, runId: o.run.id, createdAt: o.run.createdAt, status: o.status })) }]
       })
+      // A replay of another business stage is not evidence that this stage
+      // has replay outputs. Never replace its saved files with empty slots.
+      if (sourceArtifacts.length && !results.some(r => r.versions.length)) return sourceArtifacts
+      return results
     }
+    if (sourceArtifacts.length && !availableRuns.length) return sourceArtifacts
   }
   // Older work has no display contract. Preserve only explicitly user-facing outputs.
   const successful = state?.runs.filter(r => (!definition || r.definitionId === definition.id) && r.stages.some(s => s.output)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
   const stages = successful?.businessStages ?? work.stages
   return stages.filter(stage => !stageId || stage.id === stageId).flatMap(stage => [...stage.outputs.filter(r => !r.role || r.role === 'PRIMARY')].reverse().map((ref, index) => ({
     key: `${stage.id}/${index}`, title: '', scope: 'PER_RUN' as const,
-    versions: [{ ref, runId: successful?.id ?? work.id, createdAt: successful?.createdAt ?? work.createdAt, status: (successful?.status ?? work.status) === 'SUCCEEDED' ? 'SUCCEEDED' : 'PARTIAL' }],
+    versions: [{ ref, runId: successful?.id ?? work.id, createdAt: successful?.createdAt ?? work.createdAt, status: (stage.status ?? successful?.status ?? work.status) === 'SUCCEEDED' ? 'SUCCEEDED' : 'PARTIAL' }],
   })))
 }

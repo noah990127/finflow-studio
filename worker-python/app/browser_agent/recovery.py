@@ -42,6 +42,10 @@ class RecoveryReplayMixin:
     async def recovery_progress(self, event):
         pass
 
+    async def recovery_boundary(self):
+        """Optional platform handoff at a point with no action in flight."""
+        pass
+
     async def _focus_extraction_page(self, expected):
         from .interaction import BrowserTaskFailure
         from .procedure import entry_url
@@ -129,6 +133,7 @@ class RecoveryReplayMixin:
                 break
             if condition_skipped:
                 continue
+            await self.recovery_boundary()
             self.recovery_checkpoint("dispatching")
             await self.recovery_progress("dispatching")
             # A dispatch error can mean the write succeeded. Never retry it automatically.
@@ -150,4 +155,5 @@ class RecoveryReplayMixin:
             results.extend(batch)
             self.recovery_checkpoint("completed")
             await self.recovery_progress("completed")
+            await self.recovery_boundary()
         return results

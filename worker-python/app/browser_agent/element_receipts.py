@@ -10,7 +10,7 @@ async def capture_element(browser, action):
     if not isinstance(action, dict) or len(action)!=1:
         return None
     name,args=next(iter(action.items()))
-    if name not in {'workflow_click','workflow_fill','click','input','scroll','select_dropdown','dropdown_options'} or type(args.get('index')) is not int:
+    if name not in {'workflow_click','workflow_fill','workflow_attach','click','input','scroll','select_dropdown','dropdown_options'} or type(args.get('index')) is not int:
         return None
     try:
         node=await browser.get_element_by_index(args['index'])

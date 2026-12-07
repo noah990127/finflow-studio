@@ -24,7 +24,7 @@ def action_phases(actions):
             phase = 'verify'
         elif name in {'workflow_extract', 'workflow_collect', 'extract', 'workflow_time', 'get_current_time'}:
             phase = 'read'
-        elif name in {'workflow_input', 'workflow_fill', 'workflow_render', 'workflow_transform', 'input'}:
+        elif name in {'workflow_input', 'workflow_fill', 'workflow_render', 'workflow_transform', 'input', 'workflow_attach', 'workflow_verify_attachments'}:
             phase = 'prepare'
         else:
             phase = None
@@ -128,7 +128,9 @@ def source_submission_state(history):
     safe = {'navigate', 'workflow_navigate', 'workflow_query', 'workflow_collect', 'workflow_tab', 'go_back', 'wait', 'scroll', 'switch', 'close',
             'find_text', 'find_elements', 'search_page', 'dropdown_options', 'screenshot', 'save_as_pdf',
             'workflow_input', 'workflow_time', 'workflow_extract', 'workflow_transform', 'workflow_calculate',
-            'workflow_render', 'workflow_artifact', 'workflow_fill', 'workflow_review', 'done', 'extract', 'workflow_values', 'workflow_draft_status', 'workflow_draft_discard', 'workflow_outputs', 'workflow_stage'}
+            'workflow_render', 'workflow_artifact', 'workflow_fill', 'workflow_review', 'done', 'extract', 'workflow_values', 'workflow_draft_status', 'workflow_draft_discard', 'workflow_outputs', 'workflow_stage', 'workflow_compare_prior_attachments'}
+    if history.get('manualOutcome') == 'UNKNOWN' or any(segment.get('unsupported') for segment in history.get('humanTeaching', [])):
+        return 'UNKNOWN'
     steps = history.get('history', [])
     if not steps:
         return 'UNKNOWN'
@@ -159,6 +161,8 @@ def source_submission_state(history):
             seen = True
             if meta.get('preflightRejected') is True:
                 continue
+            if name=='workflow_attach':
+                return 'UNCERTAIN' if receipt.get('error') else 'DISPATCHED'
             if name in {'workflow_click', 'workflow_keys'}:
                 if args.get('effect') == 'write':
                     return 'UNCERTAIN' if receipt.get('error') else 'DISPATCHED'

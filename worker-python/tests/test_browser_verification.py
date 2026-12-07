@@ -90,3 +90,51 @@ async def test_read_only_report_uses_multiple_actual_extraction_receipts():
     result=await verify_result(browser,llm,'summarize two current items',{},read_only=True,read_evidence=[{'output':'first','status':'succeeded'},{'output':'second','status':'succeeded'}],outputs={'first':'Alpha','second':'Beta'},artifacts=[{'name':'report.md','mimeType':'text/markdown','bytes':base64.b64encode(b'Alpha and Beta').decode()}])
     assert result=='两个已获取条目与本轮报告一致'
     prompt=str(llm.ainvoke.call_args);assert 'Current extraction receipts' in prompt and 'Alpha and Beta' in prompt
+
+
+def test_original_attempt_receipt_rejects_old_same_name_record_and_unseen_quote():
+    from datetime import timezone
+    from app.browser_agent.verification import bound_recovery_receipt
+    context={"original_attempt_started_at":"2026-12-03T09:51:00Z","original_attempt_ended_at":"2026-12-03T09:54:00Z"}
+    page="Delivered report.md at 2026-12-03 09:52 UTC"
+    outcome=Outcome(verified=True,evidence="matching",record_time_ref="RT001")
+    assert bound_recovery_receipt(outcome,context,page,browser_zone=timezone.utc)
+    assert not bound_recovery_receipt(outcome,context,page.replace("09:52","02:06"),browser_zone=timezone.utc)
+    assert not bound_recovery_receipt(outcome.model_copy(update={"record_time_ref":"RT999"}),context,page,browser_zone=timezone.utc)
+    assert not bound_recovery_receipt(outcome,context,"Delivered report.md at 09:52",browser_zone=timezone.utc)
+
+@pytest.mark.asyncio
+async def test_original_verified_upload_receipt_is_available_to_current_record_verifier():
+    page='Delivered report.md 2026-12-04 07:29 UTC'
+    browser=SimpleNamespace(take_screenshot=AsyncMock(return_value=None),get_browser_state_summary=AsyncMock(return_value=SimpleNamespace(dom_state=SimpleNamespace(llm_representation=lambda:page))))
+    record=Outcome(verified=True,evidence='匹配本次记录',receipt_kind='record',record_time_ref='RT001')
+    llm=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(completion=record)))
+    parameters={'original_attempt_started_at':'2026-12-04T07:29:14Z','original_attempt_ended_at':'2026-12-04T07:30:44Z','original_upload_receipt':'verified bound file bytes'}
+    assert await verify_result(browser,llm,'verify current delivery',parameters)=='匹配本次记录'
+    prompt=str(llm.ainvoke.call_args);assert 'do not block solely' in prompt and 'verified bound file bytes' in prompt
+
+@pytest.mark.asyncio
+async def test_current_attempt_verifier_rejects_historical_identical_subject():
+    page='Delivered procurement.md 2026-12-04 07:29 UTC'
+    browser=SimpleNamespace(take_screenshot=AsyncMock(return_value=None),get_browser_state_summary=AsyncMock(return_value=SimpleNamespace(dom_state=SimpleNamespace(llm_representation=lambda:page))))
+    record=Outcome(verified=True,evidence='matching',receipt_kind='record',record_time_ref='RT001',record_timestamp_utc='2026-12-04T08:05:30Z')
+    llm=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(completion=record)))
+    with pytest.raises(BrowserTaskFailure,match='不属于本轮'):
+        await verify_result(browser,llm,'deliver',{'current_attempt_started_at':'2026-12-04T08:05:00Z'})
+    page='Delivered procurement.md 2026-12-04 08:05 UTC'
+    assert await verify_result(browser,llm,'deliver',{'current_attempt_started_at':'2026-12-04T08:05:00Z'})=='matching'
+
+@pytest.mark.asyncio
+async def test_untagged_browser_local_time_and_invalid_locator_recover_without_new_browser_action(monkeypatch):
+    from datetime import timezone
+    from app.browser_agent import verification
+    monkeypatch.setattr(verification,'browser_clock_zone',lambda:timezone.utc)
+    # Reproduce the observed delivery shape, using synthetic names and content.
+    page='Subject Example acceptance\nRecipient test@example.test\nDate Dec 5, 2026 11:47\nSend Status: Delivered\nreport.md 33K'
+    browser=SimpleNamespace(take_screenshot=AsyncMock(return_value=None),get_browser_state_summary=AsyncMock(return_value=SimpleNamespace(dom_state=SimpleNamespace(llm_representation=lambda:page))))
+    bad=Outcome(verified=True,evidence='current delivery matches',receipt_kind='record',record_timestamp_utc='2026-12-05T03:47:00Z',record_quote='generated summary')
+    good=bad.model_copy(update={'record_time_ref':'RT001'})
+    llm=SimpleNamespace(ainvoke=AsyncMock(side_effect=[SimpleNamespace(completion=bad),SimpleNamespace(completion=good)]))
+    assert await verify_result(browser,llm,'verify sent record',{'current_attempt_started_at':'2026-12-05T11:45:33Z'})=='current delivery matches'
+    assert browser.get_browser_state_summary.await_count==1 and llm.ainvoke.await_count==2
+    assert '2026-12-05T11:47:00+00:00' in str(llm.ainvoke.call_args)

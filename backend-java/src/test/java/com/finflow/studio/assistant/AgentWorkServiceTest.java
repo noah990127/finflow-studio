@@ -253,4 +253,34 @@ class AgentWorkServiceTest {
             assertThatThrownBy(() -> browserAgent.archivedTaskFiles(task)).hasMessageContaining("不存在");
         }
     }
+    @Test void mixedBrowserScopePreservesPriorIndependentResults() {
+        var report = new AgentWorkService.Stage("report","报告","SUCCEEDED","报告完成","",List.of(),List.of(new AgentWorkService.ResourceRef("report-file",1)));
+        var web = new AgentWorkService.Stage("deliver","交付","RUNNING","","",report.outputs(),List.of());
+        var next = new AgentWorkService.Stage("next","归档","PENDING","","",List.of(),List.of());
+        assertThat(BrowserAgentService.delegatedStages(List.of(report,web),null)).containsExactly(web);
+        assertThat(BrowserAgentService.requiresProjectAttachments(Map.of("goal","将报告作为附件发送"),List.of(web))).isTrue();
+        assertThat(BrowserAgentService.requiresProjectAttachments(Map.of("goal","读取网页数据"),List.of(web))).isFalse();
+        assertThat(BrowserAgentService.delegatedStages(List.of(report,web,next),List.of("deliver"))).containsExactly(web);
+        assertThatThrownBy(()->BrowserAgentService.delegatedStages(List.of(report,web,next),null)).hasMessageContaining("stage_ids");
+        assertThatThrownBy(()->BrowserAgentService.delegatedStages(List.of(report,web),List.of("report"))).hasMessageContaining("范围");
+        var work=new AgentWorkService.Work("id","s","任务","RUNNING","","任务",java.time.Instant.now(),List.of(report,web,next),Map.of());
+        var task=Map.<String,Object>of("status",Map.of("state","completed"),"metadata",Map.of("businessStageIds",List.of("deliver")));
+        var projected=AgentWorkService.projectBrowserOutcome(work,task,List.of(new AgentWorkService.ResourceRef("receipt",1)));
+        assertThat(projected.stages().getFirst()).isEqualTo(report);
+        assertThat(projected.stages().get(1).status()).isEqualTo("SUCCEEDED");
+        assertThat(projected.stages().getLast()).isEqualTo(next);
+        assertThat(projected.status()).isEqualTo("PENDING");
+        assertThat(projected.result()).containsEntry("workStatus","BROWSER_PARTIAL");
+        var failed=AgentWorkService.projectBrowserOutcome(work,Map.of("status",Map.of("state","failed"),"metadata",Map.of("businessStageIds",List.of("deliver"))),List.of());
+        assertThat(failed.stages().getFirst()).isEqualTo(report);
+        assertThat(failed.stages().get(1).status()).isEqualTo("FAILED");
+    }
+    @Test void finalFailureIncludesActualLastToolCause() {
+        var project=projects.create("错误详情测试","");
+        var run=seed(project.id());
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status,error_detail) values(:id,:plan,1,'browser.delegate','WRITE','执行浏览器任务','','{}','READ_ONLY',false,'FAILED','附件版本无法读取，未启动浏览器操作')")
+                .param("id",UUID.randomUUID().toString()).param("plan",run).update();
+        assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution,"finishRun",execution.get(run),"",new java.util.LinkedHashMap<String,Object>()))
+                .hasMessageContaining("执行浏览器任务失败","附件版本无法读取");
+    }
 }

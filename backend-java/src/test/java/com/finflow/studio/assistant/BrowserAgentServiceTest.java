@@ -14,6 +14,102 @@ import static org.assertj.core.api.Assertions.*;
 class BrowserAgentServiceTest {
     BrowserAgentService service;
     JdbcClient jdbc;
+    @Test void componentDeliveryIsBoundToTerminalTaskAndHashEvenOnFailure() {
+        var mapper=new ObjectMapper();
+        var id="12345678-1234-1234-1234-123456789012";
+        var format="browser-component-delivery-v1";
+        var name="browser-procedure-handoff.json";
+        var data=new LinkedHashMap<String,Object>(Map.of("format",format,"taskId",id,"execution",Map.of("state","failed"),
+                "script",Map.of("state","VALIDATED_DRAFT","executable",false),"trace",Map.of("steps",List.of())));
+        var content=mapper.writeValueAsString(data);
+        var metadata=new LinkedHashMap<String,Object>(Map.of("format",format,"artifact",name,"hash",HashSupport.sha256(content),"scriptState","VALIDATED_DRAFT"));
+        var part=new LinkedHashMap<String,Object>(Map.of("name",name,"bytes",Base64.getEncoder().encodeToString(content.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        var task=Map.<String,Object>of("status",Map.of("state","failed"),"metadata",Map.of("componentDelivery",metadata),
+                "artifacts",List.of(Map.of("artifactId","component-delivery","parts",List.of(Map.of("file",part)))));
+        assertThat(BrowserAgentService.componentDeliveryContent(id,task,mapper)).contains(content);
+        assertThatThrownBy(()->BrowserAgentService.componentDeliveryContent("other-task",task,mapper)).isInstanceOf(IllegalArgumentException.class);
+        metadata.put("hash","sha256:tampered");
+        assertThatThrownBy(()->BrowserAgentService.componentDeliveryContent(id,task,mapper)).hasMessageContaining("哈希");
+        data.put("script",Map.of("state","VALIDATED_DRAFT","executable",true));
+        var forged=mapper.writeValueAsString(data);metadata.put("hash",HashSupport.sha256(forged));
+        part.put("bytes",Base64.getEncoder().encodeToString(forged.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThatThrownBy(()->BrowserAgentService.componentDeliveryContent(id,task,mapper)).hasMessageContaining("实际任务状态");
+    }
+
+    @Test void verificationGoalPreservesOriginalSiteAndNeverUploadsOrPublishes() {
+        var goal=BrowserAgentService.verificationGoal(Map.of("url","https://example.org/mail","goal","核对指定交付","allowed_domains",List.of("auth.example.org"),
+                "attachment_refs",List.of(Map.of("alias","private")),"stage_ids",List.of("send")));
+        assertThat(goal).containsEntry("url","https://example.org/mail").containsEntry("read_only_recovery",true)
+                .containsEntry("verification_only",true).containsEntry("approval_mode","CONFIRM")
+                .doesNotContainKeys("attachment_refs","attachment_manifest","stage_ids","replay_source");
+        assertThat((List<?>)goal.get("allowed_domains")).hasSize(2);
+        assertThat(goal.get("goal").toString()).contains("禁止上传","不重新执行原业务","未知");
+        var task=new LinkedHashMap<String,Object>();
+        task.put("status",Map.of("state","completed"));task.put("metadata",Map.of("verificationOnly",true));
+        BrowserAgentService.projectProcedureStatus(task);
+        assertThat(task).containsEntry("procedureState","VERIFICATION_ONLY").doesNotContainKeys("savedProcedure","procedureIssue");
+    }
+
+    @Test void recoveryCandidateUsesOnlyLatestOriginalTaskAndConservativeSubmissionState() {
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at) values('recovery-plan','session-1','ctx','goal','',1,'hash','READ_ONLY','FAILED','[]',current_timestamp,current_timestamp)").update();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values('step-1','recovery-plan',1,'browser.delegate','WRITE','task','','{}','READ_ONLY',false,'SUCCEEDED')").update();
+        var json=new ObjectMapper();
+        try(var actor=ActorContext.bind("alice")) {
+            jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                    .param("result",json.writeValueAsString(Map.of("status",Map.of("state","failed"),"metadata",Map.of("sourceSubmissionState","UNKNOWN")))).update();
+            assertThat(service.recoveryCandidate("session-1")).contains("task-1");
+            assertThat(service.recoveryCandidate("another-session")).isEmpty();
+            jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                    .param("result",json.writeValueAsString(Map.of("status",Map.of("state","failed"),"metadata",Map.of("sourceSubmissionState","NOT_STARTED")))).update();
+            assertThat(service.recoveryCandidate("session-1")).isEmpty();
+        }
+        try(var actor=ActorContext.bind("bob")) {assertThat(service.recoveryCandidate("session-1")).isEmpty();}
+    }
+
+    @Test void readOnlyVerificationActuallyDelegatesOnceAndKeepsOriginalFailure() throws Exception {
+        var mapper=new ObjectMapper();
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at) values('source-plan','session-1','ctx','goal','',1,'hash','READ_ONLY','FAILED','[]',current_timestamp,current_timestamp)").update();
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at) values('verify-plan','session-1','ctx','继续','',1,'hash','READ_ONLY','RUNNING','[]',current_timestamp,current_timestamp)").update();
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,current_step,created_at) values('verify-run','session-1','verify-plan','verify-key','verify-run','RUNNING',0,current_timestamp)").update();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values('step-1','source-plan',1,'browser.delegate','WRITE','task','',:args,'READ_ONLY',false,'SUCCEEDED')")
+                .param("args",mapper.writeValueAsString(Map.of("url","https://example.org/mail","goal","交付示例报告","attachment_refs",List.of(Map.of("alias","private"))))).update();
+        for(var step:List.of("verify-step","verify-repeat")) {
+            jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values(:id,'verify-plan',1,'browser.verify_source','WRITE','verify','',:args,'READ_ONLY',false,'RUNNING')")
+                    .param("id",step).param("args",mapper.writeValueAsString(Map.of("task_id","task-1"))).update();
+        }
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id='task-1'")
+                .param("result",mapper.writeValueAsString(Map.of("id","task-1","status",Map.of("state","failed"),"metadata",Map.of("sourceSubmissionState","UNKNOWN")))).update();
+        var payload=new java.util.concurrent.atomic.AtomicReference<Map<?,?>>();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/health",exchange -> {
+            var bytes=mapper.writeValueAsBytes(Map.of("capabilities",List.of("read-only-verification-v1")));
+            exchange.getResponseHeaders().add("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,bytes.length);
+            try(var out=exchange.getResponseBody()){out.write(bytes);}
+        });
+        server.createContext("/",exchange -> {
+            calls.incrementAndGet();
+            var request=mapper.readValue(exchange.getRequestBody().readAllBytes(),Map.class);
+            payload.set(request);
+            var bytes=mapper.writeValueAsBytes(Map.of("jsonrpc","2.0","id","test","result",Map.of("id","verification-task","status",Map.of("state","completed"),"metadata",Map.of("verificationOnly",true))));
+            exchange.getResponseHeaders().add("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,bytes.length);
+            try(var out=exchange.getResponseBody()){out.write(bytes);}
+        });
+        server.start();
+        try(var actor=ActorContext.bind("alice")) {
+            var client=new BrowserAgentService(jdbc,mapper,new AssistantEventService(jdbc,mapper),"http://127.0.0.1:"+server.getAddress().getPort(),"test-token-".repeat(4));
+            var auth=org.mockito.Mockito.mock(BrowserAuthorizationService.class);
+            org.springframework.test.util.ReflectionTestUtils.setField(client,"authorizations",auth);
+            assertThat(client.startVerification("verify-step","task-1")).containsEntry("id","verification-task").containsEntry("procedureState","VERIFICATION_ONLY");
+            assertThat(client.startVerification("verify-repeat","task-1")).containsEntry("id","verification-task");
+            assertThat(calls.get()).isEqualTo(1);
+            assertThat(payload.get().toString()).contains("verification_only=true","read_only_recovery=true").doesNotContain("attachmentPayloads","attachment_refs","private");
+            assertThat(((Map<?,?>)client.status("task-1").get("status")).get("state")).isEqualTo("failed");
+        } finally {server.stop(0);}
+    }
+
     @Test void repairedReportReplacesOnlyObsoletePlatformNoticeAndPreservesBusinessEvidence() {
         String body = "已发送，收件人与发送时间见原记录。";
         String corrected = BrowserAgentService.retainedSummary("【平台核验】本次网页操作已完成，但可重放工序尚未固化：旧错误\n\n" + body);
@@ -211,5 +307,35 @@ class BrowserAgentServiceTest {
         assertThat(approval).contains("查询报表", "login.example.com").doesNotContain("private");
         assertThatThrownBy(() -> BrowserAgentService.approvalDescription(Map.of("url", "https://example.com", "goal", "x".repeat(600), "allowed_domains", List.of("a".repeat(500) + ".com"))))
                 .hasMessageContaining("不会截断");
+    }
+    @Test void dispatchesOnlyMixedBrowserStageAndNeverIncludesCompletedReport() throws Exception {
+        var mapper=new ObjectMapper();
+        jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at,execution_mode) values('mixed-plan','session-1','ctx','交付业务成果','',1,'hash','READ_ONLY','RUNNING','[]',current_timestamp,current_timestamp,'AUTO')").update();
+        jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status) values('mixed-step','mixed-plan',1,'browser.delegate','WRITE','交付','','{}','READ_ONLY',false,'RUNNING')").update();
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at) values('mixed-run','session-1','mixed-plan','mixed-key','trace','RUNNING',current_timestamp)").update();
+        var stages=List.of(new AgentWorkService.Stage("report","报告","SUCCEEDED","","",List.of(),List.of(new AgentWorkService.ResourceRef("report-file",1))),
+                new AgentWorkService.Stage("delivery","网页交付","RUNNING","","",List.of(),List.of()));
+        jdbc.sql("insert into agent_work(run_id,stages_json) values('mixed-run',:stages)").param("stages",mapper.writeValueAsString(stages)).update();
+        var received=new java.util.concurrent.atomic.AtomicReference<Map<String,Object>>();
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{
+            received.set(mapper.readValue(exchange.getRequestBody(),new tools.jackson.core.type.TypeReference<Map<String,Object>>(){}));
+            var body=mapper.writeValueAsBytes(Map.of("jsonrpc","2.0","id","response","result",Map.of("id","mixed-task","status",Map.of("state","completed"))));
+            exchange.getResponseHeaders().add("Content-Type","application/json");exchange.sendResponseHeaders(200,body.length);
+            exchange.getResponseBody().write(body);exchange.close();
+        });
+        server.start();
+        try(var ignored=ActorContext.bind("alice")){
+            var instance=new BrowserAgentService(jdbc,mapper,new AssistantEventService(jdbc,mapper),"http://127.0.0.1:"+server.getAddress().getPort(),"test-token-".repeat(4));
+            org.springframework.test.util.ReflectionTestUtils.setField(instance,"authorizations",org.mockito.Mockito.mock(BrowserAuthorizationService.class));
+            var result=instance.start("mixed-step",Map.of("url","https://example.org","goal","读取示例网页","stage_ids",List.of("delivery"),"allowed_domains",List.of("example.org")));
+            assertThat(result.get("id")).isEqualTo("mixed-task");
+            assertThat(BrowserAgentService.browserStageIds(result)).containsExactly("delivery");
+            var sent=mapper.valueToTree(received.get()).at("/params/message/metadata/browserGoal");
+            assertThat(sent.path("business_stages").size()).isEqualTo(1);
+            assertThat(sent.at("/business_stages/0/id").asString()).isEqualTo("delivery");
+            assertThat(sent.has("stage_ids")).isFalse();
+            assertThat(jdbc.sql("select bound_stage_ids from browser_agent_task where task_id='mixed-task'").query(String.class).single()).isEqualTo("[\"delivery\"]");
+        }finally{server.stop(0);}
     }
 }

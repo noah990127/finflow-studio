@@ -118,3 +118,34 @@ def test_real_browser_events():
             finally:
                 await browser.close()
     asyncio.run(run())
+
+
+def test_bound_field_readback_requires_exact_current_node_value():
+    async def run():
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        read=AsyncMock(side_effect=[
+            {"result":{"value":"first@example.test"}},
+            {"result":{"value":"first@example.testother text"}},
+            {"result":{"value":None}},
+        ])
+        session=SimpleNamespace(session_id="session",cdp_client=SimpleNamespace(
+            send=SimpleNamespace(Runtime=SimpleNamespace(callFunctionOn=read))))
+        receipt=(session,"original-node")
+        assert await compat.verify_bound_field(receipt,"first@example.test")
+        assert not await compat.verify_bound_field(receipt,"first@example.test")
+        assert not await compat.verify_bound_field(receipt,"first@example.test")
+        assert all(c.kwargs["params"]["objectId"]=="original-node" for c in read.call_args_list)
+    asyncio.run(run())
+
+
+
+def test_final_field_matches_exact_committed_token_not_corrupted_or_extra_value():
+    from app.browser_agent.input_compat import final_field_matches
+    wanted="test@example.test"
+    assert final_field_matches({"value":wanted,"tokens":[]},wanted)
+    assert final_field_matches({"value":"","tokens":[{"display":"Test","values":[wanted]}]},wanted)
+    assert not final_field_matches({"value":"","tokens":[{"display":wanted+"Subject","values":[wanted]}]},wanted)
+    assert not final_field_matches({"value":"","tokens":[{"display":wanted,"values":[]},{"display":"other","values":[]}]},wanted)
+    assert not final_field_matches({"value":wanted,"tokens":[],"expanded":True},wanted)
+    assert not final_field_matches({"value":wanted+"Subject","tokens":[]},wanted)

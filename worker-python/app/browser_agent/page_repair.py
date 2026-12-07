@@ -122,7 +122,8 @@ def repair_pages(bundle, history, outcomes=None):
         raise ValueError('原脚本步骤来源数量不匹配')
     steps, added = restore_recorded_navigation(steps, records, bundle['url'])
     goal = SimpleNamespace(url=bundle['url'], goal=bundle['goal'], allowed_domains=bundle['allowed_domains'],
-                           approval_mode=bundle.get('approval_mode', 'CONFIRM'),business_stages=bundle.get('business_stages',[]))
+                           approval_mode=bundle.get('approval_mode', 'CONFIRM'),business_stages=bundle.get('business_stages',[]),
+                           attachment_manifest=[SimpleNamespace(alias=alias) for alias in bundle.get('attachmentAliases',[])])
     repaired = author_procedure(steps, goal, digest(history))
     # All existing actions remain in place; only successful navigation receipts
     # were inserted. In particular writes, inputs and review content are unchanged.

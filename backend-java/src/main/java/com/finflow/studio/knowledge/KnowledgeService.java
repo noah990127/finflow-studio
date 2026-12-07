@@ -262,6 +262,27 @@ public class KnowledgeService {
                 .limit(Math.max(1, Math.min(limit, 20))).toList();
     }
 
+    /** Immutable parsed evidence for a specific input version, not a search/sample.
+     * Include parser coverage warnings; never silently truncate the source. */
+    public String versionEvidence(String resourceId,int version) {
+        get(resourceId);
+        var metadata=jdbc.sql("select original_name,parse_status,parse_message from file_version where resource_id=:id and version_number=:version")
+                .param("id",resourceId).param("version",version)
+                .query((rs,n)->List.of(rs.getString(1),rs.getString(2),Objects.toString(rs.getString(3),""))).optional()
+                .orElseThrow(()->new IllegalArgumentException("文件版本不存在"));
+        if(!"READY".equals(metadata.get(1)))throw new IllegalArgumentException("该版本尚未成功解析："+metadata.getFirst());
+        var chunks=jdbc.sql("""
+                select id,text_content,location_json from knowledge_ref
+                where resource_id=:id and version_number=:version order by chunk_index limit 5001
+                """).param("id",resourceId).param("version",version)
+                .query((rs,n)->Map.<String,Object>of("refId",rs.getString(1),"text",rs.getString(2),"location",readMap(rs.getString(3)))).list();
+        if(chunks.isEmpty())throw new IllegalArgumentException("该版本没有可引用的文本证据："+metadata.getFirst());
+        if(chunks.size()>5000)throw new IllegalArgumentException("资料片段超过5000条，需明确拆分范围，不会截断");
+        var result=writeJson(Map.of("resourceId",resourceId,"version",version,"sourceName",metadata.getFirst(),"parseWarnings",metadata.get(2),"chunks",chunks));
+        if(result.length()>500000)throw new IllegalArgumentException("解析文本超过固定推理上限，请拆分资料范围，不会截断");
+        return result;
+    }
+
     public List<RefResponse> currentRefs(String resourceId, int limit) {
         get(resourceId);
         return jdbc.sql("""

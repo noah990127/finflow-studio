@@ -49,6 +49,26 @@ async function loadDefinition(id: string) {
 }
 const pendingRuns = computed(() => (fixed.value?.runs ?? []).filter(r => ['QUEUED','RUNNING','WAITING_INPUT','CANCEL_REQUESTED'].includes(r.status)).slice().reverse())
 const fixedRun = computed(() => pendingRuns.value.find(r => r.status !== 'QUEUED') ?? pendingRuns.value[0] ?? fixed.value?.runs[0])
+const liveModelProgress = ref<{ runId: string; phase: string; attempt: number; elapsed: number } | null>(null)
+let liveProgressGeneration = 0
+async function syncLiveModelProgress() {
+  const active = fixedRun.value, project = props.projectId, session = props.work.sessionId
+  const share = props.shared?.id, version = ++liveProgressGeneration
+  if (active?.status !== 'RUNNING') { liveModelProgress.value = null; return }
+  try {
+    const details = share ? await workSharing.details(share, active.id) : await api.fixedExecutionDetails(project, session, active.id)
+    if (version !== liveProgressGeneration || props.projectId !== project || props.work.sessionId !== session || fixedRun.value?.id !== active.id) return
+    const entry = details.steps.find(step => step.status === 'DISPATCHING')
+    const progress = entry?.progress as { phase?: string; attempt?: number; elapsedSeconds?: number } | undefined
+    liveModelProgress.value = progress?.phase ? { runId: active.id, phase: progress.phase, attempt: progress.attempt || 1, elapsed: progress.elapsedSeconds || 0 } : null
+  } catch { /* status polling remains available independently */ }
+}
+const liveModelLabel = computed(() => {
+  const p = liveModelProgress.value
+  if (!p || p.runId !== fixedRun.value?.id || fixedRun.value?.status !== 'RUNNING') return ''
+  const phases: Record<string, string> = { starting: '正在连接模型', waiting: '等待模型响应', connected: '模型会话已建立', model_started: '请求已提交，等待生成', reasoning: '模型正在分析', generating: '正在生成成果', finishing: '正在完成并校验', retrying: '正在安全重试本步' }
+  return `${phases[p.phase] || '正在处理'} · 第 ${p.attempt} 次尝试 · 最近进展于执行后 ${Math.floor(p.elapsed)} 秒`
+})
 const latestRun = computed(() => fixed.value?.runs[0])
 const recoverableRun = computed(() => { const run=fixed.value?.runs[0]; return run && run.definitionId === fixed.value?.definition?.id && ['FAILED','CANCELED'].includes(run.status) ? run : undefined })
 const reviewedRuns = ref<Record<string, boolean>>({})
@@ -57,9 +77,28 @@ function requiresVerification(run: FixedRun) {
 }
 const verificationRun = computed(() => fixed.value?.runs.find(run => requiresVerification(run) && !reviewedRuns.value[run.id]))
 const checking = ref(false), repairResult = ref<WorkRepairResult | null>(null)
+const uncoveredBusinessStages = computed(() => {
+  const implementation = fixed.value?.definition?.implementation
+  if (!implementation || props.shared) return []
+  const covered = new Set((implementation.businessStages?.length ? implementation.businessStages : implementation.steps).map(stage => stage.id))
+  const stages = props.work.stages
+  if (!stages.some(stage => covered.has(stage.id))) return [] // legacy plans may use a different grouping
+  return stages.filter(stage => !covered.has(stage.id) && stage.status !== 'SUCCEEDED')
+})
 const nextAction = computed(() => {
   if (checking.value || props.repairing) return { title: '正在自动处理', description: '系统正在检查执行条件并修复可确定的问题。', label: '', kind: 'wait' }
   if (running.value) return null
+  if (!props.shared && fixed.value?.preparation?.state === 'RESUME_GENERATION') return { title: fixed.value.capture ? '工作流已保存 · 生成待继续' : '生成阶段尚未完成', description: fixed.value.preparation.message, label: '继续执行', kind: 'generation' }
+  const capture = !props.shared && fixed.value?.capture
+  if (capture && capture.totalStages > capture.readyStages) {
+    const counts = `已保存全部 ${capture.totalStages} 个工序，其中 ${capture.readyStages} 个可执行。`
+    const pending = capture.stages.filter(stage => stage.state !== 'READY').map(stage => stage.title).join('、')
+    if (capture.state === 'VERIFY_REQUIRED') return { title: '工作流已保存 · 待核验', description: `${counts}「${pending}」的输入与执行记录已保留，需核对上次实际结果，不会重复提交。`, label: '查看待核验工序', kind: 'talk' }
+    if (capture.state === 'IN_PROGRESS') return { title: '工作流已保存 · 正在执行', description: `${counts}系统正在记录本轮操作。`, label: '查看进展', kind: 'talk' }
+    if (capture.state === 'ARCHIVING') return { title: '工作流已保存 · 实现待整理', description: `${counts}已保留原执行记录，尚未形成可执行实现：${pending}。`, label: '查看进展', kind: 'talk' }
+    const prep = fixed.value?.preparation
+    return { title: '工作流已保存 · 继续完成', description: `${counts}尚待完成或整理：${pending}。已保存的工序不会丢失。`, label: prep?.state === 'CONTINUE_BUSINESS' ? '继续执行' : '查看剩余工序', kind: prep?.state === 'CONTINUE_BUSINESS' ? 'continue' : 'talk' }
+  }
   if (!fixedLoading.value && !fixed.value?.definition && !fixedError.value) {
     const prep=fixed.value?.preparation
     if (prep?.state === 'CONTINUE_BUSINESS') return { title: '业务尚未完成', description: prep.message, label: '继续执行', kind: 'continue' }
@@ -68,10 +107,12 @@ const nextAction = computed(() => {
     return { title: '尚未固化实现', description: prep?.message || '业务成果会保留，固定工序尚不可执行。', label: '查看对话', kind: 'talk' }
   }
   if (verificationRun.value) return { title:'需要核对上次业务结果',description:verificationRun.value.resumeBlockedReason || '请查看原任务结果。',label:'查看对话',kind:'talk' }
+  if (uncoveredBusinessStages.value.length) return { title: '已有成果已保存，剩余工序尚未固化', description: `尚未完成：${uncoveredBusinessStages.value.map(stage => stage.title).join('、')}。已固化的前序工序可以独立执行，剩余工序请通过原对话继续，不会自动重复外部提交。`, label: '查看剩余工序', kind: 'talk' }
   return null
 })
 function handleNextAction() {
-  if (nextAction.value?.kind === 'talk') emit('talk')
+  if (nextAction.value?.kind === 'generation') emit('repair',{ready:false,definitionId:'',message:'从保存的生成断点继续',repaired:[],issues:[],nextAction:'RESUME_GENERATION'})
+  else if (nextAction.value?.kind === 'talk') emit('talk')
   else if (nextAction.value?.kind === 'continue' && fixed.value?.preparation) {
     const prep=fixed.value.preparation
     emit('repair',{ready:false,definitionId:'',message:prep.message,repaired:[],issues:[],nextAction:'CONTINUE_BUSINESS',sourceTaskId:prep.sourceTaskId,sourceGoal:prep.sourceGoal})
@@ -152,6 +193,7 @@ async function pollFixed() {
         reviewedRuns.value[run.id] = outcome === 'CONFIRMED' || outcome === 'NOT_CONFIRMED'
       } catch { /* Keep the verification action available when records cannot be read. */ }
     }
+    if (!props.shared) void syncLiveModelProgress()
     fixedError.value = ''; lastUpdated.value = new Date().toLocaleTimeString()
     if (state.definition && error.value === finalizationPending) error.value = ''
     if (oldOutputs !== JSON.stringify(state.runs[0]?.stages.map(s => s.output))) emit('executed')
@@ -161,13 +203,13 @@ async function pollFixed() {
   } catch (e) { if (generation === fixedGeneration) { fixedError.value = e instanceof Error ? e.message : '固定执行状态读取失败'; } }
   finally { if (generation === fixedGeneration) { fixedLoading.value = false; if (!props.shared) pollTimer = setTimeout(() => void pollFixed(), fixedActive.value ? 1500 : 4000) } }
 }
-watch(() => props.shared?.fixed, state => { if (state) { fixed.value = state; fixedLoading.value = false } }, { immediate: true })
+watch(() => props.shared?.fixed, state => { if (state) { fixed.value = state; fixedLoading.value = false; void syncLiveModelProgress() } }, { immediate: true })
 watch([() => props.projectId, () => props.work.sessionId], () => {
-  executionDetails.value = {}
+  executionDetails.value = {}; liveModelProgress.value = null; liveProgressGeneration++
   clearTimeout(pollTimer); fixedGeneration++; fixed.value = null; browserTasks.value = []; fixedLoading.value = true; startKey = ''; repairResult.value = null; checking.value = false; reviewedRuns.value = {}; preflightIssues.value = []; lastUpdated.value = ''; historicalDefinitions.value = {}; fixedError.value = ''
   void pollFixed()
 }, { immediate: true })
-onBeforeUnmount(() => { fixedGeneration++; clearTimeout(pollTimer) })
+onBeforeUnmount(() => { fixedGeneration++; liveProgressGeneration++; clearTimeout(pollTimer) })
 let generation = 0
 const running = computed(() => fixedActive.value || ['QUEUED', 'RUNNING', 'WAITING_CONFIRMATION'].includes(props.work.status))
 const runIds = computed(() => [...new Set([props.work.id, ...events.value.map(e => e.runId).filter(Boolean)])])
@@ -246,16 +288,17 @@ async function stopExecution() {
     <div class="execution-heading">
       <div class="execution-heading-main"><slot name="heading" /></div>
       <div class="execution-tools">
+      <span v-if="!shared && fixed?.capture?.state === 'READY'" class="waiting-label" :title="`首次执行形成的工作流已保存，${fixed.capture.totalStages} 个工序均已具备固定实现`">工作流已保存</span>
       <span v-if="waiting" class="waiting-label">等待操作</span>
       <button v-if="waiting?.canFocus" class="execution-icon" title="打开操作窗口" aria-label="打开操作窗口" :disabled="interactionBusy" @click="interact('focus')"><ExternalLink :size="16"/></button>
       <button v-if="waiting && waiting.kind !== 'APPROVAL'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
       <button v-if="!shared" class="execution-icon schedule-trigger" :class="{ 'schedule-enabled':scheduleBinding?.enabled }" :title="scheduleBinding?.enabled ? '自动调度已启用，点击设置' : '设置自动调度'" aria-label="设置自动调度" @click="scheduleOpen=true"><Clock3 :size="17"/><span v-if="scheduleBinding?.enabled" class="schedule-indicator"/></button>
       <button class="execution-icon" title="运行详情" aria-label="运行详情" :aria-expanded="open" @click="toggle"><MoreHorizontal :size="16"/></button>
       <button v-if="running && (!shared || shared.permission === 'OWNER' || fixedRun?.actor === shared.viewer && shared.permission === 'RUN')" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
-      <button v-if="!running && !nextAction && (!shared || shared.permission !== 'VIEW')" class="execution-command" :disabled="assistant.canInterrupt || starting || recoveryBusy || checking || repairing || fixedLoading || !online || shared?.outdated" title="使用当前输入执行，可重复运行" @click="startExecution"><Play :size="15"/>{{ starting ? '正在检查并启动' : recoveryBusy ? '正在恢复' : recoverableRun?.canResume ? '继续执行' : '执行' }}</button>
+      <button v-if="!running && !nextAction && (!shared || shared.permission !== 'VIEW')" class="execution-command" :disabled="assistant.canInterrupt || starting || recoveryBusy || checking || repairing || fixedLoading || !online || shared?.outdated" title="使用当前输入执行，可重复运行" @click="startExecution"><Play :size="15"/>{{ starting ? '正在检查并启动' : recoveryBusy ? '正在恢复' : recoverableRun?.canResume ? '继续执行' : uncoveredBusinessStages.length ? '执行已固化部分' : '执行' }}</button>
       </div>
     </div>
-    <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : executionStatus(fixedActive ? fixedRun?.status : work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
+    <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : liveModelLabel || executionStatus(fixedActive ? fixedRun?.status : work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
     <p v-if="error && waiting?.kind !== 'APPROVAL'" role="alert">{{ error }}</p>
     <section v-if="nextAction" class="next-action" role="status" aria-label="下一步">
       <div><strong>{{ nextAction.title }}</strong><p>{{ nextAction.description }}</p></div>

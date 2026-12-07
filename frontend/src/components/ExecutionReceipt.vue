@@ -11,7 +11,10 @@ watch(() => props.run.id, () => { selectedId.value = ''; historyOpen.value = fal
 const reviews = ref<ExecutionReview[]>([]), feedbackOpen = ref(false), note = ref(''), error = ref(''), busy = ref(false), loaded = ref(false)
 let generation = 0
 const requestId = ref(crypto.randomUUID())
-watch(note, () => { requestId.value = crypto.randomUUID() })
+const formKind = ref<'FEEDBACK'|'VERIFICATION'>('FEEDBACK')
+const selectedOutcome = ref('UNKNOWN')
+const needsVerification = computed(() => ['FAILED','CANCELED'].includes(activeRun.value.status) && /可能已经|尚未核实|先.*核验|不能自动重放/.test(activeRun.value.resumeBlockedReason || '') && !['CONFIRMED','NOT_CONFIRMED'].includes(verification.value?.outcome || ''))
+watch([note,selectedOutcome], () => { requestId.value = crypto.randomUUID() })
 const verification = computed(() => reviews.value.find(r => r.kind === 'VERIFICATION'))
 const outcomeLabel: Record<string, string> = { CONFIRMED: '已确认结果符合预期', NOT_CONFIRMED: '已确认未达到预期', UNKNOWN: '仍无法确认结果' }
 const status = computed(() => executionStatus(activeRun.value.status))
@@ -21,11 +24,12 @@ watch(() => `${props.projectId}:${props.sessionId}:${activeRun.value.id}`, async
   try { const result = await api.executionReviews(props.projectId, props.sessionId, activeRun.value.id); if (current === generation) { reviews.value = result; loaded.value = true } }
   catch (e) { if (current === generation) error.value = e instanceof Error ? e.message : '记录加载失败' }
 }, { immediate: true })
-function openFeedback() { feedbackOpen.value = true; note.value = ''; requestId.value = crypto.randomUUID(); error.value = '' }
+function openFeedback() { formKind.value='FEEDBACK'; feedbackOpen.value = true; note.value = ''; requestId.value = crypto.randomUUID(); error.value = '' }
+function openVerification() { openFeedback(); formKind.value='VERIFICATION'; selectedOutcome.value='UNKNOWN' }
 async function save() {
   const current = generation; busy.value = true; error.value = ''
   try {
-    const result = await api.saveExecutionReview(props.projectId, props.sessionId, activeRun.value.id, { requestId: requestId.value, kind: 'FEEDBACK', outcome: 'RECEIVED', note: note.value.trim() })
+    const result = await api.saveExecutionReview(props.projectId, props.sessionId, activeRun.value.id, { requestId: requestId.value, kind: formKind.value, outcome: formKind.value === 'VERIFICATION' ? selectedOutcome.value : 'RECEIVED', note: note.value.trim() })
     if (current === generation) { reviews.value = [result, ...reviews.value.filter(r => r.id !== result.id)]; feedbackOpen.value = false; historyOpen.value = false; emit('saved') }
   } catch (e) { if (current === generation) error.value = e instanceof Error ? e.message : '保存失败，请重试' }
   finally { if (current === generation) busy.value = false }
@@ -35,11 +39,11 @@ async function save() {
   <details class="execution-receipt work-disclosure" aria-label="执行记录与反馈" :open="historyOpen" @toggle="historyOpen = ($event.target as HTMLDetailsElement).open">
     <summary>执行记录与反馈</summary>
     <label v-if="runs && runs.length > 1" class="receipt-history">查看执行记录<select v-model="selectedId" aria-label="查看执行记录"><option value="">最近执行 · {{ new Date(run.createdAt).toLocaleString() }}</option><option v-for="item in runs.filter(r => r.id !== run.id)" :key="item.id" :value="item.id">{{ new Date(item.createdAt).toLocaleString() }} · {{ item.id.slice(0, 8) }}</option></select></label>
-    <div class="receipt-line"><span>{{ status }}<template v-if="quality"> · {{ quality }}</template></span><span class="receipt-actions"><button class="text-button" @click="openFeedback">反馈问题</button></span></div>
+    <div class="receipt-line"><span>{{ status }}<template v-if="quality"> · {{ quality }}</template></span><span class="receipt-actions"><button v-if="needsVerification && loaded" class="text-button" @click="openVerification">登记已核对的结果</button><button class="text-button" @click="openFeedback">反馈问题</button></span></div>
     <p v-if="verification" class="receipt-verification">用户核验：{{ outcomeLabel[verification.outcome] }} · {{ new Date(verification.createdAt).toLocaleString() }}</p>
 
     <form v-if="feedbackOpen" @submit.prevent="save">
-      <label>遇到了什么问题，预期是什么？<textarea v-model="note" :disabled="busy" required minlength="5" maxlength="2000" rows="3" placeholder="请勿填写密码、验证码或其他敏感信息" /></label>
+      <template v-if="formKind === 'VERIFICATION'"><p>仅在已查阅原网站的本次执行记录后登记，不会重新提交，也不会改写原执行历史。</p><label>实际核验结论<select v-model="selectedOutcome" aria-label="实际核验结论"><option value="UNKNOWN">仍无法确认</option><option value="CONFIRMED">确认本次结果符合预期</option><option value="NOT_CONFIRMED">确认本次未达到预期</option></select></label></template><label>{{ formKind === 'VERIFICATION' ? '本次实际凭据（时间、记录、数据等）' : '遇到了什么问题，预期是什么？' }}<textarea v-model="note" :disabled="busy" required minlength="5" maxlength="2000" rows="3" placeholder="请勿填写密码、验证码或其他敏感信息" /></label>
       <small>将记录本次执行编号与反馈内容，供维护人员排查。</small>
       <div class="receipt-actions"><button type="button" class="text-button" :disabled="busy" @click="feedbackOpen = false">取消</button><button type="submit" class="text-button" :disabled="busy || note.trim().length < 5">{{ busy ? '正在保存' : '保存记录' }}</button></div>
     </form>

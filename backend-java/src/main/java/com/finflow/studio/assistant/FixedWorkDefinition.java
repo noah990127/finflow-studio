@@ -53,7 +53,7 @@ public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Ob
         }
         for (var step : steps) {
             if (step.title() == null || step.title().isBlank() || step.title().length() > 120
-                    || !Set.of("SQL", "PROMPT", "TOOL").contains(Objects.toString(step.kind(), ""))
+                    || !Set.of("SQL", "PROMPT", "TOOL", "QUALITY").contains(Objects.toString(step.kind(), ""))
                     || step.code() == null || step.code().isBlank() || step.code().length() > 50000
                     || step.outputName() == null || !step.outputName().matches("[^/\\\\\\p{Cntrl}]{1,200}")
                     || step.inputs() == null || (!"TOOL".equals(step.kind()) && step.inputs().isEmpty()) || step.inputs().size() > 20)
@@ -70,6 +70,20 @@ public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Ob
                         throw new IllegalArgumentException("历史产物输入需要有效工序和首轮资源ID");
                 } else if (resource == upstream) throw new IllegalArgumentException("每个输入必须绑定一个资源或前序工序");
                 if (upstream && !seen.contains(input.stepId())) throw new IllegalArgumentException("只能引用已声明的前序工序，不能循环引用");
+            }
+            if("QUALITY".equals(step.kind()))ArtifactQualityGate.validate(step,steps.stream().filter(s->seen.contains(s.id())).toList(),new tools.jackson.databind.ObjectMapper());
+            if("TOOL".equals(step.kind())&&step.code().contains("\"document.model_view\"")){
+                var mapper=new tools.jackson.databind.ObjectMapper();var call=FixedToolCall.parse(mapper,step);
+                if("document.model_view".equals(call.tool())){
+                    String modelAlias=Objects.toString(((Map<?,?>)call.arguments().get("model")).get("$input"));
+                    String receiptAlias=Objects.toString(((Map<?,?>)call.arguments().get("receipt")).get("$input"));
+                    var modelInput=step.inputs().stream().filter(i->i.alias().equals(modelAlias)).findFirst().orElseThrow();
+                    var receiptInput=step.inputs().stream().filter(i->i.alias().equals(receiptAlias)).findFirst().orElseThrow();
+                    var model=steps.stream().filter(s->seen.contains(s.id())&&s.id().equals(modelInput.stepId())).findFirst().orElseThrow(()->new IllegalArgumentException("结构化视图必须引用前序共享模型"));
+                    var gate=steps.stream().filter(s->seen.contains(s.id())&&s.id().equals(receiptInput.stepId())).findFirst().orElseThrow(()->new IllegalArgumentException("结构化视图必须引用前序验收凭据"));
+                    if(!"PROMPT".equals(model.kind())||!model.code().startsWith(EvidenceModel.MARKER+"\n")||!"QUALITY".equals(gate.kind())||gate.inputs().size()!=1||!model.id().equals(gate.inputs().getFirst().stepId())||!step.inputs().stream().filter(i->!i.alias().equals(modelAlias)&&!i.alias().equals(receiptAlias)).toList().equals(model.inputs()))
+                        throw new IllegalArgumentException("结构化视图须引用同一模型的实际验收凭据及原始来源");
+                }
             }
             seen.add(step.id());
         }
@@ -98,28 +112,30 @@ public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Ob
     private void validateBusinessStages() {
         if (businessStages.isEmpty()) return; // Read and rerun historical definitions without inventing a grouping.
         if (businessStages.size() > 30) throw new IllegalArgumentException("业务工序不能超过30个");
-        boolean atomic = businessStages.stream().anyMatch(s -> s!=null && Boolean.TRUE.equals(s.atomicBrowser()));
-        if (atomic) {
-            if (businessStages.size()<2 || steps.size()!=1 || !"TOOL".equals(steps.getFirst().kind())
-                    || !businessStages.stream().allMatch(s -> s!=null && Boolean.TRUE.equals(s.atomicBrowser())))
-                throw new IllegalArgumentException("共用浏览器执行的业务工序必须明确属于同一个原子浏览器步骤");
-            try {
-                var call=new tools.jackson.databind.ObjectMapper().readValue(steps.getFirst().code(),Map.class);
-                if (!"browser.replay".equals(call.get("tool"))) throw new IllegalArgumentException();
-            } catch (RuntimeException invalid) { throw new IllegalArgumentException("共用业务工序仅支持固定浏览器执行"); }
-        }
+        // An atomic browser group may be one segment of a mixed work. Compress
+        // only contiguous stages that explicitly share the same browser step.
         var ids = new HashSet<String>();
         var orderedSteps = new ArrayList<String>();
-        for (var stage : businessStages) {
+        for (int stageIndex=0;stageIndex<businessStages.size();stageIndex++) {
+            var stage=businessStages.get(stageIndex);
             if (stage == null || stage.id() == null || !stage.id().matches("[A-Za-z0-9_-]{1,80}") || !ids.add(stage.id())
                     || stage.title() == null || stage.title().isBlank() || stage.title().length() > 120
                     || stage.goal() == null || stage.goal().isBlank() || stage.goal().length() > 2000
                     || stage.acceptance() == null || stage.acceptance().isBlank() || stage.acceptance().length() > 2000
                     || stage.stepIds() == null || stage.stepIds().isEmpty() || stage.outcomes() == null)
                 throw new IllegalArgumentException("业务工序需要唯一ID、名称、目标、验收说明、技术步骤和成果定义");
-            if (atomic && !stage.stepIds().equals(List.of(steps.getFirst().id())))
-                throw new IllegalArgumentException("共用浏览器工序必须关联同一固定步骤");
-            orderedSteps.addAll(stage.stepIds());
+            boolean atomic=Boolean.TRUE.equals(stage.atomicBrowser());
+            boolean previousAtomic=atomic && stageIndex>0 && sameAtomicStep(businessStages.get(stageIndex-1),stage);
+            boolean nextAtomic=atomic && stageIndex+1<businessStages.size() && sameAtomicStep(stage,businessStages.get(stageIndex+1));
+            if (atomic) {
+                if (stage.stepIds().size()!=1 || !previousAtomic && !nextAtomic)
+                    throw new IllegalArgumentException("共用浏览器执行的业务工序必须明确属于同一个连续原子浏览器步骤");
+                var member=steps.stream().filter(step->step.id().equals(stage.stepIds().getFirst())).findFirst().orElseThrow(()->new IllegalArgumentException("共用浏览器工序缺少技术步骤"));
+                try {
+                    if (!"TOOL".equals(member.kind()) || !"browser.replay".equals(new tools.jackson.databind.ObjectMapper().readValue(member.code(),Map.class).get("tool"))) throw new IllegalArgumentException();
+                } catch (RuntimeException invalid) { throw new IllegalArgumentException("共用业务工序仅支持固定浏览器执行"); }
+            }
+            if (!previousAtomic) orderedSteps.addAll(stage.stepIds());
             var outputs = new HashSet<String>();
             boolean primary = false;
             for (var outcome : stage.outcomes()) {
@@ -129,13 +145,17 @@ public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Ob
                 primary |= "PRIMARY".equals(outcome.role());
             }
             if (atomic) {
-                boolean last=stage==businessStages.getLast();
+                boolean last=!nextAtomic;
                 if (last && !primary || !last && !stage.outcomes().isEmpty())
                     throw new IllegalArgumentException("共用浏览器执行只将实际交付成果关联至最后一道业务工序");
             } else if (!primary) throw new IllegalArgumentException("每道业务工序至少需要一个可检查的主要成果");
         }
-        if (!atomic && !orderedSteps.equals(steps.stream().map(Step::id).toList()))
+        if (!orderedSteps.equals(steps.stream().map(Step::id).toList()))
             throw new IllegalArgumentException("业务工序必须按执行顺序完整且唯一地覆盖技术步骤，不允许遗漏、重复或交叉");
+    }
+    private static boolean sameAtomicStep(BusinessStage left,BusinessStage right) {
+        return left!=null && right!=null && Boolean.TRUE.equals(left.atomicBrowser()) && Boolean.TRUE.equals(right.atomicBrowser())
+                && Objects.equals(left.stepIds(),right.stepIds());
     }
     private static boolean present(String value) { return value != null && !value.isBlank(); }
 }

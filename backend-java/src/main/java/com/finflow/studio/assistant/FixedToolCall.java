@@ -14,8 +14,10 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             "research.fetch", Set.of("url"),
             "research.collect", Set.of("sources", "maxSources"),
             "browser.run", Set.of("script", "parameters"),
-            "browser.replay", Set.of("sourceTask", "hash", "parameters"),
+            "browser.replay", Set.of("sourceTask", "hash", "parameters", "attachments"),
             "document.render", Set.of("format", "pptSkill", "document"),
+            "document.markdown", Set.of("content"),
+            "document.model_view", Set.of("model","view","receipt"),
             "table.update", Set.of("input", "sheet", "keyColumn", "ownerColumn", "columns", "scope", "changes")));
         com.finflow.studio.business.BusinessComponents.ALL.forEach(c -> map.put(c.id(),c.parameters()));
         return Collections.unmodifiableMap(map);
@@ -35,6 +37,8 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             case "browser.run" -> "script";
             case "browser.replay" -> "sourceTask";
             case "table.update" -> "changes";
+            case "document.markdown" -> "content";
+            case "document.model_view" -> "model";
             default -> "document";
         };
         if (com.finflow.studio.business.BusinessComponents.find(call.tool()).isPresent()) required = null;
@@ -53,9 +57,19 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             if (!(call.arguments.get("sourceTask") instanceof String id) || !id.matches("[a-f0-9-]{36}")
                     || !(call.arguments.get("hash") instanceof String hash) || !hash.matches("[a-f0-9]{64}"))
                 throw new IllegalArgumentException("浏览器重放必须绑定固定任务和实现校验值");
+            if (call.arguments.containsKey("attachments")) {
+                var map=attachmentBindings(call.arguments);
+                var inputAliases=step.inputs().stream().map(FixedWorkDefinition.Input::alias).toList();
+                if (!inputAliases.containsAll(map.values())) throw new IllegalArgumentException("浏览器附件必须绑定已声明的文件输入");
+            }
         }
         if ("document.render".equals(call.tool) && !Set.of("pptx", "docx", "pdf", "html_slides").contains(Objects.toString(call.arguments.get("format"), "")))
             throw new IllegalArgumentException("文档格式必须固定为pptx、docx、pdf或html_slides");
+        if ("document.model_view".equals(call.tool) && (!(call.arguments.get("model") instanceof Map<?,?> model)
+                || !model.keySet().equals(Set.of("$input","as")) || !"json".equals(model.get("as"))
+                || !(call.arguments.get("receipt") instanceof Map<?,?> receipt)||!receipt.keySet().equals(Set.of("$input","as"))||!"json".equals(receipt.get("as"))||Objects.equals(receipt.get("$input"),model.get("$input"))
+                || !EvidenceModel.VIEWS.contains(Objects.toString(call.arguments.get("view"),""))))
+            throw new IllegalArgumentException("结构化视图必须绑定完整前序模型及固定视图类型");
         com.finflow.studio.business.BusinessComponents.find(call.tool()).ifPresent(component -> {
             if (!call.arguments.keySet().equals(component.parameters())) throw new IllegalArgumentException("业务组件参数不完整或包含未知字段");
             for (var name : component.fixedParameters()) if (containsBinding(call.arguments.get(name))) throw new IllegalArgumentException("业务目标与规则必须固化：" + name);
@@ -118,8 +132,25 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
         return value;
     }
 
+    static Map<String,String> attachmentBindings(Map<String,Object> arguments) {
+        if (!arguments.containsKey("attachments")) return Map.of();
+        if (!(arguments.get("attachments") instanceof Map<?,?> values) || values.isEmpty() || values.size()>10)
+            throw new IllegalArgumentException("浏览器附件绑定必须是1至10项别名到文件输入的映射");
+        var result=new LinkedHashMap<String,String>();var seen=new HashSet<String>();
+        values.forEach((key,value)->{
+            if (!(key instanceof String alias) || !alias.matches("[A-Za-z][A-Za-z0-9_-]{0,39}") || !(value instanceof String input) || !input.matches("[A-Za-z0-9_-]{1,80}") || !seen.add(input))
+                throw new IllegalArgumentException("浏览器附件只能引用准确的、不同的文件输入");
+            result.put(alias,input);
+        });
+        return result;
+    }
     public void validateArguments(Map<String, Object> args) {
         switch (tool) {
+            case "document.markdown" -> { if (!binding(args.get("content"))) string(args.get("content"),"content",500000); }
+            case "document.model_view" -> {
+                if(!EvidenceModel.VIEWS.contains(Objects.toString(args.get("view"),"")))throw new IllegalArgumentException("结构化成果视图必须固定");
+                if(!binding(args.get("model"))&&!(args.get("model") instanceof Map<?,?>)||!binding(args.get("receipt"))&&!(args.get("receipt") instanceof Map<?,?>))throw new IllegalArgumentException("结构化成果需要已绑定模型及验收凭据");
+            }
             case "presentation.render" -> {
                 if (!binding(args.get("document"))) {
                     if (!(args.get("document") instanceof Map<?,?> document)

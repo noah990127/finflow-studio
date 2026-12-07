@@ -21,7 +21,8 @@ export function workStages(work: AgentWork): WorkStage[] {
 }
 
 export function workStatus(work: AgentWork): string {
-  if (['FAILED', 'CANCELED'].includes(work.status) && work.result?.workStatus === 'BROWSER_PARTIAL') return 'PARTIAL'
+  if (['FAILED', 'CANCELED', 'PENDING', 'SUCCEEDED'].includes(work.status) && ['BROWSER_PARTIAL', 'MIXED_PARTIAL'].includes(String(work.result?.workStatus))) return 'PARTIAL'
+  if (['FAILED', 'CANCELED'].includes(work.status) && work.stages.some(stage => stage.status === 'SUCCEEDED' && stage.outputs.length > 0) && work.stages.some(stage => stage.status !== 'SUCCEEDED')) return 'PARTIAL'
   if (['FAILED', 'CANCELED', 'ROLLED_BACK', 'WAITING_CONFIRMATION'].includes(work.status)) return work.status
   if (work.stages.some(s => s.status === 'WAITING_INPUT')) return 'WAITING_INPUT'
   if (['RUNNING', 'QUEUED', 'CANCEL_REQUESTED'].includes(work.status)) return work.status

@@ -98,9 +98,55 @@ async def fixed_model_execute(body: FixedModelRequest, request: Request):
         raise HTTPException(400, str(exc)) from exc
 
     except RuntimeError as exc:
-        from ..agent.codex_runtime import codex_failure_message
-        message = codex_failure_message(str(exc))
+        from ..fixed_text_api import fixed_failure
+        _, message=fixed_failure(exc)
         raise HTTPException(503, message) from exc
+
+
+@app.post("/v1/fixed-work/model-execute-stream")
+async def fixed_model_execute_stream(body: FixedModelRequest):
+    """NDJSON: safe progress metadata and exactly one final result or error.
+    Transport heartbeat keeps the connection alive but cannot reset model idle time.
+    """
+    async def stream():
+        import asyncio
+        import logging
+        from ..fixed_text_api import fixed_failure
+        queue = asyncio.Queue()
+        last_phase = None
+        last_time = -10.0
+
+        def progress(event):
+            nonlocal last_phase, last_time
+            phase = (event.get("phase"), event.get("attempt"))
+            now = asyncio.get_running_loop().time()
+            if phase != last_phase or now - last_time >= 5:
+                last_phase, last_time = phase, now
+                queue.put_nowait(event)
+
+        async def execute():
+            try:
+                result = await execute_model(body, progress)
+                queue.put_nowait({"type": "complete", **result})
+            except Exception as exc:
+                category,message=fixed_failure(exc)
+                logging.getLogger(__name__).warning("Fixed API request failed category=%s exception=%s",category,type(exc).__name__)
+                queue.put_nowait({"type":"error","message":message,"category":category})
+        task = asyncio.create_task(execute())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), 10)
+                except asyncio.TimeoutError:
+                    event = {"type": "heartbeat"}
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+                if event["type"] in {"complete", "error"}:
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.post("/v1/files/render-office-pdf")

@@ -39,9 +39,9 @@ def compile_flow(history, goal, *, authored=False):
             name, args = next(iter(action.items()))
             if record.get('error'):
                 if (name in {'navigate', 'workflow_navigate', 'workflow_query', 'workflow_tab', 'search_page', 'find_text', 'find_elements', 'dropdown_options',
-                             'workflow_input', 'workflow_time', 'workflow_extract', 'workflow_transform', 'workflow_render', 'workflow_artifact', 'workflow_collect', 'workflow_stage'}
+                             'workflow_input', 'workflow_time', 'workflow_extract', 'workflow_transform', 'workflow_render', 'workflow_artifact', 'workflow_collect', 'workflow_stage', 'workflow_verify_attachments'}
                         or (name in {'workflow_click', 'workflow_keys'} and args.get('effect') == 'read')
-                        or (name in {'workflow_fill', 'workflow_click', 'workflow_keys', 'workflow_review', 'request_human'} and (record.get('metadata') or {}).get('preflightRejected') is True)):
+                        or (name in {'workflow_fill', 'workflow_attach', 'workflow_verify_attachments', 'workflow_click', 'workflow_keys', 'workflow_review', 'request_human'} and (record.get('metadata') or {}).get('preflightRejected') is True)):
                     continue
                 raise ValueError(f'第 {number} 步 {name} 的操作结果不明，不能自动发布重放')
             if name in {'done', 'workflow_outputs', 'workflow_draft_status', 'workflow_draft_discard'}:
@@ -77,6 +77,11 @@ def compile_flow(history, goal, *, authored=False):
                 if args['operation'] in writes:
                     raise ValueError('对外操作标识重复，必须整理后发布')
                 writes.add(args['operation'])
+            if name=='workflow_attach':
+                for alias in args['aliases']:
+                    key='attachment:'+alias
+                    if key in writes:raise ValueError('附件不得重复上传')
+                    writes.add(key)
             state = copy.deepcopy(original['state'])
             elements = state.get('interacted_element') or []
             element = elements[index] if index < len(elements) else None
@@ -107,6 +112,10 @@ def compile_flow(history, goal, *, authored=False):
             'validation': {'static': 'passed', 'firstExecution': 'not_tested' if authored else 'succeeded', 'replay': 'not_tested'},
             'pageValidation': page_check,
             'effects': {'writeOperations': sorted(writes), 'automaticRetry': False}}
+    from .attachments import validate_attachment_actions
+    aliases=[item.alias for item in getattr(goal,'attachment_manifest',[]) or []]
+    validate_attachment_actions(body['history'],aliases)
+    if aliases:body['attachmentAliases']=aliases
     planned_stages=getattr(goal,'business_stages',[]) or []
     if planned_stages:
         body['business_stages']=[s.model_dump() if hasattr(s,'model_dump') else s for s in planned_stages]

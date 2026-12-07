@@ -86,11 +86,15 @@ class BrowserPool:
             try:
                 async with httpx.AsyncClient(transport=self.transport,trust_env=False,timeout=3) as client:
                     r=await client.get(url+'/health')
-                    return r.is_success and 'archived-replay-v1' in r.json().get('capabilities',[])
-            except (httpx.HTTPError,ValueError):return False
-        online=sum(await asyncio.gather(*(ready(url) for url in self.slots.values())))
+                    return set(r.json().get('capabilities',[])) if r.is_success else set()
+            except (httpx.HTTPError,ValueError):return set()
+        available=await asyncio.gather(*(ready(url) for url in self.slots.values()))
+        online=sum('archived-replay-v1' in caps for caps in available)
+        capabilities=['archived-replay-v1','remote-view-v1']
+        for capability in ('project-attachments-v1','attachment-evidence-v2','read-only-verification-v1','component-delivery-v1'):
+            if available and all(capability in caps for caps in available):capabilities.append(capability)
         return JSONResponse({'status':'ok' if online==len(self.slots) else 'degraded' if online else 'unavailable',
-                             'engine':'browser-use','capabilities':['archived-replay-v1','remote-view-v1'],
+                             'engine':'browser-use','capabilities':capabilities,
                              'slotCount':len(self.slots),'onlineSlots':online},status_code=200 if online else 503)
 
     async def forward(self,request):

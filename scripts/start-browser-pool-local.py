@@ -19,8 +19,8 @@ NETWORK='finflow-local-browser-network'
 SLOTS=('finflow-local-browser-a','finflow-local-browser-b')
 POOL='finflow-local-browser-pool'
 VOLUMES=('finflow-local-browser-a-data','finflow-local-browser-b-data','finflow-local-browser-pool-data')
-SLOT_IMAGE='finflow-local/browser-agent:remote-view-v1'
-POOL_IMAGE='finflow-local/browser-pool:remote-view-v1'
+SLOT_IMAGE='finflow-local/browser-agent:component-delivery-v1'
+POOL_IMAGE='finflow-local/browser-pool:component-delivery-v1'
 
 
 def run(*args,env=None,capture=False,check=True):
@@ -42,13 +42,20 @@ def wait_health():
         try:
             with opener.open('http://127.0.0.1:8004/health',timeout=3) as response:
                 health=json.load(response)
-                if health.get('onlineSlots')==2 and 'remote-view-v1' in health.get('capabilities',[]):return health
+                if health.get('onlineSlots')==2 and {'remote-view-v1','project-attachments-v1','attachment-evidence-v2','read-only-verification-v1','component-delivery-v1'}<=set(health.get('capabilities',[])):return health
         except (OSError,ValueError):pass
         time.sleep(1)
     raise RuntimeError('浏览器资源池未达到两个在线执行槽，请检查本地容器日志')
 
 
 def start_container(name,args,env):
+    if exists('container',name):
+        # An application upgrade changes the immutable image, not named data volumes.
+        current=run('inspect','--format','{{.Image}}',name,capture=True).stdout.strip()
+        desired=run('image','inspect','--format','{{.Id}}',args[-1],capture=True).stdout.strip()
+        if current!=desired:
+            run('stop',name)
+            run('rm',name)
     if exists('container',name):
         running=run('inspect','--format','{{.State.Running}}',name,capture=True).stdout.strip()
         if running!='true':run('start',name)
@@ -74,8 +81,8 @@ def main():
         for key in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy'):env[key]=proxy;proxy_args+=['-e',key]
         env['NO_PROXY']=env['no_proxy']='localhost,127.0.0.1,::1';proxy_args+=['-e','NO_PROXY','-e','no_proxy','--add-host','host.docker.internal:host-gateway']
     slot_image=os.getenv('FINFLOW_LOCAL_BROWSER_SLOT_IMAGE',SLOT_IMAGE);pool_image=os.getenv('FINFLOW_LOCAL_BROWSER_POOL_IMAGE',POOL_IMAGE)
-    ensure_image(slot_image,'finflow-browser-slot-verify:local','deploy/internal/Dockerfile.browser-agent',args.build)
-    ensure_image(pool_image,'finflow-browser-pool-verify:local','deploy/internal/Dockerfile.browser-pool',args.build)
+    ensure_image(slot_image,'finflow-browser-slot-verify:component-delivery-v1','deploy/internal/Dockerfile.browser-agent',args.build)
+    ensure_image(pool_image,'finflow-browser-pool-verify:component-delivery-v1','deploy/internal/Dockerfile.browser-pool',args.build)
     if not exists('network',NETWORK):run('network','create',NETWORK)
     new_a=not exists('volume',VOLUMES[0]);new_pool=not exists('volume',VOLUMES[2])
     for volume in VOLUMES:

@@ -10,7 +10,9 @@ const canvas = ref<HTMLDivElement | null>(null), root = ref<HTMLElement | null>(
 const fallbackFullscreen = ref(false)
 const state = ref<BrowserViewerState>({ available: false }), connected = ref(false), loading = ref(true), busy = ref(false), error = ref('')
 const mode = computed(() => state.value.interactive ? 'control' : 'view')
-const label = computed(() => state.value.interactive ? '你正在操作' : state.value.takeoverRequested ? '等待安全暂停' : state.value.state === 'input-required' ? '等待确认' : 'Agent 正在操作')
+const takeoverText = computed(() => state.value.takeoverRequested ? '等待接管' : state.value.takeoverMode ? '接管核对' : '接管协助')
+const returnText = computed(() => state.value.preparationHandoff ? '未上传或提交，继续准备' : state.value.humanRecovery ? '交还并核验' : state.value.takeoverMode === 'fixed' ? '结束核对' : '交还 Agent')
+const label = computed(() => state.value.humanRecovery ? (state.value.interactive ? '等待人工核对 · 现场保留' : '正在核验人工操作结果') : state.value.teaching ? '示教中 · 记录页面导航' : state.value.interactive ? '你正在操作' : state.value.takeoverRequested ? '等待安全暂停' : state.value.state === 'input-required' ? '等待确认' : 'Agent 正在操作')
 let connection: RFB | undefined, connectionKey = '', generation = 0, timer: ReturnType<typeof setInterval> | undefined, polling = false, disposed = false, retryAt = 0
 const terminal = new Set(['completed','failed','canceled','rejected'])
 function disconnect() {
@@ -68,8 +70,8 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); disconnect() })
     <header class="live-header">
       <div class="live-title"><Monitor :size="19"/><div><h2>实时浏览器</h2><span>{{ state.available ? label : '等待浏览器画面' }}</span></div></div>
       <div class="live-actions">
-        <button v-if="state.canTakeover && !state.takeoverRequested" type="button" :disabled="busy" @click="action('takeover')"><Hand :size="15"/>接管</button>
-        <button v-if="state.interactive" type="button" class="live-primary" :disabled="busy" @click="action('resume')"><Play :size="15"/>交还 Agent</button>
+        <button v-if="state.available && !state.interactive" type="button" :disabled="busy || !state.canTakeover || state.takeoverRequested" :title="state.takeoverMode === 'fixed' ? '接管后本轮固定执行不自动继续或提交' : state.takeoverMode === 'verification' ? '暂停并人工核对当前页面' : '在安全操作边界暂停 Agent'" @click="action('takeover')"><Hand :size="15"/>{{ takeoverText }}</button>
+        <button v-if="state.interactive" type="button" class="live-primary" :disabled="busy" @click="action('resume')"><Play :size="15"/>{{ returnText }}</button>
         <button type="button" title="刷新画面" aria-label="刷新画面" @click="disconnect(); retryAt=0; refresh()"><RefreshCw :size="16"/></button>
         <button type="button" title="全屏查看" aria-label="全屏查看" @click="fullscreen"><Maximize :size="16"/></button>
       </div>
@@ -78,7 +80,7 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); disconnect() })
       <div ref="canvas" class="vnc-canvas" :class="{visible:connected}" />
       <div v-if="!connected" class="live-placeholder"><LoaderCircle v-if="loading" :size="25" class="live-spin"/><Monitor v-else :size="28"/><strong>{{ error || (loading ? '正在连接远程浏览器…' : '浏览器正在准备或收尾') }}</strong><small>关闭画面不会停止正在执行的业务。</small></div>
     </div>
-    <footer><Eye :size="14"/><span>{{ state.interactive ? '你可以直接在画面内操作；交还后 Agent 才会继续。' : state.takeoverRequested ? '当前步骤结束后开放接管，等待期间保持只读。' : state.state === 'input-required' ? '请在 Agent 对话中完成确认，画面保持只读。' : '实时查看 · Agent 操作期间画面只读' }}</span></footer>
+    <footer><Eye :size="14"/><span>{{ state.preparationHandoff ? '仅协助调整草稿，未人工上传或提交时可交还。随后外部操作需要明确确认。' : state.humanRecovery ? (state.interactive ? '已暂停并保留浏览器；请核对现场，交还后核验，不会自动重复上传或提交。' : '正在核验当前现场，不会自动重复提交。') : state.teaching ? '已开启示教：记录普通链接导航，不记录输入、登录或提交。交还后 Agent 继续。' : state.interactive ? (state.takeoverMode === 'fixed' ? '人工核对期间保留当前画面；结束后不自动继续剩余固定操作。' : state.takeoverMode === 'verification' ? '人工核对当前页面，交还后仅继续只读核验。' : '你可以直接在画面内操作；交还后 Agent 才会继续。') : state.takeoverRequested ? '当前步骤结束后开放接管，等待期间保持只读。' : state.state === 'input-required' ? '请在 Agent 对话中完成确认，画面保持只读。' : state.teachingResult?.unsupported ? '人工协助的未录制操作不会被自动重放；是否继续以当前任务状态为准。' : state.teachingResult ? `已记录 ${state.teachingResult.count} 个示教导航步骤 · Agent 正在继续` : '实时查看 · Agent 操作期间画面只读' }}</span></footer>
   </section>
 </template>
 

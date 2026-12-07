@@ -35,7 +35,7 @@ class WorkSharingServiceTest {
     @BeforeEach void configure() {
         when(accounts.exists(anyString())).thenAnswer(c->Set.of("member","viewer","other").contains(c.getArgument(0)));
         doReturn(Map.of("provider","test","model","fixed")).when(worker).fixedWorkModel(eq("snapshot"),any());
-        doReturn(Map.of("content","# Result\nCompleted")).when(worker).fixedWorkModel(eq("execute"),any());
+        doReturn(Map.of("content","# Result\nCompleted")).when(worker).fixedWorkModelStreaming(any(),any());
         when(worker.parse(any(),anyString())).thenReturn(new WorkerClient.ParsedDocument("test","text/plain","test",0,List.of(),List.of()));
     }
     @org.junit.jupiter.api.AfterEach void stopBackgroundExecutionsBeforeMocksReset() throws Exception {
@@ -253,8 +253,8 @@ class WorkSharingServiceTest {
         }
         var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
         var prompts=new java.util.concurrent.CopyOnWriteArrayList<String>();
-        when(worker.fixedWorkModel(eq("execute"),any())).thenAnswer(call->{
-            Map<?,?> request=call.getArgument(1);String name=request.get("prompt").toString();prompts.add(name);
+        when(worker.fixedWorkModelStreaming(any(),any())).thenAnswer(call->{
+            Map<?,?> request=call.getArgument(0);String name=request.get("prompt").toString();prompts.add(name);
             if(name.equals("first")){entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();}
             else assertThat(((Map<?,?>)request.get("inputs")).get("ledger").toString()).contains("first");
             return Map.of("content",json.writeValueAsString(List.of(Map.of("id","","values",Map.of("topic",name)))));
@@ -276,14 +276,14 @@ class WorkSharingServiceTest {
         } finally {release.countDown();}
     }
     @Test void sharedRecoveryEnforcesSubmitterAndViewerPermissions() throws Exception {
-        var f=seed();doThrow(new IllegalStateException("temporary failure")).when(worker).fixedWorkModel(eq("execute"),any());
+        var f=seed();doThrow(new IllegalStateException("temporary failure")).when(worker).fixedWorkModelStreaming(any(),any());
         String id;
         try(var ignored=ActorContext.bind("member")){id=shares.submit(f.share.id(),new WorkSharingService.Submission(UUID.randomUUID().toString(),"test input")).id();}
         assertThat(waitRun(f).status()).isEqualTo("FAILED");
         try(var ignored=ActorContext.bind("viewer")){
             assertThatThrownBy(()->shares.resume(f.share.id(),id,new FixedWorkService.Resume(UUID.randomUUID().toString()))).isInstanceOf(WorkSharingService.Denied.class);
         }
-        doReturn(Map.of("content","recovered")).when(worker).fixedWorkModel(eq("execute"),any());
+        doReturn(Map.of("content","recovered")).when(worker).fixedWorkModelStreaming(any(),any());
         Thread.sleep(100);
         try(var ignored=ActorContext.bind("member")){assertThat(shares.resume(f.share.id(),id,new FixedWorkService.Resume(UUID.randomUUID().toString())).actor()).isEqualTo("member");}
         assertThat(waitRun(f).status()).isEqualTo("SUCCEEDED");

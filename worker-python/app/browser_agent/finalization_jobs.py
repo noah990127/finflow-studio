@@ -17,6 +17,20 @@ def persist(path, value):
     temporary.replace(path)
 
 
+def archived_goal(root,task_id,actor,requested,goal_type):
+    """Use immutable dispatch scope, never reconstruct attachment bindings from planner input."""
+    draft_path=root/(task_id+'.draft.json')
+    if not draft_path.exists():
+        return goal_type.model_validate(requested)
+    draft=json.loads(draft_path.read_text())
+    if draft.get('owner')!=actor:raise ValueError('Task not found')
+    if not draft.get('goal'):return goal_type.model_validate(requested)
+    original=goal_type.model_validate(draft['goal'])
+    if not isinstance(requested,dict) or requested.get('url')!=original.url or requested.get('goal')!=original.goal:
+        raise ValueError('原任务目标已变化，不能使用旧记录发布')
+    return original
+
+
 async def request_finalization(root: Path, task_id, actor, spec, model_factory, *, retry=False):
     state_path = root / (task_id + '.finalization.json')
     key = (str(root.resolve()), actor, task_id)
@@ -31,7 +45,8 @@ async def request_finalization(root: Path, task_id, actor, spec, model_factory, 
         # Preserve the actual normalized authorization/confirmation policy used
         # at first execution, rather than re-deriving it from old planner args.
         spec=original
-    scope = digest(spec.model_dump())
+    from .attachments import goal_dict
+    scope = digest(goal_dict(spec))
     previous = json.loads(state_path.read_text()) if state_path.exists() else {}
     if previous and previous.get('owner') != actor:
         raise ValueError('Task not found')
@@ -59,7 +74,9 @@ async def request_finalization(root: Path, task_id, actor, spec, model_factory, 
     # rather than queueing another model attempt against an unusable history.
     from .finalization import evidence
     try:
-        evidence(history, outcomes)
+        _,writes=evidence(history, outcomes)
+        if draft and writes and draft.get('businessVerification')!='independent_verifier_passed':
+            raise ValueError('对外操作缺少独立业务结果核验，不能发布')
     except ValueError as error:
         persist(state_path, {'owner':actor, 'revision':REVISION, 'goalHash':scope, 'state':'failed', 'attempts':2, 'error':str(error)})
         raise

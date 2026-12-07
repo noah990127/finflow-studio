@@ -504,3 +504,72 @@ def test_read_only_recovery_never_allows_external_writes_or_destructive_controls
     with pytest.raises(ValueError):check_click(SimpleNamespace(attributes={'aria-label':'删除'}),'open','read')
     with pytest.raises(ValueError):check_click(SimpleNamespace(attributes={'aria-label':'Next'}),'open','write')
     check_click(SimpleNamespace(attributes={'aria-label':'Next'}),'next_item','read')
+
+
+@pytest.mark.asyncio
+async def test_project_attachment_bytes_are_only_available_inside_task_runtime(setup):
+    import base64,hashlib
+    from app.browser_agent.attachments import active_payloads
+    store,executor,runtime=setup
+    data=b"synthetic private project file for fixture"
+    encoded=base64.b64encode(data).decode()
+    got={}
+    async def run(spec,workspace,progress,human):
+        got["payload"]=dict(active_payloads.get())
+        assert spec.attachment_manifest[0].name=="report.md"
+        return "synthetic fixture completed"
+    runtime.run=run
+    queue=Queue()
+    await executor.execute(request(approved=True,requestKey="attachment-fixture",browserGoal={
+        "url":"https://example.com","goal":"upload synthetic input",
+        "attachment_manifest":[{"alias":"report","name":"report.md","size":len(data),"sha256":hashlib.sha256(data).hexdigest()}]},
+        attachmentPayloads={"report":encoded}),queue)
+    task=queue.events[-1]
+    final=await wait_state(store,task.id,TaskState.completed)
+    assert got["payload"]=={"report":data}
+    assert encoded not in final.model_dump_json()
+    assert executor.executions[task.id].attachment_payloads=={}
+
+
+@pytest.mark.asyncio
+async def test_startup_failure_proves_no_external_submission(setup):
+    from app.browser_agent.interaction import BrowserTaskFailure
+    store, executor, runtime = setup
+    async def run(*args):
+        raise BrowserTaskFailure("BROWSER_START_TIMEOUT", "独立浏览器启动超时，本轮未打开目标网页或提交操作；可继续执行。")
+    runtime.run = run
+    task = await start(executor, 'AUTO')
+    failed = await wait_state(store, task.id, TaskState.failed)
+    assert failed.metadata['failureCode'] == 'BROWSER_START_TIMEOUT'
+    assert failed.metadata['sourceSubmissionState'] == 'NOT_STARTED'
+    assert '可继续执行' in failed.status.message.parts[0].root.text
+
+
+@pytest.mark.asyncio
+async def test_verification_task_is_read_only_and_never_creates_business_draft(setup,tmp_path):
+    store,executor,runtime=setup
+    from app.browser_agent.live_draft import active_draft
+    async def run(spec,workspace,progress,human):
+        assert spec.verification_only and spec.read_only_recovery
+        assert not spec.attachment_manifest
+        assert active_draft.get() is None
+        return {"text":"仅核对完成，原业务结果未知","procedureState":"VERIFICATION_ONLY","files":[]}
+    runtime.run=run
+    queue=Queue()
+    await executor.execute(request(approved=True,requestKey="verify-only",browserGoal={"url":"https://example.com","goal":"核对上次结果","verification_only":True}),queue)
+    done=await wait_state(store,queue.events[-1].id,TaskState.completed)
+    assert done.metadata["verificationOnly"] is True
+    assert done.metadata["procedureState"]=="VERIFICATION_ONLY"
+    assert not list(tmp_path.glob("*.draft.json"))
+
+
+def test_read_only_verification_distinguishes_sent_folder_from_send_button():
+    from app.browser_agent.read_only_recovery import check_click,is_sent_folder_navigation
+    node=SimpleNamespace(attributes={"aria-label":"已发送","href":"/mail/sent"},node_name="A")
+    assert is_sent_folder_navigation(node)
+    check_click(node,"open_sent","read")
+    for invalid in [SimpleNamespace(attributes={"aria-label":"发送","type":"submit"}),
+                    SimpleNamespace(attributes={"aria-label":"已发送","type":"submit"}),
+                    SimpleNamespace(attributes={"aria-label":"已发送","href":"/mail/send"})]:
+        assert not is_sent_folder_navigation(invalid)
+        with pytest.raises(ValueError):check_click(invalid,"open_sent","read")

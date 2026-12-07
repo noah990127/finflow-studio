@@ -23,6 +23,7 @@ from starlette.requests import Request
 from dotenv import load_dotenv
 
 from .runtime import BrowserGoal, BrowserUseRuntime, model_settings
+from .attachments import goal_dict
 from .interaction import KINDS, BrowserTaskFailure
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
@@ -35,6 +36,20 @@ os.environ["NO_PROXY"] = os.environ["no_proxy"] = _local_bypass
 
 owner = contextvars.ContextVar("browser_agent_owner", default="")
 TERMINAL = {TaskState.completed, TaskState.failed, TaskState.canceled, TaskState.rejected}
+
+
+def attach_component_delivery(task, root, actor):
+    if task.status.state not in TERMINAL:
+        return
+    try:
+        from .component_delivery import attach_delivery
+        attach_delivery(task, root, actor)
+        task.metadata.pop('componentDeliveryError', None)
+    except (ValueError, OSError, KeyError, TypeError):
+        # Do not lose an already verified business outcome if trace archiving
+        # has a storage fault. The raw task receipt remains available.
+        logging.getLogger(__name__).exception('Browser component delivery archive failed task=%s', task.id)
+        task.metadata['componentDeliveryError'] = '执行记录归档暂不可用；原业务状态不变。'
 
 
 class OwnerStore(InMemoryTaskStore):
@@ -59,7 +74,7 @@ class OwnerStore(InMemoryTaskStore):
             return None
         from .procedure import digest
         record=json.loads(self.request_path(request_key).read_text())
-        if record.get('owner')!=owner.get() or record.get('goalHash')!=digest(spec.model_dump()):
+        if record.get('owner')!=owner.get() or record.get('goalHash') not in {digest(goal_dict(spec)),digest(spec.model_dump())}:
             raise ValueError('An approved request cannot change its goal')
         task=await self.get(record['taskId'])
         if task is None:
@@ -73,6 +88,9 @@ class OwnerStore(InMemoryTaskStore):
         if existing and (existing.status.timestamp or "") > (task.status.timestamp or ""):
             return
         task.metadata = {**(task.metadata or {}), "owner": owner.get()}
+        task.metadata.pop("attachmentPayloads",None)
+        for message in task.history or []:
+            if message.metadata:message.metadata.pop("attachmentPayloads",None)
         if self.root is not None:
             from .finalization_jobs import persist
             path=self.path(task.id)
@@ -112,10 +130,20 @@ class OwnerStore(InMemoryTaskStore):
                     task.metadata.pop('procedureError',None)
                 except ValueError:
                     pass
+        if state==TaskState.canceled and (task.metadata.get('businessAttempt') or {}).get('submissionState')=='VERIFIED' and not task.metadata.get('manualOutcome'):
+            # The verified business receipt was committed before compilation.
+            # Losing the browser or compiler must not erase this outcome.
+            state=TaskState.completed
+            text='本轮业务结果已核验；执行服务重启，固定工序整理待恢复，不会重复提交。'
+            task.metadata['procedureState']='NEEDS_REVIEW'
+            task.metadata['procedureError']='工序整理中断；原业务成功凭据已保留。'
         if state==TaskState.canceled:
             task.metadata.update(partialResults=bool(files),procedureState='NOT_GENERATED',stopReason='service_shutdown')
-        task.metadata.update(canFocus=False,interaction=None,sourceSubmissionState='UNKNOWN',remoteViewer={'available':False})
+        task.metadata.update(canFocus=False,interaction=None,remoteViewer={'available':False})
+        attempt=task.metadata.get('businessAttempt') or {}
+        task.metadata['sourceSubmissionState']='UNKNOWN' if task.metadata.get('manualOutcome') else attempt.get('submissionState','UNKNOWN')
         task.status=TaskStatus(state=state,message=new_agent_text_message(text),timestamp=datetime.now(timezone.utc).isoformat())
+        attach_component_delivery(task,history_root,owner.get())
         return task
 
     async def get(self, task_id, context=None):
@@ -128,6 +156,32 @@ class OwnerStore(InMemoryTaskStore):
                     return None
                 task=self.recover(Task.model_validate(raw))
                 await self.save(task)
+        if task and task.metadata.get("owner") == owner.get() and self.root is not None and task.status.state in TERMINAL:
+            # The original A2A receipt stays immutable. A completed background
+            # compilation becomes a separate script artifact on the same task.
+            task = task.model_copy(deep=True)
+            changed = False
+            if not task.metadata.get('componentDelivery'):
+                attach_component_delivery(task,self.root.parent,owner.get())
+                changed = bool(task.metadata.get('componentDelivery'))
+            procedure_path = self.root.parent/(task.id+'.procedure.json')
+            if task.status.state == TaskState.completed and not task.metadata.get('procedure') and procedure_path.exists() and not task.metadata.get('verificationOnly'):
+                try:
+                    archived=json.loads(procedure_path.read_text())
+                    if archived.get('owner')!=owner.get():raise ValueError('Task not found')
+                    bundle=archived['bundle']
+                    from .procedure import bind_procedure
+                    bind_procedure(bundle,bundle['parameters'])
+                    task.metadata['procedure']={k:bundle[k] for k in ('hash','parameters','engine','allowed_domains')}
+                    task.metadata['procedure'].update(version=bundle.get('version',1),validation=bundle.get('validation',{}))
+                    task.metadata['procedureState']='READY'
+                    task.metadata.pop('procedureError',None)
+                    encoded=base64.b64encode(json.dumps(bundle,ensure_ascii=False).encode()).decode()
+                    task.artifacts=(task.artifacts or [])+[Artifact(artifact_id='component-procedure',name='browser-procedure.json',parts=[Part(root=FilePart(file=FileWithBytes(name='browser-procedure.json',mimeType='application/json',bytes=encoded)))])]
+                    changed=True
+                except (ValueError,OSError,KeyError,TypeError):
+                    logging.getLogger(__name__).exception('Could not attach finalized browser procedure')
+            if changed:await self.save(task)
         return task.model_copy(deep=True) if task and task.metadata.get("owner") == owner.get() else None
 
     async def evict_memory(self, task_id):
@@ -158,7 +212,10 @@ class Execution:
     receipt: dict | None = None
     slot_active: bool = False
     takeover_requested: bool = False
+    teaching: object = None
+    teaching_active: bool = False
     replay: bool = False
+    attachment_payloads: dict = field(default_factory=dict,repr=False)
 
 
 class BrowserExecutor(AgentExecutor):
@@ -205,6 +262,10 @@ class BrowserExecutor(AgentExecutor):
             temporary.write_text(json.dumps({"owner": execution.owner, "progress": snapshot}, ensure_ascii=False))
             temporary.chmod(0o600)
             temporary.replace(target)
+        if state in TERMINAL:
+            root = self.store.root.parent if self.store.root is not None else Path(os.environ.get("BROWSER_AGENT_DATA_DIR", ".local-runtime/browser-agent"))
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            attach_component_delivery(execution.task, root, execution.owner)
         await self.store.save(execution.task)
         logging.getLogger(__name__).info("Browser task=%s state=%s prompt=%s reason=%s", execution.task.id, state.value, execution.prompt_id, execution.task.metadata.get("stopReason", ""))
 
@@ -238,7 +299,7 @@ class BrowserExecutor(AgentExecutor):
                     "kind": execution.interaction["kind"], "decision": "approved" if expected == "approve" else "completed",
                     "request": execution.interaction["message"], "owner": execution.owner,
                     "confirmedAt": datetime.now(timezone.utc).isoformat()}
-                await self.status(execution, TaskState.working, "正在继续处理")
+                await self.status(execution, TaskState.working, "正在核验人工操作结果" if execution.task.metadata.get("humanRecovery") else "正在继续处理")
                 execution.resume.set()
             else:
                 # Platform authorization to start a task, not a human submission receipt.
@@ -246,6 +307,8 @@ class BrowserExecutor(AgentExecutor):
                 if metadata.get("approved") is not True:
                     raise ValueError("Browser task requires explicit user approval")
                 spec = BrowserGoal.model_validate(metadata.get("browserGoal"))
+                from .attachments import decode_payloads
+                attachment_payloads=decode_payloads(spec.attachment_manifest,metadata.get("attachmentPayloads"))
                 request_key = metadata.get("requestKey")
                 if not isinstance(request_key, str) or not request_key or len(request_key) > 128:
                     raise ValueError("A stable requestKey is required")
@@ -265,11 +328,14 @@ class BrowserExecutor(AgentExecutor):
                 if self.remote_view.enabled and sum(e.task.status.state not in TERMINAL for e in self.executions.values()) >= self.slot_queue_limit:
                     raise ValueError("浏览器执行资源已满，请稍后重试；任务尚未派发")
                 model_settings()
-                task = new_task(context.message)
+                safe_metadata=dict(metadata);safe_metadata.pop("attachmentPayloads",None)
+                task = new_task(context.message.model_copy(update={"metadata":safe_metadata}))
                 from .procedure import digest
                 task.metadata = {"owner": owner.get(), "engine": "browser-use", "url": spec.url, "approvalMode": spec.approval_mode,
-                                 "requestKey":request_key,"goalHash":digest(spec.model_dump()),"businessStageIds":[s.id for s in spec.business_stages]}
-                execution = Execution(task, owner.get(), replay=bool(spec.replay_source))
+                                 "requestKey":request_key,"goalHash":digest(goal_dict(spec)),"businessStageIds":[s.id for s in spec.business_stages]}
+                if spec.verification_only:
+                    task.metadata["verificationOnly"]=True
+                execution = Execution(task, owner.get(), replay=bool(spec.replay_source or spec.verification_only),attachment_payloads=attachment_payloads)
                 self.executions[task.id] = execution
                 self.requests[key] = (task.id, spec)
                 if self.remote_view.enabled:
@@ -284,6 +350,7 @@ class BrowserExecutor(AgentExecutor):
         try:
             await asyncio.wait_for(self.slot.acquire(), self.slot_queue_timeout)
         except TimeoutError:
+            execution.attachment_payloads.clear()
             execution.task.metadata['failureCode']='BROWSER_SLOT_QUEUE_TIMEOUT'
             await self.status(execution,TaskState.failed,"等待浏览器资源超时；本次未执行网页操作")
             return
@@ -303,6 +370,7 @@ class BrowserExecutor(AgentExecutor):
             logging.getLogger(__name__).exception("Browser display lease failed")
             await self.status(execution,TaskState.failed,"浏览器独立显示环境不可用；未启动新的网页操作")
         finally:
+            execution.attachment_payloads.clear()
             self.slot.release()
             if execution.task.status.state in TERMINAL and self.store.root is not None:
                 self.finished_slots.append(execution.task.id)
@@ -316,9 +384,73 @@ class BrowserExecutor(AgentExecutor):
 
     async def run(self, execution, spec):
         deadline = None
+        async def pause_at_boundary(recovery=None,prepare_eligible=False,result_review=False):
+            """Only runtime-confirmed idle action boundaries can grant control."""
+            if not self.remote_view.status(execution).get('available'):
+                return None
+            if not execution.takeover_requested and not recovery:
+                return None
+            execution.takeover_requested = False
+            execution.task.metadata.pop('teachingResult', None)
+            if result_review and not recovery:
+                await human('本轮外部提交已尝试。现在只读查看现场；继续后仅核验真实结果，不再上传或发送。','RESULT_CHECK')
+                return {'count':0,'unsupported':False}
+            if recovery:
+                execution.task.metadata['humanRecovery'] = {'reason': recovery, 'state': 'WAITING'}
+            review_only = execution.replay or spec.read_only_recovery or bool(execution.task.metadata.get('manualOutcome'))
+            if execution.teaching and not review_only:
+                try:
+                    execution.teaching_active = await execution.teaching(True)
+                except Exception:
+                    execution.teaching_active = False
+            prepare = bool(prepare_eligible and not review_only and not recovery)
+            receipt=None
+            try:
+                receipt=await human(
+                    ('你可以协助调整收件人、正文或定位控件。仅在确认没有人工上传、发送或提交时，点击“未上传或提交，继续准备”。交还后平台重新观察页面，外部操作需要明确确认。') if prepare else
+                    (recovery + '。当前浏览器和草稿保留；请核对现场，完成后交还并核验。不会自动重复上传或提交。') if recovery else
+                    ('已暂停核验，请人工查看当前页面。交还后仅继续只读核验，不自动提交。' if spec.verification_only or spec.read_only_recovery else
+                     '固定工序已暂停，允许人工核对；交还后结束本次固定执行，不自动重放或提交剩余操作。' if review_only else
+                     'Agent 已暂停。可示教普通页面导航；登录、输入或提交不会录入自动重放。完成后交还控制。'
+                     if execution.teaching_active else 'Agent 已暂停。当前页面不支持安全示教，可人工操作后交还控制。'), 'PREPARE' if prepare else 'INPUT')
+            finally:
+                summary = {'count': 0, 'unsupported': True}
+                if execution.teaching and not review_only:
+                    try:
+                        summary = await execution.teaching(False)
+                    except Exception:
+                        pass
+                execution.teaching_active = False
+                if prepare and isinstance(receipt,dict) and receipt.get('kind')=='PREPARE' and receipt.get('decision')=='completed':
+                    summary['preparationConfirmed']=True
+                    execution.task.metadata['supervisedPreparation']=True
+                if not review_only:
+                    execution.task.metadata['teachingResult'] = summary
+                if recovery:
+                    execution.task.metadata['humanRecovery'] = {'reason': recovery, 'state': 'VERIFYING'}
+            return summary
+
         async def progress(message):
             if isinstance(message, dict):
-                if 'draftProgress' in message:
+                if message.get('safeBoundary') is True:
+                    if message.get('message'):
+                        await self.status(execution,TaskState.working,message['message'])
+                    return await pause_at_boundary(message.get('recovery'),message.get('prepareEligible') is True,message.get('resultReview') is True)
+                if 'manualOutcome' in message:
+                    execution.task.metadata['manualOutcome'] = message['manualOutcome']
+                    execution.task.metadata['sourceSubmissionState'] = 'UNKNOWN'
+                    execution.task.metadata.pop('humanRecovery',None)
+                    return await self.status(execution,TaskState.working,message['manualOutcome']['reason'])
+                if 'recoveryResult' in message:
+                    execution.task.metadata.pop('humanRecovery', None)
+                    return await self.status(execution, TaskState.working, message['recoveryResult'])
+                if 'attachmentCheckpoint' in message:
+                    execution.task.metadata['attachmentCheckpoint'] = message['attachmentCheckpoint']
+                    if 'businessAttempt' in message:
+                        execution.task.metadata['businessAttempt']=message['businessAttempt']
+                        execution.task.metadata['sourceSubmissionState']=message['businessAttempt']['submissionState']
+                    message = '正在同步附件选择与核验状态'
+                elif 'draftProgress' in message:
                     execution.task.metadata['draftProgress'] = message['draftProgress']
                     message = '正在同步构建工序草稿'
                 else:
@@ -327,21 +459,16 @@ class BrowserExecutor(AgentExecutor):
                     message = present(message["executionProgress"], "working")["summary"]
             if message.startswith('网页操作已完成，正在自动总结'):
                 execution.task.metadata['procedureState'] = 'FINALIZING'
-                # Completed business work must not time out while its separate,
-                # bounded compilation phase is finishing.
                 if deadline:
                     deadline.reschedule(asyncio.get_running_loop().time() + 260)
             await self.status(execution, TaskState.working, message)
-            # Only an exploration step-end is a safe voluntary pause boundary.
-            # A fixed replay must retain its explicit handoff/approval checkpoints.
-            if execution.takeover_requested and not execution.replay and isinstance(message,str) and message.startswith('浏览器 Agent 已处理'):
-                execution.takeover_requested=False
-                await human('Agent 已在步骤之间暂停。请完成所需网页操作，随后交还控制。','INPUT')
+            if message.startswith('浏览器 Agent 已处理'):
+                return await pause_at_boundary()
 
         async def human(message, kind="INPUT"):
             if kind not in KINDS:
                 raise ValueError("Unknown human interaction kind")
-            if kind == "APPROVAL" and spec.approval_mode == "AUTO":
+            if kind == "APPROVAL" and spec.approval_mode == "AUTO" and not execution.task.metadata.get("supervisedPreparation"):
                 execution.task.metadata["policyApprovalCount"] = execution.task.metadata.get("policyApprovalCount", 0) + 1
                 await progress("按自动执行设置继续处理本次任务")
                 return {"kind": kind, "decision": "approved", "source": "execution_policy",
@@ -372,6 +499,8 @@ class BrowserExecutor(AgentExecutor):
                                     alive = False
                                 if not alive:
                                     raise WindowDisconnected("操作窗口已断开，本轮已中断。请核对已执行的操作；不会自动重发。")
+                if kind=='PREPARE' and execution.receipt and execution.receipt.get('decision')=='completed':
+                    execution.task.metadata['supervisedPreparation']=True
                 return execution.receipt
             except TimeoutError:
                 # Ordinary tool errors can be retried by browser-use. Expired human
@@ -400,11 +529,15 @@ class BrowserExecutor(AgentExecutor):
                     raise ValueError("浏览器实现不存在或版本不匹配")
                 from .procedure import bind_procedure
                 bind_procedure(replay, spec.parameters)
+                from .attachments import validate_replay_manifest
+                validate_replay_manifest(replay,spec.attachment_manifest)
                 spec = BrowserGoal.model_validate({**spec.model_dump(), "url": replay["url"], "goal": replay["goal"], "allowed_domains": replay["allowed_domains"],
                                                "approval_mode": replay.get("approval_mode", "CONFIRM"),"business_stages":replay.get("business_stages",[])})
                 execution.task.metadata["approvalMode"] = spec.approval_mode
             with tempfile.TemporaryDirectory(prefix="task-", dir=history_root) as workspace:
                 from .recovery import profile_directory, profile_path, register_focus, register_liveness
+                from .teaching import register_teaching
+                teaching_token = register_teaching.set(lambda callback: setattr(execution, "teaching", callback))
                 profile_token = profile_directory.set(profile_path(history_root, execution.owner, spec.url))
                 focus_token = register_focus.set(lambda callback: setattr(execution, "focus", callback))
                 liveness_token = register_liveness.set(lambda callback: setattr(execution, "liveness", callback))
@@ -412,8 +545,10 @@ class BrowserExecutor(AgentExecutor):
                 artifact_path = history_root / (execution.task.id + ".artifacts.json")
                 artifact_token = checkpoint_files.set(lambda files: save_files(artifact_path, execution.owner, files))
                 from .live_draft import active_draft, LiveDraft
-                draft = None if replay else LiveDraft(history_root/(execution.task.id+'.draft.json'), execution.owner, spec, history_root/(execution.task.id+'.json'))
+                draft = None if replay or spec.verification_only else LiveDraft(history_root/(execution.task.id+'.draft.json'), execution.owner, spec, history_root/(execution.task.id+'.json'))
                 draft_token = active_draft.set(draft)
+                from .attachments import active_payloads
+                attachment_token=active_payloads.set(execution.attachment_payloads)
                 try:
                     async with asyncio.timeout(self.execution_timeout) as deadline:
                         from .read_only_recovery import is_read_only_bundle,requires_current_selection,RECOVERABLE
@@ -443,8 +578,13 @@ class BrowserExecutor(AgentExecutor):
                                 if not replay or not is_read_only_bundle(replay) or failure.code not in RECOVERABLE:raise
                                 result=await adaptive_read()
                 finally:
+                    active_payloads.reset(attachment_token)
+                    execution.attachment_payloads.clear()
                     active_draft.reset(draft_token)
                     checkpoint_files.reset(artifact_token)
+                    register_teaching.reset(teaching_token)
+                    execution.teaching = None
+                    execution.teaching_active = False
                     profile_directory.reset(profile_token)
                     register_focus.reset(focus_token)
                     register_liveness.reset(liveness_token)
@@ -472,9 +612,12 @@ class BrowserExecutor(AgentExecutor):
                             from .execution_progress import source_submission_state
                             try:
                                 submission = source_submission_state(json.loads(history.read_text()))
+                                if execution.task.metadata.get('manualOutcome'):
+                                    submission='UNKNOWN'
                                 if draft and submission=='NOT_STARTED' and any(d['effect']=='write' and d['state'] in {'DISPATCHING','UNCERTAIN','SUCCEEDED'} for d in draft.state['dispatches']):
                                     submission='UNKNOWN'
-                                execution.task.metadata['sourceSubmissionState'] = submission
+                                if not execution.task.metadata.get('businessAttempt') or execution.task.metadata.get('manualOutcome'):
+                                    execution.task.metadata['sourceSubmissionState'] = submission
                             except (ValueError, TypeError, OSError):
                                 execution.task.metadata['sourceSubmissionState'] = 'UNKNOWN'
                 text = result["text"] if isinstance(result, dict) else result
@@ -546,7 +689,18 @@ class BrowserExecutor(AgentExecutor):
             import logging
             logging.getLogger(__name__).exception("Browser task %s failed", execution.task.id)
             execution.task.metadata["failureCode"] = exc.code if isinstance(exc, BrowserTaskFailure) else type(exc).__name__
-            await self.status(execution, TaskState.failed, str(exc) if isinstance(exc, (WindowDisconnected, BrowserTaskFailure)) else "浏览器任务未完成（" + type(exc).__name__ + "），请检查服务日志；不要重复提交。")
+            from .profile_lease import STARTUP_FAILURE_CODES
+            if isinstance(exc, BrowserTaskFailure) and exc.code in STARTUP_FAILURE_CODES:
+                # These failures occur before the first navigation or action dispatch.
+                execution.task.metadata["sourceSubmissionState"] = "NOT_STARTED"
+            if (execution.task.metadata.get('businessAttempt') or {}).get('submissionState')=='VERIFIED' and not execution.task.metadata.get('manualOutcome'):
+                execution.task.metadata.pop('partialResults',None)
+                execution.task.metadata.pop('failureCode',None)
+                execution.task.metadata['procedureState']='NEEDS_REVIEW'
+                execution.task.metadata['procedureError']='业务核验后整理服务中断，已有成功结果保留；只恢复整理。'
+                await self.status(execution,TaskState.completed,'本轮业务结果已经核验成功；固定工序整理待恢复，不会重复提交。')
+            else:
+                await self.status(execution, TaskState.failed, str(exc) if isinstance(exc, (WindowDisconnected, BrowserTaskFailure)) else "浏览器任务未完成（" + type(exc).__name__ + "），请检查服务日志；不要重复提交。")
 
     async def cancel(self, context, event_queue):
         execution = self.executions.get(context.task_id)
@@ -634,7 +788,7 @@ async def app(scope, receive, send):
     headers = dict(scope.get("headers", []))
     if scope.get("path") == "/health":
         return await JSONResponse({"status": "ok", "engine": "browser-use", "protocol": "a2a",
-            "capabilities": ["archived-replay-v1"] if "replay_bundle" in BrowserGoal.model_fields else []})(scope, receive, send)
+            "capabilities": ["archived-replay-v1","project-attachments-v1","attachment-evidence-v2","read-only-verification-v1","component-delivery-v1"] if "replay_bundle" in BrowserGoal.model_fields else []})(scope, receive, send)
     secret = os.environ.get("BROWSER_AGENT_TOKEN", "")
     supplied = headers.get(b"authorization", b"").decode()
     actor = headers.get(b"x-finflow-owner", b"").decode()
@@ -732,6 +886,9 @@ async def app(scope, receive, send):
             root = Path(os.environ.get("BROWSER_AGENT_DATA_DIR", ".local-runtime/browser-agent"))
             path = root / (task_id + ".procedure.json")
             try:
+                saved=await executor.store.get(task_id)
+                if saved and (saved.metadata or {}).get("verificationOnly"):
+                    raise ValueError("只读核验任务不能发布原业务工序")
                 if path.exists():
                     record = json.loads(path.read_text())
                     if record["owner"] != actor:
@@ -740,7 +897,11 @@ async def app(scope, receive, send):
                 else:
                     from .finalization_jobs import request_finalization
                     from .runtime import finalization_model
-                    spec = BrowserGoal.model_validate(data["goal"])
+                    # Use the actual owner-bound normalized goal persisted at
+                    # dispatch. Planner arguments can contain Java-side resource
+                    # references and stage IDs that are not BrowserGoal fields.
+                    from .finalization_jobs import archived_goal
+                    spec = archived_goal(root, task_id, actor, data["goal"], BrowserGoal)
                     pending = await request_finalization(root, task_id, actor, spec, finalization_model, retry=data.get('retry') is True)
                     return await JSONResponse(pending, status_code=202)(scope, receive, send)
                 from .procedure import bind_procedure

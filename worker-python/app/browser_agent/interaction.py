@@ -4,7 +4,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 InteractionKind = Literal["LOGIN", "INPUT", "APPROVAL", "VERIFICATION"]
-KINDS = {"LOGIN", "INPUT", "APPROVAL", "VERIFICATION"}
+KINDS = {"LOGIN", "INPUT", "APPROVAL", "VERIFICATION", "CHECKPOINT", "PREPARE", "RESULT_CHECK"} # platform-only: CHECKPOINT read-only, PREPARE explicit return
 
 
 def current_time(timezone: str = "Asia/Shanghai") -> dict:

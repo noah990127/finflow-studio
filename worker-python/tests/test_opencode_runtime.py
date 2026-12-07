@@ -45,6 +45,9 @@ def test_prompt_keeps_goal_without_keyword_routing_or_gateway_secret():
     assert 'find_skills' in prompt
     assert 'WAITING_INPUT' in prompt
     assert 'My Work is the user-facing workflow' in prompt
+    assert 'work.plan_components' in prompt and 'work.run_components' in prompt
+    assert 'business stages are read-only explanations' in prompt
+    assert 'Before any generation, browser dispatch or business stage update' in prompt
     assert 'Do not create a separate legacy node/edge workflow' in prompt
 
 
@@ -264,6 +267,7 @@ def test_business_modeling_skill_is_discoverable_by_cli_without_gateway_calls(tm
             assert name in skill['instructions']
         assert 'resource.read' in skill['instructions']
         assert 'work.execute_implementation' in skill['instructions']
+        assert all(view in skill['instructions'] for view in ('"view":"FLOW"', '"view":"GAPS"', '"view":"REPORT"'))
         [entry] = bridge.call('catalog', {'query': 'find_skills'})
         assert entry['id'] == 'find_skills' and entry['mode'] == 'READ'
         assert entry['inputSchema']['properties']['name']['type'] == 'string'

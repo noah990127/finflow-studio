@@ -2,12 +2,12 @@
 import asyncio
 import hashlib
 import json
-import logging
 
 from pydantic import BaseModel, Field
-from .agent.model_config import AgentModelConfig, custom_model
+from .agent.model_config import AgentModelConfig
 from .config import settings
 from .llm import CodexCliTimeout, llm
+from .fixed_text_api import TransientInferenceError, complete_api_text
 
 
 class FixedModelRequest(BaseModel):
@@ -17,67 +17,108 @@ class FixedModelRequest(BaseModel):
     inputs: dict[str, str] = Field(default_factory=dict)
 
 
-def model_snapshot(configuration=None):
+def fixed_provider(configuration=None):
+    """Independent inference provider; never launch an agent or silently fail over."""
     if configuration:
-        value = {"provider": "custom", "model": configuration.model, "baseUrl": configuration.base_url}
-    elif llm.provider == "deepseek":
-        value = {"provider": "deepseek", "model": settings.deepseek_chat_model, "baseUrl": settings.deepseek_base_url}
-    elif llm.provider == "codex":
-        value = {"provider": "codex", "model": settings.openai_model, "baseUrl": settings.openai_base_url,
-                 "reasoning": settings.openai_reasoning_effort, "maxOutputTokens": settings.openai_max_output_tokens}
-    elif llm.provider == "codex-cli":
-        model = llm._codex_cli_model()
-        if not model:
-            raise ValueError("固定模型工序需要明确的Codex模型名称，不能使用随环境变化的默认模型")
-        value = {"provider": "codex-cli", "model": model,
-                 "reasoning": settings.codex_cli_reasoning_effort, "forceHttp": settings.codex_cli_force_http,
-                 "executor": "isolated-text-no-tools-v1"}
+        return "custom"
+    selected=settings.fixed_model_provider
+    if selected == "auto":
+        if llm.provider=="deepseek" and settings.deepseek_api_key:
+            selected="deepseek"
+        elif llm.provider=="codex" and settings.openai_api_key:
+            selected="openai"
+        elif settings.openai_api_key and not settings.deepseek_api_key:
+            selected="openai"
+        elif settings.deepseek_api_key and not settings.openai_api_key:
+            selected="deepseek"
+        else:
+            raise ValueError("固定推理需要明确的模型API配置；请选择独立推理服务（FIXED_MODEL_PROVIDER），不会启动Agent CLI")
+    if selected=="openai":
+        if not settings.openai_api_key:raise ValueError("固定推理的OpenAI API凭证未配置")
+        return "codex"
+    if selected=="deepseek":
+        if not settings.deepseek_api_key:raise ValueError("固定推理的DeepSeek API凭证未配置")
+        return "deepseek"
+    raise ValueError("固定推理服务配置无效")
+
+
+_CURRENT_THINKING = object()
+
+
+def model_snapshot(configuration=None, *, thinking=_CURRENT_THINKING):
+    provider=fixed_provider(configuration)
+    if provider=="custom":
+        value={"provider":provider,"model":configuration.model,"baseUrl":configuration.base_url}
+    elif provider=="deepseek":
+        value={"provider":provider,"model":settings.deepseek_chat_model,"baseUrl":settings.deepseek_base_url}
+        mode=settings.fixed_model_thinking if thinking is _CURRENT_THINKING else thinking
+        if mode is not None:
+            if mode not in {"disabled","low","high"}:
+                raise ValueError("固定推理思考策略不合法")
+            value["thinking"]=mode
     else:
-        raise ValueError("固定模型工序需要无工具的模型 API，请在会话中配置模型 API；不会回退到 Agent CLI")
-    value["executorVersion"] = 1
-    value["tools"] = []
-    value["hash"] = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        value={"provider":provider,"model":settings.openai_model,"baseUrl":settings.openai_base_url,
+               "reasoning":settings.openai_reasoning_effort}
+    value.update(executorVersion=2, executor="direct-api-v2", tools=[],maxOutputTokens=settings.fixed_model_max_output_tokens)
+    value["hash"]=hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
     return value
 
 
-async def complete_fixed_text(prompt: str, user: str):
-    """Retry only timed-out, tool-free inference before a result can be stored.
-
-    Keep both attempts within the Java worker client's ten-minute deadline.
-    Cancellation and non-timeout failures propagate without replay.
-    """
-    if llm.provider != "codex-cli":
-        return await llm.complete(prompt, user)
-    try:
-        async with asyncio.timeout(540):
-            for attempt in range(2):
-                try:
-                    return await llm.complete(prompt, user)
-                except CodexCliTimeout:
-                    logging.getLogger(__name__).warning("Fixed text inference timed out (attempt %s/2); no artifact was saved", attempt + 1)
-                    if attempt == 1:
-                        raise CodexCliTimeout("固定工序模型生成两次超时，未保存成果；可继续执行") from None
-    except TimeoutError as exc:
-        raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行") from exc
+def execution_budget():
+    # Defensive caps also protect installations with the old 420/1200-second settings.
+    total=min(settings.fixed_model_total_seconds,300)
+    idle=min(settings.fixed_model_idle_seconds,90,total)
+    first=min(settings.fixed_model_first_token_seconds,60,total,idle)
+    return first,idle,total
 
 
-async def execute_model(request: FixedModelRequest):
-    if model_snapshot(request.configuration) != request.snapshot:
+async def complete_fixed_text(prompt: str, user: str, on_progress=lambda event: None, configuration=None, *, thinking=None):
+    """Direct API, bounded first-token/idle/total deadlines, no retry of stalled inference."""
+    first,idle,total=execution_budget()
+    provider=fixed_provider(configuration)
+    loop=asyncio.get_running_loop()
+    started=loop.time()
+    for attempt in (1,2):
+        remaining=total-(loop.time()-started)
+        if remaining<=0:raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行",kind="total")
+        inference_started=False
+        def progress(event):
+            nonlocal inference_started
+            if event.get("phase") in {"reasoning","generating","finishing"}:
+                inference_started=True
+            on_progress({**event,"attempt":attempt,"elapsedSeconds":round(loop.time()-started,1)})
+        progress({"type":"progress","phase":"starting"})
+        try:
+            return await complete_api_text(provider,configuration,prompt,user,
+                    first_token_seconds=min(first,remaining),idle_seconds=min(idle,remaining),
+                    total_seconds=remaining,on_progress=progress,thinking=thinking)
+        except TransientInferenceError:
+            # Only a fast connection failure before model output merits one retry.
+            # A stalled or partially generated request is never restarted automatically.
+            if inference_started or attempt==2 or loop.time()-started>10 or remaining<=first+2:raise
+            progress({"type":"progress","phase":"retrying"})
+            await asyncio.sleep(min(1,max(0,total-(loop.time()-started))))
+
+
+async def execute_model(request: FixedModelRequest, on_progress=lambda event: None):
+    if request.snapshot.get("provider")=="codex-cli":
+        raise ValueError("旧版固定工序使用Agent CLI，必须发布新的独立API推理版本；未启动旧执行")
+    # Existing direct-API definitions lacking this policy keep their exact
+    # original snapshot. New versions pin the explicit thinking mode.
+    if model_snapshot(request.configuration,thinking=request.snapshot.get("thinking")) != request.snapshot:
         raise ValueError("模型配置已变化，请通过 Agent 发布新的实现版本")
     if not request.prompt.strip():
         raise ValueError("固定提示词不能为空")
     if sum(len(v) for v in request.inputs.values()) > 500000:
         raise ValueError("输入文本超过固定模型工序上限，不会自动截断")
     user = json.dumps({"inputs": request.inputs}, ensure_ascii=False)
-    if request.configuration:
-        from langchain_core.messages import SystemMessage, HumanMessage
-        response = await custom_model(request.configuration).ainvoke([
-            SystemMessage(content=request.prompt), HumanMessage(content=user)])
-        if response.tool_calls:
-            raise ValueError("固定模型工序不允许工具调用")
-        text = response.content
-    else:
-        text = await complete_fixed_text(request.prompt, user)
+    on_progress({"type": "progress", "phase": "starting", "attempt": 1, "elapsedSeconds": 0})
+    try:
+        # Also bound providers that do not use the CLI transport.
+        async with asyncio.timeout(execution_budget()[2] + 5):
+            text = await complete_fixed_text(request.prompt, user, on_progress, request.configuration,thinking=request.snapshot.get("thinking"))
+    except TimeoutError as exc:
+        raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行", kind="total") from exc
     if not isinstance(text, str) or not text.strip():
         raise ValueError("模型未返回文本，不生成空产物")
     return {"content": text, "modelSnapshot": request.snapshot}

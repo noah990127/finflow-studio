@@ -87,7 +87,7 @@ public class AgentWorkService {
                         json.readValue(rs.getString("effects_json"), Map.class))).list();
         var latest = new LinkedHashMap<String, Work>();
         runs = runs.stream().filter(r -> projectId.equals(fixedWorks.projectForRun(r.id()))).toList();
-        for (var run : runs) if (!"SCHEDULE_ONLY".equals(run.result().get("workStatus"))) latest.putIfAbsent(run.sessionId(), run);
+        for (var run : runs) if (!Set.of("SCHEDULE_ONLY", "IMPLEMENTATION_ONLY", "VERIFICATION_ONLY").contains(Objects.toString(run.result().get("workStatus"), ""))) latest.putIfAbsent(run.sessionId(), run);
         var projectRuns = runs;
         var result = new ArrayList<>(latest.values().stream().map(current -> {
             var history = projectRuns.stream().filter(r -> r.sessionId().equals(current.sessionId())).toList();
@@ -108,9 +108,9 @@ public class AgentWorkService {
     private Work browserOutcome(Work work) {
         if (!"DELEGATED".equals(work.result().get("workStatus"))
                 || !(work.result().get("browserAgentTask") instanceof Map<?, ?> reference)) return work;
-        var cached = jdbc.sql("select last_result from browser_agent_task where task_id=:id and session_id=:session and owner_id=:owner")
+        var cached = jdbc.sql("select last_result,bound_stage_ids from browser_agent_task where task_id=:id and session_id=:session and owner_id=:owner")
                 .param("id", reference.get("id")).param("session", work.sessionId()).param("owner", ActorContext.current())
-                .query(String.class).optional();
+                .query((rs,row)->List.of(rs.getString(1),rs.getString(2))).optional();
         if (cached.isEmpty()) return work;
         var outputs = new ArrayList<>(jdbc.sql("select resource_id,resource_version from browser_task_artifact where task_id=:id order by part_key")
                 .param("id", reference.get("id")).query((rs, row) -> new ResourceRef(rs.getString(1), rs.getInt(2), "PRIMARY")).list());
@@ -121,18 +121,29 @@ public class AgentWorkService {
                             .mapToInt(ResourceRef::version).findFirst().orElse(1);
                     outputs.add(new ResourceRef(id, version, "INTERNAL"));
                 });
-        return projectBrowserOutcome(work, json.readValue(cached.get(), Map.class), outputs);
+        var task=new LinkedHashMap<String,Object>(json.readValue(cached.get().getFirst(),Map.class));
+        var scope=json.readValue(cached.get().get(1),new tools.jackson.core.type.TypeReference<List<String>>(){});
+        if (!scope.isEmpty()) {
+            var metadata=new LinkedHashMap<String,Object>();
+            if (task.get("metadata") instanceof Map<?,?> meta) meta.forEach((key,value)->metadata.put(String.valueOf(key),value));
+            metadata.put("businessStageIds",scope);
+            task.put("metadata",metadata);
+        }
+        return projectBrowserOutcome(work,task,outputs);
     }
 
     static Work projectBrowserOutcome(Work work, Map<String, Object> task, List<ResourceRef> outputs) {
         if (!(task.get("status") instanceof Map<?, ?> status)) return work;
         var state = Objects.toString(status.get("state"), "");
         var meta = task.get("metadata") instanceof Map<?, ?> m ? m : Map.of();
+        if(Boolean.TRUE.equals(meta.get("verificationOnly"))) return work;
         var marker=meta.get("draftProgress") instanceof Map<?,?> d?Objects.toString(d.get("activeStageId"),""):"";
-        boolean bound=work.stages().size()>1 && work.stages().stream().map(Stage::id).toList().equals(BrowserAgentService.browserStageIds(task));
+        var selected = BrowserAgentService.boundStages(work.stages(), BrowserAgentService.browserStageIds(task));
+        boolean bound=!selected.isEmpty();
         if (!Set.of("completed", "failed", "canceled", "rejected").contains(state)) {
-            if (!bound || marker.isBlank()) return work;
-            var projected=work.stages().stream().map(s -> s.id().equals(marker)?new Stage(s.id(),s.title(),"input-required".equals(state)?"WAITING_INPUT":"RUNNING","正在执行这一业务阶段，结果以整体核验为准。",s.question(),s.inputs(),s.outputs()):s).toList();
+            if (!bound) return work;
+            var active=marker.isBlank()?selected.getFirst().id():marker;
+            var projected=work.stages().stream().map(s -> selected.contains(s) && s.id().equals(active)?new Stage(s.id(),s.title(),"input-required".equals(state)?"WAITING_INPUT":"RUNNING","正在执行这一业务阶段，结果以整体核验为准。",s.question(),s.inputs(),s.outputs()):s).toList();
             return new Work(work.id(),work.sessionId(),work.goal(),work.status(),work.resultSummary(),work.title(),work.createdAt(),projected,work.result());
         }
         var succeeded = "completed".equals(state);
@@ -141,42 +152,37 @@ public class AgentWorkService {
         var partial = !succeeded && Boolean.TRUE.equals(meta.get("partialResults")) && outputs.stream().anyMatch(o -> "PRIMARY".equals(o.role()));
         var summary = partial ? "部分完成，已保留中间成果；剩余事项未完成，请查看对话。" : succeeded ? issue.isBlank() ? "本次网页操作已完成；固定实现状态请查看技术详情"
                 : "本次网页操作已完成；工序尚未固化：" + issue : "网页操作已结束但未完成，请查看对话中的任务结果";
+        if (!succeeded && "NOT_STARTED".equals(BrowserBusinessAttempt.submission(meta)))
+            summary = "本轮尚未执行最终提交，已有业务成果已保留；可从未完成的准备阶段继续。";
         var stages = work.stages();
-        // Explicitly bound business stages share the same atomic browser receipt.
-        // Unbound historical plans remain unchanged rather than inferring success.
-        boolean grouped=stages.size()>1 && stages.stream().map(Stage::id).toList().equals(BrowserAgentService.browserStageIds(task));
-        if (grouped && succeeded) {
+        // Only the explicitly bound browser segment may be updated. Preserve
+        // all earlier model/SQL outputs and subsequent independent stages.
+        if (bound) {
             var projected=new ArrayList<Stage>();
-            for (int index=0;index<stages.size();index++) {
-                var stage=stages.get(index);var merged=new ArrayList<>(stage.outputs());
-                if (index==stages.size()-1) for(var ref:outputs) {merged.removeIf(r -> r.resourceId().equals(ref.resourceId()));merged.add(ref);}
-                projected.add(new Stage(stage.id(),stage.title(),"SUCCEEDED",index==stages.size()-1?summary:"同一次浏览器整体执行已完成；本阶段未单独发布成果。","",stage.inputs(),merged));
-            }
-            stages=projected;
-        } else if (grouped && !succeeded && !marker.isBlank()) {
-            var projected=new ArrayList<Stage>();
-            for (var stage : stages) {
-                if (stage.id().equals(marker)) {
-                    var merged=new ArrayList<>(stage.outputs());for(var ref:outputs){merged.removeIf(r->r.resourceId().equals(ref.resourceId()));merged.add(ref);}
-                    projected.add(new Stage(stage.id(),stage.title(),outcome,summary,"",stage.inputs(),merged));
+            var target=succeeded?selected.getLast().id():selected.stream().anyMatch(s->s.id().equals(marker))?marker:selected.getFirst().id();
+            for (var stage:stages) {
+                if (!selected.contains(stage)) { projected.add(stage); continue; }
+                if (succeeded || stage.id().equals(target)) {
+                    var merged=new ArrayList<>(stage.outputs());
+                    if (stage.id().equals(target)) for(var ref:outputs){merged.removeIf(r -> r.resourceId().equals(ref.resourceId()));merged.add(ref);}
+                    projected.add(new Stage(stage.id(),stage.title(),outcome,stage.id().equals(target)?summary:"同一次浏览器整体执行已完成；本阶段未单独发布成果。","",stage.inputs(),merged));
                 } else projected.add(stage);
             }
             stages=projected;
-        } else if (stages.size() == 1) {
-            var stage = stages.getFirst();
-            var merged = new ArrayList<>(stage.outputs());
-            for (var ref : outputs) {
-                merged.removeIf(r -> r.resourceId().equals(ref.resourceId()));
-                merged.add(ref);
-            }
-            stages = List.of(new Stage(stage.id(), stage.title(), outcome, summary, "", stage.inputs(), merged));
+        }
+        boolean otherIncomplete=bound && stages.stream().anyMatch(stage->!"SUCCEEDED".equals(stage.status()));
+        boolean mixed=bound && selected.size()<work.stages().size();
+        if (!bound && work.stages().size()>1) return work;
+        if (succeeded && mixed && otherIncomplete) {
+            outcome=stages.stream().anyMatch(st->"FAILED".equals(st.status()))?"FAILED":stages.stream().anyMatch(st->"WAITING_INPUT".equals(st.status()))?"WAITING_INPUT":"PENDING";
+            summary="网页工序已完成，其他业务工序尚未全部完成。";
         }
         var result = new LinkedHashMap<>(work.result());
         var taskSummary = new LinkedHashMap<>(task);
         taskSummary.remove("artifacts");
         taskSummary.remove("history");
         result.put("browserAgentTask", taskSummary);
-        result.put("workStatus", succeeded ? "BROWSER_COMPLETED" : partial ? "BROWSER_PARTIAL" : "BROWSER_FAILED");
+        result.put("workStatus", succeeded && !(mixed && otherIncomplete) ? "BROWSER_COMPLETED" : partial || mixed ? "BROWSER_PARTIAL" : "BROWSER_FAILED");
         result.put("procedureState", Objects.toString(meta.get("procedureState"), "NOT_GENERATED"));
         return new Work(work.id(), work.sessionId(), work.goal(), outcome, summary, work.title(), work.createdAt(), stages, result);
     }
@@ -196,6 +202,7 @@ public class AgentWorkService {
         if (decoded == null) throw new IllegalArgumentException("工序列表不能为空");
         var stages = Arrays.asList(decoded);
         validateStages(stages);
+        fixedWorks.validateGenerationStageUpdate(runId,stages);
         if (arguments.get("title") instanceof String title && !title.isBlank()) {
             var session = jdbc.sql("select session_id from assistant_run where id = :id").param("id", runId).query(String.class).single();
             rename(projectId, session, title);

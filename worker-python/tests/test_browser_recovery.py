@@ -180,3 +180,29 @@ async def test_loading_element_is_rematched_without_user_technical_intervention(
     history=Model(model_output=Model(action=[Model(number=1)]),state=Model(url='https://example.com/work',interacted_element=[Model()]))
     await replay._execute_history_step(history,0)
     assert replay.calls==[1] and replay.prompts==[]
+
+
+@pytest.mark.asyncio
+async def test_replay_pause_before_dispatch_never_executes_stale_action():
+    from app.browser_agent.interaction import BrowserTaskFailure
+    replay=Replay();replay.ready=True
+    async def boundary():
+        raise BrowserTaskFailure('HUMAN_REVIEW_REQUIRED','人工核对')
+    replay.recovery_boundary=boundary
+    with pytest.raises(BrowserTaskFailure,match='人工核对'):
+        await replay._execute_history_step(item(),0)
+    assert replay.calls==[] and replay.checkpoints==[]
+
+
+@pytest.mark.asyncio
+async def test_replay_pause_after_completed_action_does_not_repeat_or_continue():
+    from app.browser_agent.interaction import BrowserTaskFailure
+    replay=Replay();replay.ready=True
+    points=[]
+    async def boundary():
+        points.append(True)
+        if len(points)==2:raise BrowserTaskFailure('HUMAN_REVIEW_REQUIRED','人工核对')
+    replay.recovery_boundary=boundary
+    with pytest.raises(BrowserTaskFailure,match='人工核对'):
+        await replay._execute_history_step(item(),0)
+    assert replay.calls==[1] and replay.checkpoints==['dispatching','completed']

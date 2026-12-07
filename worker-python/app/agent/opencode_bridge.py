@@ -16,7 +16,7 @@ def mcp_tools():
          "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": False}},
         {"name": "catalog", "description": "Find platform tools and their exact input schemas.",
          "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
-        {"name": "execute", "description": "Execute a discovered platform tool. Use work.update for business stages and versioned artifact references.",
+        {"name": "execute", "description": "Execute a discovered platform tool. Use work.plan_components and work.run_components for technical-first work; business stages are a projection.",
          "inputSchema": {"type": "object", "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool", "arguments"]}},
         {"name": "workflow_status", "description": "Check an already started workflow run, including final artifact references.",
          "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},

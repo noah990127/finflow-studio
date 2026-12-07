@@ -2,6 +2,7 @@ type Progress = { type?: string; message?: string; toolName?: string; status?: s
 const technical = /(?:\b(?:[a-z]+[_.])+(?:search|read|run|create|extract|delete|edit|open|list|query|parse|connect)\b|\b(?:workflow_id|resource_id|node_id|JSON|SSE|HTTP|Traceback|Exception|Service Unavailable|Unprocessable|tool_call|provenance)\b|localhost:\d+|127\.0\.0\.1|\{\s*"|[a-f0-9]{8}-[a-f0-9-]{27,}|调用工具|工具调用|加载 Skill|Agent runtime)/i
 
 export function businessError(message: string): string {
+  if (/模型生成超时.*未返回有效进展|模型生成达到总时限/i.test(message)) return '本步模型生成未能完成，已有成果已保留。可继续执行，不需要重新开始整个工序。'
   if (/503|Service Unavailable|模型.*不可用/i.test(message)) return '分析服务暂时不可用，本次处理没有完成。请稍后重试。'
   if (/422|Unprocessable/i.test(message)) return '这一步收到的内容不符合要求，请检查连接的资料和填写的要求。'
   if (/404|资料不存在|文件不存在|没有产生变量/i.test(message)) return '没有找到这一步需要的内容，请检查资料是否还在、前一步是否已完成。'
