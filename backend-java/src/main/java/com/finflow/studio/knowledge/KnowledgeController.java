@@ -47,6 +47,12 @@ public class KnowledgeController {
     @GetMapping("/files/{id}")
     public FileResourceResponse get(@PathVariable String id) { return knowledge.get(id); }
 
+    @PostMapping("/files/{id}/reparse")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public FileResourceResponse reparse(@PathVariable String id,@RequestParam(required=false) Integer version) {
+        return version==null ? knowledge.reparse(id) : knowledge.reparseVersion(id,version);
+    }
+
     @DeleteMapping("/files/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable String id) { knowledge.delete(id); }

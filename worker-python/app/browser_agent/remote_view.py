@@ -25,7 +25,7 @@ class RemoteView:
         interactive = state == 'input-required' and execution.interaction.get('kind') in {'LOGIN', 'INPUT', 'VERIFICATION', 'PREPARE'}
         teaching_result = execution.task.metadata.get('teachingResult')
         recovery = execution.task.metadata.get('humanRecovery')
-        review_mode = 'verification' if execution.task.metadata.get('verificationOnly') or execution.task.metadata.get('manualOutcome') else 'fixed' if execution.replay else None
+        review_mode = 'verification' if execution.task.metadata.get('verificationOnly') or execution.task.metadata.get('manualOutcome') else 'fixed' if execution.replay and not execution.task.metadata.get('replayPreparationEligible') else None
         return {'available': True, 'interactive': interactive, 'promptId': execution.prompt_id,
                 **({'teachingResult': teaching_result} if teaching_result else {}),
                 **({'humanRecovery': recovery} if recovery else {}),

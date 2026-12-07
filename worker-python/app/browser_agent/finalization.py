@@ -49,6 +49,11 @@ New data-only steps (including workflow_review) MUST use source=""; do not reuse
 All *_json arguments must be serialized JSON strings, not nested objects. Do not invent selectors,
 clicks, typing targets, navigation, or keyboard operations. You may omit failed read attempts, abandoned
 extractions, obsolete drafts and corrective detours only when the resulting page sequence is still valid.
+A reusable procedure is NOT an exploration transcript. Do not retain clicks on prior transactions,
+old list rows or backtracking that were only used to investigate earlier attempts. Preserve only
+navigation required to reach the current task's editor, fresh data dependencies, preparation, review,
+submission and current-result verification. Do not bind a previous record's identity to a new run.
+Where a read is necessary, use fresh typed data rather than a historical row or inferred position.
 A successful navigate with one public search parameter (q/query/keyword/search/wd/keywords)
 may be converted to workflow_query with the SAME source receipt, fixed base URL, query key and new_tab.
 Bind its search term to a prior required string field, including a current list item; never store a previous title.
@@ -112,6 +117,54 @@ def closed_readonly_tab_excursions(history):
     return omitted
 
 
+
+def closed_observation_routes(history):
+    """Remove a proven read-only return trip without removing data dependencies.
+
+    Strictly before preparation, on one unchanged tab, with an observed route
+    transition and an explicit successful return. Retain the immutable audit.
+    This is intentionally not a general dead-code eliminator for DOM mutations.
+    """
+    steps=history.get('history',[])
+    teaching={s.get('afterStep') for s in history.get('humanTeaching',[])}
+    omitted=set()
+    def raw_route(step):return (step.get('state') or {}).get('url','')
+    def route(step):return entry_url(raw_route(step))
+    def tabs(step):
+        rows=(step.get('state') or {}).get('tabs') or []
+        return [row.get('target_id') for row in rows] if len(rows)==1 and rows[0].get('target_id') else None
+    def action(step):
+        a=(step.get('model_output') or {}).get('action') or []
+        r=step.get('result') or []
+        if len(a)!=1 or len(r)!=1 or r[0].get('error'):return None
+        actual=(r[0].get('metadata') or {}).get('executedAction') or {}
+        if len(actual)!=1 or set(actual)!=set(a[0]):return None
+        name,args=next(iter(actual.items()))
+        if any(a[0][name].get(k)!=v for k,v in args.items()):return None
+        return name,args
+    def observation(item):
+        return item and (item[0]=='workflow_click' and item[1].get('effect')=='read' or item[0] in {'go_back','workflow_compare_prior_attachments','find_elements','find_text','search_page','wait','scroll'})
+    for i in range(len(steps)-2):
+        start=action(steps[i])
+        if not start:break
+        if start[0] in {'workflow_stage','workflow_input','workflow_time','navigate','workflow_navigate','workflow_query','workflow_tab'}:continue
+        if not observation(start):break  # never erase a preparation or data-producing step
+        if i+1 in omitted:continue
+        initial=route(steps[i]);tab=tabs(steps[i]);destination=route(steps[i+1])
+        if not tab or not initial or initial==destination or not destination or tabs(steps[i+1])!=tab:continue
+        if urlsplit(initial).netloc!=urlsplit(destination).netloc:continue
+        inspected=False
+        for j in range(i+1,min(len(steps)-1,i+15)):
+            cur=action(steps[j]);nxt=steps[j+1]
+            if any(k in teaching for k in range(i+1,j+2)) or not observation(cur) or tabs(steps[j])!=tab or tabs(nxt)!=tab:break
+            # Only inspection explicitly separated from normal business flow is
+            # eligible; a generic navigation cycle can have meaningful effects.
+            inspected |= cur[0] in {'workflow_compare_prior_attachments','find_elements','find_text','search_page'}
+            if route(nxt)==initial:
+                if inspected and cur[0]=='go_back' and raw_route(nxt)==raw_route(steps[i]):omitted.update(range(i+1,j+2))
+                break
+    return omitted
+
 def evidence(history, outcomes=None, *, require_success=True):
     if history.get('manualOutcome') == 'UNKNOWN':
         raise ValueError('人工操作或业务结果尚未取得可重放凭据，不会自动发布固定工序')
@@ -137,7 +190,7 @@ def evidence(history, outcomes=None, *, require_success=True):
         demonstrations.setdefault(number, []).extend(segment['steps'])
     writes = []
     write_targets = {}
-    omitted=closed_readonly_tab_excursions(history)
+    omitted=closed_readonly_tab_excursions(history) | closed_observation_routes(history)
     for number, step in enumerate(history['history'], 1):
         if number in omitted:continue
         planned = (step.get('model_output') or {}).get('action', [])

@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 from .procedure import entry_url
 from .interaction import BrowserTaskFailure
 
-REVISION = 'page-sequence-v1'
+REVISION = 'page-sequence-v2'
 PAGE_READS = {'workflow_extract', 'workflow_fill', 'workflow_click', 'workflow_keys', 'workflow_attach','workflow_verify_attachments',
               'scroll', 'find_text', 'find_elements', 'search_page', 'dropdown_options',
               'click', 'input', 'send_keys', 'select_dropdown', 'wait'}

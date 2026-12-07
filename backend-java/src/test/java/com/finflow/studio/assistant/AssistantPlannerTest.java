@@ -239,4 +239,13 @@ class AssistantPlannerTest {
                 .containsExactly("workspace.inspect", "assistant.respond");
         assertThat(work.steps().get(1).arguments()).containsEntry("reason", "NO_STRUCTURED_DATA");
     }
+    @Test void unavailableAgentDoesNotCreateOutputPlaceholdersForAnActualDelivery() {
+        var planner = new AssistantPlanner(new WorkerClient("http://127.0.0.1:9") {
+            @Override public Map<String,Object> planAgent(Object request) {
+                throw new IllegalStateException("worker offline");
+            }
+        });
+        assertThatThrownBy(() -> planner.plan("根据采购发文.pdf进行完整业务知识建模，输出业务流程图、业务缺口报告、业务梳理报告三个 Markdown 文件", "project-home", null))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("Agent 执行服务暂不可用").hasMessageContaining("本轮尚未开始生成成果");
+    }
 }

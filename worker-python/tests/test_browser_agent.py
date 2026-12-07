@@ -573,3 +573,37 @@ def test_read_only_verification_distinguishes_sent_folder_from_send_button():
                     SimpleNamespace(attributes={"aria-label":"已发送","href":"/mail/send"})]:
         assert not is_sent_folder_navigation(invalid)
         with pytest.raises(ValueError):check_click(invalid,"open_sent","read")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure_code,expected_state,expected_calls',[
+    ('REPLAY_PREPARATION_REPLAN',TaskState.completed,2),
+    ('REPLAY_ELEMENT_NOT_FOUND',TaskState.failed,1),
+    ('OUTCOME_NOT_VERIFIED',TaskState.failed,1),
+])
+async def test_adaptive_preparation_requires_typed_pre_dispatch_proof(setup,tmp_path,failure_code,expected_state,expected_calls):
+    from app.browser_agent.procedure import ENGINE,digest
+    from app.browser_agent.interaction import BrowserTaskFailure
+    store,executor,runtime=setup
+    actions=[{'workflow_click':{'effect':'read','operation':'open_old_record','index':1}},
+             {'workflow_click':{'effect':'write','operation':'submit','index':2}}]
+    body={'version':2,'engine':ENGINE,'url':'https://example.com/app#/form','goal':'Deliver the current document once',
+          'allowed_domains':[],'approval_mode':'CONFIRM','history':{'history':[{'model_output':{'action':[a]},'state':{'url':'https://example.com/app#/form'}} for a in actions]},
+          'effects':{'writeOperations':['submit']},'toolVersions':{'workflow_click':1},'bindings':[]}
+    bundle={**body,'hash':digest(body),'parameters':{}}
+    calls=[]
+    async def run(spec,workspace,progress,human,replay=None):
+        calls.append((spec,replay))
+        if replay:raise BrowserTaskFailure(failure_code,'preparation failed')
+        assert spec.approval_mode=='CONFIRM' and spec.goal==body['goal']
+        assert spec.replay_source is None
+        return {'text':'independently verified result','files':[],'procedure':{'hash':'candidate-only'}}
+    runtime.run=run
+    queue=Queue();await executor.execute(request(approved=True,requestKey='adaptive-write',browserGoal={'url':body['url'],'goal':'repeat',
+                                  'replay_source':'11111111-1111-1111-1111-111111111111','replay_hash':bundle['hash'],'replay_bundle':bundle}),queue)
+    task=await wait_state(store,queue.events[-1].id,expected_state)
+    assert len(calls)==expected_calls
+    if expected_state==TaskState.completed:
+        assert task.metadata['adaptiveRecovery'] is True and task.metadata['procedureState']=='RECOVERY_SUCCEEDED'
+        assert 'procedure' not in task.metadata
+        assert (tmp_path/(task.id+'.candidate.json')).exists()

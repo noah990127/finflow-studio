@@ -89,7 +89,7 @@ async def test_validation_api_rejects_invalid_archive_and_checks_auth(monkeypatc
   result=await c.post('/procedures/validate',headers=headers,json={'bundle':b})
   assert result.status_code==422 and '页面依赖' in result.json()['error']
   result=await c.post('/procedures/validate',headers=headers,json={'bundle':repair_pages(b,h)})
-  assert result.status_code==200 and result.json()['revision']=='page-sequence-v1'
+  assert result.status_code==200 and result.json()['revision']=='page-sequence-v2'
   assert (await c.post('/procedures/validate',json={'bundle':b})).status_code==403
 
 
@@ -109,3 +109,15 @@ def test_restore_only_recorded_read_click_in_same_search_segment():
  records['2:0']['args']['effect']='read'
  other={'1:0':records['1:0'],'1:1':record('navigate',{'url':a+'?q=other'},a,a),'2:0':records['2:0'],'3:0':records['3:0']}
  with pytest.raises(ValueError,match='没有唯一、完整'):restore_recorded_navigation(steps,other,a)
+
+
+def test_hash_route_is_a_page_identity_not_session_data():
+ from app.browser_agent.procedure import entry_url
+ inbox='https://example.com/app?session=secret#/inbox';sent='https://example.com/app?session=secret#/sent?token=private'
+ assert entry_url(inbox)=='https://example.com/app#/inbox'
+ assert entry_url(sent)=='https://example.com/app#/sent'
+ assert entry_url('https://example.com/app#callback_token')=='https://example.com/app'
+ with pytest.raises(PageDependencyError):validate_pages({'history':[action('workflow_fill',{},sent)]},inbox)
+ steps=[action('workflow_click',{'effect':'read'},inbox),action('workflow_fill',{},sent)]
+ steps[0]['pageContext']={'afterUrl':sent,'newTab':False}
+ assert validate_pages({'history':steps},inbox)['status']=='passed'

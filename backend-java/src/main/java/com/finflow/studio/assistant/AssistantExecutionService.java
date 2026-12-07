@@ -1767,7 +1767,7 @@ public class AssistantExecutionService {
                 : "已读取最新数据加工结果“" + name + "”，总行数 " + rowCount + "；当前质量报告没有单独记录匹配/未匹配数量。";
     }
 
-    private boolean requestsWorkflowRun(String goal) {
+    static boolean requestsWorkflowRun(String goal) {
         var text = Objects.toString(goal, "").toLowerCase(Locale.ROOT);
         if (text.matches(".*(?:不要|别|先别|暂不|无需|不用).{0,4}(?:运行|执行|重跑|跑一遍).*") ) return false;
         if (containsAny(text, "不运行", "不要运行", "先不要运行", "不要再运行", "别再运行", "不用运行", "无需运行", "暂不运行", "先别运行",
@@ -1780,7 +1780,7 @@ public class AssistantExecutionService {
         return explicitlyRequestsDeliverable(text);
     }
 
-    private boolean explicitlyRequestsDeliverable(String goal) {
+    private static boolean explicitlyRequestsDeliverable(String goal) {
         if (containsAny(goal, "不要生成", "先不要生成", "不要又生成", "别再生成", "不用再生成", "不生成", "不要输出件", "不要生成新文件")) return false;
         var namesFormat = containsAny(goal, "ppt", "powerpoint", "html", "pdf", "word", "docx", "演示文稿", "网页报告", "交互报告");
         var asksForOutput = containsAny(goal, "生成", "制作", "做成", "输出", "产出", "给我", "成果", "汇报", "报告", "总结");
@@ -3182,7 +3182,7 @@ public class AssistantExecutionService {
         return "";
     }
 
-    private boolean containsAny(String text, String... values) {
+    private static boolean containsAny(String text, String... values) {
         for (var value : values) {
             if (text.contains(value)) return true;
         }

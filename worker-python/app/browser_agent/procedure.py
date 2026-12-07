@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 ENGINE = "browser-use/0.13.14"
@@ -19,7 +20,12 @@ def digest(value):
 
 def entry_url(url):
     value = urlsplit(url)
-    return urlunsplit((value.scheme, value.netloc, value.path, "", ""))
+    # SPA routes are part of page identity, not a disposable anchor. Retain
+    # only path-shaped fragments, never arbitrary anchors or query/session data.
+    fragment = value.fragment.split('?', 1)[0]
+    if not re.fullmatch(r"/[-A-Za-z0-9_./~!%]*", fragment) or '%' in fragment:
+        fragment = ''
+    return urlunsplit((value.scheme, value.netloc, value.path, "", fragment))
 
 
 def compile_procedure(history, goal):

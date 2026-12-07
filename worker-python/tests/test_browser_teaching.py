@@ -77,3 +77,9 @@ def test_unknown_human_action_blocks_publication_and_recovery():
     assert source_submission_state(history)=='UNKNOWN'
     with pytest.raises(ValueError,match='人工示教'):
         evidence(history)
+
+
+def test_safe_spa_navigation_is_teachable_but_sensitive_fragments_are_not():
+    assert safe_route('https://example.org/app#/catalog',HOSTS)=='https://example.org/app#/catalog'
+    for route in ('#/login','#/send','#/catalog?token=secret','#/12345678','#callback'):
+        assert safe_route('https://example.org/app'+route,HOSTS) is None

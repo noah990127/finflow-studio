@@ -70,7 +70,7 @@ onBeforeUnmount(() => { disposed = true; clearInterval(timer); disconnect() })
     <header class="live-header">
       <div class="live-title"><Monitor :size="19"/><div><h2>实时浏览器</h2><span>{{ state.available ? label : '等待浏览器画面' }}</span></div></div>
       <div class="live-actions">
-        <button v-if="state.available && !state.interactive" type="button" :disabled="busy || !state.canTakeover || state.takeoverRequested" :title="state.takeoverMode === 'fixed' ? '接管后本轮固定执行不自动继续或提交' : state.takeoverMode === 'verification' ? '暂停并人工核对当前页面' : '在安全操作边界暂停 Agent'" @click="action('takeover')"><Hand :size="15"/>{{ takeoverText }}</button>
+        <button v-if="state.available && !state.interactive" type="button" :disabled="busy || !state.canTakeover || state.takeoverRequested" :title="state.takeoverMode === 'fixed' ? '当前阶段仅能人工核对，交还后不会自动执行剩余提交' : state.takeoverMode === 'verification' ? '暂停并人工核对当前页面' : '在安全操作边界暂停 Agent'" @click="action('takeover')"><Hand :size="15"/>{{ takeoverText }}</button>
         <button v-if="state.interactive" type="button" class="live-primary" :disabled="busy" @click="action('resume')"><Play :size="15"/>{{ returnText }}</button>
         <button type="button" title="刷新画面" aria-label="刷新画面" @click="disconnect(); retryAt=0; refresh()"><RefreshCw :size="16"/></button>
         <button type="button" title="全屏查看" aria-label="全屏查看" @click="fullscreen"><Maximize :size="16"/></button>

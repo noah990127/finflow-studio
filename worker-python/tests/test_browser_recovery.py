@@ -206,3 +206,49 @@ async def test_replay_pause_after_completed_action_does_not_repeat_or_continue()
     with pytest.raises(BrowserTaskFailure,match='人工核对'):
         await replay._execute_history_step(item(),0)
     assert replay.calls==[1] and replay.checkpoints==['dispatching','completed']
+
+
+@pytest.mark.asyncio
+async def test_replay_never_matches_control_on_a_different_spa_route(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.browser_agent.interaction import BrowserTaskFailure
+    class Action(Model):
+        def model_dump(self, **kwargs):return {'workflow_click':{'effect':'write','index':1,'operation':'submit'}}
+    replay=Replay();replay.ready=True
+    replay.browser_session.get_browser_state_summary=AsyncMock(return_value=state('https://example.com/app#/history'))
+    replay.browser_session.get_tabs=AsyncMock(return_value=[])
+    monkeypatch.setattr('app.browser_agent.recovery.asyncio.sleep',AsyncMock())
+    h=Model(model_output=Model(action=[Action(number=1)]),state=Model(url='https://example.com/app#/form',interacted_element=[Model()]))
+    with pytest.raises(BrowserTaskFailure,match='前置条件'):await replay._execute_history_step(h,0)
+    assert replay.calls==[] and replay.checkpoints==['failed']
+
+
+@pytest.mark.asyncio
+async def test_assistance_rechecks_current_target_and_resumes_only_pending_step(monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr('app.browser_agent.recovery.asyncio.sleep',AsyncMock())
+    replay=Replay();replay.ready=True
+    calls=[];matches=[]
+    async def match(*_):
+        matches.append(True)
+        return Model(number=1) if calls else None
+    async def assist(failure):
+        calls.append(failure.code)
+        return True
+    replay._update_action_indices=match;replay.recovery_assist=assist
+    h=Model(model_output=Model(action=[Model(number=1)]),state=Model(url='https://example.com/work',interacted_element=[Model()]))
+    await replay._execute_history_step(h,0)
+    assert calls==['REPLAY_ELEMENT_NOT_FOUND'] and len(matches)==5
+    assert replay.calls==[1] and replay.checkpoints==['dispatching','completed']
+
+
+@pytest.mark.asyncio
+async def test_assistance_does_not_retry_an_unresolved_target(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.browser_agent.interaction import BrowserTaskFailure
+    monkeypatch.setattr('app.browser_agent.recovery.asyncio.sleep',AsyncMock())
+    replay=Replay();replay.ready=True;replay._update_action_indices=AsyncMock(return_value=None)
+    replay.recovery_assist=AsyncMock(return_value=True)
+    h=Model(model_output=Model(action=[Model(number=1)]),state=Model(url='https://example.com/work',interacted_element=[Model()]))
+    with pytest.raises(BrowserTaskFailure):await replay._execute_history_step(h,0)
+    replay.recovery_assist.assert_awaited_once();assert replay.calls==[]

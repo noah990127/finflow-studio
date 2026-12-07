@@ -3,7 +3,7 @@ import copy
 from types import SimpleNamespace
 from .procedure import digest, entry_url, bind_procedure
 from .page_dependencies import PageDependencyError, validate_pages
-from .finalization import evidence, REVISION
+from .finalization import evidence, REVISION, closed_observation_routes, closed_readonly_tab_excursions
 from .procedure_v2 import author_procedure
 
 
@@ -100,6 +100,8 @@ def repair_pages(bundle, history, outcomes=None):
     aligned = provenance.get('stepSources')
     if aligned is not None and len(aligned) != len(steps):
         raise ValueError('原脚本步骤来源数量不匹配')
+    retained,removed=[],[]
+    omitted=closed_observation_routes(history)|closed_readonly_tab_excursions(history)
     for index, step in enumerate(steps):
         name, args = next(iter(step['model_output']['action'][0].items()))
         generated = name == 'workflow_render' and args.get('name') in reviews
@@ -108,6 +110,13 @@ def repair_pages(bundle, history, outcomes=None):
             raise ValueError('原脚本步骤来源不完整，需重新整理草稿')
         if source:
             record = records.get(source)
+            # Old archives may still contain an explicitly proven observation
+            # round trip. Remove only the source IDs established by the immutable
+            # evidence, never an arbitrary failed/missing action.
+            if not record and source.split(':')[0].isdigit() and int(source.split(':')[0]) in omitted:
+                if name not in {'workflow_click','workflow_tab','go_back','find_elements','find_text','search_page','wait','scroll'} or (name=='workflow_click' and args.get('effect')!='read'):
+                    raise ValueError('旧脚本包含无法安全剔除的操作')
+                removed.append(source);continue
             if not record or record['failed'] or record['tool'] != name and not (name == 'workflow_query' and record['tool'] == 'navigate'):
                 raise ValueError('原脚本页面操作与成功凭据不匹配')
             if name == 'workflow_query' and record['tool'] == 'navigate':
@@ -115,20 +124,28 @@ def repair_pages(bundle, history, outcomes=None):
                 if (public_query_target(record['args']['url']) != (args.get('base_url'), args.get('query_key'))
                         or bool(record['args'].get('new_tab', False)) != bool(args.get('new_tab', False))):
                     raise ValueError('绑定搜索地址与原成功凭据不匹配')
+            step['state']['url']=record['state']['url']
             if record.get('pageContext'):
                 step['pageContext'] = copy.deepcopy(record['pageContext'])
         step['_source'] = source
+        retained.append(step)
     if aligned is None and next(sources, None) is not None:
         raise ValueError('原脚本步骤来源数量不匹配')
-    steps, added = restore_recorded_navigation(steps, records, bundle['url'])
-    goal = SimpleNamespace(url=bundle['url'], goal=bundle['goal'], allowed_domains=bundle['allowed_domains'],
+    # The old archive discarded SPA route identity. Restore the initial route
+    # only from its original first snapshot, on the exact same entry path.
+    initial=bundle['url']
+    if bundle.get('pageValidation',{}).get('revision')!='page-sequence-v2':
+        first=entry_url((history['history'][0].get('state') or {}).get('url',''))
+        if '#' not in initial and first.split('#',1)[0]==entry_url(initial):initial=first
+    steps, added = restore_recorded_navigation(retained, records, initial)
+    goal = SimpleNamespace(url=initial, goal=bundle['goal'], allowed_domains=bundle['allowed_domains'],
                            approval_mode=bundle.get('approval_mode', 'CONFIRM'),business_stages=bundle.get('business_stages',[]),
                            attachment_manifest=[SimpleNamespace(alias=alias) for alias in bundle.get('attachmentAliases',[])])
     repaired = author_procedure(steps, goal, digest(history))
-    # All existing actions remain in place; only successful navigation receipts
-    # were inserted. In particular writes, inputs and review content are unchanged.
+    # Only provable observation loops are removed; all writes, inputs and
+    # review content remain unchanged. Newly restored navigation is receipted.
     repaired['provenance'] = {**copy.deepcopy(provenance), 'method': 'page_dependency_repair',
-        'repairedFromHash': bundle['hash'], 'restoredNavigationSources': added, 'stepSources': [step.get('_source', '') for step in steps]}
+        'repairedFromHash': bundle['hash'], 'restoredNavigationSources': added, 'removedObservationSources':removed, 'retainedActions':[step.get('_source', '') for step in steps], 'stepSources': [step.get('_source', '') for step in steps]}
     repaired['compilerRevision'] = REVISION
     repaired['validation']['sourceExecution'] = 'succeeded'
     if 'model' in bundle: repaired['model'] = copy.deepcopy(bundle['model'])

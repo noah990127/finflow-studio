@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -57,7 +58,16 @@ public class AssistantPlanner {
                      String sessionId, String executionMode, TacitAgentTask stage) {
         var agentPlan = planWithAgent(goal, page, selection, context, sessionId, executionMode, stage);
         if (agentPlan != null) return agentPlan;
-        return fallbackPlan(goal, page, selection, context, stage);
+        var fallback = fallbackPlan(goal, page, selection, context, stage);
+        // A configuration-only fallback cannot satisfy an actual deliverable
+        // request. Stop before mutating the workspace, rather than creating
+        // output placeholders and only failing at the completion gate.
+        if (AssistantExecutionService.requestsWorkflowRun(goal)
+                && fallback.steps().stream().anyMatch(step -> Set.of("workflow.add_outputs", "workflow.prepare").contains(step.tool()))
+                && fallback.steps().stream().noneMatch(step -> Set.of("workflow.run", "project.create_workspace").contains(step.tool()))) {
+            throw new IllegalStateException("Agent 执行服务暂不可用，本轮尚未开始生成成果；已保留原项目，请恢复服务后重新执行。未配置或运行新工作流。");
+        }
+        return fallback;
     }
 
     private PlannedWork fallbackPlan(String goal, String page, Selection selection, WorkspaceContext context, TacitAgentTask stage) {

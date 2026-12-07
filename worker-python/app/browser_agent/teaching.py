@@ -16,10 +16,11 @@ def safe_route(url, hosts):
     try:
         p = urlsplit(url)
         if (p.scheme not in {"http", "https"} or p.hostname not in hosts or p.username or p.password
-                or p.query or p.fragment or len(url) > 600
+                or p.query or len(url) > 600
+                or (p.fragment and not re.fullmatch(r"/[A-Za-z0-9/_\-.]*", p.fragment))
                 or not re.fullmatch(r"/?[A-Za-z0-9/_\-.]*", p.path)
-                or re.search(r"login|logout|signin|signout|oauth|auth|password|token|captcha|verify|submit|delete|remove|send|confirm|approve|purchase|checkout|payment|reset|action|session", p.path, re.I)
-                or re.search(r"[A-Za-z0-9_-]{24,}|\d{5,}", p.path)):
+                or re.search(r"login|logout|signin|signout|oauth|auth|password|token|captcha|verify|submit|delete|remove|send|confirm|approve|purchase|checkout|payment|reset|action|session", p.path+"/"+p.fragment, re.I)
+                or re.search(r"[A-Za-z0-9_-]{24,}|\d{5,}", p.path+"/"+p.fragment)):
             return None
         return url
     except (ValueError, TypeError):
@@ -41,7 +42,7 @@ _SCRIPT = r"""
     }
     try {
       const u = new URL(a.href), here = new URL(location.href);
-      if (u.origin !== here.origin || u.search || u.hash || here.search || here.hash) {
+      if (u.origin !== here.origin || u.search || here.search || (u.hash && !/^#\/[A-Za-z0-9/_\-.]*$/.test(u.hash)) || (here.hash && !/^#\/[A-Za-z0-9/_\-.]*$/.test(here.hash))) {
         emit({kind:'unsupported'}); return;
       }
       emit({kind:'link', before: here.href, after: u.href});

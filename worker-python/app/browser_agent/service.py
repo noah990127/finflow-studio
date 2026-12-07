@@ -384,7 +384,7 @@ class BrowserExecutor(AgentExecutor):
 
     async def run(self, execution, spec):
         deadline = None
-        async def pause_at_boundary(recovery=None,prepare_eligible=False,result_review=False):
+        async def pause_at_boundary(recovery=None,prepare_eligible=False,result_review=False,replay_preparation=False):
             """Only runtime-confirmed idle action boundaries can grant control."""
             if not self.remote_view.status(execution).get('available'):
                 return None
@@ -397,13 +397,14 @@ class BrowserExecutor(AgentExecutor):
                 return {'count':0,'unsupported':False}
             if recovery:
                 execution.task.metadata['humanRecovery'] = {'reason': recovery, 'state': 'WAITING'}
-            review_only = execution.replay or spec.read_only_recovery or bool(execution.task.metadata.get('manualOutcome'))
+            replay_prepare=bool(execution.replay and replay_preparation and prepare_eligible and not spec.read_only_recovery and not execution.task.metadata.get('manualOutcome'))
+            review_only = (execution.replay and not replay_prepare) or spec.read_only_recovery or bool(execution.task.metadata.get('manualOutcome'))
             if execution.teaching and not review_only:
                 try:
                     execution.teaching_active = await execution.teaching(True)
                 except Exception:
                     execution.teaching_active = False
-            prepare = bool(prepare_eligible and not review_only and not recovery)
+            prepare = bool(prepare_eligible and not review_only and (not recovery or replay_prepare))
             receipt=None
             try:
                 receipt=await human(
@@ -424,6 +425,9 @@ class BrowserExecutor(AgentExecutor):
                 if prepare and isinstance(receipt,dict) and receipt.get('kind')=='PREPARE' and receipt.get('decision')=='completed':
                     summary['preparationConfirmed']=True
                     execution.task.metadata['supervisedPreparation']=True
+                    if replay_prepare:
+                        execution.task.metadata['adaptiveRecovery']=True
+                        execution.task.metadata['assistedReplay']=True
                 if not review_only:
                     execution.task.metadata['teachingResult'] = summary
                 if recovery:
@@ -433,9 +437,11 @@ class BrowserExecutor(AgentExecutor):
         async def progress(message):
             if isinstance(message, dict):
                 if message.get('safeBoundary') is True:
+                    if execution.replay:
+                        execution.task.metadata['replayPreparationEligible']=message.get('replayPreparation') is True
                     if message.get('message'):
                         await self.status(execution,TaskState.working,message['message'])
-                    return await pause_at_boundary(message.get('recovery'),message.get('prepareEligible') is True,message.get('resultReview') is True)
+                    return await pause_at_boundary(message.get('recovery'),message.get('prepareEligible') is True,message.get('resultReview') is True,message.get('replayPreparation') is True)
                 if 'manualOutcome' in message:
                     execution.task.metadata['manualOutcome'] = message['manualOutcome']
                     execution.task.metadata['sourceSubmissionState'] = 'UNKNOWN'
@@ -575,8 +581,35 @@ class BrowserExecutor(AgentExecutor):
                             try:
                                 result=await self.runtime.run(spec,workspace,progress,human,replay=replay) if replay else await self.runtime.run(spec,workspace,progress,human)
                             except BrowserTaskFailure as failure:
-                                if not replay or not is_read_only_bundle(replay) or failure.code not in RECOVERABLE:raise
-                                result=await adaptive_read()
+                                if replay and is_read_only_bundle(replay) and failure.code in RECOVERABLE:
+                                    result=await adaptive_read()
+                                elif replay and failure.code=='REPLAY_PREPARATION_REPLAN':
+                                    # Only the runtime can issue this typed failure after
+                                    # checking actual action receipts BEFORE dispatch. One
+                                    # fresh plan with the same approved scope and inputs;
+                                    # no retry after a fill, upload or write in flight.
+                                    execution.task.metadata['adaptiveRecovery']=True
+                                    await progress('旧页面路径已失效，本轮尚未填写、上传或提交；正在按原业务目标重新规划准备')
+                                    recovered=Path(workspace)/'recovery';recovered.mkdir()
+                                    current=spec.model_copy(update={'replay_source':None,'replay_hash':None,'replay_bundle':None})
+                                    recovery_draft=LiveDraft(history_root/(execution.task.id+'.recovery.draft.json'),execution.owner,current,history_root/(execution.task.id+'.recovery.json'))
+                                    recovery_token=active_draft.set(recovery_draft)
+                                    try:
+                                        result=await self.runtime.run(current,recovered,progress,human)
+                                        if isinstance(result,dict) and not result.get('partial'):
+                                            result['adaptiveRecovery']=True
+                                            # Save candidate evidence, not a verified replay
+                                            # of the old immutable definition.
+                                            candidate=result.pop('procedure',None)
+                                            if candidate:result['procedureCandidate']=candidate
+                                            result['procedureState']='RECOVERY_SUCCEEDED'
+                                    finally:
+                                        active_draft.reset(recovery_token)
+                                        recovery_history=recovered/'history.json'
+                                        if recovery_history.exists():
+                                            from .finalization_jobs import persist
+                                            persist(history_root/(execution.task.id+'.recovery.json'),json.loads(recovery_history.read_text()))
+                                else:raise
                 finally:
                     active_payloads.reset(attachment_token)
                     execution.attachment_payloads.clear()
@@ -603,6 +636,12 @@ class BrowserExecutor(AgentExecutor):
                         target = history_root / (execution.task.id + ".checkpoint.json")
                         target.write_bytes(checkpoint.read_bytes())
                         target.chmod(0o600)
+                    assistance=Path(workspace)/'assistance.json'
+                    if assistance.exists():
+                        from .finalization_jobs import persist
+                        record=json.loads(assistance.read_text())
+                        persist(history_root/(execution.task.id+'.assistance.json'),{'owner':execution.owner,**record})
+                        execution.task.metadata['assistanceRecord']=record
                     history = Path(workspace) / "history.json"
                     if history.exists():
                         target = history_root / (execution.task.id + ".json")
@@ -871,7 +910,8 @@ async def app(scope, receive, send):
                     bundle = repair_pages(bundle, history, load_outcomes(root, task_id, actor, history))
                     return await JSONResponse(bundle)(scope, receive, send)
                 bind_procedure(bundle, bundle.get("parameters", {}))
-                return await JSONResponse({"status": "passed", "revision": "page-sequence-v1"})(scope, receive, send)
+                from .page_dependencies import REVISION
+                return await JSONResponse({"status": "passed", "revision": REVISION})(scope, receive, send)
             except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
                 message = str(error) if isinstance(error, ValueError) else "脚本或原始凭据不完整，不能发布或执行"
                 return await JSONResponse({"error": message}, status_code=422)(scope, receive, send)

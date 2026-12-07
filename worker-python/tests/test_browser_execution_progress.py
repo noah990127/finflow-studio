@@ -168,3 +168,27 @@ def test_uploads_are_preparation_not_final_business_submission():
     assert tracker.snapshot()['submissionState']=='NOT_STARTED'
     assert phase(tracker.snapshot(),'prepare')['status']=='SUCCEEDED'
     assert phase(tracker.snapshot(),'submit')['status']=='PENDING'
+
+
+def test_replan_only_for_observation_prefix_and_pre_dispatch_failure():
+ from app.browser_agent.execution_progress import ExecutionProgress
+ def make(prior):return ExecutionProgress({'history':[{'model_output':{'action':[prior,{'workflow_click':{'effect':'write'}}]}}]})
+ for action in [{'workflow_click':{'effect':'read'}},{'go_back':{}}]:
+  t=make(action);t.event('completed');t.event('failed');assert t.may_replan_preparation()
+  assert t.snapshot()['submissionState']=='NOT_STARTED'
+ for action in [{'workflow_fill':{}},{'workflow_attach':{}},{'workflow_review':{}},{'workflow_click':{'effect':'write'}}]:
+  t=make(action);t.event('completed');t.event('failed');assert not t.may_replan_preparation()
+ t=make({'go_back':{}});t.event('completed');t.event('dispatching');assert not t.may_replan_preparation()
+ t.event('uncertain');assert not t.may_replan_preparation()
+
+
+def test_supervised_preparation_only_before_upload_and_with_fresh_review():
+ from app.browser_agent.execution_progress import ExecutionProgress
+ read={'workflow_click':{'effect':'read'}};fill={'workflow_fill':{}};review={'workflow_review':{}};write={'workflow_click':{'effect':'write'}}
+ def make(actions):return ExecutionProgress({'history':[{'model_output':{'action':actions}}]})
+ t=make([read,fill,review,write]);t.event('completed');t.event('started');assert t.may_assist_preparation()
+ t.event('completed');assert not t.may_assist_preparation();assert t.may_assist_preparation(bound_form=True)
+ t.event('completed');assert not t.may_assist_preparation(bound_form=True)  # review is stale after handoff
+ t=make([{'workflow_attach':{}},review,write]);t.event('completed');assert not t.may_assist_preparation(bound_form=True)
+ t=make([read,write]);t.event('completed');assert not t.may_assist_preparation()
+ t=make([read,review,write]);t.event('dispatching');assert not t.may_assist_preparation()

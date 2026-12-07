@@ -52,6 +52,45 @@ class ExecutionProgress:
         if event in {'completed', 'skipped'}:
             self.cursor += 1
 
+    def may_assist_preparation(self, *, bound_form=False):
+        """A handoff is allowed only at an idle, unsubmitted preparation boundary.
+
+        Form filling may be retained only when the live form contract will
+        independently check those bound fields before the final submission.
+        """
+        if self.cursor>=len(self.actions) or self.receipts[self.cursor] not in {'PENDING','RUNNING','FAILED'}:return False
+        for action,status in zip(self.actions[:self.cursor],self.receipts[:self.cursor]):
+            if status=='SKIPPED':continue
+            if status!='SUCCEEDED' or len(action)!=1:return False
+            name,args=next(iter(action.items()))
+            if name=='workflow_click' and args.get('effect')=='read':continue
+            if name=='workflow_fill' and bound_form:continue
+            if name not in {'navigate','workflow_navigate','workflow_query','workflow_tab','go_back','wait','scroll','find_text','find_elements','search_page','dropdown_options','workflow_stage','workflow_input','workflow_time','workflow_extract','workflow_collect','workflow_transform','workflow_calculate','workflow_render'}:return False
+        # A supervised continuation must have a fresh review before the next write.
+        remaining=self.actions[self.cursor:]
+        reviewed=False
+        for action in remaining:
+            if 'workflow_review' in action:reviewed=True
+            if any(name in {'workflow_click','workflow_keys'} and args.get('effect')=='write' for name,args in action.items()) and not reviewed:return False
+        return True
+
+    def may_replan_preparation(self):
+        """Only a known pre-dispatch failure after an observation-only prefix.
+
+        A failed or in-flight mutation, an earlier fill/upload/review, or an
+        ambiguous action prevents a fresh plan. Skipped actions did not dispatch.
+        """
+        if self.cursor>=len(self.actions) or self.receipts[self.cursor]!='FAILED':return False
+        for action,status in zip(self.actions[:self.cursor],self.receipts[:self.cursor]):
+            if status=='SKIPPED':continue
+            if status!='SUCCEEDED' or len(action)!=1:return False
+            name,args=next(iter(action.items()))
+            if name=='workflow_click':
+                if args.get('effect')!='read':return False
+            elif name not in {'navigate','workflow_navigate','workflow_query','workflow_tab','go_back','wait','scroll','find_text','find_elements','search_page','dropdown_options','workflow_stage','workflow_input','workflow_time','workflow_extract','workflow_collect','workflow_transform','workflow_calculate','workflow_render'}:
+                return False
+        return True
+
     def snapshot(self):
         rows = []
         for key, title in TITLES.items():
@@ -67,8 +106,9 @@ class ExecutionProgress:
             if key == 'verify' and state == 'SUCCEEDED':
                 state = 'RUNNING'
             rows.append({'id': key, 'title': title, 'status': state, 'completed': done, 'total': len(receipts)})
-        writes = [r for phase, r in zip(self.phases, self.receipts) if phase == 'submit']
-        submission = ('UNCERTAIN' if any(r in {'DISPATCHING', 'UNCERTAIN', 'FAILED'} for r in writes) else
+        writes = [r for action,r in zip(self.actions,self.receipts) if any(
+            name in {'workflow_click','workflow_keys'} and args.get('effect')=='write' for name,args in action.items())]
+        submission = ('UNCERTAIN' if any(r in {'DISPATCHING', 'UNCERTAIN'} for r in writes) else
                       'DISPATCHED' if 'SUCCEEDED' in writes else 'NOT_STARTED')
         return {'version': 1, 'phases': rows, 'currentPhase': self.phases[self.cursor] if self.cursor < len(self.phases) else 'verify',
                 'completedActions': sum(r in {'SUCCEEDED', 'SKIPPED'} for r in self.receipts),

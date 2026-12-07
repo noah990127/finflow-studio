@@ -65,7 +65,8 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
         · {{ task.metadata.attachmentCheckpoint.submissionState === 'NOT_DISPATCHED' ? '尚未执行最终提交' : task.metadata.attachmentCheckpoint.submissionState === 'BUSINESS_VERIFIED' ? '业务结果已核验' : ['DISPATCHING','UNCERTAIN','UNKNOWN'].includes(task.metadata.attachmentCheckpoint.submissionState) ? '提交结果待核对，不要重复提交' : '已派发，结果以业务核验为准' }}
       </div>
       <details v-if="(task.status.state === 'completed' && !task.metadata?.verificationOnly) || task.metadata?.componentDelivery" class="procedure-state">
-        <summary>{{ task.status.state !== 'completed' && task.metadata?.componentDelivery ? '执行记录已保留 · 尚未发布脚本' : procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
+        <summary>{{ task.status.state !== 'completed' && task.metadata?.componentDelivery ? '执行记录已保留 · 尚未发布脚本' : task.metadata?.assistedReplay && task.status.state === 'completed' ? '人工协助恢复成功 · 原工序未独立验证' : procedureLabel(task.procedureState || task.metadata?.procedureState) }}</summary>
+        <div v-if="task.metadata?.assistedReplay">人工协助与后续执行凭据独立保存；有可靠控件凭据时生成待校验候选版本，不覆盖原工序。</div>
         <div v-if="task.metadata?.componentDelivery">已记录 {{ task.metadata.componentDelivery.recordedDispatches || task.metadata.componentDelivery.recordedActions }} 个动作。执行记录与业务结果独立保存。</div>
         <div>{{ (task.procedureState || task.metadata?.procedureState) === 'FINALIZING' ? '正在从操作记录中整理最终步骤和数据绑定，校验通过后自动保存；不会重复执行网页操作。' : task.procedureIssue || task.procedureError || task.metadata?.procedureError || '已保存固定工具与输入绑定；不会为验证而自动重复提交。' }}</div>
         <a v-for="file in task.files?.filter(file => file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name">{{ file.name === 'browser-procedure-handoff.json' ? '查看执行记录与交付凭据' : file.name === 'browser-procedure-candidate.json' ? '查看待校验草稿' : '查看可重放脚本' }}</a>

@@ -107,7 +107,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
 
     void validateBundle(Map<String, Object> bundle) {
         var result = procedureRequest("/procedures/validate", Map.of("bundle", bundle));
-        if (!"passed".equals(result.get("status")) || !"page-sequence-v1".equals(result.get("revision")))
+        if (!"passed".equals(result.get("status")) || !Set.of("page-sequence-v1", "page-sequence-v2").contains(Objects.toString(result.get("revision"), "")))
             throw new IllegalStateException("浏览器页面依赖未通过校验，不能发布或执行");
     }
 

@@ -58,3 +58,41 @@ def test_unproven_or_material_excursion_is_not_removed(change):
         import copy
         d['state']['tabs']=copy.deepcopy(d['state']['tabs']);d['state']['tabs'][0]['url']='https://example.com/other'
     assert closed_readonly_tab_excursions(h)==set()
+
+
+def inspection_route_history():
+    inbox='https://example.com/app?session=private#/inbox'
+    history='https://example.com/app?session=private#/history'
+    steps=[step('workflow_stage',{'stage_id':'delivery'}),
+           step('workflow_click',{'index':2,'operation':'open_records','effect':'read'}),
+           step('workflow_click',{'index':3,'operation':'inspect_prior','effect':'read'}),
+           step('workflow_compare_prior_attachments',{}),step('go_back',{}),
+           step('workflow_click',{'index':4,'operation':'new_transaction','effect':'read'}),
+           step('workflow_fill',{'index':5}),step('done',{'success':True})]
+    for s,url in zip(steps,[inbox,inbox,history,history,history,inbox,inbox,inbox]):
+        s['state'].update(url=url,tabs=[{'target_id':'same','url':url}])
+    steps[-1]['result'][0]['success']=True
+    return {'history':steps}
+
+
+def test_read_only_inspection_loop_removed_but_current_preparation_preserved():
+    from app.browser_agent.finalization import closed_observation_routes
+    h=inspection_route_history()
+    assert closed_observation_routes(h)=={2,3,4,5}
+    records,writes=evidence(h)
+    assert list(records)==['1:0','6:0','7:0']
+    assert len(h['history'])==8
+
+
+@pytest.mark.parametrize('change',['write','input','different_tab','teaching','no_comparison'])
+def test_do_not_remove_material_or_unproven_route_loop(change):
+    from app.browser_agent.finalization import closed_observation_routes
+    h=inspection_route_history();s=h['history'][2]
+    if change=='write':
+        s['model_output']['action'][0]['workflow_click']['effect']='write';s['result'][0]['metadata']['executedAction']['workflow_click']['effect']='write'
+    elif change=='input':h['history'][2]=step('workflow_extract',{'name':'current_data'})
+    elif change=='different_tab':s['state']['tabs'][0]['target_id']='other'
+    elif change=='teaching':h['humanTeaching']=[{'afterStep':3}]
+    else:
+        s=h['history'][3];s['model_output']['action']=[{'wait':{}}];s['result'][0]['metadata']['executedAction']={'wait':{}}
+    assert closed_observation_routes(h)==set()

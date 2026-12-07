@@ -266,11 +266,26 @@ public class KnowledgeService {
      * Include parser coverage warnings; never silently truncate the source. */
     public String versionEvidence(String resourceId,int version) {
         get(resourceId);
-        var metadata=jdbc.sql("select original_name,parse_status,parse_message from file_version where resource_id=:id and version_number=:version")
-                .param("id",resourceId).param("version",version)
-                .query((rs,n)->List.of(rs.getString(1),rs.getString(2),Objects.toString(rs.getString(3),""))).optional()
-                .orElseThrow(()->new IllegalArgumentException("文件版本不存在"));
-        if(!"READY".equals(metadata.get(1)))throw new IllegalArgumentException("该版本尚未成功解析："+metadata.getFirst());
+        var metadata=versionParseMetadata(resourceId,version);
+        // The source bytes and version remain immutable. A service outage at
+        // upload must not permanently poison every later generation attempt.
+        // Claim exactly the requested version, not the latest version.
+        if ("FAILED".equals(metadata.get(1)) && retryableParseFailure(metadata.get(2))) {
+            if (queueVersion(resourceId,version,metadata.get(3),"FAILED")) parse(metadata.get(3));
+            metadata=versionParseMetadata(resourceId,version);
+        } else if ("QUEUED".equals(metadata.get(1))) {
+            parse(metadata.get(3)); // CAS claim: an already scheduled parser cannot duplicate it
+            metadata=versionParseMetadata(resourceId,version);
+        }
+        // The ordinary upload parser may already hold the version claim. Wait
+        // briefly for the same parse instead of duplicating it or racing a new task.
+        for(int attempt=0; attempt<20 && Set.of("QUEUED","PROCESSING").contains(metadata.get(1)); attempt++) {
+            try { Thread.sleep(250); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new java.util.concurrent.CancellationException("资料解析等待已中断"); }
+            metadata=versionParseMetadata(resourceId,version);
+        }
+        if(!"READY".equals(metadata.get(1)))throw new IllegalArgumentException("该版本尚未成功解析："+metadata.getFirst()+
+                ("PROCESSING".equals(metadata.get(1)) || "QUEUED".equals(metadata.get(1)) ? "；解析正在进行，请稍后继续" : metadata.get(2).isBlank()?"":"；"+metadata.get(2)));
         var chunks=jdbc.sql("""
                 select id,text_content,location_json from knowledge_ref
                 where resource_id=:id and version_number=:version order by chunk_index limit 5001
@@ -281,6 +296,29 @@ public class KnowledgeService {
         var result=writeJson(Map.of("resourceId",resourceId,"version",version,"sourceName",metadata.getFirst(),"parseWarnings",metadata.get(2),"chunks",chunks));
         if(result.length()>500000)throw new IllegalArgumentException("解析文本超过固定推理上限，请拆分资料范围，不会截断");
         return result;
+    }
+
+    private List<String> versionParseMetadata(String resourceId,int version) {
+        return jdbc.sql("select original_name,parse_status,parse_message,id from file_version where resource_id=:id and version_number=:version")
+                .param("id",resourceId).param("version",version)
+                .query((rs,n)->List.of(rs.getString(1),rs.getString(2),Objects.toString(rs.getString(3),""),rs.getString(4))).optional()
+                .orElseThrow(()->new IllegalArgumentException("文件版本不存在"));
+    }
+
+    static boolean retryableParseFailure(String message) {
+        var detail=Objects.toString(message,"").toLowerCase(Locale.ROOT);
+        return List.of("connection refused","connection reset","connect timeout","connection timed out","read timeout",
+                "premature close","temporarily unavailable","service unavailable","502 bad gateway","503 service unavailable","504 gateway timeout")
+                .stream().anyMatch(detail::contains);
+    }
+
+    private boolean queueVersion(String resourceId,int version,String versionId,String expectedStatus) {
+        var changed=jdbc.sql("update file_version set parse_status='QUEUED',parse_message='' where id=:id and parse_status=:status")
+                .param("id",versionId).param("status",expectedStatus).update();
+        if(changed==0)return false;
+        jdbc.sql("update file_resource set status='PROCESSING',updated_at=:now where id=:id and current_version=:version")
+                .param("now",Instant.now()).param("id",resourceId).param("version",version).update();
+        return true;
     }
 
     public List<RefResponse> currentRefs(String resourceId, int limit) {
@@ -322,16 +360,14 @@ public class KnowledgeService {
     }
 
     public FileResourceResponse reparse(String resourceId) {
-        var resource = get(resourceId);
-        var versionId = jdbc.sql("select id from file_version where resource_id = :id and version_number = :version")
-                .param("id", resourceId).param("version", resource.currentVersion())
-                .query(String.class).optional()
-                .orElseThrow(() -> new IllegalArgumentException("文件版本不存在"));
-        jdbc.sql("update file_version set parse_status = 'QUEUED', parse_message = '' where id = :id")
-                .param("id", versionId).update();
-        jdbc.sql("update file_resource set status = 'PROCESSING', updated_at = :now where id = :id")
-                .param("now", Instant.now()).param("id", resourceId).update();
-        scheduleParse(versionId);
+        return reparseVersion(resourceId,get(resourceId).currentVersion());
+    }
+
+    public FileResourceResponse reparseVersion(String resourceId,int version) {
+        get(resourceId); // project ownership check
+        var metadata=versionParseMetadata(resourceId,version);
+        if (Set.of("FAILED","READY").contains(metadata.get(1)) && queueVersion(resourceId,version,metadata.get(3),metadata.get(1)))
+            scheduleParse(metadata.get(3));
         return get(resourceId);
     }
 
@@ -342,7 +378,8 @@ public class KnowledgeService {
                         """).param("id", versionId).query((rs, rowNum) -> new VersionRow(rs.getString("id"),
                         rs.getString("resource_id"), rs.getString("project_id"), rs.getInt("version_number"),
                         rs.getString("original_name"), rs.getString("storage_path"))).single();
-        jdbc.sql("update file_version set parse_status = 'PROCESSING' where id = :id").param("id", versionId).update();
+        if(jdbc.sql("update file_version set parse_status = 'PROCESSING' where id = :id and parse_status='QUEUED'")
+                .param("id",versionId).update()==0)return;
         try {
             var parsed = worker.parse(blobStore.materialize(version.location()), version.originalName());
             jdbc.sql("delete from knowledge_ref where file_version_id = :id").param("id", versionId).update();
@@ -362,15 +399,15 @@ public class KnowledgeService {
             var warning = parsed.warnings() == null ? "" : String.join("；", parsed.warnings());
             jdbc.sql("update file_version set parse_status = 'READY', parse_message = :message, parsed_at = :now where id = :id")
                     .param("message", warning).param("now", Instant.now()).param("id", versionId).update();
-            jdbc.sql("update file_resource set status = 'READY', updated_at = :now where id = :id")
-                    .param("now", Instant.now()).param("id", version.resourceId()).update();
+            jdbc.sql("update file_resource set status = 'READY', updated_at = :now where id = :id and current_version=:version")
+                    .param("now", Instant.now()).param("id", version.resourceId()).param("version",version.version()).update();
         } catch (RuntimeException exception) {
             var message = exception.getMessage() == null ? "资料解析失败" : exception.getMessage();
             message = message.substring(0, Math.min(message.length(), 1800));
             jdbc.sql("update file_version set parse_status = 'FAILED', parse_message = :message where id = :id")
                     .param("message", message).param("id", versionId).update();
-            jdbc.sql("update file_resource set status = 'FAILED', updated_at = :now where id = :id")
-                    .param("now", Instant.now()).param("id", version.resourceId()).update();
+            jdbc.sql("update file_resource set status = 'FAILED', updated_at = :now where id = :id and current_version=:version")
+                    .param("now", Instant.now()).param("id", version.resourceId()).param("version",version.version()).update();
         }
     }
 

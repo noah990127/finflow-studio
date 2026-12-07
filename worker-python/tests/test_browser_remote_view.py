@@ -313,3 +313,41 @@ async def test_post_submission_pause_is_read_only_and_keeps_same_task(setup,monk
     assert not paused.metadata['remoteViewer']['interactive']
     await executor.execute(request(paused,command='resume',promptId=1),Queue())
     await wait_state(store,task.id,TaskState.completed)
+
+
+@pytest.mark.asyncio
+async def test_fixed_preparation_assistance_retains_task_and_requires_explicit_approval(setup,monkeypatch,tmp_path):
+    from app.browser_agent.recovery import register_focus
+    from app.browser_agent.teaching import register_teaching
+    from app.browser_agent.procedure import ENGINE,digest
+    from app.browser_agent.assisted_replay import save_assistance
+    store,executor,runtime=setup;executor.remote_view.enabled=True
+    class FakeDisplay:
+        async def __aenter__(self):return self
+        async def __aexit__(self,*_):pass
+    monkeypatch.setattr('app.browser_agent.remote_view.DisplayLease',FakeDisplay)
+    url='https://example.com/app';actions=[{'workflow_click':{'effect':'read','operation':'open_form','index':1}}]
+    body={'version':2,'engine':ENGINE,'url':url,'goal':'Prepare report','allowed_domains':[],'approval_mode':'AUTO',
+          'history':{'history':[{'model_output':{'action':[a]},'state':{'url':url}} for a in actions]},
+          'effects':{'writeOperations':[]},'toolVersions':{'workflow_click':1},'bindings':[]}
+    bundle={**body,'hash':digest(body),'parameters':{}};calls=[]
+    teaching=AsyncMock(side_effect=[False,{'count':0,'unsupported':True}])
+    async def run(spec,workspace,progress,human,replay=None):
+        assert replay==bundle;register_focus.get()(lambda:None);register_teaching.get()(teaching)
+        handoff=await progress({'safeBoundary':True,'prepareEligible':True,'replayPreparation':True,'recovery':'目标控件发生变化'})
+        assert handoff['preparationConfirmed'];calls.append('returned');save_assistance(workspace,replay,0,'returned')
+        receipt=await human('确认完整业务内容','APPROVAL');assert receipt['decision']=='approved';calls.append('confirmed')
+        save_assistance(workspace,replay,1,'verified')
+        return {'text':'verified','files':[],'procedureState':'RECOVERY_SUCCEEDED','adaptiveRecovery':True}
+    runtime.run=run;queue=Queue();await executor.execute(request(approved=True,requestKey='fixed-assist',browserGoal={'url':url,'goal':'repeat','replay_source':'11111111-1111-1111-1111-111111111111','replay_hash':bundle['hash'],'replay_bundle':bundle}),queue)
+    tid=queue.events[-1].id;paused=await wait_state(store,tid,TaskState.input_required)
+    assert paused.metadata['interaction']['kind']=='PREPARE' and paused.metadata['remoteViewer']['interactive']
+    assert paused.metadata['remoteViewer']['preparationHandoff'] and 'takeoverMode' not in paused.metadata['remoteViewer']
+    await executor.execute(request(paused,command='resume',promptId=1),Queue())
+    approval=await wait_state(store,tid,TaskState.input_required)
+    assert approval.metadata['interaction']['kind']=='APPROVAL' and not approval.metadata['remoteViewer']['interactive']
+    await executor.execute(request(approval,command='approve',promptId=2),Queue())
+    completed=await wait_state(store,tid,TaskState.completed)
+    assert calls==['returned','confirmed'] and completed.metadata['adaptiveRecovery']
+    assert completed.metadata['assistedReplay'] and completed.metadata['assistanceRecord']['events'][-1]['status']=='verified'
+    assert (tmp_path/(tid+'.assistance.json')).exists()
