@@ -1,0 +1,185 @@
+"""Import Playwright Codegen output without executing arbitrary Python.
+
+The raw Codegen file is temporary and private. All recorded field contents
+become required run parameters; no captured text values or local file paths
+are saved with the component. Unknown syntax is a visible import error.
+"""
+import ast
+import hashlib
+import json
+import re
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|验证码|密码",re.I)
+LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
+ACTIONS={"click","fill","press","select_option","check","uncheck","set_input_files","goto","dblclick"}
+KEYS={"Tab","Enter","Escape","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Backspace","Delete","Home","End"}
+
+
+def origin(url):
+    p=urlsplit(url)
+    if p.scheme not in {"http","https"} or not p.hostname or p.username or p.password:
+        raise ValueError("仅允许不含凭据的 HTTP(S) 地址")
+    return (p.scheme,p.hostname,p.port or (443 if p.scheme=="https" else 80))
+
+
+def canonical_url(url):
+    p=urlsplit(url);origin(url)
+    if p.query or ("?" in p.fragment):raise ValueError("网址包含动态参数；请先使用稳定入口，登录会话独立保存")
+    return urlunsplit((p.scheme,p.netloc,p.path or "/",p.query,p.fragment))
+
+
+def literal(node):
+    try:v=ast.literal_eval(node)
+    except (ValueError,TypeError,SyntaxError):raise ValueError("录制包含动态代码；请改为标准 Codegen 操作") from None
+    if not isinstance(v,(str,bool,int,list,type(None))) or isinstance(v,list) and not all(isinstance(x,str) for x in v):
+        raise ValueError("录制参数类型暂不支持")
+    return v
+
+
+def call_args(node):
+    args=[literal(v) for v in node.args]
+    kwargs={k.arg:literal(k.value) for k in node.keywords if k.arg}
+    if len(kwargs)!=len(node.keywords):raise ValueError("不支持动态关键字参数")
+    return args,kwargs
+
+
+def locator_chain(node):
+    if isinstance(node,ast.Name) and node.id=="page":return []
+    if isinstance(node,ast.Attribute) and node.attr in {"first","last"}:
+        return [*locator_chain(node.value),{"method":node.attr,"args":[],"kwargs":{}}]
+    if not isinstance(node,ast.Call) or not isinstance(node.func,ast.Attribute) or node.func.attr not in LOCATORS:
+        raise ValueError("不支持的定位语句；请使用标准 Playwright 定位")
+    method=node.func.attr
+    args,kwargs=call_args(node)
+    if method=="filter" and set(kwargs)-{"has_text","has_not_text"}:raise ValueError("暂不支持复杂 filter")
+    if method=="locator" and (not args or not isinstance(args[0],str) or len(args[0])>500):raise ValueError("定位器不合法")
+    if SENSITIVE.search(json.dumps([args,kwargs],ensure_ascii=False)):raise ValueError("录制包含可能的登录凭据控件；请先登录、再录制")
+    return [*locator_chain(node.func.value),{"method":method,"args":args,"kwargs":kwargs}]
+
+
+def hash_program(program):
+    core={k:v for k,v in program.items() if k!="hash"}
+    return hashlib.sha256(json.dumps(core,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+
+def import_codegen(source, start_url, title):
+    if len(source)>200000:raise ValueError("录制文件过大")
+    tree=ast.parse(source)
+    runs=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name=="run"]
+    if len(runs)!=1:raise ValueError("需要 Playwright Codegen 生成的 Python run 函数")
+    entry=canonical_url(start_url); scope=origin(entry)
+    steps=[];params=[];secret_values={}
+    def parameter(kind,value,target):
+        name=f"{'file' if kind=='file' else 'field'}_{len(params)+1:03}"
+        label=("附件 "+str(1+sum(p["kind"]=="file" for p in params)) if kind=="file" else "填写项 "+str(1+sum(p["kind"]=="text" for p in params)))
+        if kind=="text" and target:
+            loc=target[-1]
+            hint=loc["kwargs"].get("name") if loc["method"]=="get_by_role" else (loc["args"][0] if loc["method"] in {"get_by_label","get_by_placeholder","get_by_test_id"} and loc["args"] else None)
+            if isinstance(hint,str) and hint and len(hint)<=80 and hint!=value and not SENSITIVE.search(hint):label=hint
+        params.append({"name":name,"kind":kind,"label":label})
+        if kind=="text" and isinstance(value,str) and value:secret_values[value]=name
+        return {"param":name}
+    def replace(v):
+        if isinstance(v,str):
+            if v in secret_values:return {"param":secret_values[v]}
+            if any(len(text)>=5 and text in v for text in secret_values):
+                raise ValueError("控件定位包含原录制输入，请使用稳定控件重新录制")
+        if isinstance(v,list):return [replace(x) for x in v]
+        if isinstance(v,dict):return {k:replace(x) for k,x in v.items()}
+        return v
+    closed=False
+    for line in runs[0].body:
+        if isinstance(line,ast.Assign):
+            if closed:raise ValueError("关闭页面后不能继续执行其他语句")
+            if len(line.targets)!=1 or not isinstance(line.targets[0],ast.Name) or line.targets[0].id not in {"browser","context","page"}:
+                raise ValueError("只支持单页 Codegen 录制")
+            # Scaffold is never evaluated. Recognize only the official shape.
+            value=line.value.value if isinstance(line.value,ast.Await) else line.value
+            if isinstance(value,ast.Call) and isinstance(value.func,ast.Attribute) and value.func.attr in {"launch","new_context","launch_persistent_context","new_page"}:continue
+            if isinstance(value,ast.Subscript) and isinstance(value.value,ast.Attribute) and value.value.attr=="pages":continue
+            raise ValueError("未知 Codegen 初始化语句")
+        if not isinstance(line,ast.Expr):raise ValueError("录制包含暂不支持的分支、弹窗或语句")
+        call=line.value.value if isinstance(line.value,ast.Await) else line.value
+        if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Attribute):raise ValueError("未知录制语句")
+        action=call.func.attr
+        if action=="close" and isinstance(call.func.value,ast.Name) and call.func.value.id in {"page","context","browser"}:
+            if call.args or call.keywords:raise ValueError("关闭窗口参数暂不支持")
+            closed=True;continue
+        if closed:raise ValueError("关闭页面后不能继续执行其他业务动作")
+        if action not in ACTIONS:raise ValueError(f"未适配的 Codegen 动作：{action}")
+        target=locator_chain(call.func.value)
+        args,kwargs=call_args(call)
+        if action=="goto":
+            if target or len(args)!=1 or kwargs or origin(args[0])!=scope:raise ValueError("录制跳转超出当前站点或包含未支持的导航参数")
+            args=[canonical_url(args[0])]
+        elif not target:raise ValueError("需要明确的页面控件定位")
+        if action in {"fill","select_option","set_input_files"}:
+            if len(args)!=1 or kwargs:raise ValueError("该填写或上传形式暂未适配")
+            if action=="set_input_files":
+                # Do not keep the original filename/path, require a fresh upload.
+                if isinstance(args[0],list):
+                    if not args[0]:raise ValueError("空文件选择不支持")
+                    args=[ [parameter("file",None,target) for _ in args[0]] ]
+                else:args=[parameter("file",None,target)]
+            else:
+                if not isinstance(args[0],str):raise ValueError("请使用单值字段录制")
+                args=[parameter("text",args[0],target)]
+        elif action=="press":
+            if len(args)!=1 or args[0] not in KEYS or kwargs:raise ValueError("只支持明确的控件按键；请用填写操作输入文本")
+        elif action not in {"goto"} and (args or kwargs):raise ValueError("暂不支持带额外参数的控件操作")
+        if action!="goto":target=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in target]
+        steps.append({"id":str(len(steps)+1),"action":action,"target":target,"args":args,"kwargs":{}})
+    if not steps or len(steps)>200:raise ValueError("没有可用的录制动作或动作过多")
+    if steps[0]["action"]!="goto":steps.insert(0,{"id":"entry","action":"goto","target":[],"args":[entry],"kwargs":{}})
+    # Remove repeated plaintext references in later selectors too. Parameters
+    # themselves contain only names and labels, not the originally typed values.
+    for s in steps:
+        if s["action"]=="goto" and any(len(text)>=5 and text in s["args"][0] for text in secret_values):
+            raise ValueError("录制导航包含原业务输入，请使用稳定入口")
+        s["target"]=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in s["target"]]
+    result={"version":1,"title":title.strip()[:120],"entry":entry,"steps":steps,"parameters":params,"submitStep":None}
+    result["hash"]=hash_program(result)
+    return result
+
+
+def configure(program, labels, submit_step):
+    if hash_program(program)!=program.get("hash"):raise ValueError("程序校验失败")
+    result=json.loads(json.dumps(program))
+    for p in result["parameters"]:
+        label=labels.get(p["name"],p["label"])
+        if not isinstance(label,str) or not label.strip() or len(label)>100:raise ValueError("参数名称不能为空")
+        p["label"]=label
+    if submit_step is not None:
+        clicks=[s["id"] for s in result["steps"] if s["action"]=="click"]
+        if submit_step not in clicks:raise ValueError("提交节点必须是已录制的明确点击")
+        if result["steps"][-1]["id"]!=submit_step:raise ValueError("试验版仅支持最终点击作为外部提交；请在提交后结束录制")
+    result["submitStep"]=submit_step
+    result["hash"]=hash_program(result)
+    return result
+
+
+def resolve(value,params):
+    if isinstance(value,dict) and set(value)=={"param"}:return params[value["param"]]
+    if isinstance(value,dict):return {k:resolve(v,params) for k,v in value.items()}
+    if isinstance(value,list):return [resolve(x,params) for x in value]
+    return value
+
+
+def as_python(program):
+    """Readable, parameterized Playwright script; no originally typed values."""
+    def fmt(v):
+        if isinstance(v,dict) and set(v)=={"param"}:return "params["+repr(v["param"])+"]"
+        if isinstance(v,list):return "["+", ".join(fmt(x) for x in v)+"]"
+        return repr(v)
+    def args(s):return ", ".join([*(fmt(v) for v in s["args"]),*(k+"="+fmt(v) for k,v in s["kwargs"].items())])
+    lines=["# Playwright Codegen · normalized and parameterized", "# Run through the lab executor; parameters supplied at execution.",
+           "async def procedure(page, params):"]
+    for s in program["steps"]:
+        expr="page"
+        for loc in s["target"]:
+            expr+="."+loc["method"]+("" if loc["method"] in {"first","last"} else "("+args(loc)+")")
+        if s["id"]==program.get("submitStep"):lines.append("    # Confirm the final business submission once before dispatch")
+        lines.append("    await "+expr+"."+s["action"]+"("+args(s)+")")
+    return "\n".join(lines)+"\n"

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexus · 人工示范工序</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#24354a;background:#f5f7fa;font-size:15px;--blue:#2368ce;--line:#dfe7ef;--muted:#657a90}
+*{box-sizing:border-box}body{margin:0}header{height:72px;background:white;border-bottom:1px solid var(--line);padding:0 30px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}header .logo{width:34px;height:34px;border-radius:9px;background:var(--blue);color:white;display:grid;place-items:center;font-size:20px;font-weight:700}header strong{font-size:19px}header small{color:var(--muted);margin-left:auto;font-size:12px}
+main{display:grid;grid-template-columns:260px minmax(0,1fr);max-width:1380px;margin:28px auto;gap:24px;padding:0 26px}aside{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;height:fit-content;position:sticky;top:16px}article{min-width:0;background:white;border:1px solid var(--line);border-radius:14px;padding:30px 34px;min-height:530px}
+h1{font-size:27px;letter-spacing:-.4px;margin:0 0 9px;line-height:1.35}h2{font-size:21px;margin:0 0 10px}h3{font-size:15px;margin:16px 0 7px}p{color:var(--muted);line-height:1.7;margin:8px 0}small,.muted{font-size:13px;color:var(--muted)}label{display:block;margin:13px 0 7px;font-weight:600;font-size:14px}input,textarea,select{width:100%;padding:11px 12px;border:1px solid #cbd8e5;border-radius:8px;font:inherit;background:#fff;color:#24354a}textarea{min-height:100px;resize:vertical}input:focus,textarea:focus,select:focus{outline:2px solid #a9c9f6;outline-offset:1px}
+button{border:1px solid #ccd8e4;background:white;color:#254463;padding:11px 17px;border-radius:8px;cursor:pointer;font:inherit;font-weight:550;margin:4px 7px 4px 0}button:hover:not(:disabled){background:#f4f7fb}button.primary{background:var(--blue);border-color:var(--blue);color:white}button.primary:hover:not(:disabled){background:#1b56aa}button:disabled{opacity:.5;cursor:not-allowed}.big{padding:13px 22px;font-size:16px}.quiet{background:none;border:0;color:var(--blue);padding-left:3px}.list button{display:flex;flex-direction:column;align-items:flex-start;gap:5px;width:100%;text-align:left;padding:12px;margin:3px 0;white-space:normal;border-color:transparent;font-weight:600}.list button.active{background:#eaf2ff;color:#1e5bb6;border-color:#b7d0f5}
+.badge{display:inline-flex;align-items:center;border-radius:20px;padding:4px 10px;font-size:12px;font-weight:600;background:#eaf2ff;color:#245fb2}.badge.ok{background:#e8f6ee;color:#268457}.badge.warn{background:#fff0e3;color:#a95824}
+.stagebar{margin:23px 0 26px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;border-bottom:1px solid var(--line);padding-bottom:20px}.stage{display:flex;gap:8px;align-items:center;font-size:13px;color:#8393a5;line-height:1.5}.dot{width:27px;height:27px;min-width:27px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;font-weight:700;background:#f4f6f9}.stage.active{color:var(--blue);font-weight:650}.stage.active .dot{background:var(--blue);color:white;border-color:var(--blue)}.stage.done{color:#268457}.stage.done .dot{background:#e8f6ee;color:#268457;border:0}
+.panel{border:1px solid var(--line);background:#f8fafc;border-radius:12px;padding:21px;margin:13px 0 19px}.panel.white{background:white}.instructions{padding:0 0 0 23px;line-height:1.8;color:#465e76}.instructions li{padding-left:5px;margin:6px 0}.alert{border:1px solid #f1d2b8;background:#fff4e8;color:#94501f;padding:14px;border-radius:9px;white-space:pre-wrap;line-height:1.6;margin:14px 0}.success{background:#eaf7f0;color:#276f4b;padding:13px;border-radius:9px;line-height:1.6}.topline{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.topline .badge{margin-top:2px}.site{font-size:13px;overflow-wrap:anywhere}.row{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:10px 0}.row a{color:var(--blue);font-size:13px;text-decoration:none}.row a:hover{text-decoration:underline}
+pre{max-height:340px;overflow:auto;background:#f6f8fb;padding:14px;border:1px solid var(--line);border-radius:8px;font:12px/1.7 ui-monospace,monospace;white-space:pre-wrap}.step{padding:10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.tech{border-top:1px solid var(--line);padding-top:14px;margin-top:26px}.tech summary{cursor:pointer;color:var(--muted);font-size:13px}.check{display:flex;gap:10px;align-items:center;font-weight:400}.check input{width:18px;height:18px;min-width:18px}.choice{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px;margin:8px 0;background:#fff;font-weight:500}.choice input{width:16px;height:16px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.form-grid label{margin-top:0}.inputbox{border:1px solid var(--line);border-radius:9px;padding:12px;background:#fff;min-width:0}.inputbox label{font-weight:600;margin:0 0 8px}.inputbox small{display:block;margin:0 0 5px}.inputbox textarea{min-height:80px}.file-native{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}.file-row{display:flex;align-items:center;gap:8px;min-width:0}.file-row button{padding:9px 12px;white-space:nowrap}.file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#52677d;font-size:13px}.progress{height:10px;border-radius:8px;background:#eaf0f6;overflow:hidden;margin:18px 0}.progress i{display:block;height:100%;background:var(--blue);transition:width .35s}.empty{margin-top:25px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.empty .panel{margin:0}.nav-title{font-size:13px;color:var(--muted);font-weight:600;margin:20px 4px 7px}.formlabel{font-size:13px;color:var(--muted);margin:0 0 7px}
+@media(max-width:900px){main{grid-template-columns:1fr;margin:16px auto;padding:0 14px}aside{position:static}article{padding:20px}header{padding:0 16px}.stagebar{gap:3px}.stage{font-size:12px}.form-grid,.empty{grid-template-columns:1fr}}
+@media(max-width:480px){.stagebar{grid-template-columns:repeat(2,1fr)}header small{margin-left:0}h1{font-size:22px}}
+</style></head>
+<body>
+<header><span class="logo">N</span><strong>网页操作录制</strong><small>独立体验环境 · 不影响正在使用的 Nexus</small></header>
+<main><aside><button class="primary" style="width:100%;margin:0" id="new">＋ 录制新操作</button><div class="nav-title">已录制操作</div><div id="list" class="list"></div><p class="muted">录制仅保存当前网页操作，不改变原工作流。</p></aside>
+<article id="detail"></article></main>
+<script>
+const token="__RECORDER_TOKEN__", $=id=>document.getElementById(id), detail=$("detail");let selected="",busy=false,renderState="",editing=false,creating=true;
+const context=new URLSearchParams(location.search);const bound=context.get("workflowId")&&context.get("stepId")?{workflowId:context.get("workflowId"),stepId:context.get("stepId")}:{};
+const states={NEW:"待录制",READY:"已登录",LOGIN_OPEN:"登录准备中",RECORDING:"录制中",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
+const actionNames={goto:"打开业务页面",click:"点击页面控件",fill:"填写业务内容",set_input_files:"添加附件",select_option:"选择内容",press:"操作页面",check:"勾选选项",uncheck:"取消勾选",dblclick:"打开内容"};
+function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
+function add(parent,tag,text,cls){let n=el(tag,text,cls);parent.append(n);return n}
+function button(parent,text,fn,primary=false,cls=""){const n=add(parent,"button",text,(primary?"primary ":"")+cls);n.onclick=()=>act(fn);return n}
+async function api(path,body,method="POST"){let headers={"X-Recorder-Token":token},opts={method:body===undefined?"GET":method,headers};if(body!==undefined){if(body instanceof FormData)opts.body=body;else{headers["Content-Type"]="application/json";opts.body=JSON.stringify(body)}}let r=await fetch("/api/lab"+path,opts);if(!r.ok){let msg;try{msg=(await r.json()).detail}catch{msg="操作未完成，请重试"}throw Error(typeof msg==="string"?msg:"操作未完成")}return r.json()}
+async function act(fn){if(busy)return;busy=true;try{await fn();await refresh(true)}catch(e){detail.prepend(el("div",e.message,"alert"))}finally{busy=false}}
+async function make(title,url,mode, binding=bound){let r=await api("",{title,url,...binding});selected=r.id;creating=false;editing=false;renderState="";if(mode)await api("/"+r.id+mode,{});}
+$("new").onclick=()=>{creating=true;selected="";renderState="";renderCreate()};
+function renderCreate(){detail.replaceChildren();add(detail,"h1",bound.stepId?"录制当前工序的网页操作":"录制一次网页操作");add(detail,"p","打开业务网站，像平时一样操作。结束后系统自动保存过程。");
+let p=add(detail,"section",undefined,"panel white");if(bound.stepId)add(p,"div","当前工序 · "+(context.get("title")||bound.stepId),"badge");
+add(p,"label","业务页面网址");let site=add(p,"input");site.id="site";site.type="url";site.placeholder="https://…";site.value=context.get("url")||"";
+add(p,"label","操作名称（选填）");let title=add(p,"input");title.id="title";title.placeholder="例如：提交业务表单";title.value=context.get("title")||"";
+function values(){let url=site.value.trim();if(!url)throw Error("请输入业务页面网址");let u=new URL(url);return [title.value.trim()||u.hostname+" 网页操作",url]}
+button(p,"打开网页，开始录制",()=>{let [name,url]=values();return make(name,url,"/record")},true,"big");
+button(p,"需要先登录",()=>{let [name,url]=values();return make(name,url,"/login")},false,"quiet");add(p,"p","请勿在录制期间输入密码或验证码。","muted");
+if(!bound.stepId){let sample=add(detail,"p");let link=add(sample,"a","没有业务网址？试用本地模拟表单");link.href="#";link.onclick=e=>{e.preventDefault();site.value=location.origin+"/demo";title.value="模拟表单操作";site.focus()};}
+}
+function panel(parent,title,desc){let p=add(parent,"section",undefined,"panel white");add(p,"h2",title);if(desc)add(p,"p",desc);return p}
+function resultLink(parent,r){let a=add(parent,"a",r.url===location.origin+"/demo"?"查看模拟业务回执":"打开业务系统查看结果");a.href=r.url===location.origin+"/demo"?"/demo/results":r.url;a.target="_blank";a.rel="noopener";a.style.color="#2368ce"}
+async function refresh(force=false){let items=await api("");let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
+function render(r){detail.replaceChildren();const post=(path,body={})=>api("/"+r.id+path,body);
+let top=add(detail,"div",undefined,"topline");add(top,"h1",r.title);add(top,"span",states[r.status]||r.status,"badge"+(r.status==="PUBLISHED"?" ok":["BLOCKED","ERROR","REJECTED"].includes(r.status)?" warn":""));add(detail,"p",r.url,"site");if(r.binding)add(detail,"p","关联工序："+r.title+" · 只保存本次网页操作","muted");
+if(r.error)add(detail,"div",r.status==="ERROR"?"本次操作没有完整记录。请重新录制；具体原因可在下方查看。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成。请检查业务页面后再试。":r.error,"alert");
+if(["NEW","READY","ERROR"].includes(r.status)){
+ let p=panel(detail,"打开业务页面","按照平时的方式完成本次操作，结束后返回这里。");
+ button(p,"打开网页，开始录制",()=>post("/record"),true,"big");button(p,"需要先登录",()=>post("/login"),false,"quiet");
+}
+if(["RECORDING","LOGIN_OPEN"].includes(r.status)){
+ let title=r.status==="RECORDING"?"正在录制，请正常操作网页":"请完成业务系统登录";
+ let p=panel(detail,title,r.status==="RECORDING"?"你只需操作业务页面。系统自动记录，无需操作旁边的脚本窗口。不要输入密码、验证码。":"按平时方式登录。登录完成后回到这里，系统不会记录账号和密码。");
+ add(p,"span",r.browserRunning?"● 浏览器窗口已打开":"浏览器窗口已关闭，或者正在等待启动","badge");add(p,"p",r.status==="RECORDING"?"完成本次业务后，回到这里结束示范。若已关闭业务浏览器，也可以直接结束。":"登录结束后，点击下方按钮，再开始正式示范。");
+ button(p,r.status==="RECORDING"?"结束录制":"登录完成",()=>post("/stop"),true,"big");
+}
+let program=r.program;
+if(program&&r.status==="DRAFT"&&!editing){
+ let p=panel(detail,"操作录制已保存","系统已记下 "+program.steps.length+" 个网页操作。无需再次录制，也不需要现在重跑。");
+ add(p,"div",r.binding?"本操作已关联原工序，其他工序不变。":"本次操作记录已保存，可用于后续复用。","success");
+ add(p,"p","已录制不代表自动执行已经验证。再次执行时才需要提供新的业务内容。","muted");
+ button(p,"完成",async()=>{creating=true;selected="";renderState="";renderCreate()},true,"big");
+ button(p,"准备再次执行",async()=>{editing=true},false,"quiet");
+}
+
+if(program&&["DRAFT","CONFIGURED"].includes(r.status)&&editing){
+ let p=panel(detail,"下次办理时，哪些内容需要重新填写？","系统已经识别出录制中的输入项。请给每个填写项起一个业务名称，例如收件人、主题、申请金额。");
+ let grid=add(p,"div",undefined,"form-grid"),labels={};for(let x of program.parameters){let b=add(grid,"div",undefined,"inputbox");add(b,"small",x.kind==="file"?"文件附件":"业务填写项");let input=add(b,"input");input.value=x.label;input.ariaLabel=x.label;labels[x.name]=input}
+ if(!program.parameters.length)add(p,"p","本次示范没有需要更换的输入内容。");
+ add(p,"h3","这项工序最后会实际提交业务吗？");add(p,"p","例如发送邮件、保存单据或提交申请。系统必须明确知道该操作是否产生实际业务结果。");
+ let choice="";for(let [value,text] of [["NONE","不会，只是查询或整理页面"],["WRITE","会，最后一次点击就是正式提交"]]){let label=add(p,"label",undefined,"choice"),radio=add(label,"input");radio.type="radio";radio.name="submit-kind";radio.value=value;radio.checked=(r.status==="CONFIGURED"&&(program.submitStep?"WRITE":"NONE")===value);if(radio.checked)choice=value;radio.onchange=()=>choice=value;add(label,"span",text)}
+ button(p,"确认，准备执行",async()=>{if(!choice)throw Error("请选择这项工序是否会实际提交");if(choice==="WRITE"&&program.steps.at(-1).action!=="click")throw Error("最后一步不是明确的提交按钮，请结束后重新示范。");await post("/configure",{labels:Object.fromEntries(Object.entries(labels).map(([k,v])=>[k,v.value])),submitStep:choice==="WRITE"?program.steps.at(-1).id:null,confirm:true});editing=false},true,"big");
+ button(p,"取消",async()=>{editing=false});
+}
+if(program&&["CONFIGURED","PUBLISHED"].includes(r.status)&&!editing){
+ if(r.status==="PUBLISHED")add(detail,"div","这项工序已保存。每次只需填写新的业务内容，即可自动办理。","success");
+ let p=panel(detail,r.status==="PUBLISHED"?"办理新的一次业务":"再次执行网页操作","填写本轮新的业务内容，不需要重复上一次手工操作。");
+ let grid=add(p,"div",undefined,"form-grid"),inputs={};for(let x of program.parameters){let b=add(grid,"div",undefined,"inputbox");add(b,"label",x.label);let input=add(b,x.kind==="file"?"input":/正文|说明|备注|描述/i.test(x.label)?"textarea":"input");if(x.kind==="file"){input.type="file";input.className="file-native";let row=add(b,"div",undefined,"file-row");let choose=add(row,"button","选择文件");choose.type="button";choose.onclick=()=>input.click();let fileName=add(row,"span","尚未选择","file-name");input.onchange=()=>{fileName.textContent=input.files[0]?.name||"尚未选择"}}else input.placeholder="请输入"+x.label;input.ariaLabel=x.label;inputs[x.name]=input}
+ if(program.submitStep)add(p,"div","本次会真实执行一次最终提交。请使用新的业务数据，或先在模拟环境中体验。不要重复使用已经提交的同一单据。","alert");
+ let l=add(p,"label",undefined,"check"),ck=add(l,"input");ck.type="checkbox";add(l,"span",program.submitStep?"我已核对本轮数据，同意办理并提交一次":"我确认开始本轮办理");
+ button(p,r.status==="PUBLISHED"?"开始办理":"开始执行",async()=>{if(!ck.checked)throw Error("请先确认本轮办理");let f=new FormData(),vals={};for(let x of program.parameters){let i=inputs[x.name];if(x.kind==="file"){if(!i.files.length)throw Error("请选择 "+x.label);f.append(x.name,i.files[0])}else vals[x.name]=i.value}f.append("params",JSON.stringify(vals));f.append("confirm","yes");f.append("requestId",crypto.randomUUID());await api("/"+r.id+"/run",f)},true,"big");
+ if(r.status==="CONFIGURED")button(p,"调整填写项",async()=>{editing=true});
+ if(r.runs.length&&r.runs.at(-1).status==="FAILED")add(p,"p","上次未完成且没有提交。请先核对页面和数据，再决定是否试运行。");
+}
+let last=r.runs.at(-1);
+if(r.status==="REPLAYING"&&last){
+ let p=panel(detail,"系统正在办理","你可以在业务浏览器中查看办理过程，无需再手动点击。");
+ let progress=add(p,"div",undefined,"progress"),bar=add(progress,"i");bar.style.width=(Math.floor((last.completed/Math.max(last.total,1))*100))+"%";add(p,"p","已完成 "+last.completed+" / "+last.total+" 个操作");
+ let current=last.entries.at(-1);if(current)add(p,"p",actionNames[current.action]||"正在处理业务");
+}
+if(r.status==="REVIEW"||r.status==="ACCEPTED"){
+ let p=panel(detail,"请确认实际业务结果",r.status==="ACCEPTED"?"你已确认结果正确，保存后可以随时再次办理。":"系统已经运行完毕。请查看业务浏览器中的实际结果，例如发送记录、单据状态或下载文件。不要再手动重复提交。");
+ if(r.status==="REVIEW"){resultLink(p,r);add(p,"p","结果不符合要求时，请选择不通过，保留本次执行记录。");
+ let feedback=add(p,"textarea");feedback.placeholder="如有问题，可以写下实际情况（选填）";
+ button(p,"结果正确，保存工序",async()=>{await post("/review",{accepted:true,feedback:feedback.value});await post("/publish")},true,"big");button(p,"结果不正确",()=>post("/review",{accepted:false,feedback:feedback.value}));
+ }else button(p,"保存工序",()=>post("/publish"),true,"big");
+}
+if(["BLOCKED","REJECTED"].includes(r.status)){
+ let p=panel(detail,"先核对实际业务，避免重复办理","系统已保留本轮记录，不会自动重做或再次提交。请确认目标系统中的真实结果。");
+ if(last?.feedback)add(p,"p","你指出的问题："+last.feedback);
+ resultLink(p,r);add(p,"p","需要修改操作流程时，可以创建一个修订工序，原记录仍会保留。");
+ button(p,"重新录制此操作",()=>make(r.title+"（修订）",r.url,"/record",r.binding||{}),true);
+}
+if(last&&!["REPLAYING","REVIEW"].includes(r.status)){let p=add(detail,"div",undefined,"panel");add(p,"h3","最近一次办理");add(p,"p",last.completed===last.total?"全部操作已运行":"已完成 "+last.completed+" / "+last.total+" 个操作");add(p,"p",last.submission==="DISPATCHED"?"已执行最终提交；以实际业务结果为准":last.submission==="UNKNOWN"?"提交结果尚未确定，须人工核对":"尚未执行最终提交");if(last.accepted===true)add(p,"span","结果已验收","badge ok")}
+let tech=add(detail,"details",undefined,"tech");add(tech,"summary","高级 · 技术人员查看");
+if(["NEW","READY","ERROR","DRAFT"].includes(r.status)){let t=add(tech,"textarea");t.placeholder="粘贴官方 Codegen Python（可选技术导入）";button(tech,"导入录制脚本",()=>post("/import",{source:t.value}))}
+if(r.error)add(tech,"p",r.error,"alert");
+if(program){add(tech,"p","版本："+program.hash);add(tech,"pre",r.python);let d=add(tech,"details");add(d,"summary","查看逐条操作");for(let s of program.steps)add(d,"div",s.id+" · "+s.action+" · "+JSON.stringify(s.target),"step")}
+if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");for(let a of last.entries||[])add(d,"div",a.id+" · "+a.action+" · "+a.state,"step")}
+if(r.recording){for(let kind of ["json","py"])button(tech,"下载录制 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/recording/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("下载失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="recorded-operation."+kind;a.click();URL.revokeObjectURL(a.href)})}
+if(r.published.length){for(let kind of ["json","py"])button(tech,"下载 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/export/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("导出失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="browser-procedure."+kind;a.click();URL.revokeObjectURL(a.href)})}
+}
+renderCreate();refresh();setInterval(()=>{if(!busy)refresh().catch(()=>{})},1800);
+</script></body></html>
