@@ -52,7 +52,7 @@ if(["NEW","READY","ERROR"].includes(r.status)&&!r.stagingRecoverable){
 }
 if(["RECORDING","LOGIN_OPEN"].includes(r.status)){
  let title=r.status==="RECORDING"?"正在录制，请正常操作网页":"请完成业务系统登录";
- let p=panel(detail,title,r.status==="RECORDING"?"你只需操作业务页面。系统自动记录，无需操作旁边的脚本窗口。不要输入密码、验证码。":"按平时方式登录。登录完成后回到这里，系统不会记录账号和密码。");
+ let p=panel(detail,title,r.status==="RECORDING"?"你只需操作业务页面。系统自动记录操作与目标上下文。不要输入密码、验证码。":"按平时方式登录。登录完成后回到这里，系统不会记录账号和密码。");
  add(p,"span",r.browserRunning?"● 浏览器窗口已打开":"浏览器窗口已关闭，或者正在等待启动","badge");add(p,"p",r.status==="RECORDING"?"完成本次业务后，回到这里结束示范。若已关闭业务浏览器，也可以直接结束。":"登录结束后，点击下方按钮，再开始正式示范。");
  button(p,r.status==="RECORDING"?"结束录制":"登录完成",()=>post("/stop"),true,"big");
 }
@@ -115,7 +115,7 @@ if(last&&!["REPLAYING","REVIEW"].includes(r.status)){let p=add(detail,"div",unde
 let tech=add(detail,"details",undefined,"tech");add(tech,"summary","高级 · 技术人员查看");
 if(["NEW","READY","ERROR","DRAFT","CAPTURED"].includes(r.status)){let t=add(tech,"textarea");t.placeholder="粘贴官方 Codegen Python（可选技术导入）";button(tech,"导入录制脚本",()=>post("/import",{source:t.value}))}
 if(r.error)add(tech,"p",r.error,"alert");
-if(r.capture){add(tech,"p","原始录制："+r.capture.id+" · "+r.capture.size+" 字节 · "+r.capture.state);add(tech,"p","原始记录不包含在普通脚本导出中，仅本机私有存储可访问。");}
+if(r.capture){add(tech,"p","原始录制："+r.capture.id+" · "+r.capture.size+" 字节 · "+r.capture.state+" · "+(r.capture.contextCount||0)+" 项操作上下文");add(tech,"p","原始记录不包含在普通脚本导出中，仅本机私有存储可访问。");}
 if((r.status==="CAPTURED"&&!r.capture?.interrupted)||r.stagingRecoverable)button(tech,"重新整理原始录制",()=>post("/adapt"),true);
 if(program){add(tech,"p","版本："+program.hash);add(tech,"pre",r.python);let d=add(tech,"details");add(d,"summary","查看逐条操作");for(let s of program.steps)add(d,"div",s.id+" · "+s.action+" · "+JSON.stringify(s.target),"step")}
 if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");for(let a of last.entries||[])add(d,"div",a.id+" · "+a.action+" · "+a.state,"step")}

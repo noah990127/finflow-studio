@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 from .engine import Codegen, persist, replay
 from .program import canonical_url, import_codegen, configure, as_python, hash_program
+from .context_evidence import evidence_for_source,valid_manifest
 
 ROOT=Path(os.environ.get("MANUAL_RECORDER_DATA_DIR",".local-runtime/manual-recording")).resolve()
 TOKEN=secrets.token_urlsafe(32)
@@ -24,23 +25,26 @@ def folder(record):return ROOT/"drafts"/record["id"]
 def capture_path(record,capture):
     return folder(record)/"private-captures"/capture["id"]/"codegen.py"
 
-def archive_source(record,source,*,interrupted=False,kind="codegen"):
+def archive_source(record,source,*,interrupted=False,kind="codegen",context_manifest=None):
     # Keep the original, private artifact independent of parsing. Do not
     # expose raw inputs, credentials or paths over the ordinary UI/API.
     data=source.encode("utf-8") if isinstance(source,str) else source
     if not data:raise ValueError("没有可归档的录制文件")
     digest=hashlib.sha256(data).hexdigest()
+    proof_count=len(evidence_for_source(data,context_manifest))
+    proof_hash=hashlib.sha256(json.dumps(context_manifest,sort_keys=True).encode()).hexdigest() if valid_manifest(data,context_manifest) else None
     current=record.get("capture")
-    if current and current["sha256"]==digest and capture_path(record,current).exists():
+    if current and current["sha256"]==digest and current.get("contextHash")==proof_hash and capture_path(record,current).exists():
         # Recovery after a crash between archive and staging removal.
         return current
     capture={"id":str(uuid.uuid4()),"sha256":digest,"size":len(data),"state":"RAW_SAVED",
-             "interrupted":interrupted,"kind":kind,"binding":record.get("binding")}
+             "interrupted":interrupted,"kind":kind,"binding":record.get("binding"),"contextCount":proof_count,"contextHash":proof_hash}
     path=capture_path(record,capture)
     path.parent.mkdir(parents=True,exist_ok=False,mode=0o700)
     path.parent.parent.chmod(0o700)
     with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as out:
         out.write(data);out.flush();os.fsync(out.fileno())
+    if proof_hash:persist(path.parent/"context.json",context_manifest)
     record.setdefault("captureHistory",[]).append(capture["id"])
     record.update(capture=capture,status="CAPTURED",program=None,recording=None,error="")
     save(record)
@@ -49,9 +53,15 @@ def archive_source(record,source,*,interrupted=False,kind="codegen"):
 def archive_staging(record,*,interrupted=False):
     path=folder(record)/"codegen-private.py"
     if not path.exists() or not path.stat().st_size:raise ValueError("Codegen 尚未产生录制文件")
-    capture=archive_source(record,path.read_bytes(),interrupted=interrupted)
+    sidecar=folder(record)/"context-private.json"
+    manifest=None
+    if sidecar.exists():
+        try:manifest=json.loads(sidecar.read_text())
+        except (OSError,ValueError):pass
+    capture=archive_source(record,path.read_bytes(),interrupted=interrupted,context_manifest=manifest)
     # Remove only after the private copy and its metadata were persisted.
     path.unlink()
+    sidecar.unlink(missing_ok=True)
     return capture
 
 def adapt_capture(record):
@@ -64,7 +74,14 @@ def adapt_capture(record):
     try:
         data=capture_path(record,capture).read_bytes()
         if hashlib.sha256(data).hexdigest()!=capture["sha256"]:raise ValueError("原始文件完整性校验失败")
-        program=import_codegen(data.decode("utf-8"),record["url"],record["title"])
+        proof_file=capture_path(record,capture).parent/"context.json"
+        if capture.get("contextHash") and proof_file.exists():
+            manifest=json.loads(proof_file.read_text())
+            if hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()!=capture.get("contextHash"):
+                raise ValueError("操作上下文完整性校验失败")
+            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],manifest)
+        else:
+            program=import_codegen(data.decode("utf-8"),record["url"],record["title"])
         # Parse success is independent of business and replay verification.
         retain_recording(record,program)
         capture.update(state="ADAPTED",componentHash=program["hash"],error="")

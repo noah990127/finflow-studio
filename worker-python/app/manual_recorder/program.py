@@ -10,6 +10,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl
+from .context_evidence import evidence_for_source,valid_manifest,candidate_chain
 
 SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|验证码|密码",re.I)
 LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
@@ -100,13 +101,16 @@ def hash_program(program):
     return hashlib.sha256(json.dumps(core,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 
-def import_codegen(source, start_url, title):
+def import_codegen(source, start_url, title, context_manifest=None):
     if len(source)>200000:raise ValueError("录制文件过大")
     tree=ast.parse(source)
     runs=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name=="run"]
     if len(runs)!=1:raise ValueError("需要 Playwright Codegen 生成的 Python run 函数")
     entry=canonical_url(start_url); scope=origin(entry)
     steps=[];params=[];secret_values={}
+    if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
+        raise ValueError("原始录制包含暂未适配的弹窗、下载或其他页面事件；原始记录仍保留")
+    proofs=evidence_for_source(source,context_manifest)
     def parameter(kind,value,target):
         name=f"{'file' if kind=='file' else 'field'}_{len(params)+1:03}"
         label=("附件 "+str(1+sum(p["kind"]=="file" for p in params)) if kind=="file" else "填写项 "+str(1+sum(p["kind"]=="text" for p in params)))
@@ -170,7 +174,10 @@ def import_codegen(source, start_url, title):
             if len(args)!=1 or args[0] not in KEYS or kwargs:raise ValueError("只支持明确的控件按键；请用填写操作输入文本")
         elif action not in {"goto"} and (args or kwargs):raise ValueError("暂不支持带额外参数的控件操作")
         if action!="goto":target=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in target]
-        steps.append({"id":str(len(steps)+1),"action":action,"target":target,"args":args,"kwargs":{}})
+        step={"id":str(len(steps)+1),"action":action,"target":target,"args":args,"kwargs":{}}
+        proof=proofs.get(line.lineno)
+        if proof and proof["action"]==action:step["contextEvidence"]=proof
+        steps.append(step)
     if not steps or len(steps)>200:raise ValueError("没有可用的录制动作或动作过多")
     if steps[0]["action"]!="goto":steps.insert(0,{"id":"entry","action":"goto","target":[],"args":[entry],"kwargs":{}})
     # Remove repeated plaintext references in later selectors too. Parameters
@@ -217,11 +224,18 @@ def as_python(program):
         return repr(v)
     def args(s):return ", ".join([*(fmt(v) for v in s["args"]),*(k+"="+fmt(v) for k,v in s["kwargs"].items())])
     lines=["# Playwright Codegen · normalized and parameterized", "# Run through the lab executor; parameters supplied at execution.",
-           "import re", "", "async def procedure(page, params):"]
+           "import re"]
+    if any(s.get("contextEvidence") for s in program["steps"]):
+        lines.append("from app.manual_recorder.engine import resolve_recorded_control")
+    lines.extend(["", "async def procedure(page, params):"])
     for s in program["steps"]:
         expr="page"
-        for loc in s["target"]:
+        for loc in candidate_chain(s):
             expr+="."+loc["method"]+("" if loc["method"] in {"first","last"} else "("+args(loc)+")")
+        if s.get("contextEvidence"):
+            lines.append("    # Match the recorded structural context; never choose an arbitrary candidate.")
+            lines.append("    target = await resolve_recorded_control("+expr+", "+repr({"contextEvidence":s["contextEvidence"]})+", {})")
+            expr="target"
         if s["id"]==program.get("submitStep"):lines.append("    # Confirm the final business submission once before dispatch")
         lines.append("    await "+expr+"."+s["action"]+"("+args(s)+")")
     return "\n".join(lines)+"\n"

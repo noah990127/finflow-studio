@@ -231,3 +231,41 @@ def test_resource_policy_allows_normal_static_dependencies_but_not_cross_site_ac
     assert not request_allowed(scope,"https://external.example.test/a","GET","script",True)
     assert not request_allowed(scope,"https://external.example.test/a","POST","script")
     assert not request_allowed(scope,"http://external.example.test/a","GET","script")
+
+def test_context_evidence_is_bound_to_source_and_unique_ancestry():
+    from app.manual_recorder.context_evidence import source_hash,matches_context,normalize_state,candidate_chain
+    snippet=f"def run(playwright):\n    page.goto({URL!r})\n    page.get_by_text('Shared', exact=True).nth(1).dblclick()\n"
+    raw={"chain":[{"tag":"span","attrs":{}},{"tag":"section","attrs":{"id":"intended"}}],"connected":True}
+    state=normalize_state(raw)
+    other=normalize_state({"chain":[{"tag":"span","attrs":{}},{"tag":"section","attrs":{"id":"other"}}]})
+    manifest={"sourceHash":source_hash(snippet),"actions":[{"line":3,"action":"dblclick","before":[state],"after":[other]}]}
+    prog=import_codegen(snippet,URL,"context",manifest)
+    step=prog["steps"][-1]
+    assert step["contextEvidence"]["observedChange"]=="CHANGED"
+    assert matches_context(step["contextEvidence"]["before"],state)
+    assert not matches_context(step["contextEvidence"]["before"],other)
+    assert len(candidate_chain(step))==1 and step["target"][-1]["method"]=="nth"
+    assert "resolve_recorded_control" in as_python(prog)
+    compile(as_python(prog),"component.py","exec")
+    stale=import_codegen(snippet+"\n",URL,"stale",manifest)
+    assert "contextEvidence" not in stale["steps"][-1]
+
+def test_archive_context_sidecar_with_original_script(tmp_path,monkeypatch):
+    from app.manual_recorder import service
+    from app.manual_recorder.context_evidence import normalize_state,source_hash
+    monkeypatch.setattr(service,"ROOT",tmp_path)
+    source=f"def run(playwright):\n    page.goto({URL!r})\n    page.get_by_text('Shared').dblclick()\n"
+    r={"id":"proof","title":"Proof","url":URL,"status":"RECORDING","runs":[],"published":[]}
+    service.save(r)
+    state=normalize_state({"chain":[{"tag":"span","attrs":{"id":"target"}}]})
+    manifest={"sourceHash":source_hash(source),"actions":[{"line":3,"action":"dblclick","before":[state],"after":[state]}]}
+    folder=service.folder(r)
+    (folder/"codegen-private.py").write_text(source)
+    (folder/"context-private.json").write_text(json.dumps(manifest))
+    capture=service.archive_staging(r)
+    assert capture["contextCount"]==1 and capture["contextHash"]
+    assert (service.capture_path(r,capture).parent/"context.json").exists()
+    assert not (folder/"context-private.json").exists()
+    service.adapt_capture(r)
+    assert r["status"]=="DRAFT"
+    assert r["program"]["steps"][-1]["contextEvidence"]["observedChange"]=="NO_OBSERVED_CHANGE"

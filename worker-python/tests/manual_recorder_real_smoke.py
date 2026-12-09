@@ -1,13 +1,14 @@
 """Official Codegen capture + model-free replays on an isolated local fixture.
 
-The test-only browser exposes CDP on isolated loopback to simulate physical
-mouse/keyboard input. The recording is really produced by Codegen's own UI.
+The pinned official programmatic Codegen API captures actual browser
+mouse/keyboard input and emits the raw Python source and structural context.
 No external site, credentials, or genuine communication is involved.
 """
-import asyncio,json,tempfile,threading,urllib.request
+import asyncio,json,tempfile,threading,os
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from app.manual_recorder.engine import Codegen,replay
+from app.manual_recorder.engine import replay
+from app.manual_recorder.capture_worker import Capture,attach
 from app.manual_recorder.program import import_codegen,configure,as_python
 
 class Fixture(BaseHTTPRequestHandler):
@@ -27,25 +28,20 @@ async def main():
     server=ThreadingHTTPServer(("127.0.0.1",0),Fixture);threading.Thread(target=server.serve_forever,daemon=True).start()
     url=f"http://127.0.0.1:{server.server_port}/"
     with tempfile.TemporaryDirectory() as d:
-        folder=Path(d)/"recording";b=Codegen(folder,url);b.start()
-        try:
-            async with async_playwright() as pw:
-                for _ in range(80):
-                    try:browser=await pw.chromium.connect_over_cdp("http://127.0.0.1:9222",timeout=1000);break
-                    except Exception:await asyncio.sleep(.2)
-                else:raise AssertionError("Test-only CDP adapter unavailable")
-                page=None
-                for _ in range(80):
-                    page=next((p for ctx in browser.contexts for p in ctx.pages if p.url==url),None)
-                    if page:break
-                    await asyncio.sleep(.2)
-                assert page
+        folder=Path(d)/"recording";folder.mkdir()
+        capture=Capture(folder)
+        async with async_playwright() as pw:
+            launch={"headless":True}
+            if os.environ.get("MANUAL_RECORDER_EXECUTABLE"):launch["executable_path"]=os.environ["MANUAL_RECORDER_EXECUTABLE"]
+            context=await pw.chromium.launch_persistent_context(str(folder/"profile"),**launch)
+            try:
+                await attach(context,capture)
+                page=context.pages[0]
+                await page.goto(url)
                 await page.locator("#name").wait_for()
-                await page.wait_for_timeout(500)
+                await page.wait_for_timeout(400)
                 box=await page.locator("#name").bounding_box()
                 await page.mouse.click(box["x"]+10,box["y"]+10)
-                await page.wait_for_function("document.activeElement?.id === 'name'",timeout=5000)
-                await page.wait_for_timeout(1000)
                 await page.keyboard.type("recordedvalue",delay=100)
                 await page.wait_for_timeout(800)
                 assert await page.locator("#name").input_value()=="recordedvalue"
@@ -56,14 +52,16 @@ async def main():
                     await asyncio.sleep(.1)
                 assert Fixture.receipts==[{"name":"recordedvalue"}],Fixture.receipts
                 await page.wait_for_timeout(500)
-                # Don't close browser through the second connection: Codegen
-                # owns it and flushes the file when its process is stopped.
-        finally:b.stop()
-        source=b.take_source()
+            finally:
+                capture.flush()
+                await context.close()
+        source=capture.raw.read_text()
+        manifest=json.loads(capture.sidecar.read_text())
         print("CODEGEN_ACTIONS", [l.strip().split(".")[-1].split("(")[0] for l in source.splitlines() if "page." in l],flush=True)
-        program=import_codegen(source,url,"人工录制")
+        program=import_codegen(source,url,"人工录制",manifest)
         assert any(s["action"]=="fill" for s in program["steps"])
         assert program["steps"][-1]["action"]=="click"
+        assert program["steps"][-1].get("contextEvidence")
         assert "recordedvalue" not in as_python(program) and "recordedvalue" not in json.dumps(program)
         program=configure(program,{},program["steps"][-1]["id"])
         print("REAL_CODEGEN_IMPORTED",len(program["steps"]),flush=True)

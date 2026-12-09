@@ -14,6 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE
+from .context_evidence import DESCRIBE_JS, normalize_state, matches_context, candidate_chain, observed_change
 
 
 def persist(path, value):
@@ -32,7 +33,13 @@ class Codegen:
         if self.process and self.process.poll() is None:raise ValueError("浏览器窗口正在使用")
         self.profile.mkdir(exist_ok=True,mode=0o700)
         if record and self.raw.exists():raise ValueError("尚有未归档的录制，请先保留原始文件")
+        if record:(self.folder/"context-private.json").unlink(missing_ok=True)
         launcher=shlex.split(os.environ["MANUAL_RECORDER_CLI"]) if os.environ.get("MANUAL_RECORDER_CLI") else [sys.executable,"-m","playwright"]
+        if record and not os.environ.get("MANUAL_RECORDER_CLI"):
+            # Uses the same official Codegen generator, plus private structural evidence.
+            self.process=subprocess.Popen([sys.executable,"-m","app.manual_recorder.capture_worker","--folder",str(self.folder),"--url",self.url],
+                                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
+            return
         args=[*launcher,"codegen" if record else "open",
               "--browser","chromium","--user-data-dir",str(self.profile)]
         if record:args.extend(["--target","python","--output",str(self.raw)])
@@ -106,6 +113,46 @@ async def wait_for_unique(locator,timeout=CONTROL_TIMEOUT_MS):
     await locator.wait_for(state="attached",timeout=timeout)
 
 
+async def resolve_recorded_control(locator,step,receipt,timeout=CONTROL_TIMEOUT_MS):
+    proof=step.get("contextEvidence")
+    if not proof or not proof.get("before"):
+        try:await wait_for_unique(locator,timeout)
+        except ValueError as exc:
+            if "定位不唯一" in str(exc):raise ValueError(str(exc)+"；原录制没有可用的目标上下文，未点击") from None
+            raise
+        return locator
+    # Every ambiguous candidate must match anchored observed ancestry. If the
+    # original target is unique, still require evidence when it was captured.
+    # Use an ElementHandle only after unique proof to avoid ordinal drift.
+    import time
+    deadline=time.monotonic()+timeout/1000
+    last_count=0;last_matches=0
+    while time.monotonic()<deadline:
+        handles=await locator.element_handles()
+        last_count=len(handles);matches=[]
+        try:
+            for handle in handles[:100]:
+                live=normalize_state(await handle.evaluate(DESCRIBE_JS))
+                if matches_context(proof["before"],live):matches.append(handle)
+            last_matches=len(matches)
+            if last_matches==1 and last_count<=100:
+                chosen=matches[0]
+                # Return a validated stable element handle, not nth()/first().
+                receipt["contextResolution"]="RECORDED_CONTEXT"
+                receipt["candidateCount"]=last_count
+                for handle in handles:
+                    if handle is not chosen:await handle.dispose()
+                return chosen
+        except Exception:
+            pass
+        for handle in handles:
+            try:await handle.dispose()
+            except Exception:pass
+        await asyncio.sleep(.15)
+    receipt["contextResolution"]="UNRESOLVED";receipt["candidateCount"]=last_count
+    raise ValueError(f"原始操作上下文无法唯一确认目标（候选 {last_count}，上下文匹配 {last_matches}）；未点击")
+
+
 async def replay(program,params,files,profile,report,*,headless=False,review_wait=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
@@ -144,11 +191,13 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                         else:
                             if origin(page.url)!=scope:raise ValueError("页面已离开授权站点")
                             loc=page
-                            for link in s["target"]:
+                            for link in candidate_chain(s):
                                 method=link["method"]
                                 if method in {"first","last"}:loc=getattr(loc,method)
                                 else:loc=getattr(loc,method)(*resolve(link["args"],values),**resolve(link["kwargs"],values))
-                            await wait_for_unique(loc)
+                            loc=await resolve_recorded_control(loc,s,record)
+                            try:record["beforeContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
+                            except Exception:pass
                             info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form')})""")
                             if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):
                                 raise ValueError("拒绝录制或重复执行登录凭据操作")
@@ -182,6 +231,9 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                                 if sorted(actual_files)!=sorted(Path(x).name for x in requested):raise ValueError("附件选择未核验")
                                 receipt["attachmentUncertain"]=False
                                 receipt["attachmentSelected"]=True
+                            try:record["afterContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
+                            except Exception:record["afterContext"]=None
+                            record["observedContextChange"]=observed_change(record.get("beforeContext"),record.get("afterContext"))
                             if final:
                                 receipt["submission"]="DISPATCHED"
                                 # Await the page feedback, without automatically interpreting business success.
