@@ -1,5 +1,6 @@
 """Single-user loopback-only preview; deliberately isolated from Nexus dev data."""
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -20,6 +21,61 @@ def save(record):
     persist(ROOT/"drafts"/record["id"]/"state.json",record)
 def folder(record):return ROOT/"drafts"/record["id"]
 
+def capture_path(record,capture):
+    return folder(record)/"private-captures"/capture["id"]/"codegen.py"
+
+def archive_source(record,source,*,interrupted=False,kind="codegen"):
+    # Keep the original, private artifact independent of parsing. Do not
+    # expose raw inputs, credentials or paths over the ordinary UI/API.
+    data=source.encode("utf-8") if isinstance(source,str) else source
+    if not data:raise ValueError("没有可归档的录制文件")
+    digest=hashlib.sha256(data).hexdigest()
+    current=record.get("capture")
+    if current and current["sha256"]==digest and capture_path(record,current).exists():
+        # Recovery after a crash between archive and staging removal.
+        return current
+    capture={"id":str(uuid.uuid4()),"sha256":digest,"size":len(data),"state":"RAW_SAVED",
+             "interrupted":interrupted,"kind":kind,"binding":record.get("binding")}
+    path=capture_path(record,capture)
+    path.parent.mkdir(parents=True,exist_ok=False,mode=0o700)
+    path.parent.parent.chmod(0o700)
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as out:
+        out.write(data);out.flush();os.fsync(out.fileno())
+    record.setdefault("captureHistory",[]).append(capture["id"])
+    record.update(capture=capture,status="CAPTURED",program=None,recording=None,error="")
+    save(record)
+    return capture
+
+def archive_staging(record,*,interrupted=False):
+    path=folder(record)/"codegen-private.py"
+    if not path.exists() or not path.stat().st_size:raise ValueError("Codegen 尚未产生录制文件")
+    capture=archive_source(record,path.read_bytes(),interrupted=interrupted)
+    # Remove only after the private copy and its metadata were persisted.
+    path.unlink()
+    return capture
+
+def adapt_capture(record):
+    capture=record.get("capture")
+    if not capture:raise ValueError("尚无原始录制")
+    if capture.get("interrupted"):
+        record.update(status="CAPTURED",error="录制曾中断，已保存可恢复的原始内容；未确认完整，暂不允许重放")
+        capture["state"]="PARTIAL"
+        save(record);return
+    try:
+        data=capture_path(record,capture).read_bytes()
+        if hashlib.sha256(data).hexdigest()!=capture["sha256"]:raise ValueError("原始文件完整性校验失败")
+        program=import_codegen(data.decode("utf-8"),record["url"],record["title"])
+        # Parse success is independent of business and replay verification.
+        retain_recording(record,program)
+        capture.update(state="ADAPTED",componentHash=program["hash"],error="")
+    except (ValueError,SyntaxError,OSError,UnicodeError) as e:
+        reason=(str(e) if isinstance(e,ValueError) and not isinstance(e,UnicodeError)
+                else f"原始脚本待适配（{type(e).__name__}）")
+        record.update(status="CAPTURED",error=reason,program=None,recording=None)
+        capture.update(state="NEEDS_ADAPTATION",error=reason)
+    save(record)
+
+
 def retain_recording(record, program):
     # A demonstrated operation is saved immediately, independent of replay or
     # the parent workflow's business status.
@@ -36,6 +92,8 @@ def get(id):
     return records[id]
 def status(record):
     result=dict(record)
+    staged=folder(record)/"codegen-private.py"
+    result["stagingRecoverable"]=record["status"]=="ERROR" and staged.exists() and staged.stat().st_size>0
     if record.get("program"):result["python"]=as_python(record["program"])
     browser=browsers.get(record["id"])
     result["browserRunning"]=bool(browser and browser.process and browser.process.poll() is None)
@@ -46,9 +104,19 @@ async def lifespan(app):
     ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)
     for p in (ROOT/"drafts").glob("*/state.json"):
         r=json.loads(p.read_text())
-        if r["status"] in {"RECORDING","LOGIN_OPEN"}:
-            r.update(status="ERROR",error="录制进程已中断，请重新开始或导入完整 Codegen 文件")
-            (p.parent/"codegen-private.py").unlink(missing_ok=True);save(r)
+        if r["status"]=="RECORDING":
+            try:
+                archive_staging(r,interrupted=True)
+                adapt_capture(r)
+            except (OSError,ValueError):
+                r.update(status="ERROR",error="录制进程已中断，尚无可归档的完整记录");save(r)
+        elif r["status"]=="LOGIN_OPEN":
+            r.update(status="ERROR",error="登录准备已中断，请重新登录");save(r)
+        elif r["status"]=="CAPTURED" and r.get("capture",{}).get("state")=="RAW_SAVED":
+            if (folder(r)/"codegen-private.py").exists():
+                try:archive_staging(r,interrupted=r["capture"].get("interrupted",False))
+                except (OSError,ValueError):pass
+            adapt_capture(r)
         if r["status"]=="REPLAYING":
             r.update(status="BLOCKED",error="执行服务中断，需人工核对结果；不自动重跑")
             if r["runs"]:
@@ -130,18 +198,32 @@ async def stop(id):
     if r["status"]=="LOGIN_OPEN":r.update(status="READY",error="")
     else:
         try:
-            retain_recording(r,import_codegen(b.take_source(),r["url"],r["title"]))
-        except (ValueError,SyntaxError,OSError) as e:
-            r.update(status="ERROR",error=str(e) if isinstance(e,ValueError) else "Codegen 输出无法解析")
+            archive_staging(r)
+        except (ValueError,OSError) as e:
+            r.update(status="ERROR",error=str(e) if isinstance(e,ValueError) else "原始文件归档失败，暂存文件已保留")
+        else:
+            adapt_capture(r)
     save(r);return status(r)
 
 @app.post("/api/lab/{id}/import")
 async def import_source(id,body:Import):
     r=get(id)
-    if r["status"] not in {"NEW","READY","ERROR","DRAFT"}:raise HTTPException(409,"当前状态不可导入")
-    try:retain_recording(r,import_codegen(body.source,r["url"],r["title"]))
-    except (SyntaxError,ValueError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "无效的 Codegen Python")
-    save(r);return status(r)
+    if r["status"] not in {"NEW","READY","ERROR","DRAFT","CAPTURED"}:raise HTTPException(409,"当前状态不可导入")
+    if len(body.source)>200000:raise HTTPException(400,"录制文件过大")
+    try:archive_source(r,body.source,kind="import")
+    except (ValueError,OSError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "原始文件归档失败")
+    adapt_capture(r)
+    return status(r)
+
+@app.post("/api/lab/{id}/adapt")
+async def adapt(id):
+    r=get(id)
+    if r["status"] not in {"CAPTURED","ERROR"}:raise HTTPException(409,"当前状态不需要整理")
+    if (folder(r)/"codegen-private.py").exists():
+        try:archive_staging(r)
+        except (ValueError,OSError):raise HTTPException(409,"暂存录制无法归档，原文件仍保留")
+    if not r.get("capture"):raise HTTPException(409,"没有可恢复的原始录制")
+    adapt_capture(r);return status(r)
 
 @app.post("/api/lab/{id}/configure")
 async def config(id,body:Configure):

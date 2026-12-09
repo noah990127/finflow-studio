@@ -22,7 +22,7 @@ pre{max-height:340px;overflow:auto;background:#f6f8fb;padding:14px;border:1px so
 <script>
 const token="__RECORDER_TOKEN__", $=id=>document.getElementById(id), detail=$("detail");let selected="",busy=false,renderState="",editing=false,creating=true;
 const context=new URLSearchParams(location.search);const bound=context.get("workflowId")&&context.get("stepId")?{workflowId:context.get("workflowId"),stepId:context.get("stepId")}:{};
-const states={NEW:"待录制",READY:"已登录",LOGIN_OPEN:"登录准备中",RECORDING:"录制中",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
+const states={NEW:"待录制",READY:"已登录",LOGIN_OPEN:"登录准备中",RECORDING:"录制中",CAPTURED:"已录制 · 待适配",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
 const actionNames={goto:"打开业务页面",click:"点击页面控件",fill:"填写业务内容",set_input_files:"添加附件",select_option:"选择内容",press:"操作页面",check:"勾选选项",uncheck:"取消勾选",dblclick:"打开内容"};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function add(parent,tag,text,cls){let n=el(tag,text,cls);parent.append(n);return n}
@@ -45,8 +45,8 @@ function resultLink(parent,r){let a=add(parent,"a",r.url===location.origin+"/dem
 async function refresh(force=false){let items=await api("");let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
 function render(r){detail.replaceChildren();const post=(path,body={})=>api("/"+r.id+path,body);
 let top=add(detail,"div",undefined,"topline");add(top,"h1",r.title);add(top,"span",states[r.status]||r.status,"badge"+(r.status==="PUBLISHED"?" ok":["BLOCKED","ERROR","REJECTED"].includes(r.status)?" warn":""));add(detail,"p",r.url,"site");if(r.binding)add(detail,"p","关联工序："+r.title+" · 只保存本次网页操作","muted");
-if(r.error)add(detail,"div",r.status==="ERROR"?"本次操作没有完整记录。请重新录制；具体原因可在下方查看。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成。请检查业务页面后再试。":r.error,"alert");
-if(["NEW","READY","ERROR"].includes(r.status)){
+if(r.error)add(detail,"div",r.status==="ERROR"?(r.stagingRecoverable?"原始暂存文件仍在，可继续保存和整理。":"本次无可恢复的录制文件。请查看下方具体原因。"):r.status==="CAPTURED"?"原始操作已经保留，暂时不能自动重放。无需重新操作网页。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成。请检查业务页面后再试。":r.error,"alert");
+if(["NEW","READY","ERROR"].includes(r.status)&&!r.stagingRecoverable){
  let p=panel(detail,"打开业务页面","按照平时的方式完成本次操作，结束后返回这里。");
  button(p,"打开网页，开始录制",()=>post("/record"),true,"big");button(p,"需要先登录",()=>post("/login"),false,"quiet");
 }
@@ -57,6 +57,14 @@ if(["RECORDING","LOGIN_OPEN"].includes(r.status)){
  button(p,r.status==="RECORDING"?"结束录制":"登录完成",()=>post("/stop"),true,"big");
 }
 let program=r.program;
+if(r.status==="CAPTURED"||r.stagingRecoverable){
+ let interrupted=r.capture?.interrupted;
+ let p=panel(detail,r.stagingRecoverable?"原始录制待归档":interrupted?"中断前的录制已保留":"原始操作已保存","录制与自动执行是独立的。系统会保留已记录的原始操作；脚本暂未适配，不需要你重新办理业务。");
+ if(r.capture)add(p,"div",interrupted?"已保留中断前的内容，尚未确认完整。":"原始 Playwright 文件已保存在私有目录。","success");
+ add(p,"p","本次尚不能自动重复执行，也没有把原工作流标为完成。","muted");
+ button(p,"完成",async()=>{creating=true;selected="";renderState="";renderCreate()},true,"big");
+}
+
 if(program&&r.status==="DRAFT"&&!editing){
  let p=panel(detail,"操作录制已保存","系统已记下 "+program.steps.length+" 个网页操作。无需再次录制，也不需要现在重跑。");
  add(p,"div",r.binding?"本操作已关联原工序，其他工序不变。":"本次操作记录已保存，可用于后续复用。","success");
@@ -105,8 +113,10 @@ if(["BLOCKED","REJECTED"].includes(r.status)){
 }
 if(last&&!["REPLAYING","REVIEW"].includes(r.status)){let p=add(detail,"div",undefined,"panel");add(p,"h3","最近一次办理");add(p,"p",last.completed===last.total?"全部操作已运行":"已完成 "+last.completed+" / "+last.total+" 个操作");add(p,"p",last.submission==="DISPATCHED"?"已执行最终提交；以实际业务结果为准":last.submission==="UNKNOWN"?"提交结果尚未确定，须人工核对":"尚未执行最终提交");if(last.accepted===true)add(p,"span","结果已验收","badge ok")}
 let tech=add(detail,"details",undefined,"tech");add(tech,"summary","高级 · 技术人员查看");
-if(["NEW","READY","ERROR","DRAFT"].includes(r.status)){let t=add(tech,"textarea");t.placeholder="粘贴官方 Codegen Python（可选技术导入）";button(tech,"导入录制脚本",()=>post("/import",{source:t.value}))}
+if(["NEW","READY","ERROR","DRAFT","CAPTURED"].includes(r.status)){let t=add(tech,"textarea");t.placeholder="粘贴官方 Codegen Python（可选技术导入）";button(tech,"导入录制脚本",()=>post("/import",{source:t.value}))}
 if(r.error)add(tech,"p",r.error,"alert");
+if(r.capture){add(tech,"p","原始录制："+r.capture.id+" · "+r.capture.size+" 字节 · "+r.capture.state);add(tech,"p","原始记录不包含在普通脚本导出中，仅本机私有存储可访问。");}
+if((r.status==="CAPTURED"&&!r.capture?.interrupted)||r.stagingRecoverable)button(tech,"重新整理原始录制",()=>post("/adapt"),true);
 if(program){add(tech,"p","版本："+program.hash);add(tech,"pre",r.python);let d=add(tech,"details");add(d,"summary","查看逐条操作");for(let s of program.steps)add(d,"div",s.id+" · "+s.action+" · "+JSON.stringify(s.target),"step")}
 if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");for(let a of last.entries||[])add(d,"div",a.id+" · "+a.action+" · "+a.state,"step")}
 if(r.recording){for(let kind of ["json","py"])button(tech,"下载录制 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/recording/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("下载失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="recorded-operation."+kind;a.click();URL.revokeObjectURL(a.href)})}

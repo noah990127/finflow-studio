@@ -102,10 +102,11 @@ def test_record_only_saves_component_against_original_workflow_step(tmp_path,mon
     calls=[]
     class FakeCodegen:
         process=None
-        def __init__(self,folder,url):calls.append(("open",url))
-        def start(self,record=True):calls.append(("start",record))
+        def __init__(self,folder,url):self.folder=folder;calls.append(("open",url))
+        def start(self,record=True):
+            calls.append(("start",record))
+            (self.folder/"codegen-private.py").write_text(SOURCE)
         def stop(self):calls.append(("stop",))
-        def take_source(self):return SOURCE
     monkeypatch.setattr(service,"Codegen",FakeCodegen)
     with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
         created=c.post("/api/lab",json={"title":"通用表单","url":URL,"workflowId":"workflow-1","stepId":"step-2"}).json()
@@ -137,3 +138,65 @@ def test_business_url_query_and_hash_route_preserved():
     for bad in ("https://example.test/?access_token=secret","https://example.test/#/callback?id_token=secret",
                 "https://example.test/#access_token=secret","https://user:pass@example.test/"):
         with pytest.raises(ValueError):canonical_url(bad)
+
+def test_raw_capture_survives_conversion_failure_restart_and_reprocessing(tmp_path,monkeypatch):
+    import hashlib,stat
+    from fastapi.testclient import TestClient
+    from app.manual_recorder import service
+    from app.manual_recorder.engine import Codegen
+    monkeypatch.setattr(service,"ROOT",tmp_path)
+    service.records.clear();service.browsers.clear();service.jobs.clear()
+    raw=SOURCE.replace('page.get_by_label("主题")','page.locator("#frame").content_frame.get_by_label("主题")')
+    # Simulate the actual recorder output with a valid Codegen locator that
+    # the converter does not yet know how to handle.
+    def fake_start(self,record=True):self.raw.write_bytes(raw.encode())
+    monkeypatch.setattr(Codegen,"start",fake_start)
+    with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
+        created=c.post("/api/lab",json={"title":"通用操作","url":URL,"workflowId":"w","stepId":"s"}).json()
+        api="/api/lab/"+created["id"]
+        assert c.post(api+"/record",json={}).json()["status"]=="RECORDING"
+        r=c.post(api+"/stop",json={}).json()
+        assert r["status"]=="CAPTURED" and r["capture"]["state"]=="NEEDS_ADAPTATION"
+        assert "content_frame" in r["error"] and "行" in r["error"]
+        assert r["program"] is None and not r["recording"] and r["runs"]==[]
+        assert r["capture"]["binding"]=={"workflowId":"w","stepId":"s"}
+        saved=tmp_path/"drafts"/r["id"]/"private-captures"/r["capture"]["id"]/"codegen.py"
+        assert saved.read_bytes()==raw.encode()
+        assert stat.S_IMODE(saved.stat().st_mode)==0o600
+        assert r["capture"]["sha256"]==hashlib.sha256(raw.encode()).hexdigest()
+        assert not (saved.parent.parent.parent/"codegen-private.py").exists()
+        assert "recorded@example.test" not in json.dumps(r)
+        assert c.get(api+"/recording/py").status_code==409
+        assert c.post(api+"/publish",json={}).status_code==409
+        assert c.post(api+"/adapt",json={}).json()["status"]=="CAPTURED"
+        assert saved.read_bytes()==raw.encode()
+    service.records.clear();service.browsers.clear();service.jobs.clear()
+    with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
+        r=c.get(api).json()
+        assert r["capture"]["state"]=="NEEDS_ADAPTATION"
+        assert saved.read_bytes()==raw.encode()
+        # A future converter update can use the exact retained original.
+        def newer_converter(source,url,title):
+            assert source==raw
+            return import_codegen(SOURCE,url,title)
+        monkeypatch.setattr(service,"import_codegen",newer_converter)
+        r=c.post(api+"/adapt",json={}).json()
+        assert r["status"]=="DRAFT" and r["capture"]["state"]=="ADAPTED"
+        assert r["recording"]["replayVerified"] is False and len(r["runs"])==0
+        assert saved.read_bytes()==raw.encode()
+
+def test_interrupted_recording_preserves_partial_source_without_replay(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.manual_recorder import service
+    monkeypatch.setattr(service,"ROOT",tmp_path)
+    service.records.clear();service.browsers.clear();service.jobs.clear()
+    r={"id":"interrupted","title":"中断","url":URL,"status":"RECORDING","runs":[],"published":[],"program":None}
+    service.save(r)
+    (service.folder(r)/"codegen-private.py").write_text(SOURCE)
+    with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
+        recovered=c.get("/api/lab/interrupted").json()
+        assert recovered["status"]=="CAPTURED" and recovered["capture"]["state"]=="PARTIAL"
+        assert recovered["capture"]["interrupted"] and recovered["program"] is None
+        assert service.capture_path(recovered,recovered["capture"]).read_text()==SOURCE
+        assert c.post("/api/lab/interrupted/adapt",json={}).json()["capture"]["state"]=="PARTIAL"
+        assert c.get("/api/lab/interrupted/recording/py").status_code==409

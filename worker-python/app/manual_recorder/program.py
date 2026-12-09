@@ -1,8 +1,8 @@
 """Import Playwright Codegen output without executing arbitrary Python.
 
-The raw Codegen file is temporary and private. All recorded field contents
+The raw Codegen file is archived privately before conversion. All recorded field contents
 become required run parameters; no captured text values or local file paths
-are saved with the component. Unknown syntax is a visible import error.
+are saved with the reusable component. Unknown syntax is a visible adaptation gap.
 """
 import ast
 import hashlib
@@ -58,7 +58,9 @@ def locator_chain(node):
     if isinstance(node,ast.Attribute) and node.attr in {"first","last"}:
         return [*locator_chain(node.value),{"method":node.attr,"args":[],"kwargs":{}}]
     if not isinstance(node,ast.Call) or not isinstance(node.func,ast.Attribute) or node.func.attr not in LOCATORS:
-        raise ValueError("不支持的定位语句；请使用标准 Playwright 定位")
+        method = (node.func.attr if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)
+                  else node.attr if isinstance(node,ast.Attribute) else type(node).__name__)
+        raise ValueError(f"第 {getattr(node,'lineno','?')} 行：暂未适配定位方式 {method}")
     method=node.func.attr
     args,kwargs=call_args(node)
     if method=="filter" and set(kwargs)-{"has_text","has_not_text"}:raise ValueError("暂不支持复杂 filter")

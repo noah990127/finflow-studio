@@ -31,7 +31,7 @@ class Codegen:
     def start(self,record=True):
         if self.process and self.process.poll() is None:raise ValueError("浏览器窗口正在使用")
         self.profile.mkdir(exist_ok=True,mode=0o700)
-        if record:self.raw.unlink(missing_ok=True)
+        if record and self.raw.exists():raise ValueError("尚有未归档的录制，请先保留原始文件")
         launcher=shlex.split(os.environ["MANUAL_RECORDER_CLI"]) if os.environ.get("MANUAL_RECORDER_CLI") else [sys.executable,"-m","playwright"]
         args=[*launcher,"codegen" if record else "open",
               "--browser","chromium","--user-data-dir",str(self.profile)]
@@ -54,10 +54,11 @@ class Codegen:
         self.process=None
     def take_source(self):
         if self.process and self.process.poll() is None:raise ValueError("请先结束录制")
-        try:
-            if not self.raw.exists():raise ValueError("Codegen 尚未产生录制文件，请确认浏览器与 Inspector 正常启动")
-            return self.raw.read_text()
-        finally:self.raw.unlink(missing_ok=True)
+        if not self.raw.exists() or not self.raw.stat().st_size:
+            raise ValueError("Codegen 尚未产生录制文件，请确认浏览器与 Inspector 正常启动")
+        # Reading is not destructive. The service archives the original bytes
+        # before deleting the staging copy or invoking the converter.
+        return self.raw.read_bytes().decode("utf-8")
 
 
 async def replay(program,params,files,profile,report,*,headless=False,review_wait=None):
