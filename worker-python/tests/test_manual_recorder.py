@@ -200,3 +200,17 @@ def test_interrupted_recording_preserves_partial_source_without_replay(tmp_path,
         assert service.capture_path(recovered,recovered["capture"]).read_text()==SOURCE
         assert c.post("/api/lab/interrupted/adapt",json={}).json()["capture"]["state"]=="PARTIAL"
         assert c.get("/api/lab/interrupted/recording/py").status_code==409
+
+def test_standard_codegen_regex_locators_are_data_not_code():
+    import re
+    from app.manual_recorder.program import resolve
+    source=SOURCE.replace('page.get_by_role("button", name="发送").click()', 'page.locator("button").filter(has_text=re.compile(r"^发送$", re.I | re.M)).first.click()')
+    p=import_codegen(source,URL,"regex")
+    regex=p["steps"][-1]["target"][1]["kwargs"]["has_text"]
+    assert regex=={"regex":"^发送$","flags":int(re.I|re.M)}
+    assert resolve(regex,{}).search("发送")
+    py=as_python(p)
+    assert "re.compile(" in py
+    compile(py,"component.py","exec")
+    for bad in ['re.compile(some_function())','re.compile("发送", os.system("not executed"))','unknown.compile("发送")']:
+        with pytest.raises(ValueError):import_codegen(source.replace('re.compile(r"^发送$", re.I | re.M)',bad),URL,"invalid")

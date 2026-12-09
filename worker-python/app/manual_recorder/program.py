@@ -46,9 +46,35 @@ def literal(node):
     return v
 
 
-def call_args(node):
-    args=[literal(v) for v in node.args]
-    kwargs={k.arg:literal(k.value) for k in node.keywords if k.arg}
+def locator_literal(node):
+    # Codegen uses literal re.compile(...) in locators such as filter(has_text=...).
+    # Recognize that exact AST shape, never execute recorded source or arbitrary calls.
+    if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name) and node.func.value.id=="re" and node.func.attr=="compile":
+        if not 1<=len(node.args)<=2 or len(node.keywords)>1 or (len(node.args)==2 and node.keywords):
+            raise ValueError("正则定位参数暂不支持")
+        pattern=literal(node.args[0])
+        if not isinstance(pattern,str) or len(pattern)>1000:raise ValueError("正则定位表达式不合法或过长")
+        def flag(n):
+            allowed={"I":re.I,"IGNORECASE":re.I,"M":re.M,"MULTILINE":re.M,"S":re.S,"DOTALL":re.S}
+            if isinstance(n,ast.Attribute) and isinstance(n.value,ast.Name) and n.value.id=="re" and n.attr in allowed:
+                return int(allowed[n.attr])
+            if isinstance(n,ast.BinOp) and isinstance(n.op,ast.BitOr):return flag(n.left)|flag(n.right)
+            if isinstance(n,ast.Constant) and type(n.value) is int and n.value>=0 and not n.value & ~int(re.I|re.M|re.S):return n.value
+            raise ValueError("正则定位包含不支持的标志")
+        flags=0
+        if len(node.args)==2:flags=flag(node.args[1])
+        if node.keywords:
+            if node.keywords[0].arg!="flags":raise ValueError("正则定位参数暂不支持")
+            flags=flag(node.keywords[0].value)
+        try:re.compile(pattern,flags)
+        except re.error:raise ValueError("正则定位表达式无效") from None
+        return {"regex":pattern,"flags":flags}
+    return literal(node)
+
+def call_args(node,*,locator=False):
+    read=locator_literal if locator else literal
+    args=[read(v) for v in node.args]
+    kwargs={k.arg:read(k.value) for k in node.keywords if k.arg}
     if len(kwargs)!=len(node.keywords):raise ValueError("不支持动态关键字参数")
     return args,kwargs
 
@@ -62,7 +88,7 @@ def locator_chain(node):
                   else node.attr if isinstance(node,ast.Attribute) else type(node).__name__)
         raise ValueError(f"第 {getattr(node,'lineno','?')} 行：暂未适配定位方式 {method}")
     method=node.func.attr
-    args,kwargs=call_args(node)
+    args,kwargs=call_args(node,locator=True)
     if method=="filter" and set(kwargs)-{"has_text","has_not_text"}:raise ValueError("暂不支持复杂 filter")
     if method=="locator" and (not args or not isinstance(args[0],str) or len(args[0])>500):raise ValueError("定位器不合法")
     if SENSITIVE.search(json.dumps([args,kwargs],ensure_ascii=False)):raise ValueError("录制包含可能的登录凭据控件；请先登录、再录制")
@@ -97,6 +123,10 @@ def import_codegen(source, start_url, title):
             if any(len(text)>=5 and text in v for text in secret_values):
                 raise ValueError("控件定位包含原录制输入，请使用稳定控件重新录制")
         if isinstance(v,list):return [replace(x) for x in v]
+        if isinstance(v,dict) and set(v)=={"regex","flags"}:
+            if any(text in v["regex"] for text in secret_values if len(text)>=5):
+                raise ValueError("正则定位包含原录制输入，需单独适配该定位")
+            return v
         if isinstance(v,dict):return {k:replace(x) for k,x in v.items()}
         return v
     closed=False
@@ -172,6 +202,7 @@ def configure(program, labels, submit_step):
 
 def resolve(value,params):
     if isinstance(value,dict) and set(value)=={"param"}:return params[value["param"]]
+    if isinstance(value,dict) and set(value)=={"regex","flags"}:return re.compile(value["regex"],value["flags"])
     if isinstance(value,dict):return {k:resolve(v,params) for k,v in value.items()}
     if isinstance(value,list):return [resolve(x,params) for x in value]
     return value
@@ -181,11 +212,12 @@ def as_python(program):
     """Readable, parameterized Playwright script; no originally typed values."""
     def fmt(v):
         if isinstance(v,dict) and set(v)=={"param"}:return "params["+repr(v["param"])+"]"
+        if isinstance(v,dict) and set(v)=={"regex","flags"}:return "re.compile("+repr(v["regex"])+", "+str(v["flags"])+")"
         if isinstance(v,list):return "["+", ".join(fmt(x) for x in v)+"]"
         return repr(v)
     def args(s):return ", ".join([*(fmt(v) for v in s["args"]),*(k+"="+fmt(v) for k,v in s["kwargs"].items())])
     lines=["# Playwright Codegen · normalized and parameterized", "# Run through the lab executor; parameters supplied at execution.",
-           "async def procedure(page, params):"]
+           "import re", "", "async def procedure(page, params):"]
     for s in program["steps"]:
         expr="page"
         for loc in s["target"]:
