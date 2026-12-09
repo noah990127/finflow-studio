@@ -61,6 +61,51 @@ class Codegen:
         return self.raw.read_bytes().decode("utf-8")
 
 
+# Loading a business page is not the same operation as submitting to a
+# different business system. Permit ordinary browser subresource reads while
+# preserving the recorded site's navigation and business-request scope.
+READ_RESOURCES=frozenset({"script","stylesheet","image","font","media","fetch","xhr"})
+CONTROL_TIMEOUT_MS=8000
+
+def request_allowed(scope,url,method,resource_type,navigation=False,top_level=True):
+    try:destination=origin(url)
+    except ValueError:return False
+    if destination==scope:return True
+    if method.upper() not in {"GET","HEAD"} or (scope[0]=="https" and destination[0]!="https"):
+        return False
+    # Ordinary browser reads (including CORS-governed fetch/XHR) and embedded
+    # documents may load. Never grant cross-site writes or top-level navigation.
+    if navigation:return resource_type=="document" and not top_level
+    return resource_type in READ_RESOURCES
+
+async def install_resource_guard(context,scope):
+    async def guard(route):
+        request=route.request
+        navigation=request.is_navigation_request()
+        top_level=True
+        if navigation:
+            try:top_level=request.frame.parent_frame is None
+            except Exception:pass  # uncertain frame: fail closed for cross-site document
+        if request_allowed(scope,request.url,request.method,request.resource_type,navigation,top_level):
+            await route.continue_()
+        else:
+            await route.abort()
+    await context.route("**/*",guard)
+
+async def wait_for_unique(locator,timeout=CONTROL_TIMEOUT_MS):
+    from playwright.async_api import expect
+    # Unlike Locator.count(), the assertion retries until the page's async
+    # rendering reaches a unique match. Do not guess or click an ambiguous node.
+    try:await expect(locator).to_have_count(1,timeout=timeout)
+    except AssertionError:
+        count=await locator.count()
+        if count==0:raise ValueError(f"等待 {timeout/1000:g} 秒后控件仍未出现") from None
+        if count!=1:raise ValueError(f"等待 {timeout/1000:g} 秒后仍匹配 {count} 个控件，定位不唯一") from None
+        # It appeared at the timeout boundary; actual Playwright action will
+        # still enforce strictness and actionability.
+    await locator.wait_for(state="attached",timeout=timeout)
+
+
 async def replay(program,params,files,profile,report,*,headless=False,review_wait=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
@@ -83,14 +128,9 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
             if os.environ.get("MANUAL_RECORDER_EXECUTABLE"):launch["executable_path"]=os.environ["MANUAL_RECORDER_EXECUTABLE"]
             context=await pw.chromium.launch_persistent_context(str(profile),**launch)
             try:
-                async def guard(route):
-                    try:allowed=origin(route.request.url)==scope
-                    except ValueError:allowed=False
-                    if allowed:await route.continue_()
-                    else:await route.abort()
-                await context.route("**/*",guard)
+                await install_resource_guard(context,scope)
                 page=context.pages[0] if context.pages else await context.new_page()
-                page.set_default_timeout(8000)
+                page.set_default_timeout(CONTROL_TIMEOUT_MS)
                 fields=[]
                 for s in program["steps"]:
                     record={"id":s["id"],"action":s["action"],"state":"STAGED"};receipt["entries"].append(record);report(receipt)
@@ -108,7 +148,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                                 method=link["method"]
                                 if method in {"first","last"}:loc=getattr(loc,method)
                                 else:loc=getattr(loc,method)(*resolve(link["args"],values),**resolve(link["kwargs"],values))
-                            if await loc.count()!=1:raise ValueError("控件不存在或匹配不唯一")
+                            await wait_for_unique(loc)
                             info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form')})""")
                             if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):
                                 raise ValueError("拒绝录制或重复执行登录凭据操作")
@@ -117,7 +157,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                                     raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
                             if s["action"]=="press" and s["args"][0]=="Enter" and info["form"]:
                                 raise ValueError("表单回车可能提交，试验版要求录制明确提交按钮")
-                            if s["action"]=="click":await loc.click(trial=True,timeout=3000)
+                            if s["action"]=="click":await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS)
                             if s["action"]=="set_input_files" and info["type"]!="file":raise ValueError("附件控件不匹配")
                             if final:
                                 # Input proof is rechecked immediately before the

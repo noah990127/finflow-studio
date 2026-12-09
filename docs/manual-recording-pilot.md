@@ -18,5 +18,5 @@
 - Python 3.12，安装 `pip install -r worker-python/manual-recorder-requirements.txt`，运行 `python -m playwright install chromium`。
 - 在本分支运行 `scripts/start-manual-recorder-preview.sh`，打开 http://127.0.0.1:5186/。可用 MANUAL_RECORDER_PYTHON 指定既有 Python；服务仅监听本机，不改现有应用数据。
 - 录制器当前在本机打开 Chromium 与官方 Inspector，业务人员只操作 Chromium。远程部署须接入现有授权图形桌面，暂不包含生产端集成。
-- 支持单页、同源、常见浏览器操作。未知动作、多页弹窗、含登录凭据的地址、密码字段不自动转换；明确报告而非伪造可执行脚本。普通业务网址的查询参数、Hash 路由参数完整保留；重放限制同源，复杂 SSO/CDN 页面需另外验证。对于不支持的录制，保留原始文件，后续技术适配，不要求重新办理。
+- 支持单页、同源、常见浏览器操作。未知动作、多页弹窗、含登录凭据的地址、密码字段不自动转换；明确报告而非伪造可执行脚本。普通业务网址的查询参数、Hash 路由参数完整保留；重放限制业务导航及业务请求同源；允许浏览器正常加载跨站静态脚本、样式、图片、字体、媒体、只读 fetch/XHR 和内嵌页面 GET/HEAD 依赖（不绕过浏览器自身的 CORS 安全机制），无需针对网站写规则。控件通过 Playwright 条件等待，匹配唯一后继续，超时明确报错。跨站写入及顶层导航仍受限，复杂跨站 SSO/业务写入需另行授权及适配。对于不支持的录制，保留原始文件，后续技术适配，不要求重新办理。
 - 本地模拟表单只用于验证，不对外发送。运行 `pytest -q tests/test_manual_recorder.py` 验证保存、绑定、版本及重放状态；真实浏览器验证脚本见 tests/manual_recorder_*_smoke.py。

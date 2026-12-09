@@ -214,3 +214,20 @@ def test_standard_codegen_regex_locators_are_data_not_code():
     compile(py,"component.py","exec")
     for bad in ['re.compile(some_function())','re.compile("发送", os.system("not executed"))','unknown.compile("发送")']:
         with pytest.raises(ValueError):import_codegen(source.replace('re.compile(r"^发送$", re.I | re.M)',bad),URL,"invalid")
+
+def test_resource_policy_allows_normal_static_dependencies_but_not_cross_site_actions():
+    from app.manual_recorder.engine import request_allowed
+    from app.manual_recorder.program import origin
+    scope=origin("https://business.example.test/home")
+    for typ in ("script","stylesheet","font","image","media"):
+        assert request_allowed(scope,"https://cdn.example.test/a","GET",typ)
+    assert request_allowed(scope,"https://business.example.test/api","POST","xhr")
+    assert not request_allowed(scope,"https://external.example.test/api","POST","xhr")
+    assert request_allowed(scope,"https://external.example.test/api","GET","fetch")
+    assert request_allowed(scope,"https://external.example.test/api","GET","xhr")
+    assert request_allowed(scope,"https://auth.example.test/embedded","GET","document",True,False)
+    assert not request_allowed(scope,"https://auth.example.test/embedded","POST","document",True,False)
+    assert not request_allowed(scope,"https://external.example.test/doc","GET","document",True)
+    assert not request_allowed(scope,"https://external.example.test/a","GET","script",True)
+    assert not request_allowed(scope,"https://external.example.test/a","POST","script")
+    assert not request_allowed(scope,"http://external.example.test/a","GET","script")
