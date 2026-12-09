@@ -14,7 +14,7 @@ class Page(BaseHTTPRequestHandler):
         <label>正文<textarea id="body"></textarea></label><input id="files" type="file" multiple>
         <button id="send" type="button">发送</button><script>
         send.onclick=async()=>{const es=id=>document.getElementById(id), fs=await Promise.all([...es('files').files].map(async f=>({name:f.name,bytes:Array.from(new Uint8Array(await f.arrayBuffer()))})));
-        await fetch('/receipt',{method:'POST',body:JSON.stringify({recipient:es('recipient').value,subject:es('subject').value,body:es('body').value,files:fs})})}</script>""".encode())
+        await fetch('/receipt',{method:'POST',body:JSON.stringify({recipient:es('recipient').value,subject:es('subject').value,body:es('body').value,files:fs,url:location.href})})}</script>""".encode())
     def do_POST(self):
         self.receipts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.send_response(200);self.end_headers()
@@ -22,7 +22,7 @@ class Page(BaseHTTPRequestHandler):
 
 async def main():
     server=ThreadingHTTPServer(("127.0.0.1",0),Page);threading.Thread(target=server.serve_forever,daemon=True).start()
-    url=f"http://127.0.0.1:{server.server_port}/"
+    url=f"http://127.0.0.1:{server.server_port}/?recordId=42&sort=a&sort=b&empty=#/detail?tab=files&mode=edit"
     code=f'''def run(playwright):
     browser = playwright.chromium.launch(headless=False)
     context = browser.new_context()
@@ -49,6 +49,7 @@ async def main():
             assert len(Page.receipts)==batch
             sent=Page.receipts[-1]
             assert [sent[k] for k in ("recipient","subject","body")]==list(params.values())
+            assert sent["url"]==url, sent["url"]
             assert {f["name"]:bytes(f["bytes"]) for f in sent["files"]}==dict(files.values())
             assert any(r["submission"]=="DISPATCHING" for r in results)
             print("PROCUREMENT_EXACT_PARAMETERS_THREE_FILES_ONE_SUBMISSION",batch,flush=True)
