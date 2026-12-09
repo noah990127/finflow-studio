@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from .program import origin, canonical_url, resolve, hash_program, SENSITIVE
+from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut
 from .context_evidence import DESCRIBE_JS, normalize_state, matches_context, candidate_chain, observed_change
 
 
@@ -198,12 +198,14 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                             loc=await resolve_recorded_control(loc,s,record)
                             try:record["beforeContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
                             except Exception:pass
-                            info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form')})""")
+                            info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
                             if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):
                                 raise ValueError("拒绝录制或重复执行登录凭据操作")
                             if s["action"] in {"click","dblclick"} and not final:
                                 if info["type"]=="submit" or re.search(r"(?i)(发送|投递|提交|付款|删除|\\bsend\\b|\\bsubmit\\b|\\bdelete\\b)",info["label"]):
                                     raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
+                            if s["action"]=="press" and editing_shortcut(s["args"][0]) and not info["editable"]:
+                                raise ValueError("文本编辑快捷键的目标不是可编辑控件")
                             if s["action"]=="press" and s["args"][0]=="Enter" and info["form"]:
                                 raise ValueError("表单回车可能提交，试验版要求录制明确提交按钮")
                             if s["action"]=="click":await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS)

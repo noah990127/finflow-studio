@@ -16,6 +16,23 @@ SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|�
 LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
 ACTIONS={"click","fill","press","select_option","check","uncheck","set_input_files","goto","dblclick"}
 KEYS={"Tab","Enter","Escape","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Backspace","Delete","Home","End"}
+EDIT_MODIFIERS={"Control","Meta","ControlOrMeta","Shift"}
+EDIT_NAVIGATION={"ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"}
+def editing_shortcut(key):
+    if not isinstance(key,str):return False
+    parts=key.split("+")
+    if len(parts)<2 or len(parts)>3:return False
+    mods=parts[:-1];base=parts[-1]
+    if len(set(mods))!=len(mods) or not set(mods)<=EDIT_MODIFIERS:return False
+    primary=set(mods)&{"Control","Meta","ControlOrMeta"}
+    if len(primary)>1:return False
+    # Explicit text editing intent, not arbitrary browser/menu shortcuts.
+    if base in {"a","A"}:return bool(primary) and len(mods)==1
+    if base in EDIT_NAVIGATION:return True
+    return base in {"Backspace","Delete"} and bool(primary)
+
+def supported_key(key):
+    return isinstance(key,str) and (key in KEYS or editing_shortcut(key))
 
 
 def origin(url):
@@ -171,7 +188,7 @@ def import_codegen(source, start_url, title, context_manifest=None):
                 if not isinstance(args[0],str):raise ValueError("请使用单值字段录制")
                 args=[parameter("text",args[0],target)]
         elif action=="press":
-            if len(args)!=1 or args[0] not in KEYS or kwargs:raise ValueError("只支持明确的控件按键；请用填写操作输入文本")
+            if len(args)!=1 or not supported_key(args[0]) or kwargs:raise ValueError(f"第 {line.lineno} 行：未适配的控件快捷键；保留原始录制")
         elif action not in {"goto"} and (args or kwargs):raise ValueError("暂不支持带额外参数的控件操作")
         if action!="goto":target=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in target]
         step={"id":str(len(steps)+1),"action":action,"target":target,"args":args,"kwargs":{}}

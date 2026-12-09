@@ -269,3 +269,13 @@ def test_archive_context_sidecar_with_original_script(tmp_path,monkeypatch):
     service.adapt_capture(r)
     assert r["status"]=="DRAFT"
     assert r["program"]["steps"][-1]["contextEvidence"]["observedChange"]=="NO_OBSERVED_CHANGE"
+
+def test_standard_codegen_text_editing_shortcuts():
+    from app.manual_recorder.program import supported_key
+    for key in ("ControlOrMeta+a","Meta+a","Control+a","Shift+ArrowLeft","ControlOrMeta+Shift+ArrowRight"):
+        assert supported_key(key)
+    for key in ("ControlOrMeta+p","Meta+Enter","Control+v","Alt+ArrowLeft","Control+Meta+a"):
+        assert not supported_key(key)
+    source=SOURCE.replace('page.locator("#body").fill("原正文")','page.locator("#body").fill("原正文")\n    page.locator("#body").press("ControlOrMeta+a")\n    page.locator("#body").fill("替换正文")')
+    p=import_codegen(source,URL,"编辑")
+    assert next(s for s in p["steps"] if s["action"]=="press")["args"]==["ControlOrMeta+a"]

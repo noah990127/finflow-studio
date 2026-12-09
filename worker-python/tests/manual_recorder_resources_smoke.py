@@ -53,13 +53,15 @@ async def main():
     page.goto({url!r})
     page.get_by_role("button",name="Open").click()
     page.get_by_label("Name").fill("old")
+    page.get_by_label("Name").press("ControlOrMeta+a")
+    page.get_by_label("Name").fill("replacement")
     page.get_by_role("button",name="Submit").click()
 '''
     p=import_codegen(source,url,"Delayed form")
     p=configure(p,{},p["steps"][-1]["id"])
     try:
         with tempfile.TemporaryDirectory() as d:
-            receipt=await replay(p,{"field_001":"new value"},{},Path(d)/"profile",lambda _:None,headless=True)
+            receipt=await replay(p,{"field_001":"initial value","field_002":"new value"},{},Path(d)/"profile",lambda _:None,headless=True)
         assert receipt["status"]=="AWAITING_BUSINESS_REVIEW",receipt
         assert Resource.script_reads>=1 and Resource.api_reads>=1 and Resource.api_writes==0
         assert Business.receipts==[{"name":"new value","opened":"yes"}]
