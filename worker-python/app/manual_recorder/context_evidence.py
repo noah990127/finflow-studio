@@ -47,13 +47,19 @@ def normalize_state(raw):
 def anchored(chain):
     return any(node.get("attrs") for node in chain[:5])
 
-def matches_context(recorded,live):
-    # Exact anchored ancestry, not score-based guesses or index selection.
-    # The actual pointer target may be a child of the recorded locator.
-    if not isinstance(recorded,list) or not isinstance(live,dict):return False
+def context_depth(recorded,live):
+    # The first recorded event-path item is the actual clicked node; later
+    # items are its ancestors. Retain that distinction for nested markup.
+    if not isinstance(recorded,list) or not isinstance(live,dict):return None
     current=live.get("chain",[])
-    if not current or not anchored(current):return False
-    return any(isinstance(x,dict) and anchored(x.get("chain",[])) and x.get("chain")==current for x in recorded)
+    if not current or not anchored(current):return None
+    for index,item in enumerate(recorded):
+        if isinstance(item,dict) and anchored(item.get("chain",[])) and item.get("chain")==current:
+            return index
+    return None
+
+def matches_context(recorded,live):
+    return context_depth(recorded,live) is not None
 
 def observed_change(before,after):
     if before is None or after is None:return "UNKNOWN"

@@ -279,3 +279,30 @@ def test_standard_codegen_text_editing_shortcuts():
     source=SOURCE.replace('page.locator("#body").fill("原正文")','page.locator("#body").fill("原正文")\n    page.locator("#body").press("ControlOrMeta+a")\n    page.locator("#body").fill("替换正文")')
     p=import_codegen(source,URL,"编辑")
     assert next(s for s in p["steps"] if s["action"]=="press")["args"]==["ControlOrMeta+a"]
+
+def test_context_depth_distinguishes_clicked_node_and_its_ancestors():
+    from app.manual_recorder.context_evidence import context_depth,normalize_state
+    child=normalize_state({"chain":[{"tag":"div","attrs":{"class":"target"}},{"tag":"div","attrs":{"class":"container"}}]})
+    ancestor=normalize_state({"chain":[{"tag":"div","attrs":{"class":"container"}}]})
+    assert context_depth([child,ancestor],child)==0
+    assert context_depth([child,ancestor],ancestor)==1
+
+def test_context_match_retries_transient_document_replacement():
+    import asyncio
+    from playwright.async_api import Error
+    from app.manual_recorder.context_evidence import normalize_state
+    from app.manual_recorder.engine import resolve_recorded_control
+    raw={"chain":[{"tag":"div","attrs":{"id":"target"}}]}
+    class Handle:
+        async def evaluate(self,*args):return raw
+        async def dispose(self):pass
+    handle=Handle()
+    class Locator:
+        calls=0
+        async def element_handles(self):
+            self.calls+=1
+            if self.calls==1:raise Error("Execution context was destroyed, most likely because of a navigation")
+            return [handle]
+    loc=Locator();receipt={}
+    found=asyncio.run(resolve_recorded_control(loc,{"contextEvidence":{"before":[normalize_state(raw)]}},receipt,timeout=1000))
+    assert found is handle and loc.calls==2 and receipt["contextResolution"]=="RECORDED_CONTEXT"

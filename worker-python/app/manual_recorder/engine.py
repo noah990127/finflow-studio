@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut
-from .context_evidence import DESCRIBE_JS, normalize_state, matches_context, candidate_chain, observed_change
+from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, candidate_chain, observed_change
 
 
 def persist(path, value):
@@ -125,21 +125,46 @@ async def resolve_recorded_control(locator,step,receipt,timeout=CONTROL_TIMEOUT_
     # original target is unique, still require evidence when it was captured.
     # Use an ElementHandle only after unique proof to avoid ordinal drift.
     import time
+    from playwright.async_api import Error as PlaywrightError
     deadline=time.monotonic()+timeout/1000
     last_count=0;last_matches=0
     while time.monotonic()<deadline:
-        handles=await locator.element_handles()
+        try:handles=await locator.element_handles()
+        except PlaywrightError as exc:
+            if "Execution context was destroyed" not in str(exc) and "Cannot find context" not in str(exc):
+                raise
+            # A client-side navigation replaced the document mid-query.
+            # Re-query within the same bounded control wait; no action occurred.
+            await asyncio.sleep(.15)
+            continue
         last_count=len(handles);matches=[]
         try:
             for handle in handles[:100]:
                 live=normalize_state(await handle.evaluate(DESCRIBE_JS))
-                if matches_context(proof["before"],live):matches.append(handle)
+                depth=context_depth(proof["before"],live)
+                if depth is not None:matches.append((handle,depth))
             last_matches=len(matches)
-            if last_matches==1 and last_count<=100:
-                chosen=matches[0]
-                # Return a validated stable element handle, not nth()/first().
-                receipt["contextResolution"]="RECORDED_CONTEXT"
+            chosen=None
+            resolution="RECORDED_CONTEXT"
+            if last_count<=100 and last_matches==1:
+                chosen=matches[0][0]
+            elif last_count<=100 and last_matches>1:
+                # Broad locators may match a button AND several ancestors of
+                # that same button. Choose the unique nearest recorded event
+                # target only when *every* other match contains that element
+                # in the actual DOM. Separate sibling targets remain ambiguous.
+                closest=min(depth for _,depth in matches)
+                nearest=[handle for handle,depth in matches if depth==closest]
+                if len(nearest)==1:
+                    candidate=nearest[0]
+                    if all([await handle.evaluate("(el,child)=>el!==child&&el.contains(child)",candidate)
+                            for handle,_ in matches if handle is not candidate]):
+                        chosen=candidate
+                        resolution="RECORDED_TARGET_PATH"
+            if chosen is not None:
+                receipt["contextResolution"]=resolution
                 receipt["candidateCount"]=last_count
+                receipt["contextMatchCount"]=last_matches
                 for handle in handles:
                     if handle is not chosen:await handle.dispose()
                 return chosen
@@ -196,6 +221,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                                 if method in {"first","last"}:loc=getattr(loc,method)
                                 else:loc=getattr(loc,method)(*resolve(link["args"],values),**resolve(link["kwargs"],values))
                             loc=await resolve_recorded_control(loc,s,record)
+                            if origin(page.url)!=scope:raise ValueError("等待控件时页面已离开授权站点")
                             try:record["beforeContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
                             except Exception:pass
                             info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
