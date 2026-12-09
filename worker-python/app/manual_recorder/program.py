@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit, parse_qsl
 
 SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|验证码|密码",re.I)
 LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
@@ -26,7 +26,15 @@ def origin(url):
 
 def canonical_url(url):
     p=urlsplit(url);origin(url)
-    if p.query or ("?" in p.fragment):raise ValueError("网址包含动态参数；请先使用稳定入口，登录会话独立保存")
+    # Business route parameters are part of the user's demonstrated URL.
+    # Preserve order, encoding, repeats and hash-router query parameters.
+    # Explicit authentication secrets must still not be persisted in scripts.
+    credential_keys={"password","passwd","passcode","access_token","refresh_token","id_token",
+                     "session_token","sessionid","session_id","authorization","api_key","apikey","client_secret"}
+    for query in (p.query,p.fragment.partition("?")[2] if "?" in p.fragment else p.fragment):
+        for name,_ in parse_qsl(query,keep_blank_values=True):
+            if name.lower().replace("-","_") in credential_keys:
+                raise ValueError("网址含登录凭据参数；请先登录，再使用业务页面地址")
     return urlunsplit((p.scheme,p.netloc,p.path or "/",p.query,p.fragment))
 
 

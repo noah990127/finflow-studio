@@ -1,6 +1,6 @@
 import json
 import pytest
-from app.manual_recorder.program import import_codegen,configure,as_python
+from app.manual_recorder.program import import_codegen,configure,as_python,canonical_url
 from app.manual_recorder.engine import replay
 
 URL="http://127.0.0.1:18111/"
@@ -126,3 +126,14 @@ def test_record_only_saves_component_against_original_workflow_step(tmp_path,mon
     with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
         r=c.get(path).json()
         assert r["recording"]["componentHash"]==stored.stem
+
+def test_business_url_query_and_hash_route_preserved():
+    url="http://127.0.0.1:18111/form?recordId=42&sort=a&sort=b&empty=&filter=%E9%87%87%E8%B4%AD#/detail?tab=files&mode=edit"
+    assert canonical_url(url)==url
+    program=import_codegen(SOURCE.replace(URL,url),url,"业务表单")
+    assert program["entry"]==url
+    assert program["steps"][0]["args"]==[url]
+    assert repr(url) in as_python(program)
+    for bad in ("https://example.test/?access_token=secret","https://example.test/#/callback?id_token=secret",
+                "https://example.test/#access_token=secret","https://user:pass@example.test/"):
+        with pytest.raises(ValueError):canonical_url(bad)
