@@ -245,7 +245,7 @@ def test_context_evidence_is_bound_to_source_and_unique_ancestry():
     assert matches_context(step["contextEvidence"]["before"],state)
     assert not matches_context(step["contextEvidence"]["before"],other)
     assert len(candidate_chain(step))==1 and step["target"][-1]["method"]=="nth"
-    assert "resolve_recorded_control" in as_python(prog)
+    assert "await step.target(" in as_python(prog) and ".nth(1)" in as_python(prog)
     compile(as_python(prog),"component.py","exec")
     stale=import_codegen(snippet+"\n",URL,"stale",manifest)
     assert "contextEvidence" not in stale["steps"][-1]
@@ -306,3 +306,26 @@ def test_context_match_retries_transient_document_replacement():
     loc=Locator();receipt={}
     found=asyncio.run(resolve_recorded_control(loc,{"contextEvidence":{"before":[normalize_state(raw)]}},receipt,timeout=1000))
     assert found is handle and loc.calls==2 and receipt["contextResolution"]=="RECORDED_CONTEXT"
+
+def test_native_source_keeps_locator_and_does_not_interpret_opcodes():
+    from app.manual_recorder.program import compile_native,native_source
+    source=SOURCE.replace('page.get_by_role("button", name="发送").click()', 'page.get_by_role("button", name="发送").first.click()')
+    p=import_codegen(source,URL,"Native")
+    assert p["version"]==2 and p["nativeSource"]==native_source(p)
+    assert '.first)' in p["nativeSource"] and "await target.click()" in p["nativeSource"]
+    assert "recorded@example.test" not in p["nativeSource"] and "getattr" not in p["nativeSource"]
+    assert callable(compile_native(p))
+    tampered=dict(p,nativeSource=p["nativeSource"]+"# altered")
+    with pytest.raises(ValueError):compile_native(tampered)
+    # The existing v1 recordings also compile through native calls without
+    # requiring users to re-record or changing their original hash.
+    legacy=dict(p);legacy.pop("nativeSource");legacy["version"]=1
+    assert callable(compile_native(legacy))
+
+def test_relaxed_match_tolerates_class_change_with_distinct_anchors():
+    from app.manual_recorder.context_evidence import normalize_state,relaxed_context_depth
+    old=normalize_state({"chain":[{"tag":"span","attrs":{"class":"focus"}},{"tag":"div","attrs":{"class":"row"}},{"tag":"section","attrs":{"id":"choices"}}]})
+    live=normalize_state({"chain":[{"tag":"span","attrs":{"class":"blur"}},{"tag":"div","attrs":{"class":"row"}},{"tag":"section","attrs":{"id":"choices"}}]})
+    other=normalize_state({"chain":[{"tag":"span","attrs":{"class":"blur"}},{"tag":"div","attrs":{"class":"row"}},{"tag":"section","attrs":{"id":"selected"}}]})
+    assert relaxed_context_depth([old],live)==0
+    assert relaxed_context_depth([old],other) is None

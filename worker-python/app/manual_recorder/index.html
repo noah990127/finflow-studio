@@ -118,7 +118,7 @@ if(r.error)add(tech,"p",r.error,"alert");
 if(r.capture){add(tech,"p","原始录制："+r.capture.id+" · "+r.capture.size+" 字节 · "+r.capture.state+" · "+(r.capture.contextCount||0)+" 项操作上下文");add(tech,"p","原始记录不包含在普通脚本导出中，仅本机私有存储可访问。");}
 if((r.status==="CAPTURED"&&!r.capture?.interrupted)||r.stagingRecoverable)button(tech,"重新整理原始录制",()=>post("/adapt"),true);
 if(program){add(tech,"p","版本："+program.hash);add(tech,"pre",r.python);let d=add(tech,"details");add(d,"summary","查看逐条操作");for(let s of program.steps)add(d,"div",s.id+" · "+s.action+" · "+JSON.stringify(s.target),"step")}
-if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");for(let a of last.entries||[])add(d,"div",a.id+" · "+a.action+" · "+a.state,"step")}
+if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");if(last.executionMode==="NATIVE_PLAYWRIGHT")add(d,"p","执行方式：原生 Playwright Python");for(let a of last.entries||[])add(d,"div",a.id+" · "+a.action+" · "+a.state,"step")}
 if(r.recording){for(let kind of ["json","py"])button(tech,"下载录制 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/recording/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("下载失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="recorded-operation."+kind;a.click();URL.revokeObjectURL(a.href)})}
 if(r.published.length){for(let kind of ["json","py"])button(tech,"下载 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/export/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("导出失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="browser-procedure."+kind;a.click();URL.revokeObjectURL(a.href)})}
 }

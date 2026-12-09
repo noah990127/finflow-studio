@@ -4,6 +4,7 @@ One isolated profile per component. No model, no eval/exec of recorded code.
 Only explicit user-started runs are executed; no automatic repeat on failure.
 """
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import re
@@ -13,8 +14,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut
-from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, candidate_chain, observed_change
+from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
+from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
 
 
 def persist(path, value):
@@ -137,15 +138,21 @@ async def resolve_recorded_control(locator,step,receipt,timeout=CONTROL_TIMEOUT_
             # Re-query within the same bounded control wait; no action occurred.
             await asyncio.sleep(.15)
             continue
-        last_count=len(handles);matches=[]
+        last_count=len(handles);matches=[];relaxed=[]
         try:
             for handle in handles[:100]:
                 live=normalize_state(await handle.evaluate(DESCRIBE_JS))
                 depth=context_depth(proof["before"],live)
                 if depth is not None:matches.append((handle,depth))
+                else:
+                    weak=relaxed_context_depth(proof["before"],live)
+                    if weak is not None:relaxed.append((handle,weak))
+            resolution="RECORDED_CONTEXT"
+            if not matches and relaxed:
+                matches=relaxed
+                resolution="RECORDED_STABLE_STRUCTURE"
             last_matches=len(matches)
             chosen=None
-            resolution="RECORDED_CONTEXT"
             if last_count<=100 and last_matches==1:
                 chosen=matches[0][0]
             elif last_count<=100 and last_matches>1:
@@ -178,20 +185,133 @@ async def resolve_recorded_control(locator,step,receipt,timeout=CONTROL_TIMEOUT_
     raise ValueError(f"原始操作上下文无法唯一确认目标（候选 {last_count}，上下文匹配 {last_matches}）；未点击")
 
 
+async def native_target(locator,step,record):
+    """Prefer the exact recorded locator. Context is only an ambiguity fallback."""
+    proof=step.get("contextEvidence")
+    try:
+        await wait_for_unique(locator,1800 if proof else CONTROL_TIMEOUT_MS)
+    except ValueError as error:
+        if not proof:raise
+        if "定位不唯一" not in str(error):
+            try:await wait_for_unique(locator,CONTROL_TIMEOUT_MS-1800)
+            except ValueError as later:
+                if "定位不唯一" not in str(later):raise
+            else:
+                record["contextResolution"]="NATIVE_LOCATOR";return locator
+        # A recorded pointer action can only target a visible element.
+        # If the exact native query includes hidden copies, use its native
+        # visibility filter rather than inventing a selector or ordinal.
+        if step.get("action") in {"click","dblclick"}:
+            visible=locator.filter(visible=True)
+            if await visible.count()==1:
+                record["contextResolution"]="UNIQUE_VISIBLE_LOCATOR";return visible
+        return await resolve_recorded_control(locator,step,record,timeout=CONTROL_TIMEOUT_MS-1800)
+    record["contextResolution"]="NATIVE_LOCATOR"
+    return locator
+
+class NativeStep:
+    """Execution receipts and explicit-submit boundary around native statements."""
+    def __init__(self,runner,step,record):
+        self.runner=runner;self.step=step;self.record=record;self.loc=None
+        self.final=step["id"]==runner.program.get("submitStep")
+    async def before_navigation(self,url):
+        if origin(url)!=self.runner.scope:raise ValueError("导航超出授权站点")
+        self.record["state"]="DISPATCHING";self.runner.report(self.runner.receipt)
+    async def target(self,locator):
+        run=self.runner
+        if origin(run.page.url)!=run.scope:raise ValueError("页面已离开授权站点")
+        loc=await native_target(locator,self.step,self.record)
+        if origin(run.page.url)!=run.scope:raise ValueError("等待控件时页面已离开授权站点")
+        self.loc=loc
+        try:self.record["beforeContext"]=normalize_state(await asyncio.wait_for(loc.evaluate(DESCRIBE_JS),.7))
+        except Exception:pass
+        return loc
+    async def before_action(self):
+        run=self.runner;s=self.step;loc=self.loc
+        # A narrow business-write/credential guard, not an alternate
+        # Playwright action implementation.
+        info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:(el.getAttribute('aria-label')||el.title||el.innerText||'').trim(),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
+        if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):raise ValueError("拒绝录制或重复执行登录凭据操作")
+        action=s["action"]
+        if action in {"click","dblclick"} and not self.final:
+            if info["type"]=="submit" or re.fullmatch(r"(?i)(发送|投递|提交|付款|删除|send|submit|delete)",info["label"]):
+                raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
+        if action=="press":
+            if editing_shortcut(s["args"][0]) and not info["editable"]:raise ValueError("文本编辑快捷键的目标不是可编辑控件")
+            if s["args"][0]=="Enter" and info["form"]:raise ValueError("表单回车可能提交，试验版要求录制明确提交按钮")
+        if action=="set_input_files":
+            if info["type"]!="file":raise ValueError("附件控件不匹配")
+            run.receipt["attachmentUncertain"]=True
+        if self.final:
+            # Native trial actionability check only at the explicit final
+            # business write. Never retry the actual click.
+            await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS)
+        if origin(run.page.url)!=run.scope:raise ValueError("执行前页面已离开授权站点")
+        if self.final:run.receipt["submission"]="DISPATCHING"
+        self.record["state"]="DISPATCHING";run.report(run.receipt)
+    async def returned(self):
+        run=self.runner;s=self.step;loc=self.loc
+        # Persist a returned submit immediately; later observations cannot
+        # turn it back into a retryable failure.
+        if self.final:
+            run.receipt["submission"]="DISPATCHED";run.report(run.receipt)
+        if s["action"]=="fill":
+            # Observe the local result, but don't require transient search
+            # inputs to still exist at final submit.
+            try:
+                actual=await asyncio.wait_for(loc.evaluate("el=>typeof el.value==='string'?el.value:el.innerText"),1)
+                self.record["inputObserved"]=actual==resolve(s["args"],run.values)[0]
+            except Exception:self.record["inputObserved"]=None
+        if s["action"]=="set_input_files":
+            args=resolve(s["args"],run.values)
+            requested=args[0] if isinstance(args[0],list) else [args[0]]
+            actual=await loc.evaluate("el=>Array.from(el.files||[]).map(f=>f.name)")
+            if sorted(actual)!=sorted(Path(x).name for x in requested):raise ValueError("附件选择未核验")
+            run.receipt["attachmentUncertain"]=False;run.receipt["attachmentSelected"]=True
+        try:self.record["afterContext"]=normalize_state(await asyncio.wait_for(loc.evaluate(DESCRIBE_JS),.7))
+        except Exception:self.record["afterContext"]=None
+        self.record["observedContextChange"]=observed_change(self.record.get("beforeContext"),self.record.get("afterContext"))
+        if self.final:
+            # Allow asynchronous page feedback to arrive before exposing the
+            # review state or tearing down a headless test browser.
+            await run.page.wait_for_timeout(1000)
+
+class NativeRun:
+    def __init__(self,program,page,values,receipt,report):
+        self.program=program;self.page=page;self.values=values;self.receipt=receipt;self.report=report
+        self.scope=origin(program["entry"]);self.by_id={s["id"]:s for s in program["steps"]}
+    @asynccontextmanager
+    async def step(self,sid):
+        s=self.by_id[sid];record={"id":sid,"action":s["action"],"state":"STAGED"}
+        self.receipt["entries"].append(record);self.report(self.receipt)
+        try:
+            yield NativeStep(self,s,record)
+            if origin(self.page.url)!=self.scope:raise ValueError("页面已离开授权站点")
+            record["state"]="RETURNED";self.receipt["completed"]+=1;self.report(self.receipt)
+        except asyncio.CancelledError:
+            if self.receipt["submission"]=="DISPATCHING":self.receipt["submission"]="UNKNOWN"
+            record["state"]="UNCERTAIN" if self.receipt["submission"] in {"UNKNOWN","DISPATCHED"} else "FAILED"
+            self.receipt["status"]="STOPPED";self.report(self.receipt);raise
+        except Exception as exc:
+            if self.receipt["submission"]=="DISPATCHING":self.receipt["submission"]="UNKNOWN"
+            record["state"]="UNCERTAIN" if self.receipt["submission"] in {"UNKNOWN","DISPATCHED"} else "FAILED"
+            self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
+            self.report(self.receipt);raise
+
 async def replay(program,params,files,profile,report,*,headless=False,review_wait=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
+    procedure=compile_native(program)
     expected={x["name"]:x["kind"] for x in program["parameters"]}
     if set(params)!={k for k,v in expected.items() if v=="text"} or set(files)!={k for k,v in expected.items() if v=="file"}:
         raise ValueError("参数或附件项未完整提供")
     if any(not isinstance(v,str) or len(v)>50000 for v in params.values()):raise ValueError("文本参数不合法")
-    scope=origin(program["entry"]);receipt={"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
+    scope=origin(program["entry"]);receipt={"executionMode":"NATIVE_PLAYWRIGHT","status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
     report(receipt)
     with tempfile.TemporaryDirectory(prefix="manual-run-") as tmp:
         values=dict(params)
         for key,(name,content) in files.items():
-            if not name or Path(name).name!=name or "/" in name or "\\" in name or len(content)>10*1024*1024:
-                raise ValueError("附件名或大小不合法")
+            if not name or Path(name).name!=name or "/" in name or "\\" in name or len(content)>10*1024*1024:raise ValueError("附件名或大小不合法")
             target=Path(tmp)/key/name;target.parent.mkdir();target.write_bytes(content);values[key]=str(target)
         async with async_playwright() as pw:
             profile.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -203,84 +323,16 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                 await install_resource_guard(context,scope)
                 page=context.pages[0] if context.pages else await context.new_page()
                 page.set_default_timeout(CONTROL_TIMEOUT_MS)
-                fields=[]
-                for s in program["steps"]:
-                    record={"id":s["id"],"action":s["action"],"state":"STAGED"};receipt["entries"].append(record);report(receipt)
-                    final=s["id"]==program.get("submitStep")
-                    try:
-                        if s["action"]=="goto":
-                            url=resolve(s["args"],values)[0]
-                            if origin(url)!=scope:raise ValueError("导航超出授权站点")
-                            record["state"]="DISPATCHING";report(receipt)
-                            await page.goto(url,wait_until="domcontentloaded")
-                        else:
-                            if origin(page.url)!=scope:raise ValueError("页面已离开授权站点")
-                            loc=page
-                            for link in candidate_chain(s):
-                                method=link["method"]
-                                if method in {"first","last"}:loc=getattr(loc,method)
-                                else:loc=getattr(loc,method)(*resolve(link["args"],values),**resolve(link["kwargs"],values))
-                            loc=await resolve_recorded_control(loc,s,record)
-                            if origin(page.url)!=scope:raise ValueError("等待控件时页面已离开授权站点")
-                            try:record["beforeContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
-                            except Exception:pass
-                            info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:[el.getAttribute('aria-label'),el.title,el.innerText].filter(Boolean).join(' '),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
-                            if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):
-                                raise ValueError("拒绝录制或重复执行登录凭据操作")
-                            if s["action"] in {"click","dblclick"} and not final:
-                                if info["type"]=="submit" or re.search(r"(?i)(发送|投递|提交|付款|删除|\\bsend\\b|\\bsubmit\\b|\\bdelete\\b)",info["label"]):
-                                    raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
-                            if s["action"]=="press" and editing_shortcut(s["args"][0]) and not info["editable"]:
-                                raise ValueError("文本编辑快捷键的目标不是可编辑控件")
-                            if s["action"]=="press" and s["args"][0]=="Enter" and info["form"]:
-                                raise ValueError("表单回车可能提交，试验版要求录制明确提交按钮")
-                            if s["action"]=="click":await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS)
-                            if s["action"]=="set_input_files" and info["type"]!="file":raise ValueError("附件控件不匹配")
-                            if final:
-                                # Input proof is rechecked immediately before the
-                                # one explicitly authorized final action.
-                                from app.browser_agent.input_compat import _FINAL_FIELD_SCRIPT, final_field_matches
-                                for _,prior,expected in fields:
-                                    observed=await prior.evaluate("(el)=>("+_FINAL_FIELD_SCRIPT+").call(el)")
-                                    if not final_field_matches(observed,expected):
-                                        raise ValueError("提交前实际表单值不一致")
-                                receipt["submission"]="DISPATCHING"
-                            if s["action"]=="set_input_files":receipt["attachmentUncertain"]=True
-                            record["state"]="DISPATCHING";report(receipt)
-                            args=resolve(s["args"],values)
-                            await getattr(loc,s["action"])(*args)
-                            if s["action"]=="fill":
-                                actual=await loc.evaluate("el=>typeof el.value==='string'?el.value:el.innerText")
-                                if actual!=args[0]:raise ValueError("填写后回读不一致")
-                                fields=[(key,p,v) for key,p,v in fields if key!=s["target"]];fields.append((s["target"],loc,args[0]))
-                            if s["action"]=="set_input_files":
-                                requested=args[0] if isinstance(args[0],list) else [args[0]]
-                                actual_files=await loc.evaluate("el=>Array.from(el.files||[]).map(f=>f.name)")
-                                if sorted(actual_files)!=sorted(Path(x).name for x in requested):raise ValueError("附件选择未核验")
-                                receipt["attachmentUncertain"]=False
-                                receipt["attachmentSelected"]=True
-                            try:record["afterContext"]=normalize_state(await loc.evaluate(DESCRIBE_JS))
-                            except Exception:record["afterContext"]=None
-                            record["observedContextChange"]=observed_change(record.get("beforeContext"),record.get("afterContext"))
-                            if final:
-                                receipt["submission"]="DISPATCHED"
-                                # Await the page feedback, without automatically interpreting business success.
-                                await page.wait_for_timeout(1000)
-                        if origin(page.url)!=scope:raise ValueError("页面已离开授权站点")
-                        record["state"]="RETURNED";receipt["completed"]+=1;report(receipt)
-                    except asyncio.CancelledError:
-                        if receipt["submission"]=="DISPATCHING":receipt["submission"]="UNKNOWN"
-                        record["state"]="UNCERTAIN" if receipt["submission"] in {"UNKNOWN","DISPATCHED"} else "FAILED"
-                        receipt["status"]="STOPPED";report(receipt);raise
-                    except Exception as exc:
-                        if receipt["submission"]=="DISPATCHING":receipt["submission"]="UNKNOWN"
-                        record["state"]="UNCERTAIN" if receipt["submission"] in {"UNKNOWN","DISPATCHED"} else "FAILED"
-                        # Never emit raw Playwright errors containing filled values.
-                        receipt.update(status="FAILED",error=f"第 {s['id']} 步 {s['action']} 未完成："+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
-                        report(receipt);return receipt
+                run=NativeRun(program,page,values,receipt,report)
+                try:
+                    # This is a single compiled native Playwright function,
+                    # not a loop interpreting action or locator opcodes.
+                    await procedure(page,values,run)
+                except asyncio.CancelledError:raise
+                except Exception:
+                    if receipt["status"]=="FAILED":return receipt
+                    raise
                 receipt["status"]="AWAITING_BUSINESS_REVIEW";report(receipt)
-                # Keep the actual result page visible while the business
-                # user reviews it; no further automatic actions are permitted.
                 if review_wait is not None:await review_wait()
                 return receipt
             finally:await context.close()

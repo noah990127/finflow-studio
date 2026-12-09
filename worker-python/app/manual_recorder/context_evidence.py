@@ -58,6 +58,31 @@ def context_depth(recorded,live):
             return index
     return None
 
+def relaxed_context_depth(recorded,live):
+    # Dynamic CSS classes can change with hover, focus or async rendering.
+    # A relaxed match requires same tag path, no conflicting semantic anchor,
+    # and at least two distinct unchanged anchored nodes (or a stable direct ID).
+    # Do not rank independent candidates by a score; ambiguity remains blocked.
+    if not isinstance(live,dict) or not isinstance(recorded,list):return None
+    current=live.get("chain",[])
+    if not current:return None
+    stronger={"id","data-testid","data-test-id","name","role","aria-label","type"}
+    for depth,item in enumerate(recorded):
+        if not isinstance(item,dict):continue
+        old=item.get("chain",[])
+        if len(old)!=len(current) or len(old)<2 or [n["tag"] for n in old]!=[n["tag"] for n in current]:continue
+        equal=set();conflict=False;direct=False
+        for i,(a,b) in enumerate(zip(old,current)):
+            aa=a.get("attrs",{});bb=b.get("attrs",{})
+            if any(aa[k]!=bb[k] for k in stronger & aa.keys() & bb.keys()):
+                conflict=True;break
+            for k in aa.keys() & bb.keys():
+                if aa[k]==bb[k]:
+                    equal.add((k,aa[k]))
+                    if i==0 and k in {"id","data-testid","data-test-id"}:direct=True
+        if not conflict and (direct or len(equal)>=2):return depth
+    return None
+
 def matches_context(recorded,live):
     return context_depth(recorded,live) is not None
 

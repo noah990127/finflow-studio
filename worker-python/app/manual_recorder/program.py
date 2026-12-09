@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl
-from .context_evidence import evidence_for_source,valid_manifest,candidate_chain
+from .context_evidence import evidence_for_source,valid_manifest
 
 SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|验证码|密码",re.I)
 LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
@@ -203,7 +203,8 @@ def import_codegen(source, start_url, title, context_manifest=None):
         if s["action"]=="goto" and any(len(text)>=5 and text in s["args"][0] for text in secret_values):
             raise ValueError("录制导航包含原业务输入，请使用稳定入口")
         s["target"]=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in s["target"]]
-    result={"version":1,"title":title.strip()[:120],"entry":entry,"steps":steps,"parameters":params,"submitStep":None}
+    result={"version":2,"title":title.strip()[:120],"entry":entry,"steps":steps,"parameters":params,"submitStep":None}
+    result["nativeSource"]=native_source(result)
     result["hash"]=hash_program(result)
     return result
 
@@ -232,27 +233,55 @@ def resolve(value,params):
     return value
 
 
-def as_python(program):
-    """Readable, parameterized Playwright script; no originally typed values."""
+def native_source(program):
+    """Compile validated recording into ordinary async Playwright statements.
+
+    The metadata is an import/inspection contract, not an execution opcode
+    stream. Preserve all captured locator calls including explicit nth()/first().
+    The only runtime hooks surround steps and resolve an actually ambiguous
+    locator before the native Playwright call. Never execute the raw import.
+    """
     def fmt(v):
-        if isinstance(v,dict) and set(v)=={"param"}:return "params["+repr(v["param"])+"]"
-        if isinstance(v,dict) and set(v)=={"regex","flags"}:return "re.compile("+repr(v["regex"])+", "+str(v["flags"])+")"
+        if isinstance(v,dict) and set(v)=={"param"} and isinstance(v["param"],str):
+            return "params["+repr(v["param"])+"]"
+        if isinstance(v,dict) and set(v)=={"regex","flags"} and isinstance(v["regex"],str) and type(v["flags"]) is int:
+            return "re.compile("+repr(v["regex"])+", "+str(v["flags"])+")"
         if isinstance(v,list):return "["+", ".join(fmt(x) for x in v)+"]"
-        return repr(v)
-    def args(s):return ", ".join([*(fmt(v) for v in s["args"]),*(k+"="+fmt(v) for k,v in s["kwargs"].items())])
-    lines=["# Playwright Codegen · normalized and parameterized", "# Run through the lab executor; parameters supplied at execution.",
-           "import re"]
-    if any(s.get("contextEvidence") for s in program["steps"]):
-        lines.append("from app.manual_recorder.engine import resolve_recorded_control")
-    lines.extend(["", "async def procedure(page, params):"])
+        if isinstance(v,(str,bool,int,type(None))):return repr(v)
+        raise ValueError("原生脚本参数格式不支持")
+    def args(s):
+        for k in s["kwargs"]:
+            if not isinstance(k,str) or not k.isidentifier() or k.startswith("_"):raise ValueError("脚本关键字不合法")
+        return ", ".join([*(fmt(v) for v in s["args"]),*(k+"="+fmt(v) for k,v in s["kwargs"].items())])
+    lines=["async def procedure(page, params, run):"]
     for s in program["steps"]:
+        action=s["action"]
+        if action not in ACTIONS:raise ValueError("原生脚本动作尚未适配")
         expr="page"
-        for loc in candidate_chain(s):
-            expr+="."+loc["method"]+("" if loc["method"] in {"first","last"} else "("+args(loc)+")")
-        if s.get("contextEvidence"):
-            lines.append("    # Match the recorded structural context; never choose an arbitrary candidate.")
-            lines.append("    target = await resolve_recorded_control("+expr+", "+repr({"contextEvidence":s["contextEvidence"]})+", {})")
-            expr="target"
-        if s["id"]==program.get("submitStep"):lines.append("    # Confirm the final business submission once before dispatch")
-        lines.append("    await "+expr+"."+s["action"]+"("+args(s)+")")
+        for loc in s["target"]:
+            method=loc["method"]
+            if method not in LOCATORS|{"first","last"}:raise ValueError("原生脚本定位方式尚未适配")
+            expr+="."+method+("" if method in {"first","last"} else "("+args(loc)+")")
+        lines.append("    async with run.step("+repr(s["id"])+") as step:")
+        if action=="goto":
+            lines.append("        await step.before_navigation("+args(s)+")")
+            lines.append("        await page.goto("+args(s)+")")
+        else:
+            lines.append("        target = await step.target("+expr+")")
+            lines.append("        await step.before_action()")
+            lines.append("        await target."+action+"("+args(s)+")")
+            lines.append("        await step.returned()")
     return "\n".join(lines)+"\n"
+
+def compile_native(program):
+    # Deterministically regenerate from the validated import, then check the
+    # stored script. No raw user Python, imports, eval expressions or globals.
+    source=native_source(program)
+    if program.get("nativeSource") is not None and program["nativeSource"]!=source:
+        raise ValueError("保留的原生脚本与录制契约不一致")
+    namespace={"__builtins__":{},"re":re}
+    exec(compile(source,"<recorded-playwright>","exec"),namespace,namespace)
+    return namespace["procedure"]
+
+def as_python(program):
+    return "# Native Playwright procedure; run supplies execution receipts and ambiguity handling.\nimport re\n\n"+native_source(program)
