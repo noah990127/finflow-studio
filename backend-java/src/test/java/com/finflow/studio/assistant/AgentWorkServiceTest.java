@@ -31,6 +31,31 @@ class AgentWorkServiceTest {
     @Autowired ObjectMapper json;
     @Autowired BrowserAgentService browserAgent;
 
+    @Autowired ManualBrowserComponentService manualBrowser;
+    @Test void manualBrowserVersionBelongsToStageAndKeepsPlanUnchanged() {
+        var project=projects.create("网页技术组件","");var run=seed(project.id());
+        var stages=List.of(new AgentWorkService.Stage("mail","交付","PENDING","","",List.of(),List.of()));
+        works.update(run,Map.of("stages",stages));
+        var session=works.list(project.id()).getFirst().sessionId();
+        var source="async def procedure(page, params, run):\n    await page.goto('http://example.test/')\n";
+        var program=new java.util.LinkedHashMap<String,Object>(Map.of("version",3,"title","示例","hash","a".repeat(64),
+                "nativeBody","def recorded(page, params):\n    page.goto('http://example.test/')\n","nativeSource",source,
+                "steps",List.of(Map.of("id","1","action","goto")),"parameters",List.of()));
+        var recordId=UUID.randomUUID().toString();
+        var saved=manualBrowser.save(project.id(),session,"mail",new ManualBrowserComponentService.Save(recordId,program,source,false));
+        assertThat(saved.status()).isEqualTo("RECORDED");
+        assertThat(saved.artifacts()).hasSize(2);
+        var verified=manualBrowser.save(project.id(),session,"mail",new ManualBrowserComponentService.Save(recordId,program,source,true));
+        assertThat(verified.id()).isEqualTo(saved.id());
+        assertThat(verified.status()).isEqualTo("VERIFIED");
+        assertThat(manualBrowser.detail(project.id(),session,"mail",saved.id()).program()).isEqualTo(program);
+        assertThat(works.list(project.id()).getFirst().stages()).isEqualTo(stages);
+        assertThatThrownBy(()->manualBrowser.list(project.id(),session,"unknown")).hasMessageContaining("业务工序不存在");
+        try(var ignored=ActorContext.bind("other-user")){
+            assertThatThrownBy(()->manualBrowser.list(project.id(),session,"mail")).hasMessageContaining("项目不存在");
+        }
+    }
+
     @Test void viewerRequiresDurableTaskOwnershipBeforeRemoteRequest() {
         var task = UUID.randomUUID().toString();
         jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,'alice','viewer-session','{}')")

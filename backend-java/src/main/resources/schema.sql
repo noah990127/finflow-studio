@@ -960,3 +960,19 @@ create table if not exists technical_component_execution (
     updated_at timestamp with time zone not null,
     primary key(run_id,component_id)
 );
+
+create table if not exists manual_browser_component (
+    id varchar(64) primary key,
+    project_id varchar(64) not null,
+    session_id varchar(64) not null,
+    stage_id varchar(160) not null,
+    owner_id varchar(64) not null,
+    title varchar(120) not null,
+    program_hash varchar(64) not null,
+    recorder_id varchar(36) not null,
+    status varchar(24) not null,
+    step_count integer not null,
+    created_at timestamp with time zone not null,
+    updated_at timestamp with time zone not null,
+    unique(project_id,session_id,stage_id,program_hash)
+);

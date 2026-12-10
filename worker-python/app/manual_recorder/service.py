@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 from .engine import Codegen, persist, replay
-from .program import canonical_url, import_codegen, configure, as_python, hash_program
+from .program import canonical_url, import_codegen, configure, as_python, hash_program, compile_native
 from .context_evidence import evidence_for_source,valid_manifest
 from .login_prepare import ready_business_page
 
@@ -208,6 +208,34 @@ async def create(body:Create):
         raise HTTPException(400,"工作流与工序标识必须成对提供")
     if body.workflowId and body.stepId:
         r["binding"]={"workflowId":body.workflowId,"stepId":body.stepId}
+    records[id]=r;save(r);return status(r)
+
+class RestoreComponent(BaseModel):
+    workflowId:str
+    stepId:str
+    program:dict
+
+@app.post("/api/lab/restore-component")
+async def restore_component(body:RestoreComponent):
+    # Only an explicit user-open from Studio. No raw script or profile is
+    # imported, and no business action is executed.
+    if not body.workflowId or not body.stepId or max(len(body.workflowId),len(body.stepId))>160:
+        raise HTTPException(400,"缺少原工序关联")
+    p=body.program
+    try:
+        if p.get("version")!=3 or hash_program(p)!=p.get("hash"):raise ValueError("技术组件完整性校验失败")
+        if len(json.dumps(p))>2000000:raise ValueError("技术组件过大")
+        (compile_native(p))
+        url=canonical_url(p["entry"])
+    except (ValueError,KeyError,TypeError,SyntaxError) as ex:raise HTTPException(400,"原生技术组件未通过安全检查") from ex
+    binding={"workflowId":body.workflowId,"stepId":body.stepId}
+    scoped=[r for r in records.values() if r.get("binding")==binding]
+    same=next((r for r in scoped if (r.get("program") or {}).get("hash")==p["hash"]),None)
+    if same:return status(same)
+    if any(r["status"] in {"REPLAYING","REPLAY_LOGIN","REVIEW","BLOCKED","RECORDING","LOGIN_OPEN"} for r in scoped):
+        raise HTTPException(409,"该工序仍有待处理的录制或执行，请先核对")
+    id=str(uuid.uuid4());r={"id":id,"title":str(p["title"])[:120],"url":url,"status":"NEW","error":"","program":None,"runs":[],"published":[],"binding":binding}
+    retain_recording(r,p)
     records[id]=r;save(r);return status(r)
 
 @app.get("/api/lab/{id}")

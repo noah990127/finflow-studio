@@ -14,6 +14,7 @@ button{border:1px solid #ccd8e4;background:white;color:#254463;padding:11px 17px
 pre{max-height:340px;overflow:auto;background:#f6f8fb;padding:14px;border:1px solid var(--line);border-radius:8px;font:12px/1.7 ui-monospace,monospace;white-space:pre-wrap}.step{padding:10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.tech{border-top:1px solid var(--line);padding-top:14px;margin-top:26px}.tech summary{cursor:pointer;color:var(--muted);font-size:13px}.check{display:flex;gap:10px;align-items:center;font-weight:400}.check input{width:18px;height:18px;min-width:18px}.choice{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px;margin:8px 0;background:#fff;font-weight:500}.choice input{width:16px;height:16px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.form-grid label{margin-top:0}.inputbox{border:1px solid var(--line);border-radius:9px;padding:12px;background:#fff;min-width:0}.inputbox label{font-weight:600;margin:0 0 8px}.inputbox small{display:block;margin:0 0 5px}.inputbox textarea{min-height:80px}.file-native{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}.file-row{display:flex;align-items:center;gap:8px;min-width:0}.file-row button{padding:9px 12px;white-space:nowrap}.file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#52677d;font-size:13px}.progress{height:10px;border-radius:8px;background:#eaf0f6;overflow:hidden;margin:18px 0}.progress i{display:block;height:100%;background:var(--blue);transition:width .35s}.empty{margin-top:25px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.empty .panel{margin:0}.nav-title{font-size:13px;color:var(--muted);font-weight:600;margin:20px 4px 7px}.formlabel{font-size:13px;color:var(--muted);margin:0 0 7px}
 @media(max-width:900px){main{grid-template-columns:1fr;margin:16px auto;padding:0 14px}aside{position:static}article{padding:20px}header{padding:0 16px}.stagebar{gap:3px}.stage{font-size:12px}.form-grid,.empty{grid-template-columns:1fr}}
 @media(max-width:480px){.stagebar{grid-template-columns:repeat(2,1fr)}header small{margin-left:0}h1{font-size:22px}}
+ .studio-embedded header{display:none}.studio-embedded main{margin:10px auto;padding:0 12px;gap:12px;grid-template-columns:200px minmax(0,1fr)}.studio-embedded article{padding:24px}.studio-embedded aside{padding:12px}@media(max-width:800px){.studio-embedded main{grid-template-columns:1fr}.studio-embedded aside{position:static}}
 </style></head>
 <body>
 <header><span class="logo">N</span><strong>网页操作录制</strong><small>独立体验环境 · 不影响正在使用的 Nexus</small></header>
@@ -22,6 +23,20 @@ pre{max-height:340px;overflow:auto;background:#f6f8fb;padding:14px;border:1px so
 <script>
 const token="__RECORDER_TOKEN__", $=id=>document.getElementById(id), detail=$("detail");let selected="",busy=false,renderState="",editing=false,creating=true;
 const context=new URLSearchParams(location.search);const bound=context.get("workflowId")&&context.get("stepId")?{workflowId:context.get("workflowId"),stepId:context.get("stepId")}:{};
+const studioNonce=context.get("nonce")||"", parentOrigin=context.get("parentOrigin")||"";
+const studioMode=context.get("studio")==="1"&&window.parent!==window&&!!bound.stepId&&/^[a-zA-Z0-9-]{16,80}$/.test(studioNonce)&&/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(parentOrigin);
+if(studioMode)document.body.classList.add("studio-embedded");
+function studioMessage(type,extra={}){if(studioMode)window.parent.postMessage({type,nonce:studioNonce,...bound,...extra},parentOrigin)}
+function studioSave(r){if(!studioMode||!r.program||r.program.version!==3||r.binding?.workflowId!==bound.workflowId||r.binding?.stepId!==bound.stepId)return;studioMessage("nexus-manual-save",{payload:{recordId:r.id,program:r.program,script:r.python,verified:r.status==="PUBLISHED"}})}
+window.addEventListener("message",async e=>{
+ if(!studioMode||e.origin!==parentOrigin||e.source!==window.parent||e.data?.nonce!==studioNonce||e.data?.workflowId!==bound.workflowId||e.data?.stepId!==bound.stepId)return;
+ if(e.data.type==="nexus-manual-restore"){
+  try{const r=await api("/restore-component",{...bound,program:e.data.program});selected=r.id;creating=false;editing=false;renderState="";await refresh(true)}
+  catch(ex){detail.prepend(el("div",ex.message,"alert"))}
+ }else if(e.data.type==="nexus-manual-saved"){detail.prepend(el("div","已保存到 Studio 当前业务工序","success"))}
+ else if(e.data.type==="nexus-manual-save-error"){detail.prepend(el("div","本机记录已保留，未能同步 Studio。可以再次点击同步。","alert"))}
+});
+
 const states={NEW:"待录制",READY:"待准备",LOGIN_OPEN:"页面准备中",RECORDING:"录制中",CAPTURED:"已录制 · 需检查",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REPLAY_LOGIN:"等待页面登录",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
 const actionNames={goto:"打开业务页面",click:"点击页面控件",fill:"填写业务内容",set_input_files:"添加附件",select_option:"选择内容",press:"操作页面",check:"勾选选项",uncheck:"取消勾选",dblclick:"打开内容"};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
@@ -41,8 +56,9 @@ if(!bound.stepId){let sample=add(detail,"p");let link=add(sample,"a","没有业�
 }
 function panel(parent,title,desc){let p=add(parent,"section",undefined,"panel white");add(p,"h2",title);if(desc)add(p,"p",desc);return p}
 function resultLink(parent,r){let a=add(parent,"a",r.url===location.origin+"/demo"?"查看模拟业务回执":"打开业务系统查看结果");a.href=r.url===location.origin+"/demo"?"/demo/results":r.url;a.target="_blank";a.rel="noopener";a.style.color="#2368ce"}
-async function refresh(force=false){let items=await api("");let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.preparationReady,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
-function render(r){detail.replaceChildren();const post=(path,body={})=>api("/"+r.id+path,body);
+let refreshGeneration=0;
+async function refresh(force=false){const generation=++refreshGeneration;let items=await api("");if(generation!==refreshGeneration||(!force&&busy))return;if(studioMode)items=items.filter(r=>r.binding?.workflowId===bound.workflowId&&r.binding?.stepId===bound.stepId);let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.preparationReady,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
+function render(r){detail.replaceChildren();const post=async(path,body={})=>{let result=await api("/"+r.id+path,body);if((path==="/stop"&&result.status==="DRAFT")||path==="/publish")studioSave(result);return result};
 let top=add(detail,"div",undefined,"topline");add(top,"h1",r.title);add(top,"span",states[r.status]||r.status,"badge"+(r.status==="PUBLISHED"?" ok":["BLOCKED","ERROR","REJECTED"].includes(r.status)?" warn":""));add(detail,"p",r.url,"site");if(r.binding)add(detail,"p","关联工序："+r.title+" · 只保存本次网页操作","muted");
 if(r.error)add(detail,"div",r.status==="ERROR"?(r.stagingRecoverable?"原始暂存文件仍在，可继续保存和整理。":"本次无可恢复的录制文件。请查看下方具体原因。"):r.status==="CAPTURED"?"原始脚本已保存，尚未通过执行范围检查。无需重新操作网页。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成："+r.error:r.error,"alert");
 if(["NEW","READY","ERROR"].includes(r.status)&&!r.stagingRecoverable){
@@ -117,6 +133,7 @@ if(["BLOCKED","REJECTED"].includes(r.status)){
  button(p,"重新录制此操作",()=>make(r.title+"（修订）",r.url,"/login",r.binding||{}),true);
 }
 if(last&&!["REPLAYING","REVIEW"].includes(r.status)){let p=add(detail,"div",undefined,"panel");add(p,"h3","最近一次办理");add(p,"p",last.completed===last.total?"全部操作已运行":"已完成 "+last.completed+" / "+last.total+" 个操作");add(p,"p",last.submission==="DISPATCHED"?"已执行最终提交；以实际业务结果为准":last.submission==="UNKNOWN"?"提交结果尚未确定，须人工核对":"尚未执行最终提交");if(last.accepted===true)add(p,"span","结果已验收","badge ok")}
+if(studioMode&&program&&["DRAFT","CONFIGURED","PUBLISHED"].includes(r.status))button(detail,"同步到 Studio",async()=>studioSave(r),false,"quiet");
 let tech=add(detail,"details",undefined,"tech");add(tech,"summary","高级 · 技术人员查看");
 if(["NEW","READY","ERROR","DRAFT","CAPTURED"].includes(r.status)){let t=add(tech,"textarea");t.placeholder="粘贴官方 Codegen Python（可选技术导入）";button(tech,"导入录制脚本",()=>post("/import",{source:t.value}))}
 if(r.error)add(tech,"p",r.error,"alert");
@@ -128,5 +145,5 @@ if(last){let d=add(tech,"details");add(d,"summary","查看执行凭据");if(last
 if(r.recording){for(let kind of ["json","py"])button(tech,"下载录制 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/recording/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("下载失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="recorded-operation."+kind;a.click();URL.revokeObjectURL(a.href)})}
 if(r.published.length){for(let kind of ["json","py"])button(tech,"下载 "+kind.toUpperCase(),async()=>{let response=await fetch("/api/lab/"+r.id+"/export/"+kind,{headers:{"X-Recorder-Token":token}});if(!response.ok)throw Error("导出失败");let blob=await response.blob(),a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="browser-procedure."+kind;a.click();URL.revokeObjectURL(a.href)})}
 }
-renderCreate();refresh();setInterval(()=>{if(!busy)refresh().catch(()=>{})},1800);
+renderCreate();if(studioMode){let rid=context.get("recordId");if(rid){selected=rid;creating=false;}studioMessage("nexus-manual-ready");}refresh();setInterval(()=>{if(!busy)refresh().catch(()=>{})},1800);
 </script></body></html>

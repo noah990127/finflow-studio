@@ -379,3 +379,20 @@ def test_legacy_login_prefix_is_excluded_only_at_recorded_business_navigation():
     assert len(p["steps"])==3 and len(p["parameters"])==1
     assert "Login" not in p["nativeBody"] and "login account" not in p["nativeBody"]
     with pytest.raises(ValueError):import_codegen(src,URL,"invalid",business_start_line=3)
+
+def test_studio_restore_pinned_native_component_without_replaying(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.manual_recorder import service
+    monkeypatch.setattr(service,"ROOT",tmp_path)
+    service.records.clear();service.browsers.clear();service.jobs.clear()
+    p=import_codegen(SOURCE,URL,"Studio component")
+    with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
+        payload={"workflowId":"studio-session","stepId":"mail","program":p}
+        response=c.post("/api/lab/restore-component",json=payload)
+        assert response.status_code==200,response.text
+        r=response.json()
+        assert r["binding"]=={"workflowId":"studio-session","stepId":"mail"}
+        assert r["status"]=="DRAFT" and r["runs"]==[] and r["program"]["hash"]==p["hash"]
+        assert c.post("/api/lab/restore-component",json=payload).json()["id"]==r["id"]
+        invalid=dict(p,nativeBody=p["nativeBody"]+"\npage.evaluate('not allowed')")
+        assert c.post("/api/lab/restore-component",json={**payload,"program":invalid}).status_code==400
