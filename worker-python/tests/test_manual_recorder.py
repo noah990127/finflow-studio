@@ -43,7 +43,7 @@ def test_refuse_arbitrary_or_cross_origin_or_credential():
 def test_recorded_dynamic_selector_reuses_current_value():
     source=SOURCE.replace('page.get_by_label("主题").fill','page.get_by_text("recorded@example.test").click()\n    page.get_by_label("主题").fill')
     p=import_codegen(source,URL,"test")
-    assert p["steps"][2]["target"][0]["args"]==[{"param":"field_001"}]
+    assert "params['field_001']" in p["steps"][2]["targetSource"]
     assert "recorded@example.test" not in as_python(p)
 
 def test_import_uses_no_model_and_preserves_original_input_privacy():
@@ -91,6 +91,7 @@ def test_api_verify_publish_idempotency_and_export(tmp_path,monkeypatch):
         py=c.get(path+"/export/py").text
         assert "new@example.test" not in py and "recorded@example.test" not in py
         assert (tmp_path/"components"/(published["program"]["hash"]+".json")).exists()
+        assert (tmp_path/"components"/(published["program"]["hash"]+".py")).exists()
         assert c.get(path,headers={"X-Recorder-Token":"wrong"}).status_code==403
 
 
@@ -146,9 +147,8 @@ def test_raw_capture_survives_conversion_failure_restart_and_reprocessing(tmp_pa
     from app.manual_recorder.engine import Codegen
     monkeypatch.setattr(service,"ROOT",tmp_path)
     service.records.clear();service.browsers.clear();service.jobs.clear()
-    raw=SOURCE.replace('page.get_by_label("主题")','page.locator("#frame").content_frame.get_by_label("主题")')
-    # Simulate the actual recorder output with a valid Codegen locator that
-    # the converter does not yet know how to handle.
+    raw=SOURCE.replace('page.get_by_label("主题").fill("原主题")','page.evaluate("not allowed")')
+    # Raw script is saved even when a capability check denies execution.
     def fake_start(self,record=True):self.raw.write_bytes(raw.encode())
     monkeypatch.setattr(Codegen,"start",fake_start)
     with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
@@ -157,8 +157,9 @@ def test_raw_capture_survives_conversion_failure_restart_and_reprocessing(tmp_pa
         assert c.post(api+"/record",json={}).json()["status"]=="RECORDING"
         r=c.post(api+"/stop",json={}).json()
         assert r["status"]=="CAPTURED" and r["capture"]["state"]=="NEEDS_ADAPTATION"
-        assert "content_frame" in r["error"] and "行" in r["error"]
+        assert "evaluate" in r["error"] and "行" in r["error"]
         assert r["program"] is None and not r["recording"] and r["runs"]==[]
+        assert r["rawComponent"]["state"]=="RECORDED"
         assert r["capture"]["binding"]=={"workflowId":"w","stepId":"s"}
         saved=tmp_path/"drafts"/r["id"]/"private-captures"/r["capture"]["id"]/"codegen.py"
         assert saved.read_bytes()==raw.encode()
@@ -206,9 +207,7 @@ def test_standard_codegen_regex_locators_are_data_not_code():
     from app.manual_recorder.program import resolve
     source=SOURCE.replace('page.get_by_role("button", name="发送").click()', 'page.locator("button").filter(has_text=re.compile(r"^发送$", re.I | re.M)).first.click()')
     p=import_codegen(source,URL,"regex")
-    regex=p["steps"][-1]["target"][1]["kwargs"]["has_text"]
-    assert regex=={"regex":"^发送$","flags":int(re.I|re.M)}
-    assert resolve(regex,{}).search("发送")
+    assert "re.compile" in p["nativeBody"] and "re.I | re.M" in p["nativeBody"]
     py=as_python(p)
     assert "re.compile(" in py
     compile(py,"component.py","exec")
@@ -244,7 +243,7 @@ def test_context_evidence_is_bound_to_source_and_unique_ancestry():
     assert step["contextEvidence"]["observedChange"]=="CHANGED"
     assert matches_context(step["contextEvidence"]["before"],state)
     assert not matches_context(step["contextEvidence"]["before"],other)
-    assert len(candidate_chain(step))==1 and step["target"][-1]["method"]=="nth"
+    assert ".nth(1)" in step["targetSource"]
     assert "await step.target(" in as_python(prog) and ".nth(1)" in as_python(prog)
     compile(as_python(prog),"component.py","exec")
     stale=import_codegen(snippet+"\n",URL,"stale",manifest)
@@ -311,7 +310,7 @@ def test_native_source_keeps_locator_and_does_not_interpret_opcodes():
     from app.manual_recorder.program import compile_native,native_source
     source=SOURCE.replace('page.get_by_role("button", name="发送").click()', 'page.get_by_role("button", name="发送").first.click()')
     p=import_codegen(source,URL,"Native")
-    assert p["version"]==2 and p["nativeSource"]==native_source(p)
+    assert p["version"]==3 and p["nativeSource"]==native_source(p)
     assert '.first)' in p["nativeSource"] and "await target.click()" in p["nativeSource"]
     assert "recorded@example.test" not in p["nativeSource"] and "getattr" not in p["nativeSource"]
     assert callable(compile_native(p))
@@ -319,7 +318,8 @@ def test_native_source_keeps_locator_and_does_not_interpret_opcodes():
     with pytest.raises(ValueError):compile_native(tampered)
     # The existing v1 recordings also compile through native calls without
     # requiring users to re-record or changing their original hash.
-    legacy=dict(p);legacy.pop("nativeSource");legacy["version"]=1
+    legacy={"version":1,"steps":[{"id":"1","action":"goto","target":[],"args":[URL],"kwargs":{}},
+            {"id":"2","action":"click","target":[{"method":"get_by_text","args":["Go"],"kwargs":{}}],"args":[],"kwargs":{}}]}
     assert callable(compile_native(legacy))
 
 def test_relaxed_match_tolerates_class_change_with_distinct_anchors():
@@ -329,3 +329,29 @@ def test_relaxed_match_tolerates_class_change_with_distinct_anchors():
     other=normalize_state({"chain":[{"tag":"span","attrs":{"class":"blur"}},{"tag":"div","attrs":{"class":"row"}},{"tag":"section","attrs":{"id":"selected"}}]})
     assert relaxed_context_depth([old],live)==0
     assert relaxed_context_depth([old],other) is None
+
+def test_native_interface_discovery_supports_iframe_nested_filter_and_options():
+    from app.manual_recorder.program import compile_native,import_codegen
+    source=f"""def run(playwright):
+    page.goto({URL!r}, wait_until="domcontentloaded")
+    page.locator("#frame").content_frame.get_by_label("选择").check()
+    page.get_by_role("listitem").filter(has=page.get_by_text("订单")).get_by_role("button").click(position={{"x": 2, "y": 3}})
+    page.get_by_role("textbox").press("ControlOrMeta+c")
+    page.frame_locator("#frame").get_by_label("正文").fill("original body")
+"""
+    p=import_codegen(source,URL,"native frame")
+    assert ".content_frame.get_by_label(" in p["nativeBody"]
+    assert ".filter(has=page.get_by_text(" in p["nativeBody"]
+    assert "position={'x': 2, 'y': 3}" in p["nativeBody"]
+    assert "ControlOrMeta+c" in p["nativeBody"] and "original body" not in p["nativeBody"]
+    assert callable(compile_native(p))
+
+def test_native_capability_gate_rejects_arbitrary_code_and_unrecorded_data():
+    from app.manual_recorder.program import import_codegen,compile_native
+    for action in ("page.evaluate('1')","page.context.close()","page.locator('x').evaluate('1')",
+                   "page.locator('x').click(force=True)","page.locator('x').press('ControlOrMeta+v')",
+                   "page.locator('x').filter(has=__import__('os')).click()"):
+        with pytest.raises(ValueError):import_codegen(f"def run(playwright):\n    page.goto({URL!r})\n    {action}\n",URL,"unsafe")
+    p=import_codegen(SOURCE,URL,"test")
+    p["nativeBody"]=p["nativeBody"].replace("page.goto(","page.evaluate(",1)
+    with pytest.raises(ValueError):compile_native(p)

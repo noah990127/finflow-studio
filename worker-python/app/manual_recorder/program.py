@@ -10,9 +10,9 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl
-from .context_evidence import evidence_for_source,valid_manifest
 
 SENSITIVE=re.compile(r"password|passwd|passcode|one.time|otp|credential|secret|验证码|密码",re.I)
+# Legacy v1/v2 serialized records only: new recordings never use this list.
 LOCATORS={"locator","get_by_role","get_by_label","get_by_text","get_by_placeholder","get_by_test_id","get_by_alt_text","get_by_title","nth","filter"}
 ACTIONS={"click","fill","press","select_option","check","uncheck","set_input_files","goto","dblclick"}
 KEYS={"Tab","Enter","Escape","ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Backspace","Delete","Home","End"}
@@ -89,124 +89,14 @@ def locator_literal(node):
         return {"regex":pattern,"flags":flags}
     return literal(node)
 
-def call_args(node,*,locator=False):
-    read=locator_literal if locator else literal
-    args=[read(v) for v in node.args]
-    kwargs={k.arg:read(k.value) for k in node.keywords if k.arg}
-    if len(kwargs)!=len(node.keywords):raise ValueError("不支持动态关键字参数")
-    return args,kwargs
-
-
-def locator_chain(node):
-    if isinstance(node,ast.Name) and node.id=="page":return []
-    if isinstance(node,ast.Attribute) and node.attr in {"first","last"}:
-        return [*locator_chain(node.value),{"method":node.attr,"args":[],"kwargs":{}}]
-    if not isinstance(node,ast.Call) or not isinstance(node.func,ast.Attribute) or node.func.attr not in LOCATORS:
-        method = (node.func.attr if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)
-                  else node.attr if isinstance(node,ast.Attribute) else type(node).__name__)
-        raise ValueError(f"第 {getattr(node,'lineno','?')} 行：暂未适配定位方式 {method}")
-    method=node.func.attr
-    args,kwargs=call_args(node,locator=True)
-    if method=="filter" and set(kwargs)-{"has_text","has_not_text"}:raise ValueError("暂不支持复杂 filter")
-    if method=="locator" and (not args or not isinstance(args[0],str) or len(args[0])>500):raise ValueError("定位器不合法")
-    if SENSITIVE.search(json.dumps([args,kwargs],ensure_ascii=False)):raise ValueError("录制包含可能的登录凭据控件；请先登录、再录制")
-    return [*locator_chain(node.func.value),{"method":method,"args":args,"kwargs":kwargs}]
-
-
 def hash_program(program):
     core={k:v for k,v in program.items() if k!="hash"}
     return hashlib.sha256(json.dumps(core,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 
 def import_codegen(source, start_url, title, context_manifest=None):
-    if len(source)>200000:raise ValueError("录制文件过大")
-    tree=ast.parse(source)
-    runs=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name=="run"]
-    if len(runs)!=1:raise ValueError("需要 Playwright Codegen 生成的 Python run 函数")
-    entry=canonical_url(start_url); scope=origin(entry)
-    steps=[];params=[];secret_values={}
-    if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
-        raise ValueError("原始录制包含暂未适配的弹窗、下载或其他页面事件；原始记录仍保留")
-    proofs=evidence_for_source(source,context_manifest)
-    def parameter(kind,value,target):
-        name=f"{'file' if kind=='file' else 'field'}_{len(params)+1:03}"
-        label=("附件 "+str(1+sum(p["kind"]=="file" for p in params)) if kind=="file" else "填写项 "+str(1+sum(p["kind"]=="text" for p in params)))
-        if kind=="text" and target:
-            loc=target[-1]
-            hint=loc["kwargs"].get("name") if loc["method"]=="get_by_role" else (loc["args"][0] if loc["method"] in {"get_by_label","get_by_placeholder","get_by_test_id"} and loc["args"] else None)
-            if isinstance(hint,str) and hint and len(hint)<=80 and hint!=value and not SENSITIVE.search(hint):label=hint
-        params.append({"name":name,"kind":kind,"label":label})
-        if kind=="text" and isinstance(value,str) and value:secret_values[value]=name
-        return {"param":name}
-    def replace(v):
-        if isinstance(v,str):
-            if v in secret_values:return {"param":secret_values[v]}
-            if any(len(text)>=5 and text in v for text in secret_values):
-                raise ValueError("控件定位包含原录制输入，请使用稳定控件重新录制")
-        if isinstance(v,list):return [replace(x) for x in v]
-        if isinstance(v,dict) and set(v)=={"regex","flags"}:
-            if any(text in v["regex"] for text in secret_values if len(text)>=5):
-                raise ValueError("正则定位包含原录制输入，需单独适配该定位")
-            return v
-        if isinstance(v,dict):return {k:replace(x) for k,x in v.items()}
-        return v
-    closed=False
-    for line in runs[0].body:
-        if isinstance(line,ast.Assign):
-            if closed:raise ValueError("关闭页面后不能继续执行其他语句")
-            if len(line.targets)!=1 or not isinstance(line.targets[0],ast.Name) or line.targets[0].id not in {"browser","context","page"}:
-                raise ValueError("只支持单页 Codegen 录制")
-            # Scaffold is never evaluated. Recognize only the official shape.
-            value=line.value.value if isinstance(line.value,ast.Await) else line.value
-            if isinstance(value,ast.Call) and isinstance(value.func,ast.Attribute) and value.func.attr in {"launch","new_context","launch_persistent_context","new_page"}:continue
-            if isinstance(value,ast.Subscript) and isinstance(value.value,ast.Attribute) and value.value.attr=="pages":continue
-            raise ValueError("未知 Codegen 初始化语句")
-        if not isinstance(line,ast.Expr):raise ValueError("录制包含暂不支持的分支、弹窗或语句")
-        call=line.value.value if isinstance(line.value,ast.Await) else line.value
-        if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Attribute):raise ValueError("未知录制语句")
-        action=call.func.attr
-        if action=="close" and isinstance(call.func.value,ast.Name) and call.func.value.id in {"page","context","browser"}:
-            if call.args or call.keywords:raise ValueError("关闭窗口参数暂不支持")
-            closed=True;continue
-        if closed:raise ValueError("关闭页面后不能继续执行其他业务动作")
-        if action not in ACTIONS:raise ValueError(f"未适配的 Codegen 动作：{action}")
-        target=locator_chain(call.func.value)
-        args,kwargs=call_args(call)
-        if action=="goto":
-            if target or len(args)!=1 or kwargs or origin(args[0])!=scope:raise ValueError("录制跳转超出当前站点或包含未支持的导航参数")
-            args=[canonical_url(args[0])]
-        elif not target:raise ValueError("需要明确的页面控件定位")
-        if action in {"fill","select_option","set_input_files"}:
-            if len(args)!=1 or kwargs:raise ValueError("该填写或上传形式暂未适配")
-            if action=="set_input_files":
-                # Do not keep the original filename/path, require a fresh upload.
-                if isinstance(args[0],list):
-                    if not args[0]:raise ValueError("空文件选择不支持")
-                    args=[ [parameter("file",None,target) for _ in args[0]] ]
-                else:args=[parameter("file",None,target)]
-            else:
-                if not isinstance(args[0],str):raise ValueError("请使用单值字段录制")
-                args=[parameter("text",args[0],target)]
-        elif action=="press":
-            if len(args)!=1 or not supported_key(args[0]) or kwargs:raise ValueError(f"第 {line.lineno} 行：未适配的控件快捷键；保留原始录制")
-        elif action not in {"goto"} and (args or kwargs):raise ValueError("暂不支持带额外参数的控件操作")
-        if action!="goto":target=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in target]
-        step={"id":str(len(steps)+1),"action":action,"target":target,"args":args,"kwargs":{}}
-        proof=proofs.get(line.lineno)
-        if proof and proof["action"]==action:step["contextEvidence"]=proof
-        steps.append(step)
-    if not steps or len(steps)>200:raise ValueError("没有可用的录制动作或动作过多")
-    if steps[0]["action"]!="goto":steps.insert(0,{"id":"entry","action":"goto","target":[],"args":[entry],"kwargs":{}})
-    # Remove repeated plaintext references in later selectors too. Parameters
-    # themselves contain only names and labels, not the originally typed values.
-    for s in steps:
-        if s["action"]=="goto" and any(len(text)>=5 and text in s["args"][0] for text in secret_values):
-            raise ValueError("录制导航包含原业务输入，请使用稳定入口")
-        s["target"]=[{**link,"args":replace(link["args"]),"kwargs":replace(link["kwargs"])} for link in s["target"]]
-    result={"version":2,"title":title.strip()[:120],"entry":entry,"steps":steps,"parameters":params,"submitStep":None}
-    result["nativeSource"]=native_source(result)
-    result["hash"]=hash_program(result)
-    return result
+    from .native_program import import_native
+    return import_native(source,start_url,title,context_manifest)
 
 
 def configure(program, labels, submit_step):
@@ -241,6 +131,9 @@ def native_source(program):
     The only runtime hooks surround steps and resolve an actually ambiguous
     locator before the native Playwright call. Never execute the raw import.
     """
+    if program.get("version",1)>=3:
+        from .native_program import hooked_source
+        return hooked_source(program)
     def fmt(v):
         if isinstance(v,dict) and set(v)=={"param"} and isinstance(v["param"],str):
             return "params["+repr(v["param"])+"]"

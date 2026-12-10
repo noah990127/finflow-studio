@@ -21,6 +21,16 @@ records={}; browsers={}; jobs={}; review_events={}
 def save(record):
     persist(ROOT/"drafts"/record["id"]/"state.json",record)
 def folder(record):return ROOT/"drafts"/record["id"]
+def persist_script(path,source):
+    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    tmp=path.with_suffix(".py.tmp")
+    with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),"w") as out:
+        out.write(source);out.flush();os.fsync(out.fileno())
+    tmp.chmod(0o600);tmp.replace(path)
+def bind_raw_component(record,capture):
+    record["rawComponent"]={"captureId":capture["id"],"sourceHash":capture["sha256"],
+                            "kind":"PLAYWRIGHT_CODEGEN_PYTHON","state":"RECORDED",
+                            "interrupted":capture.get("interrupted",False),"binding":record.get("binding")}
 
 def capture_path(record,capture):
     return folder(record)/"private-captures"/capture["id"]/"codegen.py"
@@ -47,6 +57,7 @@ def archive_source(record,source,*,interrupted=False,kind="codegen",context_mani
     if proof_hash:persist(path.parent/"context.json",context_manifest)
     record.setdefault("captureHistory",[]).append(capture["id"])
     record.update(capture=capture,status="CAPTURED",program=None,recording=None,error="")
+    bind_raw_component(record,capture)
     save(record)
     return capture
 
@@ -67,6 +78,7 @@ def archive_staging(record,*,interrupted=False):
 def adapt_capture(record):
     capture=record.get("capture")
     if not capture:raise ValueError("尚无原始录制")
+    bind_raw_component(record,capture)
     if capture.get("interrupted"):
         record.update(status="CAPTURED",error="录制曾中断，已保存可恢复的原始内容；未确认完整，暂不允许重放")
         capture["state"]="PARTIAL"
@@ -98,10 +110,11 @@ def retain_recording(record, program):
     # the parent workflow's business status.
     digest=program["hash"]
     persist(ROOT/"recordings"/(digest+".json"),program)
+    persist_script(ROOT/"recordings"/(digest+".py"),as_python(program))
     record.update(program=program,status="DRAFT",error="",recording={
         "componentHash":digest, "stepCount":len(program["steps"]),
         "state":"RECORDED", "replayVerified":False,
-        "binding":record.get("binding")
+        "binding":record.get("binding"),"rawComponent":record.get("rawComponent")
     })
 
 def get(id):
@@ -327,7 +340,8 @@ async def publish(id):
         raise HTTPException(409,"只有完整重跑及人工验收通过的版本可以发布")
     if hash_program(p)!=p["hash"]:raise HTTPException(400,"版本哈希不一致")
     if p["hash"] not in r["published"]:
-        persist(ROOT/"components"/(p["hash"]+".json"),p);r["published"].append(p["hash"])
+        persist(ROOT/"components"/(p["hash"]+".json"),p)
+        persist_script(ROOT/"components"/(p["hash"]+".py"),as_python(p));r["published"].append(p["hash"])
     if r.get("recording"):
         r["recording"].update(replayVerified=True,publishedComponentHash=p["hash"])
     r["status"]="PUBLISHED";save(r);return status(r)

@@ -34,13 +34,13 @@ def main():
                 p.get_by_placeholder("粘贴官方 Codegen Python（可选技术导入）").fill(f'''def run(playwright):
     page = context.new_page()
     page.goto("{url}/demo")
-    page.locator("#frame").content_frame.get_by_label("主题").fill("test-private-value")
+    page.evaluate("test-private-value")
 ''')
                 p.get_by_role("button",name="导入录制脚本").click()
                 p.get_by_role("heading",name="原始操作已保存").wait_for()
                 assert not p.get_by_role("button",name="准备再次执行").is_visible()
                 p.get_by_text("高级 · 技术人员查看").click()
-                assert p.get_by_text("content_frame",exact=False).is_visible()
+                assert p.get_by_text("evaluate",exact=False).is_visible()
                 p.get_by_role("button",name="重新整理原始录制").click()
                 p.get_by_role("heading",name="原始操作已保存").wait_for()
                 assert not p.get_by_role("button",name="准备再次执行").is_visible()
@@ -64,7 +64,7 @@ def run(playwright):
                 if os.environ.get("MANUAL_UI_SCREENSHOT"):p.screenshot(path=os.environ["MANUAL_UI_SCREENSHOT"]+"/recorded.png",full_page=True)
                 p.get_by_role("button",name="准备再次执行").click()
                 p.get_by_text("下次办理时，哪些内容需要重新填写？").wait_for()
-                assert not p.locator("pre").is_visible()
+                assert p.locator("pre:visible").count()==0
                 p.get_by_text("会，最后一次点击就是正式提交",exact=True).click()
                 p.get_by_role("button",name="确认，准备执行").click()
                 p.get_by_text("再次执行网页操作").wait_for()
@@ -84,7 +84,7 @@ def run(playwright):
                 p.get_by_role("button",name="结果正确，保存工序").click()
                 p.get_by_role("button",name="开始办理").wait_for()
                 assert p.get_by_text("这项工序已保存。每次只需填写新的业务内容，即可自动办理。").is_visible()
-                assert not p.locator("pre").is_visible()
+                assert p.locator("pre:visible").count()==0
                 print("RAW_CAPTURE_FAILURE_UI_AND_OPTIONAL_REPLAY_PASSED",flush=True)
                 browser.close()
         finally:
