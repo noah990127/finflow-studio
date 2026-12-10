@@ -178,3 +178,20 @@ def compile_native(program):
 
 def as_python(program):
     return "# Native Playwright procedure; run supplies execution receipts and ambiguity handling.\nimport re\n\n"+native_source(program)
+
+
+def guided_hashes(fields):
+    return {key:hashlib.sha256(text.replace("\r\n","\n").strip().encode()).hexdigest()
+            for key,text in fields.items()}
+
+
+def check_guided_inputs(program, manifest, expected_files, hashes):
+    """Use the same checks in the in-page preview and the durable archive."""
+    if expected_files:
+        count=sum(p["kind"]=="file" for p in program["parameters"])
+        observed=sum(len(e.get("files",[])) for e in (manifest or {}).get("actions",[])
+                     if e.get("action")=="set_input_files")
+        if count!=expected_files or observed!=count:
+            raise ValueError("未完整记录本轮附件。请核对网页实际结果，不要重复提交。")
+    if "body" in hashes and not any(p.get("workflowField")=="body" for p in program["parameters"]):
+        raise ValueError("未记录完整正文。如果尚未提交，请继续示范并在空白正文框中选择「正文」。已提交请勿重发。")

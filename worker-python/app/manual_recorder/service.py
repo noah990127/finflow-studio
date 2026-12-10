@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 from .engine import Codegen, persist, replay
-from .program import canonical_url, import_codegen, configure, as_python, hash_program, compile_native
+from .program import canonical_url, import_codegen, configure, as_python, hash_program, compile_native, guided_hashes, check_guided_inputs
 from .context_evidence import evidence_for_source,valid_manifest
 from .login_prepare import ready_business_page
 
@@ -100,12 +100,7 @@ def adapt_capture(record):
         if record.get("businessStartLine"):opts["business_start_line"]=record["businessStartLine"]
         if record.get("fieldHashes"):opts["field_hashes"]=record["fieldHashes"]
         program=import_codegen(data.decode("utf-8"),record["url"],record["title"],*([manifest] if manifest else []),**opts)
-        if record.get("expectedFileCount"):
-            count=sum(p["kind"]=="file" for p in program["parameters"])
-            if count!=record["expectedFileCount"] or sum(len(e.get("files",[])) for e in (manifest or {}).get("actions",[]) if e.get("action")=="set_input_files")!=count:
-                raise ValueError("未完整记录本轮附件。请先核对网页实际结果，不要重复提交。")
-        if "body" in opts.get("field_hashes",{}) and not any(p.get("workflowField")=="body" for p in program["parameters"]):
-            raise ValueError("未识别到完整的本轮正文。请核对网页结果，示范时使用「复制正文」并原样粘贴。")
+        check_guided_inputs(program,manifest,record.get("expectedFileCount"),opts.get("field_hashes",{}))
         # Parse success is independent of business and replay verification.
         retain_recording(record,program)
         capture.update(state="ADAPTED",componentHash=program["hash"],error="")
@@ -137,6 +132,11 @@ def status(record):
     result.pop("fieldHashes",None)
     if record["status"]=="RECORDING" and (folder(record)/"upload-error.txt").exists():
         result["error"]="未能核对附件操作，请先检查网页，避免重复提交。"
+    request=folder(record)/"page-request.json"
+    if record.get("guidedTask") and request.exists():
+        action=json.loads(request.read_text()).get("action")
+        if (record["status"]=="LOGIN_OPEN" and action=="start") or (record["status"]=="RECORDING" and action in {"accept","reject"}):
+            result["pageAction"]=action
     staged=folder(record)/"codegen-private.py"
     result["stagingRecoverable"]=record["status"]=="ERROR" and staged.exists() and staged.stat().st_size>0
     if record.get("program"):result["python"]=as_python(record["program"])
@@ -152,7 +152,8 @@ def status(record):
 async def lifespan(app):
     ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)
     for p in (ROOT/"drafts").glob("*/state.json"):
-        (p.parent/"guided-files.json").unlink(missing_ok=True)
+        for name in ("guided-fields.json","guided-fields.tmp","guided-files.json"):
+            (p.parent/name).unlink(missing_ok=True)
         (p.parent/"guided-files.tmp").unlink(missing_ok=True)
         r=json.loads(p.read_text())
         if r["status"]=="RECORDING":
@@ -264,6 +265,10 @@ async def start_preparation(id):
     if any(b.process and b.process.poll() is None for b in browsers.values()) or any(not t.done() for t in jobs.values()):
         raise HTTPException(409,"请先结束现有浏览器任务")
     b=browsers.setdefault(id,Codegen(folder(r),r["url"]))
+    for name in ("page-request.json","guide-error","guided-ui"):
+        (folder(r)/name).unlink(missing_ok=True)
+    if r.get("guidedTask"):(folder(r)/"guided-ui").touch(mode=0o600)
+    r.pop("pageDecision",None)
     try:b.start(record=False)
     except (OSError,ValueError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "无法启动业务浏览器")
     r.update(status="LOGIN_OPEN",error="");save(r);return status(r)
@@ -303,21 +308,33 @@ async def start_capture(id,files,fields):
     b=browsers.get(id)
     if not b:raise HTTPException(409,"业务浏览器未打开")
     starting.add(id)
+    (folder(r)/"page-request.json").unlink(missing_ok=True)
     pending=folder(r)/"guided-files.json"
     try:
         (folder(r)/"upload-error.txt").unlink(missing_ok=True)
+        if fields:persist(folder(r)/"guided-fields.json",fields)
         if files:persist(pending,files)
         business=await asyncio.to_thread(b.begin_recording)
         r["expectedFileCount"]=len(files)
-        r["fieldHashes"]={k:hashlib.sha256(v.replace("\r\n","\n").strip().encode()).hexdigest() for k,v in fields.items()}
+        r["fieldHashes"]=guided_hashes(fields)
         r.setdefault("loginUrl",r["url"]);r.pop("businessStartLine",None);r.update(url=business,status="RECORDING",error="")
         b.url=business
         save(r);return status(r)
     except (OSError,ValueError) as e:raise HTTPException(409,str(e) if isinstance(e,ValueError) else "录制启动失败")
     finally:
         starting.discard(id)
+        for name in ("guided-fields.json","guided-fields.tmp"):
+            (folder(r)/name).unlink(missing_ok=True)
         pending.unlink(missing_ok=True)
         pending.with_suffix(".tmp").unlink(missing_ok=True)
+
+@app.post("/api/lab/{id}/guide-error")
+async def guide_error(id):
+    r=get(id)
+    if r.get("guidedTask") and r["status"]=="LOGIN_OPEN":
+        (folder(r)/"page-request.json").unlink(missing_ok=True)
+        (folder(r)/"guide-error").touch(mode=0o600)
+    return status(r)
 
 @app.post("/api/lab/{id}/stop")
 async def stop(id):
@@ -326,6 +343,11 @@ async def stop(id):
     b=browsers.get(id)
     if not b:raise HTTPException(409,"录制进程不可用")
     await asyncio.to_thread(b.stop)
+    request=folder(r)/"page-request.json"
+    if r.get("guidedTask") and request.exists():
+        action=json.loads(request.read_text()).get("action")
+        if action in {"accept","reject"}:r["pageDecision"]=action
+        request.unlink(missing_ok=True)
     if r["status"]=="LOGIN_OPEN":r.update(status="READY",error="")
     else:
         try:
@@ -338,7 +360,7 @@ async def stop(id):
                 # Keep the demonstrated native actions. No extra submit to test the recording.
                 p=r["program"]
                 last=p["steps"][-1]
-                if last["action"]=="click":
+                if last["action"]=="click" and not last.get("manualAfter"):
                     retain_recording(r,configure(p,{},last["id"]))
     save(r);return status(r)
 
@@ -426,13 +448,42 @@ async def run(id,request:Request):
         if receipt.get("status")=="AWAITING_LOGIN" and r["status"]=="REPLAYING":r["status"]="REPLAY_LOGIN"
         if receipt.get("status")=="AWAITING_BUSINESS_REVIEW" and r["status"]=="REPLAYING":r["status"]="REVIEW"
         save(r)
+    guide=None
+    resume=asyncio.Queue()
+    async def page_action(action,data):
+        if action in {"run","cancel"} and r["status"]=="REPLAY_LOGIN":
+            await login_ready(id,LoginDecision(ready=action=="run"))
+        elif action in {"accept","reject"} and r["status"]=="REVIEW":
+            await review(id,Accept(accepted=action=="accept"))
+        elif action in {"continue","cancel"} and guide.mode=="help":
+            await guide.show("running")
+            resume.put_nowait(action)
+    async def assist(message):
+        if not guide:raise ValueError("此处需要在业务网页中手动办理")
+        await guide.show("help",message)
+        deadline=asyncio.get_running_loop().time()+900
+        while not guide.page.is_closed() and asyncio.get_running_loop().time()<deadline:
+            try:action=await asyncio.wait_for(resume.get(),1)
+            except asyncio.TimeoutError:continue
+            if action=="continue":
+                await ready_business_page(guide.page,program["entry"])
+                return
+            break
+        raise ValueError("人工协助已停止，未继续执行")
     async def wait_review():
+        if guide:await guide.show("review")
         try:await asyncio.wait_for(review_events[id].wait(),3600)
         except asyncio.TimeoutError:pass
     review_events[id]=asyncio.Event()
     login_events[id]={"event":asyncio.Event(),"decision":None}
     async def wait_login(page):
+        nonlocal guide
         slot=login_events[id]
+        if r.get("guidedTask"):
+            from .page_assist import PageAssist
+            guide=PageAssist(page,program["entry"],page_action)
+            guide.mode="loginReplay"
+            await guide.install()
         # This prompt is separate from workflow steps; no business operation
         # or recording occurs while the human prepares the session.
         r.update(status="REPLAY_LOGIN",error="");save(r)
@@ -443,13 +494,17 @@ async def run(id,request:Request):
             decision=slot["decision"];slot["event"].clear()
             if decision=="cancel":return False
             try:await ready_business_page(page,program["entry"])
-            except ValueError as e:r["error"]=str(e);save(r);continue
+            except ValueError as e:
+                r["error"]=str(e);save(r)
+                if guide:await guide.show("loginReplay",str(e),True)
+                continue
+            if guide:await guide.show("running")
             r.update(status="REPLAYING",error="");save(r);return True
         return False
     async def execute():
         try:
             hidden=os.environ.get("MANUAL_RECORDER_HEADLESS")=="true"
-            result=await replay(program,params,files,folder(r)/"profile",report,headless=hidden,review_wait=None if hidden else wait_review,prepare_wait=wait_login if not hidden or os.environ.get("MANUAL_RECORDER_TEST_LOGIN_PROMPT")=="true" else None)
+            result=await replay(program,params,files,folder(r)/"profile",report,**({"assist":assist} if r.get("guidedTask") and not hidden else {}),headless=hidden,review_wait=None if hidden else wait_review,prepare_wait=wait_login if not hidden or os.environ.get("MANUAL_RECORDER_TEST_LOGIN_PROMPT")=="true" else None)
             if result.get("status")=="CANCELLED_BEFORE_ACTION":
                 r.update(status=previous_status,error="登录准备已取消，未运行业务步骤")
             elif r["status"]=="REPLAYING":

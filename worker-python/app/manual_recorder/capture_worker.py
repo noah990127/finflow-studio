@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
 from .login_prepare import ready_business_page
-from .program import origin
+from .program import origin, import_codegen, guided_hashes, check_guided_inputs
 
 INIT = """(() => {
  const describe = """+DESCRIBE_JS+""";
@@ -40,6 +40,9 @@ class Capture:
         self.sidecar=folder/"context-private.json"
         self.actions=[]
         self.gaps=[]
+        self.paused=False
+        self.writing=False
+        self.assist=None
         self.nonce=secrets.token_urlsafe(32)
         self.pending={}
         self.events={}
@@ -60,6 +63,7 @@ class Capture:
             self.events[key]["after"]=[s for v in raw[:6] if (s:=normalize_state(v))]
             self.flush()
     def on_recorder(self,event):
+        if self.paused:return
         if event.get("event")=="signalAdded":
             name=event.get("data",{}).get("signal",{}).get("name")
             if name and name!="navigation":
@@ -68,6 +72,7 @@ class Capture:
             return
         if event.get("event") not in {"actionAdded","actionUpdated"}:return
         data=event.get("data",{});a=data.get("action",{});frame=data.get("frame",{})
+        if self.writing and a.get("name")=="fill":return
         code=event.get("code")
         if not isinstance(code,str) or not code.strip():return
         proof=None
@@ -79,7 +84,7 @@ class Capture:
             candidates=[x for x in pending if x["detail"]==a["clickCount"] and time.monotonic()-x["time"]<2]
             if len(candidates)==1:proof=candidates[0]
         entry={"code":code,"action":a.get("name"),"clickCount":a.get("clickCount"),"proof":proof}
-        if event["event"]=="actionUpdated" and self.actions:
+        if event["event"]=="actionUpdated" and self.actions and not self.actions[-1].get("manualAfter") and not self.actions[-1].get("field"):
             old=self.actions[-1]
             if old["action"]=="click" and entry["action"]=="click" and entry["clickCount"]==2:
                 first=old.get("proof")
@@ -94,9 +99,11 @@ class Capture:
         lines=["import re","from playwright.sync_api import Playwright, sync_playwright","",
                "def run(playwright: Playwright):","    browser = playwright.chromium.launch(headless=False)",
                "    context = browser.new_context()","    page = context.new_page()"]
-        proofs=[]
+        proofs=[];manual=[];fields={}
         for entry in self.actions:
             code=entry["code"];line=len(lines)+1;lines.extend(code.splitlines())
+            if entry.get("manualAfter"):manual.append(line)
+            if entry.get("field"):fields[str(line)]=entry["field"]
             if entry.get("files"):
                 proofs.append({"line":line,"action":"set_input_files","files":entry["files"]})
             proof=entry.get("proof")
@@ -106,6 +113,8 @@ class Capture:
                                "before":first["before"],"after":proof.get("after")})
         source="\n".join(lines)+"\n"
         manifest={"version":1,"sourceHash":source_hash(source),"actions":proofs,"gaps":self.gaps}
+        if manual:manifest["manualAfter"]=manual
+        if fields:manifest["fields"]=fields
         self._write(self.raw,source)
         self._write(self.sidecar,json.dumps(manifest,ensure_ascii=False))
     def _write(self,path,value):
@@ -128,6 +137,9 @@ async def attach_files(page,capture,files,entry):
     async def choose(chooser):
         async with lock:
             try:
+                if capture.paused:
+                    if capture.assist:await capture.assist.show(capture.assist.mode,"请先继续示范，再选择附件。",True)
+                    return
                 frame=await chooser.element.owner_frame()
                 if (not remaining or chooser.page!=page or frame is None
                     or origin(page.url)!=origin(entry) or origin(frame.url)!=origin(entry)):
@@ -152,12 +164,66 @@ async def attach_files(page,capture,files,entry):
                     await asyncio.sleep(.05)
                 if len(candidates)!=1:raise ValueError("没有唯一的上传操作记录")
                 candidates[0]["files"]=names
+                if capture.assist:
+                    capture.assist.note=f"已选择 {len(names)} 个附件，剩余 {len(remaining)} 个。请核对网页。"
+                    await capture.assist.render()
                 capture.flush()
             except Exception:
+                if capture.assist:
+                    await capture.assist.show("record","未能核对附件，请检查页面，避免重复提交。",True)
                 capture.gaps.append("unconfirmed-upload")
                 capture.flush()
                 capture._write(capture.folder/"upload-error.txt","未能核对附件操作。请检查网页上的文件，避免重复提交。")
     page.on("filechooser",choose)
+
+async def install_guide(cap,page,url,stop):
+    from .page_assist import PageAssist
+    request=cap.folder/"page-request.json"
+    async def handle(action,data):
+        if action=="start":
+            await ready_business_page(page,url)
+            await ui.show("starting")
+            cap._write(request,json.dumps({"action":"start"}))
+        elif action=="fill":
+            await ui.fill(cap,data)
+        elif action=="ambiguous":
+            await ui.show("record","无法唯一定位此控件。可选「这步手动办」，下次仍会暂停等待。",True)
+        elif action=="pause":
+            cap.paused=True
+            await ui.show("manual")
+        elif action=="resume":
+            cap.actions[-1]["manualAfter"]=True
+            cap.flush()
+            cap.pending.clear()
+            cap.paused=False
+            await ui.show("record","已保留手动步骤。请继续示范。")
+        elif action=="finish":
+            cap.paused=True
+            cap.flush()
+            try:
+                manifest=json.loads(cap.sidecar.read_text())
+                hashes=guided_hashes(ui.fields)
+                program=import_codegen(cap.raw.read_text(),url,"示范",manifest,field_hashes=hashes)
+                check_guided_inputs(program,manifest,ui.file_count,hashes)
+                if not any(s["action"]!="goto" or s.get("manualAfter") for s in program["steps"]):
+                    raise ValueError("还没有记录操作，请继续示范。")
+            except (ValueError,SyntaxError) as exc:
+                reason=str(exc) if isinstance(exc,ValueError) else "录制脚本不完整，请核对实际结果。"
+                await ui.show("incomplete",reason,True)
+            else:
+                await ui.show("confirm")
+        elif action=="back":
+            cap.paused=False
+            await ui.show("record")
+        elif action in {"accept","reject"}:
+            cap.flush()
+            await ui.show("saving")
+            cap._write(request,json.dumps({"action":action}))
+            stop.set()
+    ui=PageAssist(page,url,handle)
+    await ui.install()
+    cap.assist=ui
+
 
 async def wait_for_recording_start(folder,context,page,url,stop,cap):
     """No Codegen/observer is attached while the human prepares the session."""
@@ -165,17 +231,25 @@ async def wait_for_recording_start(folder,context,page,url,stop,cap):
     def report(value):cap._write(status,json.dumps(value,ensure_ascii=False))
     report({"state":"PREPARE","ready":True})
     while not stop.is_set():
+        if cap.assist and (folder/"guide-error").exists():
+            (folder/"guide-error").unlink(missing_ok=True)
+            await cap.assist.show("login","本轮资料未就绪，请检查 Studio 提示。",True)
         if command.exists():
             try:
                 message=json.loads(command.read_text());command.unlink(missing_ok=True)
                 cid=message["id"]
                 business=await ready_business_page(page,url)
             except (OSError,ValueError,KeyError) as exc:
+                if cap.assist:await cap.assist.show("login","请确认已登录并返回业务页面。",True)
                 report({"state":"PREPARE","ready":True,"id":locals().get("cid"),"error":str(exc) if isinstance(exc,ValueError) else "登录准备尚未完成"})
             else:
                 try:
                     # Record the actual business URL, not authentication history.
                     cap.actions.append({"code":"    page.goto("+repr(business)+")","action":"navigate","proof":None})
+                    values=folder/"guided-fields.json"
+                    if cap.assist and values.exists():
+                        cap.assist.fields=json.loads(values.read_text())
+                        values.unlink(missing_ok=True)
                     pending=folder/"guided-files.json"
                     if pending.exists():
                         try:
@@ -184,7 +258,11 @@ async def wait_for_recording_start(folder,context,page,url,stop,cap):
                             pending.unlink(missing_ok=True)
                         for item in batch:item["buffer"]=base64.b64decode(item["buffer"],validate=True)
                         await attach_files(page,cap,batch,business)
+                        if cap.assist:
+                            cap.assist.file_count=len(batch)
+                            cap.assist.note=f"点击网页添加附件，自动选择本轮 {len(batch)} 个文件。"
                     await attach(context,cap,existing_page=page)
+                    if cap.assist:await cap.assist.show("record")
                     cap.flush()
                 except Exception:
                     report({"state":"ERROR","ready":False,"id":cid,"error":"业务录制启动失败；请重新打开页面"})
@@ -210,6 +288,8 @@ async def main(folder,url,prepare=False):
             page=context.pages[0] if context.pages else await context.new_page()
             page.on("close",lambda *_:stop.set())
             if prepare:
+                if (folder/"guided-ui").exists():
+                    await install_guide(cap,page,url,stop)
                 try:await page.goto(url,wait_until="domcontentloaded")
                 except Exception:pass
                 if not await wait_for_recording_start(folder,context,page,url,stop,cap):return

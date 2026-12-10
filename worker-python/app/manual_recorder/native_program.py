@@ -243,6 +243,8 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
     if calls[0][1].func.attr!="goto":
         calls.insert(0,(0,ast.parse(f"page.goto({entry!r})",mode="eval").body))
     proofs=evidence_for_source(source,context_manifest)
+    manifest=context_manifest if valid_manifest(source,context_manifest) else {}
+    manual=set(manifest.get("manualAfter",[]))
     params=[];bindings={};compiled=[]
     def parameter(kind,old,target):
         name=f"{'file' if kind=='file' else 'field'}_{len(params)+1:03}"
@@ -253,6 +255,8 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
             bindings[old]=name
             digest=hashlib.sha256(old.replace("\r\n","\n").strip().encode()).hexdigest()
             matches=[key for key,value in (field_hashes or {}).items() if value==digest]
+            recorded=manifest.get("fields",{}).get(str(line))
+            if recorded in matches:matches=[recorded]
             if len(matches)==1:
                 params[-1].update(workflowField=matches[0],label={"body":"正文","recipient":"收件人","subject":"主题"}[matches[0]])
         return param_ref(name)
@@ -315,6 +319,7 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
         ast.fix_missing_locations(call)
         action,bound=action_call(call,{p["name"] for p in params},scope)
         steps.append(metadata(call,action,bound,str(i),line,proofs.get(line)))
+        if line in manual:steps[-1]["manualAfter"]=True
         body.append("    "+ast.unparse(call))
     native_body="def recorded(page, params):\n"+"\n".join(body)+"\n"
     result={"version":3,"title":title.strip()[:120],"entry":entry,"steps":steps,

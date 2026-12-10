@@ -35,12 +35,12 @@ async function handle(action,data) {
     }else if(action==='review'){
       current=await request(id+'/review',{accepted:data.accepted,feedback:data.feedback})
     }else if(action==='status')current=await request(id)
-    else if(['login','record','stop','login-ready'].includes(action)){
+    else if(['login','record','stop','login-ready','guide-error'].includes(action)){
       current=await request(id+'/'+action,action==='login-ready'?{ready:true}:{})
     }else throw Error('不支持的网页操作')
   }
-  const {id,status,error,preparationReady,program,python,runs,browserRunning}=current
-  return {id,status,error,preparationReady,program,python,browserRunning,last:runs.at(-1)}
+  const {id,status,error,pageAction,pageDecision,preparationReady,program,python,runs,browserRunning}=current
+  return {id,status,error,pageAction,pageDecision,preparationReady,program,python,browserRunning,last:runs.at(-1)}
 }
 if(window.parent!==window&&allowed.includes(parentOrigin)&&nonce){
   window.addEventListener('message',async e=>{

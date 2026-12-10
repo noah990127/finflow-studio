@@ -244,7 +244,12 @@ class NativeStep:
     async def target(self,locator):
         run=self.runner
         if origin(run.page.url)!=run.scope:raise ValueError("页面已离开授权站点")
-        loc=await native_target(locator,self.step,self.record)
+        try:
+            loc=await native_target(locator,self.step,self.record)
+        except ValueError:
+            if not run.assist or run.receipt["submission"]!="NOT_STARTED":raise
+            await run.assist("未找到唯一的操作位置。请恢复到原页面，不要手动提交。继续后只会重新定位一次。")
+            loc=await native_target(locator,self.step,self.record)
         if origin(run.page.url)!=run.scope:raise ValueError("等待控件时页面已离开授权站点")
         self.loc=loc
         try:self.record["beforeContext"]=normalize_state(await asyncio.wait_for(loc.evaluate(DESCRIBE_JS),.7))
@@ -284,8 +289,12 @@ class NativeStep:
             # inputs to still exist at final submit.
             try:
                 actual=await asyncio.wait_for(loc.evaluate("el=>typeof el.value==='string'?el.value:el.innerText"),1)
-                self.record["inputObserved"]=actual==resolve(s["args"],run.values)[0]
+                self.record["inputObserved"]=actual.replace("\r\n","\n").strip()==resolve(s["args"],run.values)[0].replace("\r\n","\n").strip()
             except Exception:self.record["inputObserved"]=None
+            if self.record["inputObserved"] is not True and any(
+                    field.get("workflowField") and {"param":field["name"]} in s["args"]
+                    for field in run.program["parameters"]):
+                raise ValueError("网页未保留本轮填写内容，已暂停后续操作")
         if s["action"]=="set_input_files":
             args=resolve(s["args"],run.values)
             requested=args[0] if isinstance(args[0],list) else [args[0]]
@@ -301,7 +310,8 @@ class NativeStep:
             await run.page.wait_for_timeout(1000)
 
 class NativeRun:
-    def __init__(self,program,page,values,receipt,report):
+    def __init__(self,program,page,values,receipt,report,assist=None):
+        self.assist=assist
         self.program=program;self.page=page;self.values=values;self.receipt=receipt;self.report=report
         self.scope=origin(program["entry"]);self.by_id={s["id"]:s for s in program["steps"]}
     @asynccontextmanager
@@ -310,6 +320,10 @@ class NativeRun:
         self.receipt["entries"].append(record);self.report(self.receipt)
         try:
             yield NativeStep(self,s,record)
+            if s.get("manualAfter"):
+                if not self.assist:raise ValueError("此步骤需要人工协助")
+                await self.assist("请完成示范时保留的手动步骤，完成后继续。")
+                record["manualConfirmed"]=True
             if origin(self.page.url)!=self.scope:raise ValueError("页面已离开授权站点")
             record["state"]="RETURNED";self.receipt["completed"]+=1;self.report(self.receipt)
         except asyncio.CancelledError:
@@ -322,7 +336,7 @@ class NativeRun:
             self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
             self.report(self.receipt);raise
 
-async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None):
+async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None,assist=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
     procedure=compile_native(program)
@@ -360,7 +374,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                 # Keep the native dialog closed until set_input_files runs.
                 if files:page.on("filechooser",lambda chooser:None)
                 await install_resource_guard(context,scope)
-                run=NativeRun(program,page,values,receipt,report)
+                run=NativeRun(program,page,values,receipt,report,assist)
                 try:
                     # This is a single compiled native Playwright function,
                     # not a loop interpreting action or locator opcodes.

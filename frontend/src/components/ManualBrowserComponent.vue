@@ -5,7 +5,7 @@ import { api, type GuidedPrompt } from '../api/client'
 const props=defineProps<{taskId:string}>()
 const emit=defineEmits<{finished:[]}>()
 type Field={kind:'text'|'file';name:string;label:string;workflowField?:string}
-type State={id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
+type State={pageAction?:string;pageDecision?:string;id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
   program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
 const frame=ref<HTMLIFrameElement>(), prompt=shallowRef<GuidedPrompt>(), state=shallowRef<State>()
@@ -34,7 +34,7 @@ function act(action:string){
 }
 function poll(){
   clearTimeout(timer)
-  if(!closed&&!done.value&&['LOGIN_OPEN','REPLAY_LOGIN','REPLAYING','RECORDING'].includes(code.value||'')){
+  if(!closed&&!done.value&&['LOGIN_OPEN','REPLAY_LOGIN','REPLAYING','RECORDING','REVIEW'].includes(code.value||'')){
     timer=setTimeout(()=>{if(!busy.value&&!waiting)send('status');else poll()},900)
   }
 }
@@ -61,8 +61,18 @@ async function receive(e:MessageEvent){
   if(e.data.type==='ready'){clearTimeout(connection);await init();return}
   if(e.data.type!=='result'||e.data.seq!==seq)return
   waiting=false;busy.value=false
-  if(e.data.error){error.value=e.data.error;poll();return}
+  if(e.data.error){
+    error.value=e.data.error
+    if(state.value?.pageAction==='start'){state.value={...state.value,pageAction:undefined};send('guide-error');return}
+    poll();return
+  }
   state.value=e.data.value
+  if(demo.value && state.value?.pageAction==='start' && state.value.preparationReady){await startDemo();return}
+  if(demo.value && ['accept','reject'].includes(state.value?.pageAction||'')){act('stop');return}
+  if(demo.value && state.value?.pageDecision==='reject'){await finish(false);return}
+  if(demo.value && code.value==='DRAFT' && state.value?.pageDecision){
+    await finish(state.value.pageDecision==='accept');return
+  }
   if(code.value==='REJECTED'||code.value==='ACCEPTED')await finish(code.value==='ACCEPTED')
   else poll()
 }
@@ -84,7 +94,7 @@ async function startDemo(){
     const files:File[]=[]
     for(const ref of job.files)files.push(await fileFor(ref))
     if(!closed)send('record',{files,fields:{...defaults.value}})
-  }catch(e){error.value=(e as Error).message;busy.value=false;poll()}
+  }catch(e){error.value=(e as Error).message;busy.value=false;send('guide-error')}
 }
 async function copy(key:string){
   try{
@@ -155,7 +165,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
       <div v-if="demo && ['LOGIN_OPEN','RECORDING'].includes(code||'')">
         <p v-if="prompt.files.length">示范时，请在 {{ site }} 点击添加附件。本轮文件会自动选中，无需下载。提交前请核对文件名。</p>
         <template v-if="Object.keys(defaults).length">
-          <p>复制后粘贴到网页对应位置。下次会带入新一轮内容。</p>
+          <p>网页内可直接选择内容。需要时也可以手动复制。</p>
           <button v-for="(_,key) in defaults" :key="key" class="secondary" @click="copy(String(key))">{{ copied===key?'已复制':'复制' }}{{ labels[key] }}</button>
           <details><summary>查看本轮内容</summary>
             <label v-for="(value,key) in defaults" :key="key">{{ labels[key] }}<textarea readonly :value="value"/></label>
@@ -163,15 +173,15 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
         </template>
       </div>
       <template v-if="demo && ['NEW','READY'].includes(code||'')">
-        <p>第一次请你在 {{ site }} 办理一遍。下次执行时，系统会按这次操作办理。</p>
+        <p>在 {{ site }} 按右下角 Nexus 提示示范一次。点击明确的空字段会填入本轮内容。<span v-if="prompt.files.length">点击添加附件会带入上面的文件。</span></p>
         <button :disabled="busy" @click="act('login')">打开网页</button>
       </template>
       <template v-else-if="code==='LOGIN_OPEN'">
-        <p>如需登录，请先在打开的网页里登录。进入业务页面后再开始示范。</p>
+        <p>登录后，在业务网页右下角点击「开始示范」。</p>
         <button :disabled="busy || !state.preparationReady" @click="startDemo">{{ prompt.files.length?'开始示范并带入附件':'开始示范' }}</button>
       </template>
       <template v-else-if="code==='RECORDING'">
-        <p>请在网页中照常办理一次。提交后回到这里结束示范，系统不会再次提交。</p>
+        <p>请在业务网页操作，完成后在右下角结束示范并确认结果。</p>
         <button :disabled="busy" @click="act('stop')">结束示范</button>
       </template>
       <template v-else-if="reviewing">
@@ -195,7 +205,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
         <button :disabled="busy" @click="replay">打开网页继续</button>
       </template>
       <template v-else-if="code==='REPLAY_LOGIN'">
-        <p>请先在网页里登录。确认后会按上次示范自动办理一次，请勿手动提交。</p>
+        <p>登录后在网页右下角确认办理一次，请勿手动提交。</p>
         <button :disabled="busy" @click="act('login-ready')">已登录，确认办理一次</button>
       </template>
       <p v-else-if="code==='REPLAYING'">正在网页中办理，请勿重复操作。</p>
