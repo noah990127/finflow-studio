@@ -1,75 +1,175 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Globe, X } from 'lucide-vue-next'
-import { api, type ManualBrowserVersion, type ManualBrowserComponentPayload } from '../api/client'
-const props=defineProps<{projectId:string;sessionId:string;stageId:string;stageTitle:string}>()
-const emit=defineEmits<{saved:[]}>()
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { api, type GuidedPrompt } from '../api/client'
+
+const props=defineProps<{taskId:string}>()
+const emit=defineEmits<{finished:[]}>()
+type Field={kind:'text'|'file';name:string;label:string}
+type State={id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
+  program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
-const versions=ref<ManualBrowserVersion[]>([]), error=ref(''), open=ref(false), loading=ref(false), frame=ref<HTMLIFrameElement>()
-const nonce=ref(''), selected=ref<ManualBrowserVersion>(), restore=ref<Record<string,unknown>>(), bridgeReady=ref(false)
-let revision=0
-const url=computed(()=>origin+'/?'+new URLSearchParams({studio:'1',workflowId:props.sessionId,stepId:props.stageId,title:props.stageTitle,parentOrigin:location.origin,nonce:nonce.value,...(selected.value?{recordId:selected.value.recorderId}:{})}))
-async function load(){
-  const key=++revision; loading.value=true; error.value=''
-  try { const data=await api.manualBrowserVersions(props.projectId,props.sessionId,props.stageId); if(key===revision)versions.value=data }
-  catch(e){if(key===revision)error.value=e instanceof Error?e.message:'读取网页组件失败'}
-  finally{if(key===revision)loading.value=false}
+const frame=ref<HTMLIFrameElement>(), prompt=shallowRef<GuidedPrompt>(), state=shallowRef<State>()
+const nonce=crypto.randomUUID()
+const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
+const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
+const values=ref<Record<string,string>>({}), uploads=new Map<string,File>()
+const fields=computed(()=>state.value?.program?.parameters??[])
+const fileFields=computed(()=>fields.value.filter(f=>f.kind==='file'))
+const code=computed(()=>state.value?.status)
+const site=computed(()=>prompt.value?new URL(prompt.value.url).hostname:'')
+const demo=computed(()=>!prompt.value?.saved)
+const reviewing=computed(()=>demo.value ? code.value==='DRAFT' : ['REVIEW','ACCEPTED','REJECTED'].includes(code.value||''))
+let seq=0, closed=false, waiting=false
+let timer:ReturnType<typeof setTimeout>|undefined
+const connection=setTimeout(()=>{if(!prompt.value)error.value='暂时无法连接本机浏览器，请确认网页服务已启动。'},8000)
+function send(action:string,data:Record<string,unknown>={}){
+  waiting=true
+  frame.value?.contentWindow?.postMessage({nonce,action,seq:++seq,data:{...data,taskId:props.taskId}},origin)
 }
-function close(){open.value=false;bridgeReady.value=false;restore.value=undefined;nonce.value=''}
-watch(()=>[props.projectId,props.sessionId,props.stageId],()=>{close();versions.value=[];void load()},{immediate:true})
-async function show(item?:ManualBrowserVersion){
-  error.value='';selected.value=item;restore.value=undefined
-  const refKey=revision
-  try{if(item)restore.value=(await api.manualBrowserVersion(props.projectId,props.sessionId,props.stageId,item.id)).program}
-  catch(e){error.value=e instanceof Error?e.message:'技术组件无法读取';return}
-  if(refKey!==revision)return
-  nonce.value=crypto.randomUUID();bridgeReady.value=false;open.value=true
+function act(action:string){
+  if(busy.value)return
+  error.value='';busy.value=true;clearTimeout(timer);send(action)
 }
-async function receive(event:MessageEvent){
-  if(!open.value||event.origin!==origin||event.source!==frame.value?.contentWindow)return
-  const m=event.data
-  if(!m||m.nonce!==nonce.value||m.workflowId!==props.sessionId||m.stepId!==props.stageId)return
-  if(m.type==='nexus-manual-ready'){
-    bridgeReady.value=true
-    if(restore.value)frame.value?.contentWindow?.postMessage({type:'nexus-manual-restore',nonce:nonce.value,workflowId:props.sessionId,stepId:props.stageId,program:JSON.parse(JSON.stringify(restore.value))},origin)
-    return
+function poll(){
+  clearTimeout(timer)
+  if(!closed&&!done.value&&['LOGIN_OPEN','REPLAY_LOGIN','REPLAYING','RECORDING'].includes(code.value||'')){
+    timer=setTimeout(()=>{if(!busy.value&&!waiting)send('status');else poll()},900)
   }
-  if(m.type!=='nexus-manual-save')return
-  const key=revision, activeNonce=nonce.value
+}
+async function init(){
   try{
-    await api.saveManualBrowserVersion(props.projectId,props.sessionId,props.stageId,m.payload as ManualBrowserComponentPayload)
-    if(key!==revision||activeNonce!==nonce.value)return
-    emit('saved');await load()
-    frame.value?.contentWindow?.postMessage({type:'nexus-manual-saved',nonce:activeNonce,workflowId:props.sessionId,stepId:props.stageId},origin)
-  }catch(e){if(key===revision){error.value=e instanceof Error?e.message:'组件保存失败';frame.value?.contentWindow?.postMessage({type:'nexus-manual-save-error',nonce:activeNonce,workflowId:props.sessionId,stepId:props.stageId},origin)}}
+    prompt.value=await api.guidedPrompt(props.taskId)
+    if(!closed)send('init',prompt.value)
+  }catch(e){error.value=(e as Error).message}
+}
+async function receive(e:MessageEvent){
+  if(closed||e.origin!==origin||e.source!==frame.value?.contentWindow||e.data?.nonce!==nonce)return
+  if(e.data.type==='ready'){clearTimeout(connection);await init();return}
+  if(e.data.type!=='result'||e.data.seq!==seq)return
+  waiting=false;busy.value=false
+  if(e.data.error){error.value=e.data.error;poll();return}
+  state.value=e.data.value
+  if(code.value==='REJECTED'||code.value==='ACCEPTED')await finish(code.value==='ACCEPTED')
+  else poll()
+}
+function download(file:GuidedPrompt['files'][number]){
+  return '/api/files/'+encodeURIComponent(file.resourceId)+'/download?version='+file.version
+}
+async function replay(){
+  const job=prompt.value
+  if(!job||busy.value||demo.value)return
+  busy.value=true;error.value=''
+  try{
+    const files:Record<string,File>={}, params:Record<string,string>={}
+    if(job.files.length && job.files.length!==fileFields.value.length)throw Error('本轮文件数量和示范不一致，请先核对资料。')
+    for(const f of fields.value){
+      if(f.kind==='text'){
+        const v=values.value[f.name]??''
+        if(!v.trim())throw Error('请填写'+f.label)
+        params[f.name]=v
+      }else{
+        const ref=job.files[fileFields.value.indexOf(f)]
+        if(ref){
+          const response=await fetch(download(ref),{credentials:'same-origin'})
+          if(!response.ok)throw Error('未能读取本轮文件 '+ref.name)
+          files[f.name]=new File([await response.blob()],ref.name)
+        }else{
+          const file=uploads.get(f.name)
+          if(!file)throw Error('请选择'+f.label)
+          files[f.name]=file
+        }
+      }
+    }
+    if(!closed)send('run',{params,files})
+  }catch(e){error.value=(e as Error).message;busy.value=false}
+}
+function choose(name:string,event:Event){
+  const file=(event.target as HTMLInputElement).files?.[0]
+  if(file)uploads.set(name,file);else uploads.delete(name)
+}
+async function finish(accepted:boolean){
+  if(busy.value||done.value||!state.value)return
+  const r=state.value
+  busy.value=true;error.value=''
+  try{
+    if(!demo.value&&r.status==='REVIEW'){send('review',{accepted,feedback:feedback.value});return}
+    if(accepted&&!demo.value&&(r.last?.id!==props.taskId||!r.last?.accepted||r.last.programHash!==prompt.value?.saved?.version.programHash))
+      throw Error('本轮执行记录与已保存操作不一致，请核对。')
+    if(accepted&&demo.value&&(!r.program||!r.python||r.status!=='DRAFT'))throw Error('操作还没有完整保存。')
+    await api.guidedDecision(props.taskId,{accepted,feedback:feedback.value,
+      recording:demo.value&&accepted?{recordId:r.id,program:r.program,script:r.python,verified:false}:null,
+      replayHash:demo.value?null:r.last?.programHash})
+    done.value=true;emit('finished')
+  }catch(e){error.value=(e as Error).message}
+  finally{if(!waiting)busy.value=false}
 }
 window.addEventListener('message',receive)
-onBeforeUnmount(()=>{window.removeEventListener('message',receive);close()})
+onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);window.removeEventListener('message',receive)})
 </script>
+
 <template>
-  <details class="manual-component">
-    <summary><Globe :size="15"/> <span>技术组件 · 网页固定脚本</span><small>{{ versions.length?versions.length+' 个版本':'未录制' }}</small></summary>
-    <p v-if="loading">读取技术组件中…</p>
-    <p v-if="error" role="alert" class="manual-error">{{ error }}</p>
-    <div v-for="v in versions" :key="v.id" class="manual-version">
-      <div><strong>{{ v.title }}</strong><small>{{ v.stepCount }} 步 · {{ v.status==='VERIFIED'?'人工验收通过':'已录制，待验收' }}</small></div>
-      <button class="text-button" @click="show(v)">打开 / 执行</button>
-      <a v-for="a in v.artifacts.filter(x=>x.part==='script')" :key="a.resourceId" :href="'/api/files/'+a.resourceId+'/download?version='+a.version">脚本</a>
-    </div>
-    <button class="text-button" @click="show()">＋ 录制网页操作</button>
-    <p class="muted">只绑定当前工序，不改变原工作流。登录和业务验收由人工完成。</p>
-  </details>
-  <Teleport to="body">
-    <div v-if="open" class="manual-overlay" role="dialog" aria-modal="true" aria-label="网页操作技术组件">
-      <section class="manual-dialog">
-        <header><div><strong>网页操作技术组件</strong><small>{{ stageTitle }}</small></div><button class="text-button" @click="close" aria-label="关闭录制面板"><X :size="20"/></button></header>
-        <p v-if="error" class="manual-error" role="alert">{{ error }}；录制仍保留在本机。</p>
-        <p v-if="!bridgeReady" class="manual-hint">正在连接本机录制服务。如果未打开，请启动独立录制服务后重试。</p>
-        <iframe ref="frame" :src="url" title="人工录制与重放" class="manual-frame"/>
-      </section>
-    </div>
-  </Teleport>
+  <section class="web-assist" aria-label="网页办理" aria-live="polite">
+    <iframe hidden ref="frame" :src="src" title="网页连接" />
+    <p v-if="done">已收到确认，正在更新工作进度…</p>
+    <template v-else-if="prompt && state">
+      <strong>{{ prompt.title }}</strong>
+      <details><summary>查看办理要求</summary><p>{{ prompt.goal }}</p></details>
+      <div v-if="prompt.files.length" class="files">本轮资料
+        <a v-for="f in prompt.files" :key="f.resourceId" :href="download(f)" :download="f.name">{{ f.name }}</a>
+      </div>
+      <template v-if="demo && ['NEW','READY'].includes(code||'')">
+        <p>第一次请你在 {{ site }} 办理一遍。下次执行时，系统会按这次操作办理。</p>
+        <button :disabled="busy" @click="act('login')">打开网页</button>
+      </template>
+      <template v-else-if="code==='LOGIN_OPEN'">
+        <p>如需登录，请先在打开的网页里登录。进入业务页面后再开始示范。</p>
+        <button :disabled="busy || !state.preparationReady" @click="act('record')">开始示范</button>
+      </template>
+      <template v-else-if="code==='RECORDING'">
+        <p>请在网页中照常办理一次。提交后回到这里结束示范，系统不会再次提交。</p>
+        <button :disabled="busy" @click="act('stop')">结束示范</button>
+      </template>
+      <template v-else-if="reviewing">
+        <p>{{ demo?'这次操作已经记录。请确认网页上的实际办理结果。':'请查看网页上的实际结果，确认是否符合要求。' }}</p>
+        <template v-if="rejecting || code==='REJECTED'">
+          <textarea v-model="feedback" placeholder="哪里需要调整？（选填）" />
+          <button :disabled="busy" @click="finish(false)">不通过，停止本次办理</button>
+        </template>
+        <template v-else>
+          <button :disabled="busy" @click="finish(true)">结果正确，继续</button>
+          <button class="secondary" :disabled="busy" @click="rejecting=true">结果不对</button>
+        </template>
+      </template>
+      <template v-else-if="!demo && code==='CONFIGURED' && state.last?.id!==taskId">
+        <p>请核对本轮内容。操作会在你确认登录后执行一次。</p>
+        <template v-for="f in fields" :key="f.name">
+          <label v-if="f.kind==='text'">{{ f.label }}<textarea v-if="/正文|说明|备注/.test(f.label)" v-model="values[f.name]"/><input v-else v-model="values[f.name]"/></label>
+          <label v-else-if="!prompt.files.length">{{ f.label }}<input type="file" @change="choose(f.name,$event)"/></label>
+          <p v-else>{{ f.label }} · {{ prompt.files[fileFields.indexOf(f)]?.name }}</p>
+        </template>
+        <button :disabled="busy" @click="replay">打开网页继续</button>
+      </template>
+      <template v-else-if="code==='REPLAY_LOGIN'">
+        <p>请先在网页里登录。确认后会按上次示范自动办理一次，请勿手动提交。</p>
+        <button :disabled="busy" @click="act('login-ready')">已登录，确认办理一次</button>
+      </template>
+      <p v-else-if="code==='REPLAYING'">正在网页中办理，请勿重复操作。</p>
+      <template v-else>
+        <p>这一步无法继续。请先查看网站上的实际结果，避免重复提交。</p>
+        <button class="secondary" :disabled="busy" @click="finish(false)">保留进度并停止</button>
+      </template>
+      <p v-if="state.error" role="alert">{{ state.error }}</p>
+    </template>
+    <p v-else-if="!error">正在准备网页操作…</p>
+    <p v-if="error" role="alert">{{ error }}</p>
+  </section>
 </template>
+
 <style scoped>
-.manual-component{border:1px solid #dbe4ee;border-radius:9px;padding:12px 16px;margin:14px 0;color:#344960}.manual-component summary{cursor:pointer;display:flex;gap:8px;align-items:center;font-weight:600}.manual-component summary small{margin-left:auto;font-weight:400;color:#64748b}.manual-component p{margin:10px 0;font-size:13px}.manual-version{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid #e7edf4}.manual-version>div{flex:1;min-width:0;overflow-wrap:anywhere}.manual-version small,.manual-dialog header small{display:block;color:#64748b;font-size:12px;margin-top:4px}.manual-version a{font-size:13px;color:#2368ce}.manual-error{padding:9px;color:#a14b22;background:#fff3e8}.manual-overlay{position:fixed;inset:0;background:#13233866;z-index:4000;display:grid;place-items:center;padding:20px}.manual-dialog{background:white;border-radius:12px;width:min(1120px,100%);height:min(860px,100%);display:flex;flex-direction:column;overflow:hidden}.manual-dialog header{border-bottom:1px solid #dbe4ee;padding:14px 20px;display:flex;align-items:center;justify-content:space-between}.manual-hint{font-size:13px;color:#64748b;padding:8px 20px}.manual-frame{flex:1;width:100%;min-height:0;border:0}.muted{color:#64748b}
+.web-assist{padding:16px 20px;margin:12px 0;background:#f4f8ff;border:1px solid #dce8f9;border-radius:10px;line-height:1.6;overflow-wrap:anywhere}
+.web-assist summary{cursor:pointer;color:#416186;font-size:13px;margin-top:4px}.web-assist p,.files{margin:6px 0 10px;font-size:14px;color:#475f7b}.files a{margin-left:12px;color:#205eb9}
+.web-assist button{border:0;border-radius:7px;padding:9px 16px;background:#2468ce;color:white;cursor:pointer;margin:4px 10px 0 0}
+.web-assist button:disabled{opacity:.55;cursor:wait}.web-assist .secondary{background:white;color:#28558b;border:1px solid #c5d5e9}
+.web-assist label{display:block;margin:8px 0;font-size:14px}.web-assist input,.web-assist textarea{display:block;width:100%;padding:8px;border:1px solid #c5d5e9;border-radius:6px;font:inherit;background:white;box-sizing:border-box}
+.web-assist [role=alert]{color:#a04422}
 </style>

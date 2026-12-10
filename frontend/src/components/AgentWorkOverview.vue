@@ -7,7 +7,6 @@ import { useAssistantStore } from '../stores/assistant'
 import ResourceWorkbench from './ResourceWorkbench.vue'
 import NativeDocument from './NativeDocument.vue'
 import WorkExecution from './WorkExecution.vue'
-import ManualBrowserComponent from './ManualBrowserComponent.vue'
 import { withFixedExecution } from '../domain/fixedWork'
 import { isNativeDocument } from '../domain/nativeDocument'
 import { ElMessageBox } from 'element-plus'
@@ -167,7 +166,6 @@ function readable(text: string) {
       </div>
       <div v-if="question && stage?.status !== 'WAITING_INPUT'" class="work-question" role="status"><span>{{ question }}</span><button class="text-button" @click="talk">补充说明<ArrowRight :size="14"/></button></div>
       <template v-if="stage">
-        <ManualBrowserComponent v-if="!shared" :project-id="project.id" :session-id="work.sessionId" :stage-id="stage.id" :stage-title="stage.title" @saved="emit('resourcesChanged')"/>
         <div v-if="stage.question && stage.status === 'WAITING_INPUT'" class="work-question"><strong>需要你的输入</strong><p>{{ stage.question }}</p><button class="text-button" @click="requestFeedback()">补充输入<ArrowRight :size="14"/></button></div>
         <template v-if="stage">
           <WorkResults v-if="stageResults.length" :work="work" :state="resultState" :stage-id="stage.id" :resources="resources" :share-id="shared?.id" @talk="talk" @open-resource="emit('openResource', $event)" @resources-changed="emit('resourcesChanged')" @open-source="emit('openSource', $event)" @manage-data="emit('manageData')" @use-as-input="emit('useAsInput', $event)" @delete-resource="emit('deleteResource', $event)"/>

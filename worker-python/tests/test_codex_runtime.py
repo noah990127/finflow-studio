@@ -71,7 +71,7 @@ class Process:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['completed', 'reconnect', 'incomplete', 'error', 'approval', 'timeout', 'cancel'])
+@pytest.mark.parametrize('outcome', ['completed', 'reconnect', 'incomplete', 'error', 'approval', 'guided', 'timeout', 'cancel'])
 async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
     monkeypatch.setattr(llm, '_codex_cli_path', lambda: '/codex')
     monkeypatch.setattr(llm, '_codex_cli_model', lambda: '')
@@ -83,6 +83,8 @@ async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
         root = Path(kwargs['cwd'])
         assert 'SECRET' not in kwargs['env']
         assert (root / 'gateway.json').stat().st_mode & 0o777 == 0o600
+        if outcome == 'guided':
+            (root / 'guided.pending').touch()
         if outcome == 'approval':
             (root / 'approval.json').write_text(json.dumps({'toolName': 'resource.delete', 'arguments': {'resource_id': 'f'}}))
         events = [
@@ -114,7 +116,9 @@ async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
     else:
         events = [event async for event in run_codex_stream(req)]
         assert events[-1]['type'] == ('waiting_confirmation' if outcome == 'approval' else 'completed')
-        if outcome != 'approval':
+        if outcome == 'guided':
+            assert '我的工作' in events[-1]['content']
+        elif outcome != 'approval':
             assert events[-1]['content'] == '已完成'
             assert [e for e in events if e['type'] == 'usage'] == [{'type':'usage', 'inputTokens':120, 'outputTokens':30, 'cachedInputTokens':80}]
             assert [e['message'] for e in events if e['type'] == 'message'] == ['正在处理', '已', '已完成']

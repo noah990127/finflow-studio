@@ -107,7 +107,18 @@ public class TechnicalWorkflowPlanService {
         return jdbc.sql("select component_id,status,step_id,bound_args_json,output_json,error_detail from technical_component_execution where run_id=:run order by component_order")
                 .param("run",run).query((rs,n)->new Receipt(rs.getString(1),rs.getString(2),rs.getString(3),
                         json.readValue(rs.getString(4),new TypeReference<Map<String,Object>>(){}),
-                        json.readValue(rs.getString(5),new TypeReference<Map<String,Object>>(){}),rs.getString(6))).list();
+                        json.readValue(rs.getString(5),new TypeReference<Map<String,Object>>(){}),rs.getString(6))).list().stream()
+                .map(this::guidedReceipt).toList();
+    }
+
+    private Receipt guidedReceipt(Receipt receipt) {
+        if (!"DELEGATED".equals(receipt.status()) || !(receipt.output().get("fixedRunId") instanceof String id)) return receipt;
+        return jdbc.sql("select status,error from fixed_work_run where id=:id").param("id",id)
+                .query((row,n)-> switch(row.getString(1)) {
+                    case "SUCCEEDED" -> new Receipt(receipt.componentId(),"SUCCEEDED",receipt.stepId(),receipt.arguments(),receipt.output(),"");
+                    case "FAILED","CANCELED" -> new Receipt(receipt.componentId(),"NEEDS_VERIFICATION",receipt.stepId(),receipt.arguments(),receipt.output(),row.getString(2));
+                    default -> receipt;
+                }).optional().orElse(receipt);
     }
     boolean exists(String run){return jdbc.sql("select count(*) from technical_workflow_plan where run_id=:run").param("run",run).query(Integer.class).single()>0;}
 
@@ -239,6 +250,8 @@ public class TechnicalWorkflowPlanService {
                 result.put("artifacts",bundle.get("artifacts"));
             if(tool.equals("browser.delegate")&&effects.get("browserAgentTask") instanceof Map<?,?> task)
                 result.put("taskId",task.get("id"));
+            if(tool.equals("browser.delegate") && effects.get("guidedBrowserRun") instanceof String id)
+                result.put("fixedRunId",id);
         }
         String state=!success?"FAILED":tool.equals("browser.delegate")?"DELEGATED":"SUCCEEDED";
         // Persist only the typed business output references, not model text or

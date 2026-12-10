@@ -167,7 +167,17 @@ class FixedWorkServiceTest {
         assertThat(works.stages(next.run()).getFirst().outputs()).containsAll(original).hasSize(3);
     }
 
-    @Test void technicalPlanResolvesExactAcceptedVersionHandoffAndDoesNotBypassBrowserAuthorization(){
+    @Autowired GuidedBrowserService guided;
+    private GuidedBrowserService.Prompt webPrompt(Context c) throws Exception {
+        for(int i=0;i<150;i++){
+            var r=fixed.state(c.project(),c.session()).runs().getFirst();
+            if("FAILED".equals(r.status())) throw new AssertionError(r.error());
+            if("WAITING_INPUT".equals(r.status())) return guided.describe(r.interaction().taskId());
+            Thread.sleep(40);
+        }
+        throw new AssertionError("没有进入网页办理");
+    }
+    @Test void technicalPlanResolvesExactAcceptedVersionHandoffAndDoesNotBypassBrowserAuthorization() throws Exception {
         var c=seed();
         var calls=new java.util.concurrent.atomic.AtomicInteger();
         worker.generate=request->{calls.incrementAndGet();String prompt=request.get("prompt").toString();
@@ -198,6 +208,45 @@ class FixedWorkServiceTest {
         execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
         assertThat(calls.get()).isEqualTo(5);
         verify(browserValidation,never()).start(anyString(),anyMap());
+        var domain="mail-technical-fixture.invalid";
+        var grant=UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_user_grant(id,owner_id,kind,scope_key,label,status,created_at,expires_at) values(:id,:owner,'DOMAIN',:key,:domain,'ACTIVE',:now,:expiry)")
+                .param("id",grant).param("owner",ActorContext.current()).param("domain",domain).param("key",HashSupport.sha256("browser-domain:v1:"+domain))
+                .param("now",Instant.now()).param("expiry",Instant.now().plusSeconds(300)).update();
+        try {
+            var dispatched=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+            assertThat(dispatched).as(dispatched.toString()).containsEntry("success",true);
+            assertThat(dispatched).containsKey("guidedBrowserRun").containsEntry("taskComplete",false);
+            var prompt=webPrompt(c);
+            assertThat(prompt.saved()).isNull();
+            assertThat(prompt.files()).extracting(FixedWorkService.Bound::resourceId).containsExactlyElementsOf(generated.stream().map(AgentWorkService.ResourceRef::resourceId).toList());
+            assertThat(calls.get()).isEqualTo(5);
+            var code="async def procedure(page, params, run): pass";
+            var program=Map.<String,Object>of("version",3,"title","模拟操作","entry","https://"+domain+"/","hash","b".repeat(64),
+                    "nativeBody","def recorded(page, params): pass","nativeSource",code,"steps",List.of(Map.of("id","1","action","goto")),"parameters",List.of());
+            var demo=new ManualBrowserComponentService.Save(UUID.randomUUID().toString(),program,code,false);
+            guided.decide(prompt.taskId(),new GuidedBrowserService.Decision(true,"",demo,null));
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+            assertThat(technicalPlans.get(c.run()).orElseThrow().receipts().getLast().status()).isEqualTo("SUCCEEDED");
+            assertThatThrownBy(()->guided.describe(prompt.taskId())).isInstanceOf(IllegalStateException.class);
+            completeAgent(c);
+            var def=fixed.state(c.project(),c.session()).definition();
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),UUID.randomUUID().toString()));
+            var again=webPrompt(c);
+            assertThat(def.verified()).isFalse();
+            assertThat(again.saved().version().status()).isEqualTo("RECORDED");
+            assertThat(again.saved().program()).isEqualTo(program);
+            assertThat(again.files()).hasSize(3);
+            assertThat(again.files()).isNotEqualTo(prompt.files());
+            assertThat(calls.get()).isEqualTo(10);
+            assertThatThrownBy(()->guided.decide(again.taskId(),new GuidedBrowserService.Decision(true,"",null,"wrong"))).isInstanceOf(IllegalArgumentException.class);
+            guided.decide(again.taskId(),new GuidedBrowserService.Decision(true,"",null,"b".repeat(64)));
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+            assertThat(fixed.state(c.project(),c.session()).definition().verified()).isTrue();
+            assertThat(jdbc.sql("select status from manual_browser_component where id=:id")
+                    .param("id",again.saved().version().id()).query(String.class).single()).isEqualTo("VERIFIED");
+            verify(browserValidation,never()).start(anyString(),anyMap());
+        } finally {jdbc.sql("delete from browser_user_grant where id=:id").param("id",grant).update();}
     }
 
     @Test void terminalBrowserHandoffIsArchivedAndLinkedEvenWhenBusinessNeedsVerification(){

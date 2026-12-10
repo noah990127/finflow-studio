@@ -396,3 +396,27 @@ def test_studio_restore_pinned_native_component_without_replaying(tmp_path,monke
         assert c.post("/api/lab/restore-component",json=payload).json()["id"]==r["id"]
         invalid=dict(p,nativeBody=p["nativeBody"]+"\npage.evaluate('not allowed')")
         assert c.post("/api/lab/restore-component",json={**payload,"program":invalid}).status_code==400
+
+
+def test_guided_workflow_refresh_and_replay_are_separate_from_demonstration(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from uuid import uuid4
+    from app.manual_recorder import service
+    monkeypatch.setattr(service, "ROOT", tmp_path)
+    monkeypatch.setattr(service, "records", {})
+    with TestClient(service.app, base_url="http://127.0.0.1", headers={"X-Recorder-Token":service.TOKEN}) as c:
+        endpoint = "/api/lab/guided"
+        first = dict(taskId=str(uuid4()), workflowId="work", stepId="delivery", title="模拟交付", url=URL)
+        initial = c.post(endpoint, json=first).json()
+        assert initial["status"] == "NEW" and initial["runs"] == []
+        assert c.post(endpoint, json=first).json()["id"] == initial["id"]
+        assert c.post(endpoint, json=dict(first,stepId="other")).status_code == 409
+        program = import_codegen(SOURCE, URL, "模拟交付")
+        again = dict(first, taskId=str(uuid4()), program=program)
+        assert c.post(endpoint, json=dict(again,url="https://other.invalid/")).status_code == 400
+        restored = c.post(endpoint, json=again).json()
+        assert restored["status"] == "CONFIGURED" and restored["runs"] == []
+        assert restored["program"]["hash"] == program["hash"]
+        service.records[restored["id"]]["status"] = "REVIEW"
+        assert c.post(endpoint,json=again).json()["status"] == "REVIEW"
+        assert c.post(endpoint,json=dict(again,taskId=str(uuid4()))).status_code == 409

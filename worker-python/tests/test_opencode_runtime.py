@@ -276,3 +276,15 @@ def test_business_modeling_skill_is_discoverable_by_cli_without_gateway_calls(tm
         assert bridge.call('execute', {'tool': 'find_skills', 'arguments': {'name': '../.env'}}) == []
         assert bridge.calls == 0
         assert not (tmp_path / 'approval.json').exists()
+
+
+def test_only_confirmed_guided_dispatch_hands_the_turn_to_studio(tmp_path):
+    config = request().model_dump()
+    config['capabilities'] = [{'id':'work.run_components'}]
+    replies = iter([{'success':True}, {'success':False, 'guidedBrowserRun':'x'},
+                    {'success':True, 'taskComplete':False, 'guidedBrowserRun':'run-id'}])
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200,json=next(replies)))) as client:
+        bridge = GatewayBridge(config, client, tmp_path/'approval.json')
+        for dispatched in [False,False,True]:
+            bridge.call('execute', {'tool':'work.run_components','arguments':{}})
+            assert (tmp_path/'guided.pending').exists() == dispatched

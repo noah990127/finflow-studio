@@ -371,6 +371,42 @@ public class FixedWorkService {
         return retainBrowser(sourceRun,taskId,hash,parametersId,groupedIds,baseDefinitionId,List.of());
     }
     public Definition retainBrowser(String sourceRun, String taskId, String hash, String parametersId,List<String> groupedIds,String baseDefinitionId,List<BrowserAttachmentSupport.Ref> attachmentRefs) {
+        return retainBrowser(sourceRun,taskId,hash,parametersId,groupedIds,baseDefinitionId,attachmentRefs,null);
+    }
+
+    // Start only the newly reached web step. The initial generation already ran.
+    Run startGuided(String sourceRun,String session,String stepId,Map<String,Object> arguments,List<AgentWorkService.Stage> stages) {
+        var project=projectForRun(sourceRun);
+        return tx.execute(status->{
+            lock(session);
+            var ids=arguments.get("stage_ids") instanceof List<?> list ? list.stream().map(Object::toString).toList() : List.<String>of();
+            var selected=BrowserAgentService.boundStages(stages,ids);
+            if(selected.size()!=1 || !selected.getFirst().equals(stages.getLast())) throw new IllegalArgumentException("网页办理需要一个已规划的业务工序");
+            var refs=BrowserAttachmentSupport.parse(arguments.get("attachment_refs"),selected);
+            var prefix=latestDefinition(project,session);
+            var completed=new ArrayList<StageResult>();
+            if(stages.size()>1){
+                if(prefix==null)throw new IllegalStateException("前序成果尚未保存");
+                var job=generationJob(sourceRun,stages.getFirst().id()).orElseThrow(()->new IllegalStateException("缺少本轮生成记录"));
+                if(!"SUCCEEDED".equals(job.status()) || !prefix.implementation().steps().equals(job.plan().steps()) ||
+                        job.stages().size()!=job.plan().steps().size() || job.stages().stream().anyMatch(x->!"SUCCEEDED".equals(x.status())||x.output()==null))
+                    throw new IllegalStateException("前序工序版本不一致，已保留成果");
+                completed.addAll(job.stages());
+            }
+            var definition=retainBrowser(sourceRun,stepId,"","",ids,prefix==null?"":prefix.id(),refs,arguments);
+            var run=start(project,session,new Start(definition.id(),stepId),sourceRun);
+            if(!completed.isEmpty()){
+                completed.add(run.stages().getLast());
+                if(jdbc.sql("update fixed_work_run set stages_json=:stages where id=:id and status='QUEUED'")
+                        .param("stages",json.writeValueAsString(completed)).param("id",run.id()).update()!=1)
+                    throw new IllegalStateException("本次执行状态已变化");
+            }
+            return run;
+        });
+    }
+
+    private Definition retainBrowser(String sourceRun,String taskId,String hash,String parametersId,List<String> groupedIds,
+                                     String baseDefinitionId,List<BrowserAttachmentSupport.Ref> attachmentRefs,Map<String,Object> guided) {
         var project = projectForRun(sourceRun);
         var session = jdbc.sql("select session_id from assistant_run where id=:id").param("id", sourceRun).query(String.class).single();
         authorize(project, session);
@@ -412,13 +448,22 @@ public class FixedWorkService {
             var componentId = componentPlans==null?Optional.<String>empty():componentPlans.componentId(sourceRun,"browser.delegate");
             var stepId = componentId.map(id->"component_"+UUID.nameUUIDFromBytes(id.getBytes(StandardCharsets.UTF_8)).toString().replace("-","").substring(0,20)).orElse(append ? "browser_"+taskId.replace("-","") : "browser");
             var bindings = new ArrayList<FixedWorkDefinition.Input>();
-            bindings.add(new FixedWorkDefinition.Input("parameters",parametersId,null,null));
-            Object parameters = Map.of("$input","parameters","as","json");
-            if (append) parameters = bindBrowserUpstream(project,session,current,prefix,selected,parametersId,bindings,attachmentRefs);
-            var args=new LinkedHashMap<String,Object>(Map.of("sourceTask",taskId,"hash",hash,"parameters",parameters));
+            var args=new LinkedHashMap<String,Object>();
+            if(guided!=null){
+                args.put("slot",taskId);
+                args.put("stage",selected.getFirst().id());
+                args.put("url",guided.get("url"));
+                args.put("goal",guided.get("goal"));
+                if(guided.containsKey("allowed_domains"))args.put("allowed_domains",guided.get("allowed_domains"));
+            } else {
+                bindings.add(new FixedWorkDefinition.Input("parameters",parametersId,null,null));
+                Object parameters = Map.of("$input","parameters","as","json");
+                if (append) parameters = bindBrowserUpstream(project,session,current,prefix,selected,parametersId,bindings,attachmentRefs);
+                args.putAll(Map.of("sourceTask",taskId,"hash",hash,"parameters",parameters));
+            }
             if (!attachmentRefs.isEmpty()) args.put("attachments",bindBrowserAttachments(project,session,append?current:null,prefix,selected,attachmentRefs,bindings));
-            var code = json.writeValueAsString(Map.of("tool","browser.replay","version",1,"arguments",args));
-            var step = new FixedWorkDefinition.Step(stepId,title,"TOOL",code,"浏览器执行结果.md",bindings);
+            var code = json.writeValueAsString(Map.of("tool",guided==null?"browser.replay":"browser.guided","version",1,"arguments",args));
+            var step = new FixedWorkDefinition.Step(stepId,title,"TOOL",code,guided==null?"浏览器执行结果.md":"网页办理记录.md",bindings);
             var groups=new ArrayList<FixedWorkDefinition.BusinessStage>();
             var allSteps=new ArrayList<FixedWorkDefinition.Step>();
             var results=new ArrayList<FixedWorkDefinition.Result>();
@@ -1481,7 +1526,9 @@ public class FixedWorkService {
                                     var task=json.readValue(raw,Map.class);
                                     return task.get("metadata") instanceof Map<?,?> meta && Boolean.TRUE.equals(meta.get("adaptiveRecovery"));
                                 });
-                        if (!adapted) jdbc.sql("update fixed_work_definition set verified=true where id=:id").param("id",run.definitionId()).update();
+                        boolean firstDemo=jdbc.sql("select count(*) from guided_browser_binding where accepted_run_id=:id")
+                                .param("id",id).query(Integer.class).single()>0;
+                        if (!adapted && !firstDemo) jdbc.sql("update fixed_work_definition set verified=true where id=:id").param("id",run.definitionId()).update();
                     }
                 });
             } catch (Exception failure) {

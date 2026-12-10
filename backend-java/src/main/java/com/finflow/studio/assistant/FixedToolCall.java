@@ -19,6 +19,7 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             "document.markdown", Set.of("content"),
             "document.model_view", Set.of("model","view","receipt"),
             "table.update", Set.of("input", "sheet", "keyColumn", "ownerColumn", "columns", "scope", "changes")));
+        map.put("browser.guided",Set.of("slot","stage","url","goal","attachments","allowed_domains"));
         com.finflow.studio.business.BusinessComponents.ALL.forEach(c -> map.put(c.id(),c.parameters()));
         return Collections.unmodifiableMap(map);
     }
@@ -34,6 +35,7 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             case "research.discover" -> "topic";
             case "research.fetch" -> "url";
             case "research.collect" -> "sources";
+            case "browser.guided" -> "slot";
             case "browser.run" -> "script";
             case "browser.replay" -> "sourceTask";
             case "table.update" -> "changes";
@@ -47,6 +49,15 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             for(var key:List.of("input","sheet","keyColumn","ownerColumn","columns","scope"))
                 if(!call.arguments.containsKey(key) || containsBinding(call.arguments.get(key)))throw new IllegalArgumentException("台账写入范围必须固化："+key);
             if(step.inputs().stream().noneMatch(i -> i.alias().equals(call.arguments.get("input"))))throw new IllegalArgumentException("台账必须引用已声明输入");
+        }
+        if ("browser.guided".equals(call.tool)) {
+            if (containsBinding(call.arguments) || !Objects.toString(call.arguments.get("slot"),"").matches("[a-f0-9-]{36}"))
+                throw new IllegalArgumentException("网页操作需要固定的业务范围");
+            string(call.arguments.get("stage"),"stage",160);
+            string(call.arguments.get("goal"),"goal",2000);
+            BrowserAuthorizationService.requestedDomains(call.arguments);
+            if(!new HashSet<>(attachmentBindings(call.arguments).values()).equals(new HashSet<>(step.inputs().stream().map(FixedWorkDefinition.Input::alias).toList())))
+                throw new IllegalArgumentException("网页操作资料绑定不完整");
         }
         if ("browser.run".equals(call.tool)) {
             if (!(call.arguments.get("script") instanceof Map<?, ?> script) || containsBinding(script))

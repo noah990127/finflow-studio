@@ -279,6 +279,12 @@ async def stop(id):
             r.update(status="ERROR",error=str(e) if isinstance(e,ValueError) else "原始文件归档失败，暂存文件已保留")
         else:
             adapt_capture(r)
+            if r.get("guidedTask") and r["status"]=="DRAFT":
+                # Keep the demonstrated native actions. No extra submit to test the recording.
+                p=r["program"]
+                last=p["steps"][-1]
+                if last["action"]=="click":
+                    retain_recording(r,configure(p,{},last["id"]))
     save(r);return status(r)
 
 @app.post("/api/lab/{id}/import")
@@ -514,3 +520,43 @@ async def demo_sample(kind):
     if kind not in names:raise HTTPException(404,"未知测试文件")
     return PlainTextResponse("# Procurement fixture\nSynthetic test document: "+kind+"\n",media_type="text/markdown",
         headers={"Content-Disposition":f'attachment; filename="{names[kind]}"'})
+
+# This endpoint is exclusively the local bridge for a waiting Studio step.
+@app.get("/guided",response_class=HTMLResponse)
+async def guided_bridge():
+    origins=os.environ.get("MANUAL_STUDIO_ORIGINS","http://127.0.0.1:5188,http://127.0.0.1:5173,http://127.0.0.1:5174,http://localhost:5173").split(",")
+    html=(Path(__file__).parent/"guided.html").read_text()
+    return HTMLResponse(html.replace("__RECORDER_TOKEN__",TOKEN).replace("__STUDIO_ORIGINS__",json.dumps(origins)),
+                        headers={"Content-Security-Policy":"frame-ancestors "+" ".join(origins)})
+
+class GuidedStart(Create):
+    taskId:uuid.UUID
+    program:dict|None=None
+
+@app.post("/api/lab/guided")
+async def guided_start(body:GuidedStart):
+    from .program import origin
+    if not body.workflowId or not body.stepId:raise HTTPException(400,"缺少工序关联")
+    key=str(body.taskId)
+    binding={"workflowId":body.workflowId,"stepId":body.stepId}
+    for item in records.values():
+        if item.get("guidedTask")==key:
+            if item.get("binding")!=binding:raise HTTPException(409,"当前网页操作属于其他工序")
+            return status(item)
+    if body.program is not None:
+        p=body.program
+        try:
+            if p.get("version")!=3 or hash_program(p)!=p.get("hash") or origin(p["entry"])!=origin(body.url):
+                raise ValueError("已保存的网页操作与当前网站不符")
+            compile_native(p)
+        except (ValueError,KeyError,TypeError,SyntaxError) as e:
+            raise HTTPException(400,"已保存的网页操作未通过安全检查") from e
+        item=get((await restore_component(RestoreComponent(**binding,program=p)))["id"])
+        if item["status"] in {"REPLAYING","REPLAY_LOGIN","REVIEW","BLOCKED","RECORDING","LOGIN_OPEN"}:
+            raise HTTPException(409,"上次办理还未核对，请先查看网站记录，避免重复提交")
+        item.update(status="CONFIGURED",error="")
+    else:
+        item=get((await create(body))["id"])
+    item["guidedTask"]=key
+    save(item)
+    return status(item)

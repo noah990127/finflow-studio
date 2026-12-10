@@ -76,6 +76,10 @@ class GatewayBridge:
             raise ValueError("Unknown MCP tool")
         response.raise_for_status()
         result = response.json()
+        if (name == "execute" and arguments.get("tool") == "work.run_components"
+                and result.get("success") is True and result.get("guidedBrowserRun")):
+            # The workflow now owns the waiting UI. The browser operation is still pending.
+            self.pending_path.with_name("guided.pending").touch(mode=0o600)
         if name == "execute" and result.get("failureType") == "AUTHORIZATION":
             self.pending_path.write_text(json.dumps({"toolName": arguments["tool"], "arguments": arguments["arguments"]}), encoding="utf-8")
         return result

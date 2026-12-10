@@ -484,7 +484,12 @@ public class AssistantService {
                 .list();
     }
 
-    private void verifyResourceVersions(String planId, Map<String, Integer> expected) {
+    Map<String, Integer> originalPlanVersions(String planId) {
+        getPlan(planId); // Check session access before returning the original input snapshot.
+        return snapshotVersions(planId);
+    }
+
+    private Map<String, Integer> snapshotVersions(String planId) {
         var stored = jdbc.sql("""
                         select c.resource_versions_json
                         from assistant_plan p
@@ -494,7 +499,11 @@ public class AssistantService {
                 .param("planId", planId)
                 .query(String.class)
                 .single();
-        var versions = readIntegerMap(stored);
+        return readIntegerMap(stored);
+    }
+
+    private void verifyResourceVersions(String planId, Map<String, Integer> expected) {
+        var versions = snapshotVersions(planId);
         if (!versions.equals(expected)) {
             throw new IllegalStateException("PLAN_STALE：数据或文件版本已经变化，请重新预览");
         }

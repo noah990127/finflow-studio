@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><title>网页操作连接</title>
+<script>
+const token="__RECORDER_TOKEN__", query=new URLSearchParams(location.search)
+const parentOrigin=query.get('parent'), nonce=query.get('nonce')
+const allowed=__STUDIO_ORIGINS__
+let current=null, job=null
+function notify(type,data={}) { window.parent.postMessage({type,nonce,...data}, parentOrigin) }
+async function request(path,body) {
+  const form=body instanceof FormData
+  const r=await fetch('/api/lab'+path,{method:body===undefined?'GET':'POST',
+    headers:{'X-Recorder-Token':token,...(form?{}:{'Content-Type':'application/json'})},
+    body:form?body:JSON.stringify(body)})
+  const result=await r.json()
+  if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:'操作未完成，请检查页面')
+  return result
+}
+async function handle(action,data) {
+  if(action==='init'){
+    if(job&&job!==data.taskId)throw Error('当前工作已切换')
+    job=data.taskId
+    current=await request('/guided',{taskId:job,workflowId:data.sessionId,stepId:data.stageId,title:data.title,url:data.url,program:data.saved?.program})
+  }else{
+    if(!current||job!==data.taskId)throw Error('请重新连接网页')
+    const id='/'+current.id
+    if(action==='run'){
+      const form=new FormData()
+      for(const [key,file] of Object.entries(data.files))form.append(key,file,file.name)
+      form.append('params',JSON.stringify(data.params));form.append('confirm','yes');form.append('requestId',job)
+      current=await request(id+'/run',form)
+    }else if(action==='review'){
+      current=await request(id+'/review',{accepted:data.accepted,feedback:data.feedback})
+    }else if(action==='status')current=await request(id)
+    else if(['login','record','stop','login-ready'].includes(action)){
+      current=await request(id+'/'+action,action==='login-ready'?{ready:true}:{})
+    }else throw Error('不支持的网页操作')
+  }
+  const {id,status,error,preparationReady,program,python,runs,browserRunning}=current
+  return {id,status,error,preparationReady,program,python,browserRunning,last:runs.at(-1)}
+}
+if(window.parent!==window&&allowed.includes(parentOrigin)&&nonce){
+  window.addEventListener('message',async e=>{
+    if(e.origin!==parentOrigin||e.source!==window.parent||e.data?.nonce!==nonce)return
+    const {action,data,seq}=e.data
+    try {notify('result',{seq,value:await handle(action,data)})}
+    catch(error){notify('result',{seq,error:error.message})}
+  })
+  notify('ready')
+}
+</script>

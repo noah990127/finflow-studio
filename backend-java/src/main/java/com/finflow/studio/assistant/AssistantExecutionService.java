@@ -432,6 +432,13 @@ public class AssistantExecutionService {
             }
             effects.putAll(readEffects(run.id()));
             jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
+            if (effects.get("guidedBrowserRun") instanceof String) {
+                // The approved terminal step has handed control to the fixed runner.
+                jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status='RUNNING'")
+                        .param("id",run.planId()).update();
+                finishRun(run, "", effects);
+                return;
+            }
         }
         effects.put("agentRuntime", selectedRuntime);
         jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
@@ -854,6 +861,9 @@ public class AssistantExecutionService {
                 if(ready.isEmpty()){
                     var planned=componentPlans.get(run.id()).orElseThrow();
                     boolean complete=componentPlans.allDispatched(run.id());
+                    if (complete && readEffects(run.id()).get("guidedBrowserRun") instanceof String fixedId)
+                        return Map.of("success",true,"output",planned.receipts(),"taskComplete",false,
+                                "guidedBrowserRun",fixedId,"result","请按「我的工作」中的提示办理网页步骤。");
                     return Map.of("success",complete,"output",planned.receipts(),"taskComplete",complete,
                             "result",complete?"技术计划已执行或委派；业务结果依据实际凭据，自动保存":"技术计划存在未完成断点，禁止重派发",
                             "completionSummary","技术计划已处理，业务状态以工作画布与核验结果为准。");
@@ -1003,6 +1013,15 @@ public class AssistantExecutionService {
                 receipts.put(HashSupport.sha256(writeJson(step.arguments())),saved);
                 effects.put("generatedBundleReceipts",receipts);effects.put("changed",true);
                 result="全部成果已独立生成、质量检查及必要修订，验收版本已登记；不要绕过验收再编辑或重复生成";
+            } else if ("browser.delegate".equals(step.tool()) && componentPlans!=null && componentPlans.exists(run.id())) {
+                var plannedStep=step;
+                var guided=browserAuthorizations.execute(step.tool(),step.arguments(),step.id(),
+                        ()->fixedWorks.startGuided(run.id(),run.sessionId(),plannedStep.id(),plannedStep.arguments(),agentWorks.stages(run.id())));
+                effects.put("fixedRunId",guided.id());
+                effects.put("fixedImplementationId",guided.definitionId());
+                effects.put("guidedBrowserRun",guided.id());
+                events.publish(run.sessionId(),run.id(),"work.execution_started",Map.of("fixedRunId",guided.id()));
+                result="网页办理已接入当前工作，等待用户在工作进展中操作。不要再次委派或提交。";
             } else if (Set.of("work.schedule_status", "work.schedule_configure", "work.schedule_pause").contains(step.tool())) {
                 var projectId = fixedWorks.projectForRun(run.id());
                 var sessionId = run.sessionId();
@@ -1286,7 +1305,9 @@ public class AssistantExecutionService {
         if (!delegated && !fixedDelegated && !fixedCompleted && !finalizationOnly && !archiveFailed) verifyTaskCompletion(planSteps, effects, goal, knowledgeTask);
         var safeSummary = summary == null || summary.isBlank() ? "已完成工作台操作。" : summary;
         if(fixedDelegated) {
-            safeSummary="固定工序已启动，程序将接管进度跟踪，实际执行结果在工作画布中显示；本轮尚未确认业务完成。";
+            safeSummary=effects.containsKey("guidedBrowserRun")
+                    ? "请在「我的工作」按提示完成网页操作并确认结果。"
+                    : "固定工序已启动，程序将接管进度跟踪，实际执行结果在工作画布中显示；本轮尚未确认业务完成。";
             effects.put("workStatus","FIXED_EXECUTING");
             jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
                     .param("effects",writeJson(effects)).param("id",run.id()).update();

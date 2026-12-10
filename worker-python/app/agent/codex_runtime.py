@@ -99,6 +99,10 @@ async def run_codex_stream(request):
                 yield {"type": "planning", "message": "Codex 正在安排业务工序", "mode": "codex-cli"}
                 while True:
                     activity.check()
+                    if (root / "guided.pending").exists():
+                        await stop_process(process)
+                        yield {"type": "completed", "content": "请在「我的工作」中按提示办理网页步骤。"}
+                        return
                     if (root / "approval.json").exists():
                         await stop_process(process)
                         yield {"type": "waiting_confirmation", "actions": [json.loads((root / "approval.json").read_text())],

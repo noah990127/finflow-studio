@@ -177,7 +177,11 @@ Task views provide WBS, board and Gantt. Generate Excel and the view from the SA
 Use existing document.render for Word/PPT. Declare the user-facing final view PRIMARY and intermediate
 files INTERNAL or SUPPORTING. Do not publish raw technical JSON as the main business outcome.
 For ALL new website tasks plan browser.delegate(url,goal,human_login) as the terminal technical component and let work.run_components dispatch it once.
-The independent browser-use Agent owns DOM/vision, navigation, editing, recovery and result verification.
+Only add this component if the user's request needs a website. For guidedBrowserRun the workflow itself
+shows the website, login, demonstration and human review prompts at the right step. Tell the user briefly
+to follow the prompt in 我的工作. Never ask them to configure components or record separately. The first
+demonstration performs the actual operation. Do not repeat it, call browser.task_status or claim completion.
+The following A2A instructions apply only to legacy browserAgentTask results.
 Do NOT implement a browser control loop yourself, or call legacy browser.open/observe/act/explore.
 The platform asks the user to approve the exact goal, including its external effects. Specify the intended
 recipient, content and success criteria; do not invent them. Human login defaults true; public pages may use false.
@@ -378,6 +382,10 @@ async def run_opencode_stream(request):
             async with asyncio.timeout(request.timeout_seconds):
                 while True:
                     activity.check()
+                    if (root / "guided.pending").exists():
+                        await stop_process(process)
+                        yield {"type": "completed", "content": "请在「我的工作」中按提示办理网页步骤。"}
+                        return
                     if (root / "approval.json").exists():
                         action = json.loads((root / "approval.json").read_text())
                         await stop_process(process)

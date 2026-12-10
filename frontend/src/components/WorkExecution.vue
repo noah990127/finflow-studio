@@ -5,6 +5,7 @@ import { api, type AgentWork, type FixedWorkState, type AssistantEvent, type Wor
 import { useAssistantStore } from '../stores/assistant'
 import { executionStatus, workflowReadiness } from '../domain/executionExperience'
 import { pendingRequest, clearPendingRequest, storedRequest } from '../domain/localDraft'
+import ManualBrowserComponent from './ManualBrowserComponent.vue'
 import BrowserApprovalDialog from './BrowserApprovalDialog.vue'
 import { browserInteraction } from '../domain/browserInteraction'
 import { workSharing, type WorkShareState } from '../api/workSharing'
@@ -58,7 +59,7 @@ async function syncLiveModelProgress() {
   try {
     const details = share ? await workSharing.details(share, active.id) : await api.fixedExecutionDetails(project, session, active.id)
     if (version !== liveProgressGeneration || props.projectId !== project || props.work.sessionId !== session || fixedRun.value?.id !== active.id) return
-    const entry = details.steps.find(step => step.status === 'DISPATCHING')
+    const entry = details.steps.find((step: {status:string}) => step.status === 'DISPATCHING')
     const progress = entry?.progress as { phase?: string; attempt?: number; elapsedSeconds?: number } | undefined
     liveModelProgress.value = progress?.phase ? { runId: active.id, phase: progress.phase, attempt: progress.attempt || 1, elapsed: progress.elapsedSeconds || 0 } : null
   } catch { /* status polling remains available independently */ }
@@ -291,7 +292,7 @@ async function stopExecution() {
       <span v-if="!shared && fixed?.capture?.state === 'READY'" class="waiting-label" :title="`首次执行形成的工作流已保存，${fixed.capture.totalStages} 个工序均已具备固定实现`">工作流已保存</span>
       <span v-if="waiting" class="waiting-label">等待操作</span>
       <button v-if="waiting?.canFocus" class="execution-icon" title="打开操作窗口" aria-label="打开操作窗口" :disabled="interactionBusy" @click="interact('focus')"><ExternalLink :size="16"/></button>
-      <button v-if="waiting && waiting.kind !== 'APPROVAL'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
+      <button v-if="waiting && waiting.kind !== 'APPROVAL' && waiting.kind !== 'GUIDED_BROWSER'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
       <button v-if="!shared" class="execution-icon schedule-trigger" :class="{ 'schedule-enabled':scheduleBinding?.enabled }" :title="scheduleBinding?.enabled ? '自动调度已启用，点击设置' : '设置自动调度'" aria-label="设置自动调度" @click="scheduleOpen=true"><Clock3 :size="17"/><span v-if="scheduleBinding?.enabled" class="schedule-indicator"/></button>
       <button class="execution-icon" title="运行详情" aria-label="运行详情" :aria-expanded="open" @click="toggle"><MoreHorizontal :size="16"/></button>
       <button v-if="running && (!shared || shared.permission === 'OWNER' || fixedRun?.actor === shared.viewer && shared.permission === 'RUN')" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
@@ -305,8 +306,9 @@ async function stopExecution() {
       <button v-if="nextAction.label" class="next-action-button" :disabled="checking || repairing || assistant.canInterrupt || !online" @click="handleNextAction">{{ nextAction.label }}</button>
     </section>
     <p v-if="repairResult?.ready && !running" class="execution-health" role="status">{{ repairResult.message }}</p>
+    <ManualBrowserComponent v-if="!shared && waiting?.kind === 'GUIDED_BROWSER'" :key="waiting.taskId" :task-id="waiting.taskId" @finished="refreshRuns()"/>
     <BrowserApprovalDialog v-if="waiting?.kind === 'APPROVAL'" :key="`${waiting.taskId}-${waiting.promptId}`" :content="waiting.message || ''" :error="error || fixedError" :busy="interactionBusy || stopping || !!fixedError" @approve="interact('approve')" @cancel="stopExecution" />
-    <p v-if="waiting && waiting.kind !== 'APPROVAL'" class="interaction-message" role="status">{{ waiting.message }}</p>
+    <p v-if="waiting && waiting.kind !== 'APPROVAL' && waiting.kind !== 'GUIDED_BROWSER'" class="interaction-message" role="status">{{ waiting.message }}</p>
     <div v-if="open" class="execution-content">
       <p v-for="item in repairResult?.repaired || []" :key="item">{{ item }}</p>
       <p v-for="(issue,index) in repairResult?.issues || []" :key="`repair-${index}`">{{issue.title}}：{{issue.message}}</p>

@@ -976,3 +976,14 @@ create table if not exists manual_browser_component (
     updated_at timestamp with time zone not null,
     unique(project_id,session_id,stage_id,program_hash)
 );
+
+-- The first accepted demonstration pins the component for this workflow slot.
+create table if not exists guided_browser_binding (
+    slot_id varchar(36) primary key,
+    project_id varchar(36) not null,
+    session_id varchar(36) not null,
+    stage_id varchar(160) not null,
+    owner_id varchar(160) not null,
+    component_id varchar(36) not null,
+    accepted_run_id varchar(36) not null
+);

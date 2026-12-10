@@ -442,11 +442,12 @@ async function previewPastedContent() {
 }
 async function savePastedContent() {
   if (!props.project || !pastePreview.value) return
+  const uploadProject = props.project.id, uploadFolder = addTargetFolderId.value
   savingContent.value = true; pasteError.value = ''
   try {
     const imported = await api.importPastedContent(props.project.id, pasteRequest(true))
     addPanelOpen.value = false; await loadWorkspace()
-    if (addTargetFolderId.value) {
+    if (uploadFolder) {
       const resource = workspace.value?.resources.find(item => item.id === imported.resource.id)
       if (resource) { await api.moveWorkspaceResource(uploadProject, resource, uploadFolder); await loadWorkspace() }
     }
@@ -510,6 +511,7 @@ async function saveConnection() {
 async function saveUrl() {
   if (!props.project || !urlForm.name.trim()) { notice.value = '请填写网站名称'; return }
   try { const parsed = new URL(urlForm.url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error() } catch { notice.value = '请输入有效的 http 或 https 网站地址'; return }
+  const uploadProject = props.project.id, uploadFolder = addTargetFolderId.value
   savingContent.value = true
   try {
     const workflow = await api.getProjectWorkflow(props.project.id)
@@ -518,7 +520,7 @@ async function saveUrl() {
     await api.saveProjectWorkflow(props.project.id, { name: workflow.name, description: workflow.description, nodes: [...workflow.nodes, node], edges: workflow.edges, executionMode: workflow.executionMode, schedule: workflow.schedule, expectedVersion: workflow.currentVersion })
     addPanelOpen.value = false; await loadWorkspace()
     const resource = workspace.value?.resources.find(item => item.id === id)
-    if (resource && addTargetFolderId.value) { await api.moveWorkspaceResource(uploadProject, resource, uploadFolder); await loadWorkspace() }
+    if (resource && uploadFolder) { await api.moveWorkspaceResource(uploadProject, resource, uploadFolder); await loadWorkspace() }
     notice.value = '网站地址已加入资料'; if (resource) openResource(workspace.value?.resources.find(item => item.id === id) ?? resource)
   } catch (reason) { notice.value = reason instanceof Error ? reason.message : '网站地址没有保存' }
   finally { savingContent.value = false }

@@ -214,7 +214,8 @@ export const api = {
   interruptAssistantRequest: (sessionId: string, requestId: string) => request<{status: string}>(`/api/assistant/sessions/${sessionId}/requests/${requestId}/cancel`, { method: 'POST' }),
   cancelAssistantPlan: (planId: string) => request<{status: string}>(`/api/assistant/plans/${planId}/cancel`, { method: 'POST' }),
   getAssistantPlan: (planId: string) => request<Plan>(`/api/assistant/plans/${planId}`),
-  confirmPlan: (plan: Plan, context: ContextSnapshot, rememberBrowserAuthorization = false) => request<Run>(`/api/assistant/plans/${plan.id}/confirm`, { method: 'POST', body: JSON.stringify({ planVersion: plan.version, planHash: plan.planHash, idempotencyKey: crypto.randomUUID(), expectedResourceVersions: context.resourceVersions, rememberBrowserAuthorization }) }, 30_000),
+  planInputVersions: (id: string) => request<Record<string, number>>(`/api/assistant/plans/${id}/input-versions`),
+  confirmPlan: (plan: Plan, expectedResourceVersions: Record<string, number>, rememberBrowserAuthorization = false) => request<Run>(`/api/assistant/plans/${plan.id}/confirm`, { method: 'POST', body: JSON.stringify({ planVersion: plan.version, planHash: plan.planHash, idempotencyKey: crypto.randomUUID(), expectedResourceVersions, rememberBrowserAuthorization }) }, 30_000),
   getRun: (runId: string) => request<Run>(`/api/assistant/runs/${runId}`),
   cancelAssistantRun: (runId: string) => request<Run>(`/api/assistant/runs/${runId}/cancel`, { method: 'POST' }),
   rollback: (runId: string) => request<Run>(`/api/assistant/runs/${runId}/rollback`, { method: 'POST' }),
@@ -223,6 +224,8 @@ export const api = {
   listWorks: (projectId: string) => request<AgentWork[]>(`/api/projects/${projectId}/works`),
   checkAndRepairWork: (projectId: string, sessionId: string, expectedDefinitionId: string) => request<WorkRepairResult>(`/api/projects/${projectId}/works/${sessionId}/implementation/check-repair`, { method: 'POST', body: JSON.stringify({ expectedDefinitionId }) }, 120000),
   fixedPreflight: (projectId: string, sessionId: string) => request<{ ready: boolean; definitionId: string; issues: Array<{ stepId: string; title: string; message: string }> }>(`/api/projects/${projectId}/works/${sessionId}/implementation/preflight`, {}, 20000),
+  guidedPrompt: (task:string) => request<GuidedPrompt>('/api/guided-browser/'+encodeURIComponent(task)),
+  guidedDecision: (task:string, decision:unknown) => request<void>('/api/guided-browser/'+encodeURIComponent(task),{method:'POST',body:JSON.stringify(decision)}),
   manualBrowserVersions: (project:string,session:string,stage:string) => request<ManualBrowserVersion[]>('/api/projects/'+encodeURIComponent(project)+'/works/'+encodeURIComponent(session)+'/stages/'+encodeURIComponent(stage)+'/manual-browser'),
   saveManualBrowserVersion: (project:string,session:string,stage:string,body:ManualBrowserComponentPayload) => request<ManualBrowserVersion>('/api/projects/'+encodeURIComponent(project)+'/works/'+encodeURIComponent(session)+'/stages/'+encodeURIComponent(stage)+'/manual-browser', {method:'POST',body:JSON.stringify(body)}),
   manualBrowserVersion: (project:string,session:string,stage:string,id:string) => request<{version:ManualBrowserVersion;program:Record<string,unknown>}>('/api/projects/'+encodeURIComponent(project)+'/works/'+encodeURIComponent(session)+'/stages/'+encodeURIComponent(stage)+'/manual-browser/'+encodeURIComponent(id)),
@@ -285,3 +288,5 @@ export const deliverableContentUrl = (id: string) => `/api/deliverables/${id}/co
 export const renderedOfficePreviewUrl = (kind: 'files' | 'deliverables', id: string, version: number) => `/api/${kind}/${id}/rendered-preview?version=${version}&renderer=pages`
 
 export type WorkRepairResult = { nextAction?: 'READY' | 'REPAIR_WITH_AGENT' | 'RESUME_GENERATION' | 'CONTINUE_BUSINESS' | 'VERIFY_SOURCE' | 'WAIT_SOURCE' | 'WAIT_ARCHIVE' | 'RETRY_ARCHIVE' | 'REVIEW_ARCHIVE'; sourceTaskId?: string; sourceGoal?: string; ready: boolean; definitionId: string; message: string; repaired: string[]; issues: Array<{ stepId: string; title: string; message: string }> }
+
+export type GuidedPrompt = { taskId:string; runId:string; sessionId:string; stageId:string; title:string; goal:string; url:string; files:FixedBound[]; saved?:{program:Record<string,unknown>;version:ManualBrowserVersion} | null }

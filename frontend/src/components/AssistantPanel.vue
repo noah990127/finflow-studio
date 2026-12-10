@@ -271,8 +271,8 @@ onBeforeUnmount(() => {
         </div>
         <div class="assistant-header-actions">
           <div v-if="!shared" class="assistant-mode-switch" role="group" aria-label="Agent 执行模式">
-            <button type="button" :class="{ active: displayedExecutionMode === 'AUTO' }" :disabled="controlsLocked" title="浏览器在本次任务范围内自动操作，包括发送和提交；登录等必要操作仍会提醒" @click="assistant.setExecutionMode('AUTO')"><Zap :size="13" />自动执行</button>
-            <button type="button" :class="{ active: displayedExecutionMode === 'APPROVAL' }" :disabled="controlsLocked" title="修改前确认；浏览器自动准备，在对外提交前确认内容" @click="assistant.setExecutionMode('APPROVAL')"><ShieldCheck :size="13" />逐步确认</button>
+            <button type="button" :class="{ active: displayedExecutionMode === 'AUTO' }" :disabled="controlsLocked" title="按需求自动推进工作，遇到网页示范、登录和验收时会提醒你" @click="assistant.setExecutionMode('AUTO')"><Zap :size="13" />自动执行</button>
+            <button type="button" :class="{ active: displayedExecutionMode === 'APPROVAL' }" :disabled="controlsLocked" title="执行前逐步确认，网页操作按页面提示办理" @click="assistant.setExecutionMode('APPROVAL')"><ShieldCheck :size="13" />逐步确认</button>
           </div>
           <button class="icon-button assistant-collapse-button" type="button" title="收起助手" @click="assistant.open = false"><PanelRightClose :size="18" /></button>
         </div>

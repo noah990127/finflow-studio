@@ -599,7 +599,7 @@ export const useAssistantStore = defineStore('assistant', {
       }
     },
     async confirm(rememberBrowserAuthorization = false) {
-      if (!this.plan || !this.context || this.busy) return
+      if (!this.plan || this.busy) return
       const requestId = this.activeRequestId
       const planId = this.plan.id
       this.busy = true
@@ -610,7 +610,9 @@ export const useAssistantStore = defineStore('assistant', {
         const latestPlan = await api.getAssistantPlan(planId)
         if (this.activeRequestId !== requestId || this.interrupted) return
         this.plan = latestPlan
-        const confirmed = await api.confirmPlan(latestPlan, this.context, rememberBrowserAuthorization)
+        const versions = this.context?.resourceVersions ?? await api.planInputVersions(planId)
+        if (this.activeRequestId !== requestId || this.interrupted || this.plan?.id !== planId) return
+        const confirmed = await api.confirmPlan(latestPlan, versions, rememberBrowserAuthorization)
         if (this.activeRequestId !== requestId || this.interrupted) return
         this.run = confirmed
         this.pushTimeline(`confirmed-${this.run.id}`, '已确认，开始处理', '原内容会保留', 'info')

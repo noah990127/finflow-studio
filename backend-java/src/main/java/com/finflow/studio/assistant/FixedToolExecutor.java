@@ -21,6 +21,8 @@ public class FixedToolExecutor {
     @org.springframework.beans.factory.annotation.Autowired
     private FixedInteractionService interactions;
     @org.springframework.beans.factory.annotation.Autowired
+    private GuidedBrowserService guided;
+    @org.springframework.beans.factory.annotation.Autowired
     private WorkbookTool workbook;
     @org.springframework.beans.factory.annotation.Autowired
     private com.finflow.studio.business.BusinessService business;
@@ -89,6 +91,13 @@ public class FixedToolExecutor {
             return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
         }
         if("table.update".equals(call.tool())) return workbook.apply(project,bound.get(args.get("input")),args,actor,check);
+        if ("browser.guided".equals(call.tool())) {
+            if (!actor.equals(com.finflow.studio.auth.ActorContext.current())) throw new IllegalStateException("请由工作所有者办理网页操作");
+            var summary=guided.await(project,session,run,step,args,bound,check);
+            check.run();
+            var file=knowledge.importBytes(project,step.outputName(),"text/markdown",summary.getBytes(StandardCharsets.UTF_8));
+            return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
+        }
         if ("browser.replay".equals(call.tool())) {
             if (session.isBlank() || run.isBlank()) throw new IllegalArgumentException("浏览器重放缺少执行上下文");
             java.util.function.Consumer<Map<String,Object>> observer=task -> {

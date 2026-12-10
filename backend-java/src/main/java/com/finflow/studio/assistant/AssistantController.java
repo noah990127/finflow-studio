@@ -137,6 +137,11 @@ public class AssistantController {
         return assistant.getPlan(planId);
     }
 
+    @GetMapping("/assistant/plans/{planId}/input-versions")
+    Map<String, Integer> originalPlanVersions(@PathVariable String planId) {
+        return assistant.originalPlanVersions(planId);
+    }
+
     @PostMapping("/assistant/plans/{planId}/confirm")
     RunResponse confirm(@PathVariable String planId,
                         @Valid @RequestBody ConfirmPlanRequest request) {
