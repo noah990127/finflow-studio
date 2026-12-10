@@ -227,12 +227,18 @@ def metadata(call,action,bound,sid,line,proof=None):
     if proof and proof.get("action")==action:result["contextEvidence"]=proof
     return result
 
-def import_native(source,start_url,title,context_manifest=None):
+def import_native(source,start_url,title,context_manifest=None,business_start_line=None):
     if len(source)>200000:raise SafetyError("录制文件过大")
     entry=canonical_url(start_url);scope=origin(entry)
     if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
         raise SafetyError("原始录制包含需独立授权的弹窗、下载或其他事件；脚本已保存")
     calls=original_calls(source)
+    if business_start_line is not None:
+        points=[i for i,(line,c) in enumerate(calls) if line==business_start_line and c.func.attr=="goto"]
+        if len(points)!=1 or points[0]==0:raise SafetyError("业务入口必须选择已有录制中的后续导航")
+        calls=calls[points[0]:]
+        _,bound=action_call(calls[0][1],set(),scope)
+        entry=canonical_url(bound.arguments["url"].value)
     if calls[0][1].func.attr!="goto":
         calls.insert(0,(0,ast.parse(f"page.goto({entry!r})",mode="eval").body))
     proofs=evidence_for_source(source,context_manifest)
@@ -295,6 +301,7 @@ def import_native(source,start_url,title,context_manifest=None):
     native_body="def recorded(page, params):\n"+"\n".join(body)+"\n"
     result={"version":3,"title":title.strip()[:120],"entry":entry,"steps":steps,
             "parameters":params,"submitStep":None,"originalSourceHash":source_hash(source),"nativeBody":native_body}
+    if business_start_line is not None:result["businessStartLine"]=business_start_line
     result["nativeSource"]=hooked_source(result)
     result["hash"]=hash_program(result)
     return result

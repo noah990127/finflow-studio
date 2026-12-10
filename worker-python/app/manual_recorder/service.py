@@ -13,10 +13,11 @@ from pydantic import BaseModel
 from .engine import Codegen, persist, replay
 from .program import canonical_url, import_codegen, configure, as_python, hash_program
 from .context_evidence import evidence_for_source,valid_manifest
+from .login_prepare import ready_business_page
 
 ROOT=Path(os.environ.get("MANUAL_RECORDER_DATA_DIR",".local-runtime/manual-recording")).resolve()
 TOKEN=secrets.token_urlsafe(32)
-records={}; browsers={}; jobs={}; review_events={}
+records={}; browsers={}; jobs={}; review_events={}; login_events={}
 
 def save(record):
     persist(ROOT/"drafts"/record["id"]/"state.json",record)
@@ -91,9 +92,9 @@ def adapt_capture(record):
             manifest=json.loads(proof_file.read_text())
             if hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()!=capture.get("contextHash"):
                 raise ValueError("操作上下文完整性校验失败")
-            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],manifest)
+            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],manifest,**({"business_start_line":record["businessStartLine"]} if record.get("businessStartLine") else {}))
         else:
-            program=import_codegen(data.decode("utf-8"),record["url"],record["title"])
+            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],**({"business_start_line":record["businessStartLine"]} if record.get("businessStartLine") else {}))
         # Parse success is independent of business and replay verification.
         retain_recording(record,program)
         capture.update(state="ADAPTED",componentHash=program["hash"],error="")
@@ -127,6 +128,10 @@ def status(record):
     if record.get("program"):result["python"]=as_python(record["program"])
     browser=browsers.get(record["id"])
     result["browserRunning"]=bool(browser and browser.process and browser.process.poll() is None)
+    prepared=browser.preparation_status() if browser and hasattr(browser,"preparation_status") else {}
+    result["preparationReady"]=bool(result["browserRunning"] and prepared.get("state")=="PREPARE" and prepared.get("ready"))
+    if record["status"]=="LOGIN_OPEN" and prepared.get("state")=="PREPARE" and prepared.get("error"):
+        result["error"]=prepared["error"]
     return result
 
 @asynccontextmanager
@@ -147,6 +152,10 @@ async def lifespan(app):
                 try:archive_staging(r,interrupted=r["capture"].get("interrupted",False))
                 except (OSError,ValueError):pass
             adapt_capture(r)
+        if r["status"]=="REPLAY_LOGIN":
+            previous=r["runs"][-1].get("previousStatus","CONFIGURED") if r["runs"] else "CONFIGURED"
+            if r["runs"]:r["runs"][-1].update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED")
+            r.update(status=previous,error="登录准备已中断，未运行业务步骤");save(r)
         if r["status"]=="REPLAYING":
             r.update(status="BLOCKED",error="执行服务中断，需人工核对结果；不自动重跑")
             if r["runs"]:
@@ -205,17 +214,26 @@ async def create(body:Create):
 async def detail(id):return status(get(id))
 
 @app.post("/api/lab/{id}/login")
-@app.post("/api/lab/{id}/record")
-async def start(id,request:Request):
+async def start_preparation(id):
     r=get(id)
-    if r["status"] not in {"NEW","READY","ERROR","DRAFT"}:raise HTTPException(409,"当前状态不可启动录制")
+    if r["status"] not in {"NEW","READY","ERROR","DRAFT"}:raise HTTPException(409,"当前状态不可打开业务页面")
     if any(b.process and b.process.poll() is None for b in browsers.values()) or any(not t.done() for t in jobs.values()):
         raise HTTPException(409,"请先结束现有浏览器任务")
     b=browsers.setdefault(id,Codegen(folder(r),r["url"]))
-    record=request.url.path.endswith("/record")
-    try:b.start(record=record)
-    except (OSError,ValueError) as e:raise HTTPException(400,"无法启动本地 Playwright 窗口："+type(e).__name__)
-    r.update(status="RECORDING" if record else "LOGIN_OPEN",error="")
+    try:b.start(record=False)
+    except (OSError,ValueError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "无法启动业务浏览器")
+    r.update(status="LOGIN_OPEN",error="");save(r);return status(r)
+
+@app.post("/api/lab/{id}/record")
+async def begin_recording(id):
+    r=get(id)
+    if r["status"]!="LOGIN_OPEN":raise HTTPException(409,"请先打开业务网页并完成登录")
+    b=browsers.get(id)
+    if not b:raise HTTPException(409,"业务浏览器未打开")
+    try:business=await asyncio.to_thread(b.begin_recording)
+    except (OSError,ValueError) as e:raise HTTPException(409,str(e) if isinstance(e,ValueError) else "录制启动失败")
+    r.setdefault("loginUrl",r["url"]);r.pop("businessStartLine",None);r.update(url=business,status="RECORDING",error="")
+    b.url=business
     save(r);return status(r)
 
 @app.post("/api/lab/{id}/stop")
@@ -255,6 +273,28 @@ async def adapt(id):
     if not r.get("capture"):raise HTTPException(409,"没有可恢复的原始录制")
     adapt_capture(r);return status(r)
 
+class SeparateLogin(BaseModel):
+    businessStartLine:int
+
+@app.post("/api/lab/{id}/separate-login")
+async def separate_login(id,body:SeparateLogin):
+    r=get(id);capture=r.get("capture")
+    if r["status"] not in {"DRAFT","CAPTURED"} or not capture or capture.get("interrupted"):
+        raise HTTPException(409,"仅可为未验收的完整录制分离登录准备")
+    try:
+        path=capture_path(r,capture);data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=capture["sha256"]:raise ValueError("原始录制完整性校验失败")
+        manifest=None;proof=path.parent/"context.json"
+        if capture.get("contextHash"):
+            manifest=json.loads(proof.read_text())
+            if hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()!=capture["contextHash"]:raise ValueError("上下文完整性校验失败")
+        p=import_codegen(data.decode("utf-8"),r["url"],r["title"],manifest,business_start_line=body.businessStartLine)
+    except (OSError,ValueError,SyntaxError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "原始录制无法检查")
+    # Preserve the first captured raw file and previous executable version.
+    r.setdefault("loginUrl",r["url"]);r["url"]=p["entry"];r["businessStartLine"]=body.businessStartLine
+    bind_raw_component(r,capture);retain_recording(r,p);capture.update(state="ADAPTED",componentHash=p["hash"],error="")
+    save(r);return status(r)
+
 @app.post("/api/lab/{id}/configure")
 async def config(id,body:Configure):
     r=get(id)
@@ -289,25 +329,48 @@ async def run(id,request:Request):
             if len(content)>10*1024*1024:raise HTTPException(400,"单个附件不能超过 10MB")
             files[name]=(f.filename,content)
     if sum(len(f[1]) for f in files.values())>30*1024*1024:raise HTTPException(400,"附件总大小超限")
-    info={"id":rid,"programHash":program["hash"],"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
+    previous_status=r["status"]
+    info={"id":rid,"previousStatus":previous_status,"programHash":program["hash"],"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
     r["runs"].append(info);r.update(status="REPLAYING",error="");save(r)
     def report(receipt):
         info.update(json.loads(json.dumps(receipt)))
+        if receipt.get("status")=="AWAITING_LOGIN" and r["status"]=="REPLAYING":r["status"]="REPLAY_LOGIN"
         if receipt.get("status")=="AWAITING_BUSINESS_REVIEW" and r["status"]=="REPLAYING":r["status"]="REVIEW"
         save(r)
     async def wait_review():
         try:await asyncio.wait_for(review_events[id].wait(),3600)
         except asyncio.TimeoutError:pass
     review_events[id]=asyncio.Event()
+    login_events[id]={"event":asyncio.Event(),"decision":None}
+    async def wait_login(page):
+        slot=login_events[id]
+        # This prompt is separate from workflow steps; no business operation
+        # or recording occurs while the human prepares the session.
+        r.update(status="REPLAY_LOGIN",error="");save(r)
+        deadline=asyncio.get_running_loop().time()+900
+        while asyncio.get_running_loop().time()<deadline and not page.is_closed():
+            try:await asyncio.wait_for(slot["event"].wait(),1)
+            except asyncio.TimeoutError:continue
+            decision=slot["decision"];slot["event"].clear()
+            if decision=="cancel":return False
+            try:await ready_business_page(page,program["entry"])
+            except ValueError as e:r["error"]=str(e);save(r);continue
+            r.update(status="REPLAYING",error="");save(r);return True
+        return False
     async def execute():
         try:
             hidden=os.environ.get("MANUAL_RECORDER_HEADLESS")=="true"
-            result=await replay(program,params,files,folder(r)/"profile",report,headless=hidden,review_wait=None if hidden else wait_review)
-            if r["status"]=="REPLAYING":
+            result=await replay(program,params,files,folder(r)/"profile",report,headless=hidden,review_wait=None if hidden else wait_review,prepare_wait=wait_login if not hidden or os.environ.get("MANUAL_RECORDER_TEST_LOGIN_PROMPT")=="true" else None)
+            if result.get("status")=="CANCELLED_BEFORE_ACTION":
+                r.update(status=previous_status,error="登录准备已取消，未运行业务步骤")
+            elif r["status"]=="REPLAYING":
                 r["status"]="REVIEW" if result["status"]=="AWAITING_BUSINESS_REVIEW" else ("BLOCKED" if result["submission"]!="NOT_STARTED" or result.get("attachmentUncertain") or result.get("attachmentSelected") else "CONFIGURED")
-            r["error"]=result.get("error","")
+            if result.get("status")!="CANCELLED_BEFORE_ACTION":r["error"]=result.get("error","")
         except asyncio.CancelledError:
-            if r["status"]=="REPLAYING":
+            if r["status"]=="REPLAY_LOGIN":
+                info.update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED")
+                r.update(status=previous_status,error="登录准备已中断，未运行业务步骤")
+            elif r["status"]=="REPLAYING":
                 info.update(status="STOPPED",submission="UNKNOWN" if info["submission"]!="NOT_STARTED" else "NOT_STARTED")
                 r.update(status="BLOCKED",error="执行中断，请核对业务结果")
             raise
@@ -318,8 +381,20 @@ async def run(id,request:Request):
             else:
                 info.update(status="FAILED",submission="UNKNOWN" if info["submission"]!="NOT_STARTED" else "NOT_STARTED",error=type(exc).__name__)
                 r.update(status="BLOCKED" if info["submission"]!="NOT_STARTED" else "CONFIGURED",error="执行器启动或运行失败："+type(exc).__name__)
-        finally:save(r)
+        finally:
+            login_events.pop(id,None)
+            save(r)
     jobs[id]=asyncio.create_task(execute());return status(r)
+
+class LoginDecision(BaseModel):
+    ready:bool
+@app.post("/api/lab/{id}/login-ready")
+async def login_ready(id,body:LoginDecision):
+    r=get(id);slot=login_events.get(id)
+    if r["status"]!="REPLAY_LOGIN" or not slot:raise HTTPException(409,"当前没有待登录的执行")
+    slot["decision"]="continue" if body.ready else "cancel"
+    slot["event"].set()
+    return status(r)
 
 class Accept(BaseModel):
     accepted:bool

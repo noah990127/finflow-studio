@@ -58,7 +58,7 @@ def test_api_verify_publish_idempotency_and_export(tmp_path,monkeypatch):
     monkeypatch.setattr(service,"ROOT",tmp_path)
     service.records.clear();service.browsers.clear();service.jobs.clear()
     calls=[]
-    async def fake_replay(program,params,files,profile,report,headless=False,review_wait=None):
+    async def fake_replay(program,params,files,profile,report,headless=False,review_wait=None,prepare_wait=None):
         calls.append((program["hash"],params,files))
         result={"status":"AWAITING_BUSINESS_REVIEW","submission":"DISPATCHED",
                 "completed":len(program["steps"]),"total":len(program["steps"]),"entries":[]}
@@ -104,20 +104,25 @@ def test_record_only_saves_component_against_original_workflow_step(tmp_path,mon
     class FakeCodegen:
         process=None
         def __init__(self,folder,url):self.folder=folder;calls.append(("open",url))
-        def start(self,record=True):
-            calls.append(("start",record))
+        def start(self,record=True):calls.append(("start",record))
+        def begin_recording(self):
+            calls.append(("begin",))
             (self.folder/"codegen-private.py").write_text(SOURCE)
+            return URL
         def stop(self):calls.append(("stop",))
     monkeypatch.setattr(service,"Codegen",FakeCodegen)
     with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
         created=c.post("/api/lab",json={"title":"通用表单","url":URL,"workflowId":"workflow-1","stepId":"step-2"}).json()
         path="/api/lab/"+created["id"]
+        assert c.post(path+"/record",json={}).status_code==409
+        assert c.post(path+"/login",json={}).json()["status"]=="LOGIN_OPEN"
+        assert not (tmp_path/"drafts"/created["id"]/"codegen-private.py").exists()
         assert c.post(path+"/record",json={}).json()["status"]=="RECORDING"
         r=c.post(path+"/stop",json={}).json()
         assert r["status"]=="DRAFT" and r["runs"]==[] and not r["published"]
         assert r["recording"]["binding"]=={"workflowId":"workflow-1","stepId":"step-2"}
         assert r["recording"]["state"]=="RECORDED" and not r["recording"]["replayVerified"]
-        assert calls==[("open",URL),("start",True),("stop",)]
+        assert calls==[("open",URL),("start",False),("begin",),("stop",)]
         stored=tmp_path/"recordings"/(r["recording"]["componentHash"]+".json")
         assert stored.exists()
         assert c.get(path+"/recording/py").status_code==200
@@ -149,11 +154,14 @@ def test_raw_capture_survives_conversion_failure_restart_and_reprocessing(tmp_pa
     service.records.clear();service.browsers.clear();service.jobs.clear()
     raw=SOURCE.replace('page.get_by_label("主题").fill("原主题")','page.evaluate("not allowed")')
     # Raw script is saved even when a capability check denies execution.
-    def fake_start(self,record=True):self.raw.write_bytes(raw.encode())
+    def fake_start(self,record=True):pass
+    def fake_begin(self):self.raw.write_bytes(raw.encode());return URL
     monkeypatch.setattr(Codegen,"start",fake_start)
+    monkeypatch.setattr(Codegen,"begin_recording",fake_begin)
     with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as c:
         created=c.post("/api/lab",json={"title":"通用操作","url":URL,"workflowId":"w","stepId":"s"}).json()
         api="/api/lab/"+created["id"]
+        assert c.post(api+"/login",json={}).json()["status"]=="LOGIN_OPEN"
         assert c.post(api+"/record",json={}).json()["status"]=="RECORDING"
         r=c.post(api+"/stop",json={}).json()
         assert r["status"]=="CAPTURED" and r["capture"]["state"]=="NEEDS_ADAPTATION"
@@ -355,3 +363,19 @@ def test_native_capability_gate_rejects_arbitrary_code_and_unrecorded_data():
     p=import_codegen(SOURCE,URL,"test")
     p["nativeBody"]=p["nativeBody"].replace("page.goto(","page.evaluate(",1)
     with pytest.raises(ValueError):compile_native(p)
+
+def test_legacy_login_prefix_is_excluded_only_at_recorded_business_navigation():
+    from app.manual_recorder.program import import_codegen
+    src=f"""def run(playwright):
+    page.goto({URL!r})
+    page.get_by_label("Account").fill("login account")
+    page.get_by_role("button",name="Login").click()
+    page.goto({(URL+"business")!r})
+    page.get_by_label("Body").fill("recorded business")
+    page.get_by_role("button",name="Submit").click()
+"""
+    p=import_codegen(src,URL,"business",business_start_line=5)
+    assert p["businessStartLine"]==5 and p["entry"]==URL+"business"
+    assert len(p["steps"])==3 and len(p["parameters"])==1
+    assert "Login" not in p["nativeBody"] and "login account" not in p["nativeBody"]
+    with pytest.raises(ValueError):import_codegen(src,URL,"invalid",business_start_line=3)

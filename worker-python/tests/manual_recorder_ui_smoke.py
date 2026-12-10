@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 def main():
     with tempfile.TemporaryDirectory(prefix="manual-ui-proof-") as tmp:
         port=int(os.environ.get("MANUAL_UI_TEST_PORT","5187"));url=f"http://127.0.0.1:{port}"
-        env={**os.environ,"MANUAL_RECORDER_DATA_DIR":tmp,"MANUAL_RECORDER_HEADLESS":"true","PYTHONDONTWRITEBYTECODE":"1"}
+        env={**os.environ,"MANUAL_RECORDER_DATA_DIR":tmp,"MANUAL_RECORDER_HEADLESS":"true","MANUAL_RECORDER_TEST_LOGIN_PROMPT":"true","PYTHONDONTWRITEBYTECODE":"1"}
         proc=subprocess.Popen([sys.executable,"-m","uvicorn","app.manual_recorder.service:app","--host","127.0.0.1","--port",str(port),"--no-access-log"],env=env,start_new_session=True)
         try:
             for _ in range(80):
@@ -20,7 +20,7 @@ def main():
                 p.goto(url+"/?workflowId=workflow-1&stepId=step-2&title=业务表单&url="+url+"/demo",wait_until="networkidle")
                 p.get_by_role("heading",name="录制当前工序的网页操作").wait_for()
                 assert p.locator("#site").input_value()==url+"/demo"
-                assert p.get_by_role("button",name="打开网页，开始录制").is_visible()
+                assert p.get_by_role("button",name="打开业务网页").is_visible()
                 # Seed one captured Codegen fixture via the engineering import endpoint;
                 # actual human Codegen capture is covered by manual_recorder_real_smoke.
                 rid=p.evaluate("""async () => {
@@ -29,7 +29,7 @@ def main():
                     return (await r.json()).id
                 }""")
                 p.get_by_role("button",name="业务表单",exact=False).click()
-                p.get_by_role("button",name="打开网页，开始录制",exact=True).wait_for()
+                p.get_by_role("button",name="打开业务网页",exact=True).wait_for()
                 p.get_by_text("高级 · 技术人员查看").click()
                 p.get_by_placeholder("粘贴官方 Codegen Python（可选技术导入）").fill(f'''def run(playwright):
     page = context.new_page()
@@ -76,6 +76,9 @@ def run(playwright):
                 p.get_by_text("我已核对本轮数据，同意办理并提交一次",exact=True).click()
                 if os.environ.get("MANUAL_UI_SCREENSHOT"):p.screenshot(path=os.environ["MANUAL_UI_SCREENSHOT"]+"/configured.png",full_page=True)
                 p.get_by_role("button",name="开始执行").click()
+                p.get_by_role("heading",name="请确认登录后继续").wait_for()
+                assert p.request.get(url+"/demo/results.json").json()["receipts"]==[]
+                p.get_by_role("button",name="页面已就绪，继续执行").click()
                 p.get_by_role("button",name="结果正确，保存工序").wait_for(timeout=45000)
                 records=p.request.get(url+"/demo/results.json").json()["receipts"]
                 assert len(records)==1 and records[0]["recipient"]=="fixture@example.test" and records[0]["subject"]=="采购模拟交付"

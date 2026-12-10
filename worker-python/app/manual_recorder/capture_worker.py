@@ -13,6 +13,7 @@ import signal
 import time
 from pathlib import Path
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
+from .login_prepare import ready_business_page
 
 INIT = """(() => {
  const describe = """+DESCRIBE_JS+""";
@@ -106,13 +107,44 @@ class Capture:
         tmp=path.with_suffix(path.suffix+".tmp")
         tmp.write_text(value);tmp.chmod(0o600);tmp.replace(path)
 
-async def attach(context,capture):
+async def attach(context,capture,existing_page=None):
     await context.expose_binding("__nexusCaptureEvidence",capture.observer)
-    await context.add_init_script(INIT.replace("__NEXUS_NONCE__",json.dumps(capture.nonce)))
+    init=INIT.replace("__NEXUS_NONCE__",json.dumps(capture.nonce))
+    await context.add_init_script(init)
+    if existing_page is not None:
+        await existing_page.evaluate(init)
     context._impl_obj._channel.on("recorderEvent",capture.on_recorder)
     await context._impl_obj._channel.send("enableRecorder",None,{"language":"python","mode":"recording","recorderMode":"api","handleSIGINT":False})
 
-async def main(folder,url):
+async def wait_for_recording_start(folder,context,page,url,stop,cap):
+    """No Codegen/observer is attached while the human prepares the session."""
+    status=folder/"capture-status.json";command=folder/"capture-command.json"
+    def report(value):cap._write(status,json.dumps(value,ensure_ascii=False))
+    report({"state":"PREPARE","ready":True})
+    while not stop.is_set():
+        if command.exists():
+            try:
+                message=json.loads(command.read_text());command.unlink(missing_ok=True)
+                cid=message["id"]
+                business=await ready_business_page(page,url)
+            except (OSError,ValueError,KeyError) as exc:
+                report({"state":"PREPARE","ready":True,"id":locals().get("cid"),"error":str(exc) if isinstance(exc,ValueError) else "登录准备尚未完成"})
+            else:
+                try:
+                    # Record the actual business URL, not authentication history.
+                    cap.actions.append({"code":"    page.goto("+repr(business)+")","action":"navigate","proof":None})
+                    await attach(context,cap,existing_page=page)
+                    cap.flush()
+                except Exception:
+                    report({"state":"ERROR","ready":False,"id":cid,"error":"业务录制启动失败；请重新打开页面"})
+                    return False
+                report({"state":"RECORDING","ready":True,"id":cid,"businessUrl":business})
+                return True
+        try:await asyncio.wait_for(stop.wait(),.2)
+        except asyncio.TimeoutError:pass
+    return False
+
+async def main(folder,url,prepare=False):
     from playwright.async_api import async_playwright
     stop=asyncio.Event();loop=asyncio.get_running_loop()
     for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,stop.set)
@@ -124,10 +156,15 @@ async def main(folder,url):
         cap=Capture(folder)
         try:
             context.on("close",lambda *_:stop.set())
-            await attach(context,cap)
             page=context.pages[0] if context.pages else await context.new_page()
             page.on("close",lambda *_:stop.set())
-            await page.goto(url)
+            if prepare:
+                try:await page.goto(url,wait_until="domcontentloaded")
+                except Exception:pass
+                if not await wait_for_recording_start(folder,context,page,url,stop,cap):return
+            else:
+                await attach(context,cap)
+                await page.goto(url)
             await stop.wait()
         finally:
             cap.flush()
@@ -137,4 +174,5 @@ async def main(folder,url):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--folder",required=True,type=Path);parser.add_argument("--url",required=True)
-    args=parser.parse_args();asyncio.run(main(args.folder,args.url))
+    parser.add_argument("--prepare",action="store_true")
+    args=parser.parse_args();asyncio.run(main(args.folder,args.url,args.prepare))

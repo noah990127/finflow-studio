@@ -13,6 +13,8 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
 from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
@@ -33,12 +35,15 @@ class Codegen:
     def start(self,record=True):
         if self.process and self.process.poll() is None:raise ValueError("浏览器窗口正在使用")
         self.profile.mkdir(exist_ok=True,mode=0o700)
-        if record and self.raw.exists():raise ValueError("尚有未归档的录制，请先保留原始文件")
+        if self.raw.exists():raise ValueError("尚有未归档的录制，请先保留原始文件")
         if record:(self.folder/"context-private.json").unlink(missing_ok=True)
         launcher=shlex.split(os.environ["MANUAL_RECORDER_CLI"]) if os.environ.get("MANUAL_RECORDER_CLI") else [sys.executable,"-m","playwright"]
-        if record and not os.environ.get("MANUAL_RECORDER_CLI"):
-            # Uses the same official Codegen generator, plus private structural evidence.
-            self.process=subprocess.Popen([sys.executable,"-m","app.manual_recorder.capture_worker","--folder",str(self.folder),"--url",self.url],
+        if not record or not os.environ.get("MANUAL_RECORDER_CLI"):
+            # Same browser through login preparation and later recording.
+            for name in ("capture-status.json","capture-command.json"):(self.folder/name).unlink(missing_ok=True)
+            args=[sys.executable,"-m","app.manual_recorder.capture_worker","--folder",str(self.folder),"--url",self.url]
+            if not record:args.append("--prepare")
+            self.process=subprocess.Popen(args,
                                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
             return
         args=[*launcher,"codegen" if record else "open",
@@ -48,6 +53,25 @@ class Codegen:
         if channel:args.extend(["--channel",channel])
         args.append(self.url)
         self.process=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
+    def preparation_status(self):
+        try:return json.loads((self.folder/"capture-status.json").read_text())
+        except (OSError,ValueError):return {}
+    def begin_recording(self):
+        if not self.process or self.process.poll() is not None:raise ValueError("业务浏览器未打开")
+        state=self.preparation_status()
+        if state.get("state")=="RECORDING":return state["businessUrl"]
+        if state.get("state")!="PREPARE" or not state.get("ready"):raise ValueError("业务页面正在准备，请稍候")
+        cid=str(uuid.uuid4())
+        persist(self.folder/"capture-command.json",{"id":cid})
+        deadline=time.monotonic()+12
+        while time.monotonic()<deadline:
+            if self.process.poll() is not None:raise ValueError("业务浏览器已关闭")
+            state=self.preparation_status()
+            if state.get("id")==cid:
+                if state.get("state")=="RECORDING":return state["businessUrl"]
+                if state.get("error"):raise ValueError(state["error"])
+            time.sleep(.1)
+        raise ValueError("开始录制尚未确认，请稍候再查看")
     def stop(self):
         if self.process and self.process.poll() is None:
             # Codegen writes generated source whenever its recorder changes;
@@ -298,7 +322,7 @@ class NativeRun:
             self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
             self.report(self.receipt);raise
 
-async def replay(program,params,files,profile,report,*,headless=False,review_wait=None):
+async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
     procedure=compile_native(program)
@@ -320,9 +344,19 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
             if os.environ.get("MANUAL_RECORDER_EXECUTABLE"):launch["executable_path"]=os.environ["MANUAL_RECORDER_EXECUTABLE"]
             context=await pw.chromium.launch_persistent_context(str(profile),**launch)
             try:
-                await install_resource_guard(context,scope)
                 page=context.pages[0] if context.pages else await context.new_page()
                 page.set_default_timeout(CONTROL_TIMEOUT_MS)
+                if prepare_wait is not None:
+                    # The browser is not recording or running business steps
+                    # while the user completes login (including SSO redirects).
+                    try:await page.goto(program["entry"],wait_until="domcontentloaded")
+                    except Exception:pass
+                    receipt["status"]="AWAITING_LOGIN";report(receipt)
+                    if not await prepare_wait(page):
+                        receipt.update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED");report(receipt)
+                        return receipt
+                    receipt["status"]="RUNNING";report(receipt)
+                await install_resource_guard(context,scope)
                 run=NativeRun(program,page,values,receipt,report)
                 try:
                     # This is a single compiled native Playwright function,

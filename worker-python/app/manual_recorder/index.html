@@ -22,7 +22,7 @@ pre{max-height:340px;overflow:auto;background:#f6f8fb;padding:14px;border:1px so
 <script>
 const token="__RECORDER_TOKEN__", $=id=>document.getElementById(id), detail=$("detail");let selected="",busy=false,renderState="",editing=false,creating=true;
 const context=new URLSearchParams(location.search);const bound=context.get("workflowId")&&context.get("stepId")?{workflowId:context.get("workflowId"),stepId:context.get("stepId")}:{};
-const states={NEW:"待录制",READY:"已登录",LOGIN_OPEN:"登录准备中",RECORDING:"录制中",CAPTURED:"已录制 · 需检查",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
+const states={NEW:"待录制",READY:"待准备",LOGIN_OPEN:"页面准备中",RECORDING:"录制中",CAPTURED:"已录制 · 需检查",DRAFT:"已录制",CONFIGURED:"待试运行",REPLAYING:"办理中",REPLAY_LOGIN:"等待页面登录",REVIEW:"待验收",ACCEPTED:"已验收",REJECTED:"验收不通过",PUBLISHED:"已保存",BLOCKED:"需要核对",ERROR:"录制未完成"};
 const actionNames={goto:"打开业务页面",click:"点击页面控件",fill:"填写业务内容",set_input_files:"添加附件",select_option:"选择内容",press:"操作页面",check:"勾选选项",uncheck:"取消勾选",dblclick:"打开内容"};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function add(parent,tag,text,cls){let n=el(tag,text,cls);parent.append(n);return n}
@@ -36,25 +36,25 @@ let p=add(detail,"section",undefined,"panel white");if(bound.stepId)add(p,"div",
 add(p,"label","业务页面网址");let site=add(p,"input");site.id="site";site.type="url";site.placeholder="https://…";site.value=context.get("url")||"";
 add(p,"label","操作名称（选填）");let title=add(p,"input");title.id="title";title.placeholder="例如：提交业务表单";title.value=context.get("title")||"";
 function values(){let url=site.value.trim();if(!url)throw Error("请输入业务页面网址");let u=new URL(url);return [title.value.trim()||u.hostname+" 网页操作",url]}
-button(p,"打开网页，开始录制",()=>{let [name,url]=values();return make(name,url,"/record")},true,"big");
-button(p,"需要先登录",()=>{let [name,url]=values();return make(name,url,"/login")},false,"quiet");add(p,"p","请勿在录制期间输入密码或验证码。","muted");
+button(p,"打开业务网页",()=>{let [name,url]=values();return make(name,url,"/login")},true,"big");add(p,"p","如需登录，请在打开的网页先登录；此时不会录制。页面就绪后再开始录制。","muted");
 if(!bound.stepId){let sample=add(detail,"p");let link=add(sample,"a","没有业务网址？试用本地模拟表单");link.href="#";link.onclick=e=>{e.preventDefault();site.value=location.origin+"/demo";title.value="模拟表单操作";site.focus()};}
 }
 function panel(parent,title,desc){let p=add(parent,"section",undefined,"panel white");add(p,"h2",title);if(desc)add(p,"p",desc);return p}
 function resultLink(parent,r){let a=add(parent,"a",r.url===location.origin+"/demo"?"查看模拟业务回执":"打开业务系统查看结果");a.href=r.url===location.origin+"/demo"?"/demo/results":r.url;a.target="_blank";a.rel="noopener";a.style.color="#2368ce"}
-async function refresh(force=false){let items=await api("");let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
+async function refresh(force=false){let items=await api("");let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.preparationReady,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
 function render(r){detail.replaceChildren();const post=(path,body={})=>api("/"+r.id+path,body);
 let top=add(detail,"div",undefined,"topline");add(top,"h1",r.title);add(top,"span",states[r.status]||r.status,"badge"+(r.status==="PUBLISHED"?" ok":["BLOCKED","ERROR","REJECTED"].includes(r.status)?" warn":""));add(detail,"p",r.url,"site");if(r.binding)add(detail,"p","关联工序："+r.title+" · 只保存本次网页操作","muted");
 if(r.error)add(detail,"div",r.status==="ERROR"?(r.stagingRecoverable?"原始暂存文件仍在，可继续保存和整理。":"本次无可恢复的录制文件。请查看下方具体原因。"):r.status==="CAPTURED"?"原始脚本已保存，尚未通过执行范围检查。无需重新操作网页。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成："+r.error:r.error,"alert");
 if(["NEW","READY","ERROR"].includes(r.status)&&!r.stagingRecoverable){
  let p=panel(detail,"打开业务页面","按照平时的方式完成本次操作，结束后返回这里。");
- button(p,"打开网页，开始录制",()=>post("/record"),true,"big");button(p,"需要先登录",()=>post("/login"),false,"quiet");
+ button(p,"打开业务网页",()=>post("/login"),true,"big");
 }
 if(["RECORDING","LOGIN_OPEN"].includes(r.status)){
- let title=r.status==="RECORDING"?"正在录制，请正常操作网页":"请完成业务系统登录";
- let p=panel(detail,title,r.status==="RECORDING"?"你只需操作业务页面。系统自动记录操作与目标上下文。不要输入密码、验证码。":"按平时方式登录。登录完成后回到这里，系统不会记录账号和密码。");
- add(p,"span",r.browserRunning?"● 浏览器窗口已打开":"浏览器窗口已关闭，或者正在等待启动","badge");add(p,"p",r.status==="RECORDING"?"完成本次业务后，回到这里结束示范。若已关闭业务浏览器，也可以直接结束。":"登录结束后，点击下方按钮，再开始正式示范。");
- button(p,r.status==="RECORDING"?"结束录制":"登录完成",()=>post("/stop"),true,"big");
+ let recording=r.status==="RECORDING";
+ let p=panel(detail,recording?"正在录制，请正常操作网页":"请先准备业务页面",recording?"系统只记录登录后的业务操作。不要在录制期间输入密码或验证码。":"请在打开的浏览器中正常登录（如果网站不需要登录，直接进入业务页面）。登录过程不会录制。");
+ add(p,"span",r.browserRunning?"● 浏览器窗口已打开":"浏览器窗口已关闭，或者正在等待启动","badge");
+ if(recording){add(p,"p","完成本次业务后，回到这里结束录制。");button(p,"结束录制",()=>post("/stop"),true,"big")}
+ else {add(p,"p","确认业务页面已经就绪后，点击下方按钮；系统将在同一个浏览器窗口开始记录。");let start=button(p,"页面已就绪，开始录制",()=>post("/record"),true,"big");start.disabled=!r.preparationReady;button(p,"取消准备",()=>post("/stop"),false,"quiet")}
 }
 let program=r.program;
 if(r.status==="CAPTURED"||r.stagingRecoverable){
@@ -93,6 +93,11 @@ if(program&&["CONFIGURED","PUBLISHED"].includes(r.status)&&!editing){
  if(r.runs.length&&r.runs.at(-1).status==="FAILED")add(p,"p","上次未完成且没有提交。请先核对页面和数据，再决定是否试运行。");
 }
 let last=r.runs.at(-1);
+if(r.status==="REPLAY_LOGIN"&&last){
+ let p=panel(detail,"请确认登录后继续","业务浏览器已经打开。如果会话已过期，请正常登录；如果已经登录或不需要登录，直接确认页面就绪。此时尚未执行任何业务步骤。");
+ button(p,"页面已就绪，继续执行",()=>post("/login-ready",{ready:true}),true,"big");
+ button(p,"取消本次办理",()=>post("/login-ready",{ready:false}),false,"quiet");
+}
 if(r.status==="REPLAYING"&&last){
  let p=panel(detail,"系统正在办理","你可以在业务浏览器中查看办理过程，无需再手动点击。");
  let progress=add(p,"div",undefined,"progress"),bar=add(progress,"i");bar.style.width=(Math.floor((last.completed/Math.max(last.total,1))*100))+"%";add(p,"p","已完成 "+last.completed+" / "+last.total+" 个操作");
@@ -109,7 +114,7 @@ if(["BLOCKED","REJECTED"].includes(r.status)){
  let p=panel(detail,"先核对实际业务，避免重复办理","系统已保留本轮记录，不会自动重做或再次提交。请确认目标系统中的真实结果。");
  if(last?.feedback)add(p,"p","你指出的问题："+last.feedback);
  resultLink(p,r);add(p,"p","需要修改操作流程时，可以创建一个修订工序，原记录仍会保留。");
- button(p,"重新录制此操作",()=>make(r.title+"（修订）",r.url,"/record",r.binding||{}),true);
+ button(p,"重新录制此操作",()=>make(r.title+"（修订）",r.url,"/login",r.binding||{}),true);
 }
 if(last&&!["REPLAYING","REVIEW"].includes(r.status)){let p=add(detail,"div",undefined,"panel");add(p,"h3","最近一次办理");add(p,"p",last.completed===last.total?"全部操作已运行":"已完成 "+last.completed+" / "+last.total+" 个操作");add(p,"p",last.submission==="DISPATCHED"?"已执行最终提交；以实际业务结果为准":last.submission==="UNKNOWN"?"提交结果尚未确定，须人工核对":"尚未执行最终提交");if(last.accepted===true)add(p,"span","结果已验收","badge ok")}
 let tech=add(detail,"details",undefined,"tech");add(tech,"summary","高级 · 技术人员查看");
