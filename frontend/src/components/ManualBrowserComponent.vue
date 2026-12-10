@@ -173,15 +173,15 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
         </template>
       </div>
       <template v-if="demo && ['NEW','READY'].includes(code||'')">
-        <p>在 {{ site }} 按右下角 Nexus 提示示范一次。点击明确的空字段会填入本轮内容。<span v-if="prompt.files.length">点击添加附件会带入上面的文件。</span></p>
+        <p>打开 {{ site }} 后先登录。在第一次业务操作前，点网页右下角的「开始示范」。<span v-if="prompt.files.length">点击添加附件会带入上面的文件。</span></p>
         <button :disabled="busy" @click="act('login')">打开网页</button>
       </template>
       <template v-else-if="code==='LOGIN_OPEN'">
-        <p>登录后，在业务网页右下角点击「开始示范」。</p>
+        <p>登录不录制。先点网页右下角「开始示范」，看到「示范中」再开始操作。</p>
         <button :disabled="busy || !state.preparationReady" @click="startDemo">{{ prompt.files.length?'开始示范并带入附件':'开始示范' }}</button>
       </template>
       <template v-else-if="code==='RECORDING'">
-        <p>请在业务网页操作，完成后在右下角结束示范并确认结果。</p>
+        <p>在网页右下角查看填写记录。请只提交一次，看到网站结果后再点「结束示范」。</p>
         <button :disabled="busy" @click="act('stop')">结束示范</button>
       </template>
       <template v-else-if="reviewing">

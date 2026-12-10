@@ -165,7 +165,9 @@ async def attach_files(page,capture,files,entry):
                 if len(candidates)!=1:raise ValueError("没有唯一的上传操作记录")
                 candidates[0]["files"]=names
                 if capture.assist:
-                    capture.assist.note=f"已选择 {len(names)} 个附件，剩余 {len(remaining)} 个。请核对网页。"
+                    capture.assist.files_recorded += len(names)
+                    capture.assist.note = (f"还有 {len(remaining)} 个文件，请继续点网页上的添加附件。"
+                                           if remaining else f"已记录 {len(files)} 个附件，请核对文件名并等上传完成。")
                     await capture.assist.render()
                 capture.flush()
             except Exception:
@@ -187,7 +189,7 @@ async def install_guide(cap,page,url,stop):
         elif action=="fill":
             await ui.fill(cap,data)
         elif action=="ambiguous":
-            await ui.show("record","无法唯一定位此控件。可选「这步手动办」，下次仍会暂停等待。",True)
+            await ui.show("record","有多个相似输入框，助手无法确定填在哪一栏。请点具体的空白输入框，暂不要提交。",True)
         elif action=="pause":
             cap.paused=True
             await ui.show("manual")

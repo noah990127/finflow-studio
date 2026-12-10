@@ -6,20 +6,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .program import origin, SENSITIVE
+from .field_text import observed_text_matches
 from .login_prepare import ready_business_page
 
 LABELS = {"recipient": "收件人", "subject": "主题", "body": "正文"}
 PRIMARY = True
 PANELS = {
-    "login": ("登录准备", "请先登录，打开要办理的页面。登录过程不会录制。",
+    "login": ("还没开始记录", "先登录，再点「开始示范」，然后做第一步。比如发邮件，先点下面的按钮，再点「写信」。已在空白写信页？开始后再填写。",
               [["start", "开始示范", PRIMARY]]),
     "starting": ("正在准备", "正在连接本轮资料，请稍候…", []),
-    "record": ("示范中", "点击空白输入框即可填写或选择本轮内容。请亲自检查并提交。",
-               [["finish", "结束示范", PRIMARY], ["pause", "这步手动办"]]),
-    "manual": ("手动办理", "本段操作不录制。下次执行到这里也会等你手动办理。",
+    "record": ("示范中", "照常操作，助手会在空白输入框填入本轮内容。",
+               [["finish", "结束示范", PRIMARY], ["pause", "暂停记录"]]),
+    "manual": ("已暂停记录", "现在的操作不会保存，下次也要手动完成。要记录填写和提交，请先继续示范。",
                [["resume", "已办好，继续示范", PRIMARY]]),
-    "incomplete": ("示范尚不完整", "", [["back", "继续示范", PRIMARY], ["reject", "保留记录并停止"]]),
-    "confirm": ("核对结果", "请确认网站已办理成功。保存示范不会再次提交。",
+    "incomplete": ("这次示范还不能复用", "", [["back", "继续示范", PRIMARY], ["reject", "保留记录并停止"]]),
+    "confirm": ("核对结果", "先看网站有没有成功提示或本次办理记录。保存示范不会再次提交。",
                 [["accept", "结果正确，保存", PRIMARY], ["back", "继续示范"], ["reject", "结果不对"]]),
     "saving": ("已结束", "正在返回 Studio，请勿重复提交。", []),
     "loginReplay": ("确认执行", "请先登录。继续后将按示范办理一次，可能包含提交操作。",
@@ -27,7 +28,7 @@ PANELS = {
     "running": ("正在办理", "正在按示范执行，请勿重复操作。", []),
     "help": ("请协助", "请完成示范时指定的手动步骤，然后继续。",
              [["continue", "已办好，继续", PRIMARY], ["cancel", "停止"]]),
-    "review": ("核对结果", "请核对本轮实际办理结果。确认不会再次提交。",
+    "review": ("核对结果", "请查看网站的成功提示或本次办理记录。确认不会再次提交。",
                [["accept", "结果正确", PRIMARY], ["reject", "结果不对"]]),
 }
 
@@ -41,7 +42,9 @@ class PageAssist:
         self.current = None
         self.lock = asyncio.Lock()
         self.fields = {}
+        self.review_fields = set()
         self.file_count = 0
+        self.files_recorded = 0
         self.used = set()
         self.note = ""
         self.mode = "login"
@@ -88,7 +91,7 @@ class PageAssist:
                         or self.mode=="record" and action in {"fill","ambiguous"}):
                     await self.handler(action, payload)
             except Exception as exc:
-                await self.show(self.mode, str(exc) if isinstance(exc,ValueError) else "未能完成此操作，请检查网页后再试。", True)
+                await self.show(self.mode, str(exc) if isinstance(exc,ValueError) else "助手未能记录这一步。若网站已提交，请勿重复操作。", True)
 
     async def show(self, mode, message="", error=False):
         self.mode, self.message, self.error = mode, message, error
@@ -100,11 +103,17 @@ class PageAssist:
         title, message, buttons = PANELS[self.mode]
         message = self.message or message
         if self.mode=="record" and not self.fields and not self.message:
-            message = "请在网页上照常办理一次，完成后点击「结束示范」。"
+            message = "照常在网页上操作一次。看到网站的办理结果后，再点「结束示范」。"
+        if self.mode in {"confirm","review"} and "recipient" in (self.fields or self.review_fields) and not self.message:
+            message = "到「已发送」找刚才那封邮件，核对时间、收件人、主题、正文" + (
+                "和附件" if self.file_count else "") + "。只有草稿或找不到本次记录，请选「结果不对」。这里不会再次发送。"
+        if self.mode=="record" and "recipient" in self.fields and not self.used and not self.message:
+            message = "请打开写信页。已经在写信页就直接填写。"
         if self.mode=="record" and self.note:
             message += "\n" + self.note
         state = dict(mode=self.mode,title=title,message=message,buttons=buttons,
-                     keys=list(self.fields),used=list(self.used),error=self.error)
+                     keys=list(self.fields),used=list(self.used),error=self.error,
+                     filesPending=self.files_recorded < self.file_count)
         try:
             await self.cdp.send("Runtime.evaluate", {"contextId":self.current,
                 "expression":"globalThis.__nexusUI?.render("+json.dumps(state)+")"})
@@ -137,13 +146,13 @@ class PageAssist:
         try:
             await target.fill(text, timeout=3000)
             await asyncio.sleep(.15)
-            actual = await target.evaluate("e=>e.isConnected ? (e.isContentEditable?e.innerText:e.value) : null")
-            if actual is None or actual.replace("\r\n","\n").strip()!=text.replace("\r\n","\n").strip():
-                raise ValueError("网页没有保留完整内容，请检查输入框。")
+            if not await observed_text_matches(target, text):
+                raise ValueError(LABELS[key]+"已尝试填入，但未能完整记录。请先别提交。"
+                                 "如果仍在编辑，请清空该栏，再点空白处重新填入。已提交请勿重发。")
             capture.actions.append({"action":"fill","field":key,
                                     "code":f"    page.locator({selector!r}).fill({text!r})"})
             capture.flush()
             self.used.add(key)
         finally:
             capture.writing = False
-        await self.show("record", "已填入"+LABELS[key]+"，请核对。完成网页操作后点击「结束示范」。")
+        await self.show("record")

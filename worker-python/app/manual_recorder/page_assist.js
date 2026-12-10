@@ -16,6 +16,7 @@
     '.card,.picker,.orb{position:fixed;pointer-events:auto;background:white;border:1px solid #d4e2f1;box-shadow:0 6px 32px #14335d28;border-radius:16px;padding:14px;overflow:auto;max-height:85vh}' +
     '.card{bottom:18px;right:18px;width:min(320px,calc(100vw - 36px))}.orb{bottom:18px;right:18px;padding:10px 15px;border-radius:28px}' +
     '.picker{width:max-content;max-width:calc(100vw - 16px);padding:8px;border-radius:12px}.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}' +
+    '.fields{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.fields span{border-radius:6px;background:#f0f4fa;color:#51687f;padding:4px 7px;font-size:13px}.fields .ok{background:#e8f7f0;color:#136849}.fields .missing{background:#fff2e1;color:#924314}' +
     '.name{font-weight:650;flex:1}.bot{background:#2367d7;border-radius:9px;padding:6px;width:32px;height:32px;display:inline-flex;align-items:center}' +
     '.bot:before{content:"••";letter-spacing:3px;text-indent:3px;background:white;color:#235bba;width:20px;line-height:15px;border-radius:6px;text-align:center;font-weight:bold}' +
     'p{margin:8px 0;color:#47617c;white-space:pre-wrap;overflow-wrap:anywhere}button{border:0;cursor:pointer;border-radius:8px;padding:7px 12px;color:#1d59b4;background:#ecf4ff;font-weight:550}button:hover{filter:brightness(.95)}' +
@@ -46,7 +47,26 @@
     panel.setAttribute('aria-label','Nexus 办理助手')
     title.append(bot(),el('span','name','Nexus · '+state.title),button('收起','fold','quiet'))
     panel.append(title,el('p',state.error?'warn':'',state.message))
-    for(const [action,text,primary] of state.buttons)actions.append(button(text,action,primary?'primary':''))
+    if(state.mode==='record' && state.keys.length){
+      const list=el('div','fields')
+      list.setAttribute('aria-label','本轮自动填写记录')
+      for(const key of state.keys){
+        const done=state.used.includes(key)
+        list.append(el('span',done?'ok':'missing',labels[key]+(done?' 已记录':' 待记录')))
+      }
+      panel.append(list)
+      const missing=state.keys.find(key=>!state.used.includes(key))
+      if(!state.error && (missing || !state.filesPending)){
+        const next=missing
+          ? '提交前，请先点网页里的「'+labels[missing]+'」输入框。若弹出选项，选择「'+labels[missing]+'」。'
+          : '请核对网页里的内容，确认无误后在网站上提交一次。看到结果后再结束示范。'
+        panel.append(el('p','',next))
+      }
+    }
+    for(const [action,text,primary] of state.buttons){
+      const waiting=action==='finish' && (state.filesPending || state.keys.some(key=>!state.used.includes(key)))
+      actions.append(button(text,action,waiting||action==='pause'?'quiet':primary?'primary':''))
+    }
     panel.append(actions);shadow.append(panel)
   }
   const spec = node => {

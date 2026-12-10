@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
+from .field_text import observed_text_matches
 from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
 
 
@@ -288,8 +289,8 @@ class NativeStep:
             # Observe the local result, but don't require transient search
             # inputs to still exist at final submit.
             try:
-                actual=await asyncio.wait_for(loc.evaluate("el=>typeof el.value==='string'?el.value:el.innerText"),1)
-                self.record["inputObserved"]=actual.replace("\r\n","\n").strip()==resolve(s["args"],run.values)[0].replace("\r\n","\n").strip()
+                expected = resolve(s["args"],run.values)[0]
+                self.record["inputObserved"] = await asyncio.wait_for(observed_text_matches(loc, expected), 1)
             except Exception:self.record["inputObserved"]=None
             if self.record["inputObserved"] is not True and any(
                     field.get("workflowField") and {"param":field["name"]} in s["args"]

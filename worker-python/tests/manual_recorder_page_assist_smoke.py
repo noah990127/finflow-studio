@@ -12,6 +12,7 @@ from playwright.async_api import async_playwright
 from app.manual_recorder.capture_worker import Capture, install_guide, wait_for_recording_start
 from app.manual_recorder.program import import_codegen, configure
 from app.manual_recorder.engine import replay
+from app.manual_recorder.field_text import observed_text_matches
 from app.manual_recorder.page_assist import PageAssist
 
 class Site(BaseHTTPRequestHandler):
@@ -32,7 +33,7 @@ class Site(BaseHTTPRequestHandler):
           <button id="send" type="button">发送</button>
           <script>
           send.onclick=()=>fetch('/receipt',{method:'POST',body:JSON.stringify(
-            [document.querySelector('#to').value,memo.value,editor.innerText,keep.value])})
+            [document.querySelector('#to').value,memo.value,Array.from(editor.childNodes,row=>row.textContent).join("\\n"),keep.value])})
           </script>""".encode())
 
     def do_POST(self):
@@ -59,7 +60,7 @@ async def button(ui, action):
 
 
 async def main(url,folder):
-    fields={"recipient":"test@example.test","subject":"本周简报","body":"第一行\n第二行"}
+    fields={"recipient":"test@example.test","subject":"本周简报","body":"第一行\n\n第二行  有空格\n\n\n末行"}
     async with async_playwright() as pw:
         opts={"headless":True}
         if os.getenv("MANUAL_RECORDER_EXECUTABLE"):opts["executable_path"]=os.environ["MANUAL_RECORDER_EXECUTABLE"]
@@ -71,6 +72,12 @@ async def main(url,folder):
         ui=cap.assist
         await page.goto(url)
         assert await page.evaluate("typeof window.__nexusDispatch==='undefined' && !document.querySelector('nexus-assist').shadowRoot")
+        async def panel():
+            res=await ui.cdp.send("Runtime.evaluate", {"contextId":ui.current,
+                "expression":"__nexusUI.shadow.querySelector('.card').innerText","returnByValue":True})
+            return res["result"]["value"]
+        await asyncio.sleep(.35)
+        assert "再点「写信」" in await panel()
         await button(ui,"start")
         assert json.loads((folder/"page-request.json").read_text())["action"]=="start"
         (folder/"guided-fields.json").write_text(json.dumps(fields))
@@ -95,13 +102,22 @@ async def main(url,folder):
         assert await page.input_value("#memo")==fields["subject"],ui.message
         await click("#keep")
         assert await page.input_value("#keep")=="不要覆盖"
+        assert "正文 待记录" in await panel() and "收件人 已记录" in await panel()
         await click("#editor")
-        assert await page.inner_text("#editor")==fields["body"],(ui.message,cap.actions)
+        editor=page.locator("#editor")
+        assert await observed_text_matches(editor,fields["body"]),ui.message
+        assert not await observed_text_matches(editor,fields["body"].replace("\n\n","\n"))
+        assert not await observed_text_matches(editor,fields["body"].replace("第二行",""))
+        assert not await observed_text_matches(editor,fields["body"].replace("  "," "))
+        await page.add_style_tag(content="#editor{white-space:normal}")
+        assert await observed_text_matches(editor,fields["body"])
+        assert "正文 已记录" in await panel() and "待记录" not in await panel()
         await button(ui,"pause")
         await click("#extra")
         await button(ui,"resume")
         await click("#send")
         await button(ui,"finish")
+        assert "已发送" in await panel()
         await button(ui,"accept")
         assert stop.is_set()
         assert json.loads((folder/"page-request.json").read_text())["action"]=="accept"
@@ -131,7 +147,7 @@ async def main(url,folder):
         await button(ui,"accept")
         assert seen==["run","accept"]
         return True
-    fresh=["fresh@example.test","新主题","新正文\n第二段"]
+    fresh=["fresh@example.test","新主题","新正文\n\n第二段  空格"]
     result=await replay(program,dict(zip([p["name"] for p in program["parameters"]],fresh)),{},
         folder/"profile",lambda state:None,headless=True,prepare_wait=login,assist=assist)
     assert result["status"]=="AWAITING_BUSINESS_REVIEW",result

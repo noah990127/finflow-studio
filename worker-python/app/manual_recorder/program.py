@@ -194,4 +194,4 @@ def check_guided_inputs(program, manifest, expected_files, hashes):
         if count!=expected_files or observed!=count:
             raise ValueError("未完整记录本轮附件。请核对网页实际结果，不要重复提交。")
     if "body" in hashes and not any(p.get("workflowField")=="body" for p in program["parameters"]):
-        raise ValueError("未记录完整正文。如果尚未提交，请继续示范并在空白正文框中选择「正文」。已提交请勿重发。")
+        raise ValueError("未记录完整正文。网页里即使有文字，下次也无法自动填写。还没发送，请点「继续示范」，在空白正文框选择「正文」。已发送或不确定，请保留记录并停止，到「已发送」核对本次邮件，勿重发。")

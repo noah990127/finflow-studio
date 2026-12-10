@@ -482,6 +482,8 @@ async def run(id,request:Request):
         if r.get("guidedTask"):
             from .page_assist import PageAssist
             guide=PageAssist(page,program["entry"],page_action)
+            guide.review_fields = {p.get("workflowField") for p in program["parameters"]}
+            guide.file_count = sum(p["kind"]=="file" for p in program["parameters"])
             guide.mode="loginReplay"
             await guide.install()
         # This prompt is separate from workflow steps; no business operation
