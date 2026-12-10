@@ -130,6 +130,14 @@ unverified published implementation. Use technical IDs independent of business l
 components=[{id,tool,arguments,dependsOn}]. For multi-Markdown work use one document.generate_bundle
 component with arguments {title,instruction,source_refs,output_specs}. For evidence-based business knowledge modeling, including business process, gap, and analysis reports, explicitly set each output_specs item view to FLOW, GAPS, or REPORT respectively (not inferred from filenames). The platform validates one shared model before rendering all views. For other Markdown tasks omit view. The adapter expands the component into its
 shared facts, individual generation and quality-review technical steps BEFORE invoking models.
+For public web research and a summary, use document.generate_bundle with research_topic (short public search
+keywords only, no private information, mailbox URLs, session data or recipient addresses), source_refs=[] when
+there are no project files, and output_specs=[{"key":"report","fileName":"调研总结.md"}]. The fixed executor
+runs research.discover, research.collect, analysis, report and review on EACH run. Never delegate research
+to the delivery browser. If delivery is requested use a SECOND component depending on the generation.
+For email, supply form_values with recipient from the user and a suitable subject. Bind the generated report
+in attachment_refs with alias "message_body" for inline delivery by default. Use a regular alias like "report"
+for a requested file attachment instead. Never include a login token in a search, instruction or summary.
 For website delivery add a terminal browser.delegate component with exact url, goal, human_login,
 allowed_domains and attachment_refs. Omit stage_id and stage_ids; the platform projects these from
 businessStages=[{id,title,goal,acceptance,componentIds}]. Assign a meaningful business group to each

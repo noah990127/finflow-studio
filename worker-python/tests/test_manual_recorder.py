@@ -420,3 +420,58 @@ def test_guided_workflow_refresh_and_replay_are_separate_from_demonstration(tmp_
         service.records[restored["id"]]["status"] = "REVIEW"
         assert c.post(endpoint,json=again).json()["status"] == "REVIEW"
         assert c.post(endpoint,json=dict(again,taskId=str(uuid4()))).status_code == 409
+
+
+def test_guided_authorized_files_and_body_are_bound_to_current_task(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+    from app.manual_recorder import service
+    from app.manual_recorder.context_evidence import source_hash
+
+    monkeypatch.setattr(service,"ROOT",tmp_path)
+    monkeypatch.setattr(service,"records",{})
+    monkeypatch.setattr(service,"browsers",{})
+    class Browser:
+        process=None
+        def begin_recording(self):
+            batch=json.loads((folder/"guided-files.json").read_text())
+            assert [base64.b64decode(f["buffer"]) for f in batch]==[b"current"]
+            return URL
+        def stop(self):pass
+    with TestClient(service.app,base_url="http://127.0.0.1",headers={"X-Recorder-Token":service.TOKEN}) as client:
+        task=str(uuid4())
+        item=client.post("/api/lab/guided",json=dict(taskId=task,workflowId="w",stepId="s",title="交付",url=URL)).json()
+        rid=item["id"]
+        path="/api/lab/"+rid
+        rec=service.records[rid]
+        folder=service.folder(rec)
+        service.browsers[rid]=Browser()
+        def start(key,name="result.md"):
+            return client.post(path+"/guided-record",data={"taskId":key,"fields":json.dumps({"body":"原正文"})},
+                               files={"files":(name,b"current")})
+        assert start(task).status_code==409
+        rec["status"]="LOGIN_OPEN"
+        assert start(str(uuid4())).status_code==409
+        assert start(task,"../bad").status_code==400
+        result=start(task)
+        assert result.status_code==200,result.text
+        assert start(task).status_code==409
+        assert "fieldHashes" not in result.json() and not (folder/"guided-files.json").exists()
+        assert rec["fieldHashes"]["body"]==hashlib.sha256("原正文".encode()).hexdigest()
+        raw=SOURCE.replace('set_input_files(["/private/flow.md", "/private/gaps.md", "/private/report.md"])',
+                           'fill('+repr("C:\\fakepath\\result.md")+')')
+        line=next(i for i,s in enumerate(raw.splitlines(),1) if "fakepath" in s)
+        manifest={"sourceHash":source_hash(raw),"actions":[{"line":line,"action":"set_input_files","files":["result.md"]}]}
+        with pytest.raises(ValueError,match="附件缺少选择记录"):
+            import_codegen(raw,URL,"无凭证")
+        (folder/"codegen-private.py").write_text(raw)
+        (folder/"context-private.json").write_text(json.dumps(manifest))
+        out=client.post(path+"/stop").json()
+        assert out["status"]=="DRAFT",out.get("error")
+        assert out["program"]["parameters"][2]["workflowField"]=="body"
+        assert "set_input_files" in out["python"] and "fakepath" not in out["python"]
+        rec["expectedFileCount"]=2
+        service.adapt_capture(rec)
+        assert rec["status"]=="CAPTURED" and "未完整记录" in rec["error"]

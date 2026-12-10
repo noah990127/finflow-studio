@@ -57,3 +57,21 @@ async def test_unrelated_results_are_not_returned_as_sources(monkeypatch) -> Non
             return [SearchCandidate("CHINT POWER", "https://example.com/unrelated")]
     monkeypatch.setattr(research, "build_search_provider", lambda *a, **k: Provider())
     assert await research.search_web("深圳 APEC 民生", 5) == []
+
+
+@pytest.mark.asyncio
+async def test_long_query_retries_only_when_empty_and_keeps_subject(monkeypatch):
+    calls = []
+    class Provider:
+        async def search(self, query, limit):
+            calls.append(query)
+            if len(calls) == 1:
+                return []
+            return [SearchCandidate("Other browser automation", "https://example.com/no"),
+                    SearchCandidate("Product browser automation", "https://example.com/yes")]
+    monkeypatch.setattr(research, "build_search_provider", lambda *a, **k: Provider())
+    monkeypatch.setattr(research, "validate_public_url", lambda *a: None)
+    topic = "Product official browser automation capabilities documentation"
+    results = await research.search_web(topic)
+    assert calls == [topic.lower(), "product browser automation"]
+    assert [item["url"] for item in results] == ["https://example.com/yes"]

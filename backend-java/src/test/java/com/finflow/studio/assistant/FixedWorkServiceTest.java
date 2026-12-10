@@ -177,6 +177,85 @@ class FixedWorkServiceTest {
         }
         throw new AssertionError("没有进入网页办理");
     }
+    @Test void researchReadsFreshPagesAndBindsOnlyTheReportToMessageBody() throws Exception {
+        var c=seed();
+        var priorSearches=worker.searches.get();
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        worker.generate=request->{calls.incrementAndGet();String prompt=request.get("prompt").toString();
+            return Map.of("content",prompt.startsWith("质量验收：")?accepted():prompt.contains("阶段1：")?facts():"# R01 approved");};
+        var attachments=List.of(Map.of("alias","message_body",
+                "resourceId",Map.of("$component","generate","path","/artifacts/0/resourceId"),
+                "version",Map.of("$component","generate","path","/artifacts/0/version")));
+        var plan=Map.<String,Object>of("title","行情调研与交付","components",List.of(
+                Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of(
+                        "title","行情调研","instruction","Use exact evidence","source_refs",List.of(),"research_topic","近期A股行情",
+                        "output_specs",List.of(Map.of("key","report","fileName","report.md")))),
+                Map.of("id","deliver","tool","browser.delegate","dependsOn",List.of("generate"),"arguments",Map.of(
+                        "url","https://mail-technical-fixture.invalid/","goal","仅用正文发送总结","human_login",false,"allowed_domains",List.of("mail-technical-fixture.invalid"),"form_values",Map.of("recipient","demo@example.test","subject","近期行情"),"attachment_refs",attachments))),
+                "businessStages",List.of(Map.of("id","analysis","title","行情调研","goal","总结本轮公开资料","acceptance","核对原文","componentIds",List.of("generate")),
+                        Map.of("id","delivery","title","成果交付","goal","正文交付","acceptance","核对实际结果","componentIds",List.of("deliver"))));
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan)).get("success")).isEqualTo(true);
+        var result=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(result.get("failureType")).isEqualTo("COMPONENT_AUTHORIZATION_REQUIRED");
+        var action=(Map<?,?>)result.get("requiredAction");assertThat(action.get("tool")).isEqualTo("browser.delegate");
+        var actual=(Map<?,?>)action.get("arguments");var refs=(List<?>)actual.get("attachment_refs");
+        var generated=works.stages(c.run()).getFirst().outputs();
+        assertThat(refs).hasSize(1);
+        var ref=(Map<?,?>)refs.getFirst();
+        assertThat(ref.get("resourceId")).isEqualTo(generated.getFirst().resourceId());
+        assertThat(ref.get("version")).isEqualTo(generated.getFirst().version());
+        assertThat(technicalPlans.get(c.run()).orElseThrow().receipts()).extracting(TechnicalWorkflowPlanService.Receipt::status).containsExactly("SUCCEEDED","READY");
+        assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::id).containsExactly("analysis","delivery");
+        assertThat(works.stages(c.run()).getLast().inputs()).isEqualTo(generated);
+        assertThat(calls.get()).isEqualTo(3);
+        execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+        assertThat(calls.get()).isEqualTo(3);
+        verify(browserValidation,never()).start(anyString(),anyMap());
+        var domain="mail-technical-fixture.invalid";
+        var grant=UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_user_grant(id,owner_id,kind,scope_key,label,status,created_at,expires_at) values(:id,:owner,'DOMAIN',:key,:domain,'ACTIVE',:now,:expiry)")
+                .param("id",grant).param("owner",ActorContext.current()).param("domain",domain).param("key",HashSupport.sha256("browser-domain:v1:"+domain))
+                .param("now",Instant.now()).param("expiry",Instant.now().plusSeconds(300)).update();
+        try {
+            var dispatched=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+            assertThat(dispatched).as(dispatched.toString()).containsEntry("success",true);
+            assertThat(dispatched).containsKey("guidedBrowserRun").containsEntry("taskComplete",false);
+            var prompt=webPrompt(c);
+            assertThat(prompt.saved()).isNull();
+            assertThat(prompt.files()).isEmpty();
+            assertThat(prompt.body().resourceId()).isEqualTo(generated.getFirst().resourceId());
+            assertThat(prompt.formValues()).containsEntry("subject","近期行情");
+            assertThat(worker.searches.get()).isEqualTo(priorSearches+1);
+            assertThat(calls.get()).isEqualTo(3);
+            var code="async def procedure(page, params, run): pass";
+            var program=Map.<String,Object>of("version",3,"title","模拟操作","entry","https://"+domain+"/","hash","b".repeat(64),
+                    "nativeBody","def recorded(page, params): pass","nativeSource",code,"steps",List.of(Map.of("id","1","action","goto")),"parameters",List.of());
+            var demo=new ManualBrowserComponentService.Save(UUID.randomUUID().toString(),program,code,false);
+            guided.decide(prompt.taskId(),new GuidedBrowserService.Decision(true,"",demo,null));
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+            assertThat(technicalPlans.get(c.run()).orElseThrow().receipts().getLast().status()).isEqualTo("SUCCEEDED");
+            assertThatThrownBy(()->guided.describe(prompt.taskId())).isInstanceOf(IllegalStateException.class);
+            completeAgent(c);
+            var def=fixed.state(c.project(),c.session()).definition();
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),UUID.randomUUID().toString()));
+            var again=webPrompt(c);
+            assertThat(def.verified()).isFalse();
+            assertThat(again.saved().version().status()).isEqualTo("RECORDED");
+            assertThat(again.saved().program()).isEqualTo(program);
+            assertThat(again.files()).isEmpty();
+            assertThat(again.body()).isNotEqualTo(prompt.body());
+            assertThat(worker.searches.get()).isEqualTo(priorSearches+2);
+            assertThat(calls.get()).isEqualTo(6);
+            assertThatThrownBy(()->guided.decide(again.taskId(),new GuidedBrowserService.Decision(true,"",null,"wrong"))).isInstanceOf(IllegalArgumentException.class);
+            guided.decide(again.taskId(),new GuidedBrowserService.Decision(true,"",null,"b".repeat(64)));
+            assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+            assertThat(fixed.state(c.project(),c.session()).definition().verified()).isTrue();
+            assertThat(jdbc.sql("select status from manual_browser_component where id=:id")
+                    .param("id",again.saved().version().id()).query(String.class).single()).isEqualTo("VERIFIED");
+            verify(browserValidation,never()).start(anyString(),anyMap());
+        } finally {jdbc.sql("delete from browser_user_grant where id=:id").param("id",grant).update();}
+    }
+
     @Test void technicalPlanResolvesExactAcceptedVersionHandoffAndDoesNotBypassBrowserAuthorization() throws Exception {
         var c=seed();
         var calls=new java.util.concurrent.atomic.AtomicInteger();
@@ -909,6 +988,10 @@ class FixedWorkServiceTest {
         FakeWorker fixedTestWorker() { return new FakeWorker(); }
     }
     static class FakeWorker extends WorkerClient {
+        final java.util.concurrent.atomic.AtomicInteger searches=new java.util.concurrent.atomic.AtomicInteger();
+        @Override public Map<String,Object> discoverResearchSources(String topic,int maxSources) {
+            return Map.of("sources",List.of(Map.of("url","https://research.invalid/report/"+searches.incrementAndGet())));
+        }
         final List<String> fetched = new java.util.concurrent.CopyOnWriteArrayList<>();
         @Override public Map<String,Object> fetchResearchSource(String url) {
             fetched.add(url);

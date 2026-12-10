@@ -63,6 +63,9 @@ final class AssistantToolContracts {
                 ? !arguments.containsKey("scope") || arguments.containsKey("items")
                 : !arguments.containsKey("items") || arguments.containsKey("scope")))
             throw new IllegalArgumentException("范围节须单独提供 scope，条目节须单独提供 items");
+        if ("document.generate_bundle".equals(tool) && ((List<?>)arguments.get("source_refs")).isEmpty()
+                && blank(arguments.get("research_topic")))
+            throw new IllegalArgumentException("请提供项目资料或公开网络检索主题");
         if ("browser.delegate".equals(tool)) BrowserAgentService.approvalDescription(arguments);
         if ("browser.open".equals(tool) && arguments.containsKey("site") && arguments.containsKey("url"))
             throw new IllegalArgumentException("参数错误：site与url只需提供一个");
@@ -247,13 +250,16 @@ final class AssistantToolContracts {
                     "goal",string("业务目标"),"acceptance",string("业务验收义务"),"componentIds",boundedArray(string("已声明组件ID"),1,20)),
                     "required",List.of("id","title","goal","acceptance","componentIds"),"additionalProperties",false),1,20);
         }
+        if ("browser.delegate".equals(tool) && "form_values".equals(name))
+            return Map.of("type","object","properties",Map.of("recipient",string("用户指定的收件人"),"subject",string("本次主题")),"additionalProperties",false);
         if("document.generate_bundle".equals(tool)) {
+            if("research_topic".equals(name))return Map.of("type","string","minLength",1,"maxLength",300);
             if("stage_id".equals(name))return Map.of("type","string","pattern","^[A-Za-z0-9_-]{1,80}$");
             if("title".equals(name))return Map.of("type","string","minLength",1,"maxLength",120);
             if("instruction".equals(name))return Map.of("type","string","minLength",1,"maxLength",40000);
             if("source_refs".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
                     "alias",Map.of("type","string","pattern","^[A-Za-z_][A-Za-z0-9_]{0,63}$"),"resourceId",string("当前项目资源ID"),"version",integer("准确资源版本",1)),
-                    "required",List.of("alias","resourceId","version"),"additionalProperties",false),1,20);
+                    "required",List.of("alias","resourceId","version"),"additionalProperties",false),0,20);
             if("output_specs".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
                     "key",Map.of("type","string","pattern","^[A-Za-z][A-Za-z0-9_]{0,31}$"),"fileName",Map.of("type","string","minLength",4,"maxLength",180),"instruction",Map.of("type","string","maxLength",4000),"view",enumeration("结构化证据模型的确定性视图；同一生成合同全部成果均应指定或全部不指定",List.of("FLOW","GAPS","REPORT"))),
                     "required",List.of("key","fileName"),"additionalProperties",false),1,8);

@@ -70,6 +70,12 @@ def prepare_search_queries(value: str) -> list[str]:
         compact = re.sub(r"\s+", "", primary)
         if compact and compact != primary:
             variants.append(compact)
+    elif len(primary.split()) > 3:
+        # Some engines return nothing for a long, conjunctive query. Keep
+        # the subject and two qualifiers, without inventing search terms.
+        terms = [word for word in primary.split() if word not in {"the", "of", "and", "for", "official", "documentation"}]
+        if len(terms) >= 2:
+            variants.append(" ".join(terms[:3]))
     return list(dict.fromkeys(item for item in variants if item))[:2]
 
 
@@ -266,16 +272,20 @@ async def search_web(query: str, limit: int = 8) -> list[dict[str, str]]:
     query_terms = [term.lower() for term in prepare_search_query(query).split() if len(term) > 1]
     seen_urls: set[str] = set()
     last_unavailable: Exception | None = None
-    for search_query in prepare_search_queries(query):
+    for index, search_query in enumerate(prepare_search_queries(query)):
         try:
             candidates = await provider.search(search_query, requested_limit)
         except SearchProviderUnavailable as exception:
             last_unavailable = exception
             continue
+        shortened = search_query.split()
+        fallback = index > 0 and len(shortened) > 1
         for candidate in candidates:
             # Discard obvious off-topic engine fallbacks before accepting a query variant.
             searchable = (candidate.title + " " + candidate.snippet).lower()
             if query_terms and not any(term in searchable for term in query_terms):
+                continue
+            if fallback and (shortened[0] not in searchable or not any(t in searchable for t in shortened[1:])):
                 continue
             if candidate.url in seen_urls:
                 continue

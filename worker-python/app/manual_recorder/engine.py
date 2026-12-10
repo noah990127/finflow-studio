@@ -356,6 +356,9 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                         receipt.update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED");report(receipt)
                         return receipt
                     receipt["status"]="RUNNING";report(receipt)
+                # Codegen may retain the button click that opened the picker.
+                # Keep the native dialog closed until set_input_files runs.
+                if files:page.on("filechooser",lambda chooser:None)
                 await install_resource_guard(context,scope)
                 run=NativeRun(program,page,values,receipt,report)
                 try:

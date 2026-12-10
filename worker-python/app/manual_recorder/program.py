@@ -94,9 +94,9 @@ def hash_program(program):
     return hashlib.sha256(json.dumps(core,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 
-def import_codegen(source, start_url, title, context_manifest=None, business_start_line=None):
+def import_codegen(source, start_url, title, context_manifest=None, business_start_line=None,field_hashes=None):
     from .native_program import import_native
-    return import_native(source,start_url,title,context_manifest,business_start_line)
+    return import_native(source,start_url,title,context_manifest,business_start_line,field_hashes)
 
 
 def configure(program, labels, submit_step):

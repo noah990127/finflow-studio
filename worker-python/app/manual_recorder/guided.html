@@ -22,7 +22,12 @@ async function handle(action,data) {
   }else{
     if(!current||job!==data.taskId)throw Error('请重新连接网页')
     const id='/'+current.id
-    if(action==='run'){
+    if(action==='record' && data.files){
+      const form=new FormData()
+      for(const file of data.files)form.append('files',file,file.name)
+      form.append('fields',JSON.stringify(data.fields));form.append('taskId',job)
+      current=await request(id+'/guided-record',form)
+    }else if(action==='run'){
       const form=new FormData()
       for(const [key,file] of Object.entries(data.files))form.append(key,file,file.name)
       form.append('params',JSON.stringify(data.params));form.append('confirm','yes');form.append('requestId',job)

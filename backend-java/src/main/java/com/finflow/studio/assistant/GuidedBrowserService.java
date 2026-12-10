@@ -23,7 +23,7 @@ public class GuidedBrowserService {
         this.jdbc=jdbc;this.interactions=interactions;this.archive=archive;this.grants=grants;this.tx=tx;
     }
     record Prompt(String taskId,String runId,String sessionId,String stageId,String title,String goal,String url,
-                  List<FixedWorkService.Bound> files,ManualBrowserComponentService.Detail saved) {}
+                  List<FixedWorkService.Bound> files, FixedWorkService.Bound body, Map<String,String> formValues, ManualBrowserComponentService.Detail saved) {}
     record Decision(boolean accepted,String feedback,ManualBrowserComponentService.Save recording,String replayHash) {}
     private record Pending(String owner,String project,String slot,Prompt prompt,CompletableFuture<String> result) {}
 
@@ -37,9 +37,17 @@ public class GuidedBrowserService {
                 .param("slot",slot).param("p",project).param("s",session).param("g",stage).param("o",owner)
                 .query(String.class).optional().map(id->archive.detail(project,session,stage,id)).orElse(null);
         if(saved!=null) checkSite(args.get("url").toString(),saved.program());
-        var files=step.inputs().stream().map(i->inputs.get(i.alias())).toList();
+        var bodyAlias=FixedToolCall.attachmentBindings(args).get("message_body");
+        var body=bodyAlias==null?null:Objects.requireNonNull(inputs.get(bodyAlias));
+        if(body!=null && !body.name().toLowerCase(Locale.ROOT).matches(".*[.](md|txt|markdown)$"))
+            throw new IllegalArgumentException("正文只能绑定文本成果");
+        var files=step.inputs().stream().filter(i->!i.alias().equals(bodyAlias)).map(i->inputs.get(i.alias())).toList();
+        var defaults=new LinkedHashMap<String,String>();
+        if(args.get("form_values") instanceof Map<?,?> fields)
+            for(var key:List.of("recipient","subject"))
+                if(fields.get(key) instanceof String value && !value.isBlank())defaults.put(key,value);
         var task=UUID.randomUUID().toString();
-        var prompt=new Prompt(task,run,session,stage,step.title(),args.get("goal").toString(),args.get("url").toString(),files,saved);
+        var prompt=new Prompt(task,run,session,stage,step.title(),args.get("goal").toString(),args.get("url").toString(),files,body,defaults,saved);
         var current=new Pending(owner,project,slot,prompt,new CompletableFuture<>());
         pending.put(task,current);
         try {

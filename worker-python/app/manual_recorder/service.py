@@ -1,5 +1,7 @@
 """Single-user loopback-only preview; deliberately isolated from Nexus dev data."""
 import asyncio
+import base64
+import mimetypes
 import hashlib
 import json
 import os
@@ -92,9 +94,18 @@ def adapt_capture(record):
             manifest=json.loads(proof_file.read_text())
             if hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()!=capture.get("contextHash"):
                 raise ValueError("操作上下文完整性校验失败")
-            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],manifest,**({"business_start_line":record["businessStartLine"]} if record.get("businessStartLine") else {}))
         else:
-            program=import_codegen(data.decode("utf-8"),record["url"],record["title"],**({"business_start_line":record["businessStartLine"]} if record.get("businessStartLine") else {}))
+            manifest=None
+        opts={}
+        if record.get("businessStartLine"):opts["business_start_line"]=record["businessStartLine"]
+        if record.get("fieldHashes"):opts["field_hashes"]=record["fieldHashes"]
+        program=import_codegen(data.decode("utf-8"),record["url"],record["title"],*([manifest] if manifest else []),**opts)
+        if record.get("expectedFileCount"):
+            count=sum(p["kind"]=="file" for p in program["parameters"])
+            if count!=record["expectedFileCount"] or sum(len(e.get("files",[])) for e in (manifest or {}).get("actions",[]) if e.get("action")=="set_input_files")!=count:
+                raise ValueError("未完整记录本轮附件。请先核对网页实际结果，不要重复提交。")
+        if "body" in opts.get("field_hashes",{}) and not any(p.get("workflowField")=="body" for p in program["parameters"]):
+            raise ValueError("未识别到完整的本轮正文。请核对网页结果，示范时使用「复制正文」并原样粘贴。")
         # Parse success is independent of business and replay verification.
         retain_recording(record,program)
         capture.update(state="ADAPTED",componentHash=program["hash"],error="")
@@ -123,6 +134,9 @@ def get(id):
     return records[id]
 def status(record):
     result=dict(record)
+    result.pop("fieldHashes",None)
+    if record["status"]=="RECORDING" and (folder(record)/"upload-error.txt").exists():
+        result["error"]="未能核对附件操作，请先检查网页，避免重复提交。"
     staged=folder(record)/"codegen-private.py"
     result["stagingRecoverable"]=record["status"]=="ERROR" and staged.exists() and staged.stat().st_size>0
     if record.get("program"):result["python"]=as_python(record["program"])
@@ -138,6 +152,8 @@ def status(record):
 async def lifespan(app):
     ROOT.mkdir(parents=True,exist_ok=True,mode=0o700)
     for p in (ROOT/"drafts").glob("*/state.json"):
+        (p.parent/"guided-files.json").unlink(missing_ok=True)
+        (p.parent/"guided-files.tmp").unlink(missing_ok=True)
         r=json.loads(p.read_text())
         if r["status"]=="RECORDING":
             try:
@@ -252,17 +268,56 @@ async def start_preparation(id):
     except (OSError,ValueError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "无法启动业务浏览器")
     r.update(status="LOGIN_OPEN",error="");save(r);return status(r)
 
+@app.post("/api/lab/{id}/guided-record")
+async def guided_record(id,request:Request):
+    r=get(id)
+    async with request.form(max_files=10,max_fields=2,max_part_size=1024*1024) as form:
+        if not r.get("guidedTask") or form.get("taskId")!=r["guidedTask"]:
+            raise HTTPException(409,"当前工作已切换，请重新打开")
+        try:fields=json.loads(form.get("fields","{}"))
+        except (TypeError,ValueError):raise HTTPException(400,"本轮内容格式错误")
+        if not isinstance(fields,dict) or any(k not in {"recipient","subject","body"} or
+                not isinstance(v,str) or not v.strip() or len(v)>50000 for k,v in fields.items()):
+            raise HTTPException(400,"请检查本轮正文和表单内容，单项最多 5 万字")
+        files=[];total=0
+        for f in form.getlist("files"):
+            name=getattr(f,"filename",None)
+            if not name or name in {".",".."} or any(c in name for c in "/\\\x00\r\n"):
+                raise HTTPException(400,"请检查附件名称")
+            data=await f.read(10*1024*1024+1)
+            total+=len(data)
+            if len(data)>10*1024*1024 or total>30*1024*1024:
+                raise HTTPException(400,"附件单个最多 10 MB，合计最多 30 MB")
+            files.append(dict(name=name,mimeType=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                              buffer=base64.b64encode(data).decode("ascii")))
+    return await start_capture(id,files,fields)
+
 @app.post("/api/lab/{id}/record")
 async def begin_recording(id):
+    return await start_capture(id,[],{})
+
+starting=set()
+async def start_capture(id,files,fields):
     r=get(id)
-    if r["status"]!="LOGIN_OPEN":raise HTTPException(409,"请先打开业务网页并完成登录")
+    if id in starting or r["status"]!="LOGIN_OPEN":raise HTTPException(409,"请先打开业务网页并完成登录")
     b=browsers.get(id)
     if not b:raise HTTPException(409,"业务浏览器未打开")
-    try:business=await asyncio.to_thread(b.begin_recording)
+    starting.add(id)
+    pending=folder(r)/"guided-files.json"
+    try:
+        (folder(r)/"upload-error.txt").unlink(missing_ok=True)
+        if files:persist(pending,files)
+        business=await asyncio.to_thread(b.begin_recording)
+        r["expectedFileCount"]=len(files)
+        r["fieldHashes"]={k:hashlib.sha256(v.replace("\r\n","\n").strip().encode()).hexdigest() for k,v in fields.items()}
+        r.setdefault("loginUrl",r["url"]);r.pop("businessStartLine",None);r.update(url=business,status="RECORDING",error="")
+        b.url=business
+        save(r);return status(r)
     except (OSError,ValueError) as e:raise HTTPException(409,str(e) if isinstance(e,ValueError) else "录制启动失败")
-    r.setdefault("loginUrl",r["url"]);r.pop("businessStartLine",None);r.update(url=business,status="RECORDING",error="")
-    b.url=business
-    save(r);return status(r)
+    finally:
+        starting.discard(id)
+        pending.unlink(missing_ok=True)
+        pending.with_suffix(".tmp").unlink(missing_ok=True)
 
 @app.post("/api/lab/{id}/stop")
 async def stop(id):

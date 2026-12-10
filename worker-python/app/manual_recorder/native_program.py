@@ -9,6 +9,7 @@ is not executed. The actual Playwright API validates its own method semantics.
 import ast
 import copy
 import inspect
+import hashlib
 import json
 import re
 from playwright.async_api import Page, Locator, FrameLocator
@@ -227,7 +228,7 @@ def metadata(call,action,bound,sid,line,proof=None):
     if proof and proof.get("action")==action:result["contextEvidence"]=proof
     return result
 
-def import_native(source,start_url,title,context_manifest=None,business_start_line=None):
+def import_native(source,start_url,title,context_manifest=None,business_start_line=None,field_hashes=None):
     if len(source)>200000:raise SafetyError("录制文件过大")
     entry=canonical_url(start_url);scope=origin(entry)
     if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
@@ -248,10 +249,27 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
         default=("附件 " if kind=="file" else "填写项 ")+str(1+sum(p["kind"]==kind for p in params))
         label=label_for(target,old) if kind=="text" else None
         params.append({"name":name,"kind":kind,"label":label or default})
-        if kind=="text" and isinstance(old,str) and old:bindings[old]=name
+        if kind=="text" and isinstance(old,str) and old:
+            bindings[old]=name
+            digest=hashlib.sha256(old.replace("\r\n","\n").strip().encode()).hexdigest()
+            matches=[key for key,value in (field_hashes or {}).items() if value==digest]
+            if len(matches)==1:
+                params[-1].update(workflowField=matches[0],label={"body":"正文","recipient":"收件人","subject":"主题"}[matches[0]])
         return param_ref(name)
+    uploads={e["line"]:e["files"] for e in (context_manifest or {}).get("actions",[])
+             if e.get("action")=="set_input_files" and e.get("files")} if valid_manifest(source,context_manifest) else {}
     for line,call in calls:
         action,bound=action_call(call,set(),scope)
+        if line in uploads and action=="fill":
+            names=uploads[line]
+            if constant_value(bound.arguments["value"])!="C:\\fakepath\\"+names[0]:
+                reject(call,"附件选择与录制值不一致")
+            call.func.attr="set_input_files"
+            call.args=[ast.List(elts=[ast.Constant(n) for n in names],ctx=ast.Load())]
+            call.keywords=[]
+            action,bound=action_call(call,set(),scope)
+        elif action=="fill" and str(constant_value(bound.arguments["value"])).startswith("C:\\fakepath\\"):
+            reject(call,"附件缺少选择记录")
         target=call.func.value
         for kind,node in data_nodes(call,action,bound):
             if node is None:reject(call,"未记录输入值")

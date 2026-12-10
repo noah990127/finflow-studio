@@ -19,7 +19,7 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             "document.markdown", Set.of("content"),
             "document.model_view", Set.of("model","view","receipt"),
             "table.update", Set.of("input", "sheet", "keyColumn", "ownerColumn", "columns", "scope", "changes")));
-        map.put("browser.guided",Set.of("slot","stage","url","goal","attachments","allowed_domains"));
+        map.put("browser.guided",Set.of("slot","stage","url","goal","attachments","allowed_domains","form_values"));
         com.finflow.studio.business.BusinessComponents.ALL.forEach(c -> map.put(c.id(),c.parameters()));
         return Collections.unmodifiableMap(map);
     }

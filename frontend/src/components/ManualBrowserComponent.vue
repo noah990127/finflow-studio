@@ -4,7 +4,7 @@ import { api, type GuidedPrompt } from '../api/client'
 
 const props=defineProps<{taskId:string}>()
 const emit=defineEmits<{finished:[]}>()
-type Field={kind:'text'|'file';name:string;label:string}
+type Field={kind:'text'|'file';name:string;label:string;workflowField?:string}
 type State={id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
   program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
@@ -13,6 +13,8 @@ const nonce=crypto.randomUUID()
 const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
 const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
 const values=ref<Record<string,string>>({}), uploads=new Map<string,File>()
+const defaults=ref<Record<string,string>>({}), copied=ref('')
+const labels:Record<string,string>={recipient:'收件人',subject:'主题',body:'正文'}
 const fields=computed(()=>state.value?.program?.parameters??[])
 const fileFields=computed(()=>fields.value.filter(f=>f.kind==='file'))
 const code=computed(()=>state.value?.status)
@@ -38,8 +40,20 @@ function poll(){
 }
 async function init(){
   try{
-    prompt.value=await api.guidedPrompt(props.taskId)
-    if(!closed)send('init',prompt.value)
+    const job=await api.guidedPrompt(props.taskId)
+    const content={...job.formValues}
+    if(job.body){
+      const text=await (await fileFor(job.body)).text()
+      if(!text.trim()||text.length>50000)throw Error('正文为空或超过 5 万字，请检查成果或改用附件。')
+      content.body=text
+    }
+    defaults.value=content
+    const program=job.saved?.program as {parameters?:Field[]}|undefined
+    for(const f of program?.parameters??[]){
+      if(f.workflowField && content[f.workflowField])values.value[f.name]=content[f.workflowField]
+    }
+    prompt.value=job
+    if(!closed)send('init',job)
   }catch(e){error.value=(e as Error).message}
 }
 async function receive(e:MessageEvent){
@@ -54,6 +68,29 @@ async function receive(e:MessageEvent){
 }
 function download(file:GuidedPrompt['files'][number]){
   return '/api/files/'+encodeURIComponent(file.resourceId)+'/download?version='+file.version
+}
+async function fileFor(ref:GuidedPrompt['files'][number]){
+  const response=await fetch(download(ref),{credentials:'same-origin'})
+  if(!response.ok)throw Error('未能读取本轮文件 '+ref.name)
+  const blob=await response.blob()
+  if(blob.size>10*1024*1024)throw Error('单个附件最多 10 MB，请检查 '+ref.name)
+  return new File([blob],ref.name,{type:blob.type})
+}
+async function startDemo(){
+  const job=prompt.value
+  if(!job||busy.value)return
+  clearTimeout(timer);busy.value=true;error.value='';++seq;waiting=false
+  try{
+    const files:File[]=[]
+    for(const ref of job.files)files.push(await fileFor(ref))
+    if(!closed)send('record',{files,fields:{...defaults.value}})
+  }catch(e){error.value=(e as Error).message;busy.value=false;poll()}
+}
+async function copy(key:string){
+  try{
+    await navigator.clipboard.writeText(defaults.value[key])
+    copied.value=key;error.value=''
+  }catch{error.value='无法访问剪贴板，请展开本轮内容并手动复制。'}
 }
 async function replay(){
   const job=prompt.value
@@ -70,9 +107,7 @@ async function replay(){
       }else{
         const ref=job.files[fileFields.value.indexOf(f)]
         if(ref){
-          const response=await fetch(download(ref),{credentials:'same-origin'})
-          if(!response.ok)throw Error('未能读取本轮文件 '+ref.name)
-          files[f.name]=new File([await response.blob()],ref.name)
+          files[f.name]=await fileFor(ref)
         }else{
           const file=uploads.get(f.name)
           if(!file)throw Error('请选择'+f.label)
@@ -117,13 +152,23 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
       <div v-if="prompt.files.length" class="files">本轮资料
         <a v-for="f in prompt.files" :key="f.resourceId" :href="download(f)" :download="f.name">{{ f.name }}</a>
       </div>
+      <div v-if="demo && ['LOGIN_OPEN','RECORDING'].includes(code||'')">
+        <p v-if="prompt.files.length">示范时，请在 {{ site }} 点击添加附件。本轮文件会自动选中，无需下载。提交前请核对文件名。</p>
+        <template v-if="Object.keys(defaults).length">
+          <p>复制后粘贴到网页对应位置。下次会带入新一轮内容。</p>
+          <button v-for="(_,key) in defaults" :key="key" class="secondary" @click="copy(String(key))">{{ copied===key?'已复制':'复制' }}{{ labels[key] }}</button>
+          <details><summary>查看本轮内容</summary>
+            <label v-for="(value,key) in defaults" :key="key">{{ labels[key] }}<textarea readonly :value="value"/></label>
+          </details>
+        </template>
+      </div>
       <template v-if="demo && ['NEW','READY'].includes(code||'')">
         <p>第一次请你在 {{ site }} 办理一遍。下次执行时，系统会按这次操作办理。</p>
         <button :disabled="busy" @click="act('login')">打开网页</button>
       </template>
       <template v-else-if="code==='LOGIN_OPEN'">
         <p>如需登录，请先在打开的网页里登录。进入业务页面后再开始示范。</p>
-        <button :disabled="busy || !state.preparationReady" @click="act('record')">开始示范</button>
+        <button :disabled="busy || !state.preparationReady" @click="startDemo">{{ prompt.files.length?'开始示范并带入附件':'开始示范' }}</button>
       </template>
       <template v-else-if="code==='RECORDING'">
         <p>请在网页中照常办理一次。提交后回到这里结束示范，系统不会再次提交。</p>

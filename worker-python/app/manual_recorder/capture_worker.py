@@ -5,6 +5,8 @@ The observer correlates trusted browser click events; unknown correlation stays
 unbound. No remote debugging port, no model, no event-driven execution.
 """
 import argparse
+import ast
+import base64
 import asyncio
 import json
 import os
@@ -14,6 +16,7 @@ import time
 from pathlib import Path
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
 from .login_prepare import ready_business_page
+from .program import origin
 
 INIT = """(() => {
  const describe = """+DESCRIBE_JS+""";
@@ -94,6 +97,8 @@ class Capture:
         proofs=[]
         for entry in self.actions:
             code=entry["code"];line=len(lines)+1;lines.extend(code.splitlines())
+            if entry.get("files"):
+                proofs.append({"line":line,"action":"set_input_files","files":entry["files"]})
             proof=entry.get("proof")
             if proof and entry.get("action")=="click":
                 first=entry.get("firstProof",proof)
@@ -116,6 +121,44 @@ async def attach(context,capture,existing_page=None):
     context._impl_obj._channel.on("recorderEvent",capture.on_recorder)
     await context._impl_obj._channel.send("enableRecorder",None,{"language":"python","mode":"recording","recorderMode":"api","handleSIGINT":False})
 
+async def attach_files(page,capture,files,entry):
+    """Bind the explicitly approved files only to this demonstration, after login."""
+    remaining=list(files)
+    lock=asyncio.Lock()
+    async def choose(chooser):
+        async with lock:
+            try:
+                frame=await chooser.element.owner_frame()
+                if (not remaining or chooser.page!=page or frame is None
+                    or origin(page.url)!=origin(entry) or origin(frame.url)!=origin(entry)):
+                    raise ValueError("网页与本轮授权不一致，或附件已经选择")
+                n=len(remaining) if chooser.is_multiple() else 1
+                batch=remaining[:n]
+                del remaining[:n]
+                names=[item["name"] for item in batch]
+                start=len(capture.actions)
+                await chooser.set_files(batch,timeout=10000)
+                # Codegen can emit fill(C:\fakepath\...) for FilePayload. Anchor
+                # the conversion to the exact event observed during set_files.
+                for _ in range(30):
+                    candidates=[]
+                    for action in capture.actions[start:]:
+                        call=ast.parse(action["code"].strip()).body[0].value
+                        if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Attribute):continue
+                        if call.func.attr=="set_input_files" or (call.func.attr=="fill" and call.args
+                            and isinstance(call.args[0],ast.Constant) and call.args[0].value=="C:\\fakepath\\"+names[0]):
+                            candidates.append(action)
+                    if len(candidates)==1:break
+                    await asyncio.sleep(.05)
+                if len(candidates)!=1:raise ValueError("没有唯一的上传操作记录")
+                candidates[0]["files"]=names
+                capture.flush()
+            except Exception:
+                capture.gaps.append("unconfirmed-upload")
+                capture.flush()
+                capture._write(capture.folder/"upload-error.txt","未能核对附件操作。请检查网页上的文件，避免重复提交。")
+    page.on("filechooser",choose)
+
 async def wait_for_recording_start(folder,context,page,url,stop,cap):
     """No Codegen/observer is attached while the human prepares the session."""
     status=folder/"capture-status.json";command=folder/"capture-command.json"
@@ -133,6 +176,14 @@ async def wait_for_recording_start(folder,context,page,url,stop,cap):
                 try:
                     # Record the actual business URL, not authentication history.
                     cap.actions.append({"code":"    page.goto("+repr(business)+")","action":"navigate","proof":None})
+                    pending=folder/"guided-files.json"
+                    if pending.exists():
+                        try:
+                            batch=json.loads(pending.read_text())
+                        finally:
+                            pending.unlink(missing_ok=True)
+                        for item in batch:item["buffer"]=base64.b64decode(item["buffer"],validate=True)
+                        await attach_files(page,cap,batch,business)
                     await attach(context,cap,existing_page=page)
                     cap.flush()
                 except Exception:

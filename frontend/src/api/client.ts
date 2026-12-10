@@ -289,4 +289,4 @@ export const renderedOfficePreviewUrl = (kind: 'files' | 'deliverables', id: str
 
 export type WorkRepairResult = { nextAction?: 'READY' | 'REPAIR_WITH_AGENT' | 'RESUME_GENERATION' | 'CONTINUE_BUSINESS' | 'VERIFY_SOURCE' | 'WAIT_SOURCE' | 'WAIT_ARCHIVE' | 'RETRY_ARCHIVE' | 'REVIEW_ARCHIVE'; sourceTaskId?: string; sourceGoal?: string; ready: boolean; definitionId: string; message: string; repaired: string[]; issues: Array<{ stepId: string; title: string; message: string }> }
 
-export type GuidedPrompt = { taskId:string; runId:string; sessionId:string; stageId:string; title:string; goal:string; url:string; files:FixedBound[]; saved?:{program:Record<string,unknown>;version:ManualBrowserVersion} | null }
+export type GuidedPrompt = { taskId:string; runId:string; sessionId:string; stageId:string; title:string; goal:string; url:string; files:FixedBound[]; body?:FixedBound|null; formValues?:Record<string,string>; saved?:{program:Record<string,unknown>;version:ManualBrowserVersion} | null }
