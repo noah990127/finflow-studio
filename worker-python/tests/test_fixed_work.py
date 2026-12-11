@@ -257,3 +257,27 @@ def test_fixed_api_endpoint_error_category_no_cli_and_no_reasoning_text(monkeypa
         response=client.post('/v1/fixed-work/model-execute-stream',json={'prompt':'fixture'})
     events=[json.loads(line) for line in response.text.splitlines()]
     assert events[-1]=={'type':'error','message':'模型输出达到上限，未保存成果','category':'output_limit'}
+
+
+@pytest.mark.parametrize("structured,thinking,enabled", [
+    (True, "disabled", True), (False, "disabled", False), (True, "high", False),
+])
+def test_json_output_is_explicit_and_scoped(monkeypatch, structured, thinking, enabled):
+    import httpx
+    import json
+    original = httpx.AsyncClient
+    calls = []
+
+    def handler(req):
+        calls.append(json.loads(req.content))
+        event = {"choices": [{"delta": {"content": '{"facts":[]}'}, "finish_reason": "stop"}]}
+        return httpx.Response(200, content="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr("app.fixed_text_api.httpx.AsyncClient",
+                        lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    request = FixedModelRequest(snapshot=model_snapshot(thinking=thinking), prompt="Return JSON",
+                                jsonOutput=structured)
+    result = asyncio.run(execute_model(request))
+    assert result["content"] == '{"facts":[]}'
+    assert len(calls) == 1
+    assert calls[0].get("response_format") == ({"type": "json_object"} if enabled else None)

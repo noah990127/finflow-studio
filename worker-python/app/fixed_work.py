@@ -12,6 +12,7 @@ from .fixed_text_api import TransientInferenceError, complete_api_text
 
 class FixedModelRequest(BaseModel):
     configuration: AgentModelConfig | None = None
+    jsonOutput: bool = False
     snapshot: dict = Field(default_factory=dict)
     prompt: str = Field(default="", max_length=50000)
     inputs: dict[str, str] = Field(default_factory=dict)
@@ -72,7 +73,7 @@ def execution_budget():
     return first,idle,total
 
 
-async def complete_fixed_text(prompt: str, user: str, on_progress=lambda event: None, configuration=None, *, thinking=None):
+async def complete_fixed_text(prompt: str, user: str, on_progress=lambda event: None, configuration=None, *, thinking=None, json_output=False):
     """Direct API, bounded first-token/idle/total deadlines, no retry of stalled inference."""
     first,idle,total=execution_budget()
     provider=fixed_provider(configuration)
@@ -91,7 +92,7 @@ async def complete_fixed_text(prompt: str, user: str, on_progress=lambda event: 
         try:
             return await complete_api_text(provider,configuration,prompt,user,
                     first_token_seconds=min(first,remaining),idle_seconds=min(idle,remaining),
-                    total_seconds=remaining,on_progress=progress,thinking=thinking)
+                    total_seconds=remaining,on_progress=progress,thinking=thinking,json_output=json_output)
         except TransientInferenceError:
             # Only a fast connection failure before model output merits one retry.
             # A stalled or partially generated request is never restarted automatically.
@@ -116,7 +117,8 @@ async def execute_model(request: FixedModelRequest, on_progress=lambda event: No
     try:
         # Also bound providers that do not use the CLI transport.
         async with asyncio.timeout(execution_budget()[2] + 5):
-            text = await complete_fixed_text(request.prompt, user, on_progress, request.configuration,thinking=request.snapshot.get("thinking"))
+            text = await complete_fixed_text(request.prompt, user, on_progress, request.configuration,thinking=request.snapshot.get("thinking"),
+                                             json_output=request.jsonOutput)
     except TimeoutError as exc:
         raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行", kind="total") from exc
     if not isinstance(text, str) or not text.strip():

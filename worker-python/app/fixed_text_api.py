@@ -38,7 +38,7 @@ class TransientInferenceError(RuntimeError):
     """Safe to repeat: no tools, side effects or completed artifact."""
 
 
-async def complete_api_text(provider, configuration, prompt, user, *, idle_seconds, total_seconds, on_progress, first_token_seconds=None, thinking=None):
+async def complete_api_text(provider, configuration, prompt, user, *, idle_seconds, total_seconds, on_progress, first_token_seconds=None, thinking=None, json_output=False):
     if configuration:
         provider = "custom"
         base, key, model = configuration.base_url, configuration.api_key.get_secret_value(), configuration.model
@@ -57,6 +57,9 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
         path = "/chat/completions"
         payload = {"model": model, "stream": True, "max_tokens":settings.fixed_model_max_output_tokens, "messages": [
             {"role": "system", "content": prompt}, {"role": "user", "content": user}]}
+    # Only opt in on the supported non-thinking endpoint. Keep custom and legacy transports unchanged.
+    if json_output and provider == "deepseek" and thinking == "disabled" and "json" in prompt.lower():
+        payload["response_format"] = {"type": "json_object"}
     if provider == "deepseek" and thinking is not None:
         payload["thinking"]={"type":"disabled" if thinking=="disabled" else "enabled"}
         if thinking!="disabled":

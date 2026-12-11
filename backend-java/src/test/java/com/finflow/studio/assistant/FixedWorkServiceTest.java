@@ -392,6 +392,75 @@ class FixedWorkServiceTest {
     private String accepted(){return "{\"accepted\":true,\"findings\":[]}";}
     private String facts(){return "{\"facts\":[{\"id\":\"R01\",\"evidence\":\"synthetic\"}],\"uncertainties\":[],\"relationships\":[]}";}
 
+    @Test void invalidFactsRetryOnlyTheModelInFirstGenerationAndReplay() throws Exception {
+        var c=seed();
+        var args=seedGeneration(c,c.input());
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        var input=new java.util.concurrent.atomic.AtomicReference<Object>();
+        worker.generate=request->{
+            String prompt=request.get("prompt").toString();
+            if (prompt.startsWith("质量验收：")) return Map.of("content",accepted());
+            if (!prompt.contains("阶段1：")) {
+                assertThat(request).doesNotContainKey("jsonOutput");
+                assertThat(request.get("inputs").toString()).contains("R01");
+                return Map.of("content","# R01 report");
+            }
+            assertThat(request).containsEntry("jsonOutput",true);
+            assertThat(prompt).contains("/facts","/relationships","/uncertainties");
+            int n=calls.incrementAndGet();
+            if(n%2==1){
+                input.set(request.get("inputs"));
+                return Map.of("content","{\"facts\":[],\"relationships\":[]}");
+            }
+            assertThat(request.get("inputs")).isEqualTo(input.get());
+            assertThat(prompt).contains("上次输出未通过校验","字段为空 /uncertainties");
+            return Map.of("content","\ufeff```json\n"+facts()+"\n```");
+        };
+        var result=fixed.generateMarkdownBundle(c.run(),args,()->{},e->{});
+        assertThat(calls).hasValue(2);
+        var d=fixed.publish(c.run(),Map.of("implementation",result.get("implementation"),"expected_version",0));
+        completeAgent(c);
+        fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));
+        var run=waitRun(c);
+        assertThat(run.status()).isEqualTo("SUCCEEDED");
+        assertThat(calls).hasValue(4);
+        var output=run.stages().getFirst().output();
+        assertThat(java.nio.file.Files.readString(files.filePath(output.resourceId(),output.version()))).isEqualTo(facts());
+    }
+
+    @Test void invalidJsonStopsBeforeSaveAndCanResumeFromTheSameJob() throws Exception {
+        var c=seed();
+        var args=seedGeneration(c,c.input());
+        var count=new java.util.concurrent.atomic.AtomicInteger();
+        var messages=new ArrayList<String>();
+        worker.generate=request->{
+            count.incrementAndGet();
+            return Map.of("content",facts()+" private-text");
+        };
+        assertThatThrownBy(()->fixed.generateMarkdownBundle(c.run(),args,()->{},e->messages.add(e.toString())))
+                .hasMessageContaining("共享分析底稿","自动修正后","JSON 语法错误").hasMessageNotContaining("private-text");
+        assertThat(count).hasValue(2);
+        assertThat(messages.toString()).contains("model_validation").doesNotContain("private-text");
+        var raw=jdbc.sql("select stages_json from document_generation_job where last_run_id=:r")
+                .param("r",c.run()).query(String.class).single();
+        var stages=json.readValue(raw,FixedWorkService.StageResult[].class);
+        assertThat(stages[0].status()).isEqualTo("FAILED");
+        assertThat(stages).allMatch(st->st.output()==null);
+        var resumed=newGenerationRun(c,"FAILED");
+        var contract=fixed.prepareGenerationResume(resumed.run()).orElseThrow();
+        worker.generate=r->{
+            String prompt=r.get("prompt").toString();
+            return Map.of("content",prompt.startsWith("质量验收：")?accepted():prompt.contains("阶段1：")?facts():"# R01 report");
+        };
+        assertThat((List<?>)fixed.generateMarkdownBundle(resumed.run(),contract,()->{},e->{}).get("artifacts")).hasSize(3);
+    }
+
+    @Test void jsonContractRejectsDuplicateKeysMultipleValuesAndPartialObjects() {
+        for (var text:List.of("{\"a\":1,\"a\":2}",facts()+facts(),"{\"incomplete\":","[]","{}","null","text "+facts())) {
+            assertThatThrownBy(()->ModelJsonOutput.validate(json,text,List.of())).isInstanceOf(ModelJsonOutput.Invalid.class);
+        }
+    }
+
     private Map<String,Object> seedGeneration(Context c,String source){
         var stage=new AgentWorkService.Stage("model","通用成果生成","RUNNING","","",List.of(new AgentWorkService.ResourceRef(source,1)),List.of());
         jdbc.sql("insert into agent_work(run_id,stages_json) values(:run,:stages)").param("run",c.run()).param("stages",json.writeValueAsString(List.of(stage))).update();

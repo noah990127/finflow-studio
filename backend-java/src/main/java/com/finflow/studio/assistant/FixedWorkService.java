@@ -1113,6 +1113,9 @@ public class FixedWorkService {
             var catalog=new LinkedHashMap<String,String>();canonicalSources.forEach((alias,raw)->catalog.put(alias,EvidenceModel.catalog(raw,json)));
             request.put("inputs",catalog);request.put("prompt",step.code()+EvidenceModel.CATALOG_INSTRUCTION);
         }
+        if (canonicalSources == null && step.outputName().toLowerCase(Locale.ROOT).endsWith(".json")) {
+            return generateJsonContent(plan, step, request, check, progress, validateChecks);
+        }
         check.run();
         var content=Objects.toString(worker.fixedWorkModelStreaming(request,progress).get("content"),"");
         check.run();
@@ -1128,20 +1131,48 @@ public class FixedWorkService {
             }
         }
         if(content.isBlank()||content.length()>500000)throw new IllegalStateException("模型成果为空或超过允许大小，未保存本阶段");
-        if(step.outputName().toLowerCase(Locale.ROOT).endsWith(".json")) {
-            try {
-                var tree=json.readTree(content);
-                if(tree==null||!tree.isObject()||tree.size()==0)throw new IllegalArgumentException();
-                for(var rule:plan.checks())if(validateChecks&&step.id().equals(rule.stepId())&&rule.type().startsWith("JSON_")) {
-                    var value=tree.at(rule.path());
-                    if(value.isMissingNode()||value.isNull()||value.isString()&&value.asString().isBlank()
-                            ||"JSON_EQUALS".equals(rule.type())&&!value.equals(json.readTree(rule.expected())))
-                        throw new IllegalArgumentException();
-                }
-                content=json.writeValueAsString(tree);
-            }catch(RuntimeException invalid){throw new IllegalStateException("结构化模型成果不符合JSON契约，未保存不完整文件",invalid);}
-        }
         return content;
+    }
+
+    private String generateJsonContent(FixedWorkDefinition plan, FixedWorkDefinition.Step step,
+                                       Map<String,Object> request, Runnable check,
+                                       java.util.function.Consumer<Map<String,Object>> progress, boolean validateChecks) {
+        var required = plan.checks().stream().filter(rule -> step.id().equals(rule.stepId())
+                && "JSON_REQUIRED".equals(rule.type())).toList();
+        var instruction = "\n本阶段只返回一个完整 JSON 对象，不要代码围栏、注释或报告正文。";
+        if (!required.isEmpty()) instruction += "必填路径（JSON Pointer）：" +
+                json.writeValueAsString(required.stream().map(FixedWorkDefinition.QualityCheck::path).toList()) + "。";
+        request.put("jsonOutput", true);
+        String feedback = "";
+        for (int attempt = 1; ; attempt++) {
+            String prompt = step.code() + instruction + feedback;
+            request.put("prompt", prompt.length() <= 50000 ? prompt : step.code());
+            check.run();
+            var raw = Objects.toString(worker.fixedWorkModelStreaming(request,progress).get("content"), "");
+            check.run();
+            if (raw.length() > 500000) throw new IllegalStateException("模型成果超过允许大小，未保存本阶段");
+            try {
+                var tree = ModelJsonOutput.validate(json, raw, required);
+                // Never ask the model to change a business value to pass an equality check.
+                if (validateChecks) {
+                    for (var rule : plan.checks()) {
+                        if (!step.id().equals(rule.stepId()) || !"JSON_EQUALS".equals(rule.type())) continue;
+                        var value = tree.at(rule.path());
+                        if (value.isMissingNode() || value.isNull() || value.isString() && value.asString().isBlank()
+                                || !value.equals(json.readTree(rule.expected())))
+                            throw new IllegalStateException(step.title() + "未通过内容核对 " + rule.path() + "，未保存本阶段");
+                    }
+                }
+                return json.writeValueAsString(tree);
+            } catch (ModelJsonOutput.Invalid invalid) {
+                if (attempt == 2) throw new IllegalStateException(step.title() + "自动修正后仍未通过校验，" +
+                        invalid.getMessage() + "。未保存不完整文件，可继续执行本阶段", invalid);
+                progress.accept(Map.of("phase","model_validation","message",step.title() + "：" +
+                        invalid.getMessage() + "，正在使用原始资料重新生成"));
+                feedback = "\n上次输出未通过校验：" + invalid.getMessage() +
+                        "。请依据原始资料重新输出完整对象，不编造缺失事实，不改变字段名。";
+            }
+        }
     }
 
     private Bound savePromptOutput(String project,FixedWorkDefinition.Step step,String content) {
