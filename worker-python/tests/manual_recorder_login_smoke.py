@@ -10,7 +10,9 @@ from app.manual_recorder.program import import_codegen,configure
 
 class Fixture(BaseHTTPRequestHandler):
     receipts=[]
+    visits=[]
     def do_GET(self):
+        Fixture.visits.append(self.path)
         if self.path=="/business" and "session=ok" not in self.headers.get("Cookie",""):
             self.send_response(302);self.send_header("Location","/login");self.end_headers();return
         self.send_response(200);self.send_header("Content-Type","text/html");self.end_headers()
@@ -66,7 +68,7 @@ async def main():
         p=import_codegen(raw,url,"Business only",json.loads(cap.sidecar.read_text()))
         assert len(p["parameters"])==1
         p=configure(p,{},p["steps"][-1]["id"])
-        Fixture.receipts.clear();events=[]
+        Fixture.receipts.clear();Fixture.visits.clear();events=[]
         async def prepare(page):
             # Fresh profile has expired/no session; nothing has been replayed.
             assert page.url==base+"/login" and not Fixture.receipts
@@ -78,10 +80,27 @@ async def main():
             return True
         result=await replay(p,{"field_001":"fresh business"},{},folder/"expired-profile",lambda r:events.append(json.loads(json.dumps(r))),headless=True,prepare_wait=prepare)
         assert result["status"]=="AWAITING_BUSINESS_REVIEW" and Fixture.receipts==[{"body":"fresh business"}],result
+        assert Fixture.visits.count("/business")==2,Fixture.visits
+        assert result["entries"][0]["navigation"]=="REUSED_LOGIN_PAGE"
         waiting=next(e for e in events if e["status"]=="AWAITING_LOGIN")
         assert waiting["completed"]==0 and waiting["submission"]=="NOT_STARTED"
         print("LOGIN_NOT_RECORDED_SAME_SESSION_BUSINESS_REPLAY_PASSED",flush=True)
         Fixture.receipts.clear()
+        # Simulate a historical script that captured the login cancellation
+        # redirect before the inbox. No request may go back to that redirect.
+        transit=base+"/?cancel_login=1&from=qr"
+        source=(f"def run(playwright):\n    page.goto({transit!r})\n    page.goto({url!r})\n"
+                f"    page.get_by_label('Body').fill('placeholder')\n    page.goto({base+'/next'!r})\n")
+        legacy=import_codegen(source,transit,"QR login")
+        original=json.dumps(legacy,sort_keys=True)
+        Fixture.visits.clear()
+        result=await replay(legacy,{"field_001":"current"},{},folder/"qr-profile",lambda _:None,
+                            headless=True,prepare_wait=prepare)
+        assert result["status"]=="AWAITING_BUSINESS_REVIEW",result
+        assert not any("cancel_login" in path for path in Fixture.visits),Fixture.visits
+        assert Fixture.visits.count("/business")==2 and Fixture.visits.count("/next")==1,Fixture.visits
+        assert json.dumps(legacy,sort_keys=True)==original and not Fixture.receipts
+        print("QR_REDIRECT_NOT_OPENED_AND_LATER_NAVIGATION_PRESERVED",flush=True)
         async def cancel(page):return False
         result=await replay(p,{"field_001":"unused"},{},folder/"cancel-profile",lambda _:None,headless=True,prepare_wait=cancel)
         assert result["status"]=="CANCELLED_BEFORE_ACTION" and result["completed"]==0 and not Fixture.receipts

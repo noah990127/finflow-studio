@@ -166,12 +166,17 @@ def native_source(program):
             lines.append("        await step.returned()")
     return "\n".join(lines)+"\n"
 
-def compile_native(program):
+def compile_native(program, *, prepared_count=0):
     # Deterministically regenerate from the validated import, then check the
     # stored script. No raw user Python, imports, eval expressions or globals.
     source=native_source(program)
     if program.get("nativeSource") is not None and program["nativeSource"]!=source:
         raise ValueError("保留的原生脚本与录制契约不一致")
+    # First verify the untouched saved source. Only the runtime copy may
+    # acknowledge navigation already performed by the login window.
+    if prepared_count and program.get("version",1)>=3:
+        from .native_program import hooked_source
+        source=hooked_source(program, prepared_count=prepared_count)
     namespace={"__builtins__":{},"re":re}
     exec(compile(source,"<recorded-playwright>","exec"),namespace,namespace)
     return namespace["procedure"]

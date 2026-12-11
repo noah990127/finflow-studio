@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
+from .login_prepare import confirmed_entry, prepared_entry
 from .click_intent import CLICK_INTENT
 from .field_text import observed_text_matches
 from .context_evidence import source_hash, DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
@@ -240,6 +241,10 @@ class NativeStep:
     def __init__(self,runner,step,record):
         self.runner=runner;self.step=step;self.record=record;self.loc=None
         self.final=step["id"]==runner.program.get("submitStep")
+    async def prepared_navigation(self):
+        await confirmed_entry(self.runner.page, self.runner.program)
+        self.record["navigation"]="REUSED_LOGIN_PAGE"
+
     async def before_navigation(self,url):
         if origin(url)!=self.runner.scope:raise ValueError("导航超出授权站点")
         self.record["state"]="DISPATCHING";self.runner.report(self.runner.receipt)
@@ -374,12 +379,17 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                 if prepare_wait is not None:
                     # The browser is not recording or running business steps
                     # while the user completes login (including SSO redirects).
-                    try:await page.goto(program["entry"],wait_until="domcontentloaded")
+                    prepared = program.get("version",1)>=3
+                    entry = prepared_entry(program)[0] if prepared else program["entry"]
+                    try:await page.goto(entry,wait_until="domcontentloaded")
                     except Exception:pass
                     receipt["status"]="AWAITING_LOGIN";report(receipt)
                     if not await prepare_wait(page):
                         receipt.update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED");report(receipt)
                         return receipt
+                    if prepared:
+                        count = await confirmed_entry(page,program)
+                        procedure = compile_native(program,prepared_count=count)
                     receipt["status"]="RUNNING";report(receipt)
                 # Codegen may retain the button click that opened the picker.
                 # Keep the native dialog closed until set_input_files runs.

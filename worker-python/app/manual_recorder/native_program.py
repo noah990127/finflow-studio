@@ -410,7 +410,7 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
     result["hash"]=hash_program(result)
     return result
 
-def hooked_source(program):
+def hooked_source(program, *, prepared_count=0):
     """Revalidate the persisted native body and wrap its original calls directly."""
     tree=ast.parse(program["nativeBody"])
     if len(tree.body)!=1 or not isinstance(tree.body[0],ast.FunctionDef) or tree.body[0].name!="recorded":
@@ -421,7 +421,7 @@ def hooked_source(program):
     if not len(fun.body)==len(program["steps"])<=MAX_STEPS:raise SafetyError("原生脚本与操作记录不一致")
     scope=origin(program["entry"]);names={p["name"] for p in program["parameters"]}
     lines=["async def procedure(page, params, run):"]
-    for line,s in zip(fun.body,program["steps"]):
+    for index,(line,s) in enumerate(zip(fun.body,program["steps"])):
         if not isinstance(line,ast.Expr):reject(line,"原生脚本不允许自定义控制流")
         call=line.value;action,bound=action_call(call,names,scope)
         echoed=metadata(call,action,bound,s["id"],s["sourceLine"])
@@ -433,7 +433,11 @@ def hooked_source(program):
             expected={p["name"] for p in program["parameters"] if p["kind"]==kind}
             if any(ref_name(n) not in expected for n in refs):reject(call,"输入值未绑定到本轮授权参数")
         lines.append("    async with run.step("+repr(s["id"])+") as step:")
-        if action=="goto":
+        if index < prepared_count:
+            if action!="goto" or s.get("manualAfter"):
+                raise SafetyError("只能复用登录准备期间已完成的入口导航")
+            lines.append("        await step.prepared_navigation()")
+        elif action=="goto":
             lines.append("        await step.before_navigation("+ast.unparse(bound.arguments["url"])+")")
             lines.append("        await "+ast.unparse(call))
         else:

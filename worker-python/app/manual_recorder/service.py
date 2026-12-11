@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .engine import Codegen, persist, replay
 from .program import canonical_url, import_codegen, configure, as_python, hash_program, compile_native, guided_hashes, check_guided_inputs
 from .context_evidence import evidence_for_source,valid_manifest
-from .login_prepare import ready_business_page
+from .login_prepare import ready_business_page, confirmed_entry
 
 ROOT=Path(os.environ.get("MANUAL_RECORDER_DATA_DIR",".local-runtime/manual-recording")).resolve()
 TOKEN=secrets.token_urlsafe(32)
@@ -489,7 +489,9 @@ async def run(id,request:Request):
             except asyncio.TimeoutError:continue
             decision=slot["decision"];slot["event"].clear()
             if decision=="cancel":return False
-            try:await ready_business_page(page,program["entry"])
+            try:
+                if program.get("version",1)>=3:await confirmed_entry(page,program)
+                else:await ready_business_page(page,program["entry"])
             except ValueError as e:
                 r["error"]=str(e);save(r)
                 if guide:await guide.show("loginReplay",str(e),True)
