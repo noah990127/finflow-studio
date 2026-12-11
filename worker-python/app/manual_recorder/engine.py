@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
 from .login_prepare import confirmed_entry, prepared_entry
+from .icon_target import resolve_icon
 from .click_intent import CLICK_INTENT
 from .field_text import observed_text_matches
 from .context_evidence import source_hash, DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
@@ -248,15 +249,23 @@ class NativeStep:
     async def before_navigation(self,url):
         if origin(url)!=self.runner.scope:raise ValueError("导航超出授权站点")
         self.record["state"]="DISPATCHING";self.runner.report(self.runner.receipt)
+    async def resolve(self,locator):
+        if self.step.get("iconPoint"):
+            handle,self.position=await resolve_icon(self.runner.page,self.step["iconPoint"],CONTROL_TIMEOUT_MS)
+            self.record["contextResolution"]="RECORDED_ICON_POINT"
+            return handle
+        return await native_target(locator,self.step,self.record)
+
     async def target(self,locator):
         run=self.runner
         if origin(run.page.url)!=run.scope:raise ValueError("页面已离开授权站点")
         try:
-            loc=await native_target(locator,self.step,self.record)
-        except ValueError:
+            loc=await self.resolve(locator)
+        except ValueError as reason:
             if not run.assist or run.receipt["submission"]!="NOT_STARTED":raise
-            await run.assist("未找到唯一的操作位置。请恢复到原页面，不要手动提交。继续后只会重新定位一次。")
-            loc=await native_target(locator,self.step,self.record)
+            hint=str(reason) if self.step.get("iconPoint") else "未找到唯一的操作位置"
+            await run.assist(hint+"。请恢复到原页面，不要手动提交。继续后只会重新定位一次。")
+            loc=await self.resolve(locator)
         if origin(run.page.url)!=run.scope:raise ValueError("等待控件时页面已离开授权站点")
         if self.step.get("submitKind") and hasattr(loc, "element_handle"):
             # Bind the semantic check, trial and click to one DOM node.
@@ -290,7 +299,7 @@ class NativeStep:
         if self.final:
             # Native trial actionability check only at the explicit final
             # business write. Never retry the actual click.
-            await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS)
+            await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS,position=getattr(self,"position",None))
         if origin(run.page.url)!=run.scope:raise ValueError("执行前页面已离开授权站点")
         if self.final:run.receipt["submission"]="DISPATCHING"
         self.record["state"]="DISPATCHING";run.report(run.receipt)
@@ -349,7 +358,20 @@ class NativeRun:
         except Exception as exc:
             if self.receipt["submission"]=="DISPATCHING":self.receipt["submission"]="UNKNOWN"
             record["state"]="UNCERTAIN" if self.receipt["submission"] in {"UNKNOWN","DISPATCHED"} else "FAILED"
-            self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__))
+            detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+            if detail=="TimeoutError" and s["action"] in {"click","dblclick"}:
+                # Do not expose Playwright's DOM dump or page data in receipts.
+                if "intercepts pointer events" in str(exc):
+                    detail="点击位置被其他元素遮挡，等待超时"
+                elif "not visible" in str(exc):
+                    detail="目标仍不可见，等待超时"
+                else:
+                    detail="等待控件可点击超时"
+                if not s.get("iconPoint") and record.get("beforeContext"):
+                    chain=record["beforeContext"].get("chain",[])
+                    if chain and chain[0].get("tag")=="path":
+                        detail+="。旧录制没有保存图标点击位置，请重新示范"
+            self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+detail)
             self.report(self.receipt);raise
 
 async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None,assist=None):

@@ -115,4 +115,6 @@ def evidence_for_source(source,manifest):
         # arbitrary caller content; still require a matching source digest.
         result[x["line"]]={"action":x["action"],"before":before,"after":x.get("after"),
                            "observedChange":observed_change(before,x.get("after")),"source":"trusted-browser-event"}
+        if x.get("icon") and x["action"]=="click":
+            result[x["line"]]["icon"]=x["icon"]
     return result

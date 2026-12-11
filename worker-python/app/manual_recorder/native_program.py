@@ -25,6 +25,7 @@ UI_ACTIONS=frozenset({"click","dblclick","hover","tap","fill","press","press_seq
 TEXT_ACTIONS={"fill","press_sequentially"}
 PROTECTED_OPTIONS={"force","trial","no_wait_after"}
 MAX_STEPS=200
+ICON_LOCATOR=re.compile(r"page\.locator\('(?:path|rect|circle|ellipse|polygon|polyline|line)'\)(?:\.(?:nth\(\d+\)|first|last))?")
 
 class SafetyError(ValueError):
     pass
@@ -394,6 +395,12 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
         ast.fix_missing_locations(call)
         action,bound=action_call(call,{p["name"] for p in params},scope)
         steps.append(metadata(call,action,bound,str(i),line,proofs.get(line)))
+        # Only a bare, page-wide geometry locator needs a painted point.
+        # Keep semantic button locators and explicit click options untouched.
+        proof=proofs.get(line)
+        if (action=="click" and proof and proof.get("icon") and not call.args and not call.keywords
+                and ICON_LOCATOR.fullmatch(steps[-1]["targetSource"])):
+            steps[-1]["iconPoint"]=proof["icon"]
         if line in manual:steps[-1]["manualAfter"]=True
         body.append("    "+ast.unparse(call))
     native_body="def recorded(page, params):\n"+"\n".join(body)+"\n"
@@ -444,6 +451,19 @@ def hooked_source(program, *, prepared_count=0):
             lines.append("        target = await step.target("+ast.unparse(call.func.value)+")")
             lines.append("        await step.before_action()")
             direct=copy.deepcopy(call);direct.func.value=ast.Name(id="target",ctx=ast.Load())
-            lines.append("        await "+ast.unparse(direct))
+            if s.get("iconPoint"):
+                point=s["iconPoint"]
+                if (action!="click" or call.args or call.keywords
+                        or not ICON_LOCATOR.fullmatch(echoed["targetSource"])
+                        or not isinstance(point,dict)
+                        or point!=s.get("contextEvidence",{}).get("icon")
+                        or not isinstance(point.get("digest"),str)
+                        or not re.fullmatch("[0-9a-f]{64}", point["digest"])
+                        or type(point.get("part")) is not int or not 0<=point["part"]<128
+                        or not all(type(point.get(k)) in (int,float) and 0<point[k]<1 for k in ("x","y"))):
+                    reject(call,"图标点击与原生操作不一致")
+                lines.append("        await target.click(position=step.position)")
+            else:
+                lines.append("        await "+ast.unparse(direct))
             lines.append("        await step.returned()")
     return "\n".join(lines)+"\n"

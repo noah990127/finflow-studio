@@ -14,6 +14,7 @@ import secrets
 import signal
 import time
 from pathlib import Path
+from .icon_target import CAPTURE_ICON, recorded_icon
 from .click_intent import CLICK_INTENT
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
 from .login_prepare import ready_business_page
@@ -21,6 +22,7 @@ from .program import origin, import_codegen, guided_hashes, check_guided_inputs
 
 INIT = """(() => {
  const describe = """+DESCRIBE_JS+""";
+ const icon = """+CAPTURE_ICON+""";
  const intent = """+CLICK_INTENT+""";
  const send=window.__nexusCaptureEvidence; const nonce=__NEXUS_NONCE__;
  let seq=0;
@@ -32,7 +34,7 @@ INIT = """(() => {
    const before=path.map(describe);
    const evidence = e.detail===1 && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
        && e.button===0 ? intent(path[0]) : {}
-   send({nonce,kind:'before',id,detail:e.detail,before,...evidence}).catch(()=>{});
+   send({nonce,kind:'before',id,detail:e.detail,before,icon:icon(e,path[0]),...evidence}).catch(()=>{});
    setTimeout(()=>send({nonce,kind:'after',id,after:path.map(describe)}).catch(()=>{}),250);
  },true);
 })()"""
@@ -60,6 +62,8 @@ class Capture:
             before=[s for v in raw[:6] if (s:=normalize_state(v))]
             if not before:return
             event={"key":key,"detail":data["detail"],"before":before,"after":None,"time":time.monotonic()}
+            point=recorded_icon(data.get("icon"))
+            if point:event["icon"]=point
             depth=data.get("editorDepth")
             if type(depth) is int and 0<=depth<len(before) and before[depth].get("active"):
                 event["editor"]=before[depth]["chain"]
@@ -152,6 +156,8 @@ class Capture:
                 first=entry.get("firstProof",proof)
                 proofs.append({"line":line,"action":"dblclick" if entry["clickCount"]==2 else "click",
                                "before":first["before"],"after":proof.get("after")})
+                if entry["clickCount"]==1 and proof.get("icon"):
+                    proofs[-1]["icon"]=proof["icon"]
                 if self.assist and entry["clickCount"]==1:
                     for key in ("editor","submit","submitLabelHash"):
                         if key in proof:proofs[-1][key]=proof[key]
