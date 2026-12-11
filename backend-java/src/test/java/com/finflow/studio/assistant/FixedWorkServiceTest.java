@@ -223,6 +223,12 @@ class FixedWorkServiceTest {
             var prompt=webPrompt(c);
             assertThat(prompt.saved()).isNull();
             assertThat(prompt.files()).isEmpty();
+            var downloadId=UUID.randomUUID();
+            var file=new org.springframework.mock.web.MockMultipartFile("file","export.csv","text/csv","a,b".getBytes());
+            var imported=guided.saveDownload(prompt.taskId(),downloadId,file);
+            assertThat(imported.projectId()).isEqualTo(c.project());
+            assertThat(guided.saveDownload(prompt.taskId(),downloadId,file).id()).isEqualTo(imported.id());
+            assertThat(imported.currentVersion()).isEqualTo(1);
             assertThat(prompt.body().resourceId()).isEqualTo(generated.getFirst().resourceId());
             assertThat(prompt.formValues()).containsEntry("subject","近期行情");
             assertThat(worker.searches.get()).isEqualTo(priorSearches+1);

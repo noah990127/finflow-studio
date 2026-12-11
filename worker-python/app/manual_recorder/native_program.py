@@ -304,6 +304,8 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
     entry=canonical_url(start_url);scope=origin(entry)
     if valid_manifest(source,context_manifest) and "pending-fill" in context_manifest.get("gaps", []):
         raise SafetyError("填写仍在核验，本次示范未完整保存。请先核对网页结果，勿重复提交。")
+    if valid_manifest(source,context_manifest) and any(str(g).startswith("download-") for g in context_manifest.get("gaps", [])):
+        raise SafetyError("下载尚未完成或无法关联到唯一操作。已收到的文件可在项目资料中查看；请示范一次明确的下载操作。")
     if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
         raise SafetyError("原始录制包含需独立授权的弹窗、下载或其他事件；脚本已保存")
     calls=original_calls(source)
@@ -401,6 +403,8 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
         if (action=="click" and proof and proof.get("icon") and not call.args and not call.keywords
                 and ICON_LOCATOR.fullmatch(steps[-1]["targetSource"])):
             steps[-1]["iconPoint"]=proof["icon"]
+        download=manifest.get("downloads",{}).get(str(line))
+        if download:steps[-1]["download"]=download
         if line in manual:steps[-1]["manualAfter"]=True
         body.append("    "+ast.unparse(call))
     native_body="def recorded(page, params):\n"+"\n".join(body)+"\n"
@@ -451,7 +455,19 @@ def hooked_source(program, *, prepared_count=0):
             lines.append("        target = await step.target("+ast.unparse(call.func.value)+")")
             lines.append("        await step.before_action()")
             direct=copy.deepcopy(call);direct.func.value=ast.Name(id="target",ctx=ast.Load())
-            if s.get("iconPoint"):
+            download=s.get("download")
+            if download:
+                if not isinstance(download,dict) or not isinstance(download.get("name"),str) or not 0<len(download["name"])<=180 or action not in {"click","press","dblclick"}:
+                    reject(call,"下载必须绑定到原始触发动作")
+                right=constant_value(bound.arguments["button"])=="right" if "button" in bound.arguments else False
+                if download.get("mode")=="image" and right and action=="click":
+                    lines.append("        await step.save_target_image()")
+                elif download.get("mode")=="event" and not right:
+                    lines.append("        async with page.expect_download(timeout=30000) as download_info:")
+                    lines.append("            await "+ast.unparse(direct))
+                    lines.append("        await step.save_download(await download_info.value)")
+                else:reject(call,"下载类型与录制动作不匹配")
+            elif s.get("iconPoint"):
                 point=s["iconPoint"]
                 if (action!="click" or call.args or call.keywords
                         or not ICON_LOCATOR.fullmatch(echoed["targetSource"])

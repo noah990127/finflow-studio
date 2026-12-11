@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from . import downloads
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
 from .login_prepare import confirmed_entry, prepared_entry
 from .icon_target import resolve_icon
@@ -303,6 +304,16 @@ class NativeStep:
         if origin(run.page.url)!=run.scope:raise ValueError("执行前页面已离开授权站点")
         if self.final:run.receipt["submission"]="DISPATCHING"
         self.record["state"]="DISPATCHING";run.report(run.receipt)
+    async def save_download(self, download):
+        item=await downloads.save_download(self.runner.download_batch,download)
+        self.record["download"]=item
+        self.runner.report(self.runner.receipt)
+
+    async def save_target_image(self):
+        item=await downloads.save_image(self.runner.download_batch,self.runner.page,self.loc,self.step["download"].get("name","image"))
+        self.record["download"]=item
+        self.runner.report(self.runner.receipt)
+
     async def returned(self):
         run=self.runner;s=self.step;loc=self.loc
         # Persist a returned submit immediately; later observations cannot
@@ -418,6 +429,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                 if files:page.on("filechooser",lambda chooser:None)
                 await install_resource_guard(context,scope)
                 run=NativeRun(program,page,values,receipt,report,assist)
+                run.download_batch=downloads.current_batch(profile.parent) or downloads.new_batch(profile.parent)
                 try:
                     # This is a single compiled native Playwright function,
                     # not a loop interpreting action or locator opcodes.

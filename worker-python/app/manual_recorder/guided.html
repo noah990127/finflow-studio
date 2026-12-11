@@ -39,8 +39,18 @@ async function handle(action,data) {
       current=await request(id+'/'+action,action==='login-ready'?{ready:true}:{})
     }else throw Error('不支持的网页操作')
   }
+  if(current.guidedTask!==job)throw Error("此网页操作已切换，请重新打开当前工序")
   const {id,status,error,pageAction,pageDecision,preparationReady,program,python,runs,browserRunning}=current
-  return {id,status,error,pageAction,pageDecision,preparationReady,program,python,browserRunning,last:runs.at(-1)}
+  const next=(current.downloads||[]).find(f=>!(data.stored||[]).includes(f.id))
+  let downloaded
+  if(next){
+    const response=await fetch('/api/lab/'+encodeURIComponent(id)+'/downloads/'+encodeURIComponent(next.id),{headers:{'X-Recorder-Token':token}})
+    if(!response.ok)throw Error('无法读取刚刚下载的文件，请重试保存。')
+    const blob=await response.blob()
+    if(blob.size!==next.size)throw Error('下载文件不完整，请重试保存。')
+    downloaded={id:next.id,file:new File([blob],next.name,{type:blob.type})}
+  }
+  return {downloaded,id,status,error,pageAction,pageDecision,preparationReady,program,python,browserRunning,last:runs.at(-1)}
 }
 if(window.parent!==window&&allowed.includes(parentOrigin)&&nonce){
   window.addEventListener('message',async e=>{

@@ -1,6 +1,9 @@
 package com.finflow.studio.assistant;
 
 import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.knowledge.KnowledgeService;
+import com.finflow.studio.knowledge.KnowledgeModels.FileResourceResponse;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -17,10 +20,11 @@ public class GuidedBrowserService {
     private final ManualBrowserComponentService archive;
     private final BrowserAuthorizationService grants;
     private final TransactionTemplate tx;
+    private final KnowledgeService knowledge;
     private final Map<String,Pending> pending=new ConcurrentHashMap<>();
     GuidedBrowserService(JdbcClient jdbc,FixedInteractionService interactions,@Lazy ManualBrowserComponentService archive,
-                         BrowserAuthorizationService grants,TransactionTemplate tx) {
-        this.jdbc=jdbc;this.interactions=interactions;this.archive=archive;this.grants=grants;this.tx=tx;
+                         BrowserAuthorizationService grants,TransactionTemplate tx,KnowledgeService knowledge) {
+        this.jdbc=jdbc;this.interactions=interactions;this.archive=archive;this.grants=grants;this.tx=tx;this.knowledge=knowledge;
     }
     record Prompt(String taskId,String runId,String sessionId,String stageId,String title,String goal,String url,
                   List<FixedWorkService.Bound> files, FixedWorkService.Bound body, Map<String,String> formValues, ManualBrowserComponentService.Detail saved) {}
@@ -74,6 +78,21 @@ public class GuidedBrowserService {
             throw new IllegalStateException("这次网页操作已结束，请刷新进度");
         return item;
     }
+    FileResourceResponse saveDownload(String task, UUID download, MultipartFile file) {
+        var item=active(task);
+        synchronized(item) {
+            active(task);
+            return tx.execute(t->{
+                var previous=jdbc.sql("select resource_id from guided_browser_download where task_id=:task and download_id=:id")
+                        .param("task",task).param("id",download.toString()).query(String.class).optional();
+                if(previous.isPresent())return knowledge.get(previous.get());
+                var saved=knowledge.upload(item.project(),null,file);
+                jdbc.sql("insert into guided_browser_download(task_id,download_id,resource_id) values(:task,:id,:resource)")
+                        .param("task",task).param("id",download.toString()).param("resource",saved.id()).update();
+                return saved;
+            });
+        }
+    }
     Prompt describe(String task){return active(task).prompt();}
     private static void checkSite(String url,Map<String,Object> program){
         var a=URI.create(BrowserAuthorizationService.normalizedUrl(url));
@@ -110,7 +129,10 @@ public class GuidedBrowserService {
                         .param("owner",item.owner()).param("hash",answer.replayHash()).update();
                 if (updated!=1) throw new IllegalStateException("本次操作关联的示范已变更，请核对");
             }
-            item.result().complete(p.title()+"\n\n"+(p.saved()==null?"首次示范":"按已保存的操作执行")+"，业务结果已由用户确认。");
+            var links=jdbc.sql("select resource_id from guided_browser_download where task_id=:task order by download_id")
+                    .param("task",task).query(String.class).list().stream().map(knowledge::get)
+                    .map(r->r.name()+" · /api/files/"+r.id()+"/download?version=1").toList();
+            item.result().complete(p.title()+"\n\n"+(p.saved()==null?"首次示范":"按已保存的操作执行")+"，业务结果已由用户确认。"+(links.isEmpty()?"":"\n下载到项目资料：\n"+String.join("\n",links)));
         }
     }
 }

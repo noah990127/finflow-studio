@@ -987,3 +987,10 @@ create table if not exists guided_browser_binding (
     component_id varchar(36) not null,
     accepted_run_id varchar(36) not null
 );
+
+create table if not exists guided_browser_download (
+    task_id varchar(36) not null,
+    download_id varchar(36) not null,
+    resource_id varchar(36) not null,
+    primary key(task_id,download_id)
+);

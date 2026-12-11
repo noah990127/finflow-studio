@@ -9,6 +9,8 @@ type State={pageAction?:string;pageDecision?:string;id:string;status:string;erro
   program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
 const frame=ref<HTMLIFrameElement>(), prompt=shallowRef<GuidedPrompt>(), state=shallowRef<State>()
+const downloaded=ref<Record<string,{id:string;name:string}>>({})
+const downloadError=ref(false)
 const nonce=crypto.randomUUID()
 const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
 const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
@@ -26,7 +28,7 @@ let timer:ReturnType<typeof setTimeout>|undefined
 const connection=setTimeout(()=>{if(!prompt.value)error.value='暂时无法连接本机浏览器，请确认网页服务已启动。'},8000)
 function send(action:string,data:Record<string,unknown>={}){
   waiting=true
-  frame.value?.contentWindow?.postMessage({nonce,action,seq:++seq,data:{...data,taskId:props.taskId}},origin)
+  frame.value?.contentWindow?.postMessage({nonce,action,seq:++seq,data:{...data,stored:Object.keys(downloaded.value),taskId:props.taskId}},origin)
 }
 function act(action:string){
   if(busy.value)return
@@ -65,6 +67,22 @@ async function receive(e:MessageEvent){
     error.value=e.data.error
     if(state.value?.pageAction==='start'){state.value={...state.value,pageAction:undefined};send('guide-error');return}
     poll();return
+  }
+  const item=e.data.value.downloaded
+  if(item){
+    busy.value=true
+    try{
+      const form=new FormData()
+      form.append('file',item.file)
+      const response=await fetch('/api/guided-browser/'+encodeURIComponent(props.taskId)+'/downloads/'+encodeURIComponent(item.id),{method:'POST',body:form,credentials:'same-origin'})
+      if(!response.ok)throw Error('下载文件已接收，保存到项目资料失败（'+response.status+'）。')
+      const saved=await response.json()
+      downloaded.value[item.id]={id:saved.id,name:saved.name}
+      downloadError.value=false;error.value=''
+      if(!closed)send('status')
+    }catch(e){error.value=(e as Error).message;downloadError.value=true}
+    finally{busy.value=false}
+    return
   }
   state.value=e.data.value
   if(demo.value && state.value?.pageAction==='start' && state.value.preparationReady){await startDemo();return}
@@ -155,6 +173,10 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
 <template>
   <section class="web-assist" aria-label="网页办理" aria-live="polite">
     <iframe hidden ref="frame" :src="src" title="网页连接" />
+    <div v-if="Object.keys(downloaded).length" class="files">已保存到项目资料
+      <a v-for="f in downloaded" :key="f.id" :href="'/api/files/'+encodeURIComponent(f.id)+'/download?version=1'" :download="f.name">{{ f.name }}</a>
+    </div>
+    <button v-if="downloadError" :disabled="busy" @click="act('status')">重新保存文件</button>
     <p v-if="done">已收到确认，正在更新工作进度…</p>
     <template v-else-if="prompt && state">
       <strong>{{ prompt.title }}</strong>

@@ -10,8 +10,9 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, FileResponse
 from pydantic import BaseModel
+from . import downloads
 from .engine import Codegen, persist, replay
 from .program import canonical_url, import_codegen, configure, as_python, hash_program, compile_native, guided_hashes, check_guided_inputs
 from .context_evidence import evidence_for_source,valid_manifest
@@ -129,6 +130,7 @@ def get(id):
     return records[id]
 def status(record):
     result=dict(record)
+    result["downloads"]=downloads.items(downloads.current_batch(folder(record)))
     result.pop("fieldHashes",None)
     if record["status"]=="RECORDING" and (folder(record)/"upload-error.txt").exists():
         result["error"]="未能核对附件操作，请先检查网页，避免重复提交。"
@@ -258,6 +260,14 @@ async def restore_component(body:RestoreComponent):
 @app.get("/api/lab/{id}")
 async def detail(id):return status(get(id))
 
+@app.get("/api/lab/{id}/downloads/{file_id}")
+async def downloaded_file(id, file_id:uuid.UUID):
+    batch=downloads.current_batch(folder(get(id)))
+    item=next((i for i in downloads.items(batch) if i["id"]==str(file_id)),None)
+    if item is None:raise HTTPException(404,"本次办理没有这个下载文件")
+    return FileResponse(batch/(str(file_id)+".bin"),filename=item["name"],media_type="application/octet-stream",
+                        headers={"X-Content-Type-Options":"nosniff"})
+
 @app.post("/api/lab/{id}/login")
 async def start_preparation(id):
     r=get(id)
@@ -269,6 +279,7 @@ async def start_preparation(id):
         (folder(r)/name).unlink(missing_ok=True)
     if r.get("guidedTask"):(folder(r)/"guided-ui").touch(mode=0o600)
     r.pop("pageDecision",None)
+    downloads.new_batch(folder(r))
     try:b.start(record=False)
     except (OSError,ValueError) as e:raise HTTPException(400,str(e) if isinstance(e,ValueError) else "无法启动业务浏览器")
     r.update(status="LOGIN_OPEN",error="");save(r);return status(r)
@@ -434,6 +445,7 @@ async def run(id,request:Request):
             if len(content)>10*1024*1024:raise HTTPException(400,"单个附件不能超过 10MB")
             files[name]=(f.filename,content)
     if sum(len(f[1]) for f in files.values())>30*1024*1024:raise HTTPException(400,"附件总大小超限")
+    downloads.new_batch(folder(r))
     previous_status=r["status"]
     info={"id":rid,"previousStatus":previous_status,"programHash":program["hash"],"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
     r["runs"].append(info);r.update(status="REPLAYING",error="");save(r)
@@ -665,6 +677,8 @@ async def guided_start(body:GuidedStart):
         item.update(status="CONFIGURED",error="")
     else:
         item=get((await create(body))["id"])
+    # A reused browser profile must never offer the preceding task's outputs.
+    (folder(item)/"download-batch").unlink(missing_ok=True)
     item["guidedTask"]=key
     save(item)
     return status(item)

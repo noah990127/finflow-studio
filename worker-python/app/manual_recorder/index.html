@@ -57,7 +57,7 @@ if(!bound.stepId){let sample=add(detail,"p");let link=add(sample,"a","没有业�
 function panel(parent,title,desc){let p=add(parent,"section",undefined,"panel white");add(p,"h2",title);if(desc)add(p,"p",desc);return p}
 function resultLink(parent,r){let a=add(parent,"a",r.url===location.origin+"/demo"?"查看模拟业务回执":"打开业务系统查看结果");a.href=r.url===location.origin+"/demo"?"/demo/results":r.url;a.target="_blank";a.rel="noopener";a.style.color="#2368ce"}
 let refreshGeneration=0;
-async function refresh(force=false){const generation=++refreshGeneration;let items=await api("");if(generation!==refreshGeneration||(!force&&busy))return;if(studioMode)items=items.filter(r=>r.binding?.workflowId===bound.workflowId&&r.binding?.stepId===bound.stepId);let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.preparationReady,r.runs.at(-1),r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
+async function refresh(force=false){const generation=++refreshGeneration;let items=await api("");if(generation!==refreshGeneration||(!force&&busy))return;if(studioMode)items=items.filter(r=>r.binding?.workflowId===bound.workflowId&&r.binding?.stepId===bound.stepId);let list=$("list");list.replaceChildren();for(let r of items.slice().reverse()){let b=add(list,"button",undefined,r.id===selected?"active":"");add(b,"span",r.title);add(b,"span",states[r.status]||r.status,"muted");b.onclick=()=>{selected=r.id;creating=false;editing=false;renderState="";refresh(true)}}if(creating)return;if(!selected&&items.length){selected=items.at(-1).id;renderState=""}if(!selected){if(!detail.children.length)renderCreate();return}let r=items.find(x=>x.id===selected);if(!r)return;let marker=JSON.stringify([r.status,r.browserRunning,r.preparationReady,r.runs.at(-1),r.downloads,r.program?.hash,r.error,editing]);if(force||marker!==renderState){renderState=marker;render(r)}}
 function render(r){detail.replaceChildren();const post=async(path,body={})=>{let result=await api("/"+r.id+path,body);if((path==="/stop"&&result.status==="DRAFT")||path==="/publish")studioSave(result);return result};
 let top=add(detail,"div",undefined,"topline");add(top,"h1",r.title);add(top,"span",states[r.status]||r.status,"badge"+(r.status==="PUBLISHED"?" ok":["BLOCKED","ERROR","REJECTED"].includes(r.status)?" warn":""));add(detail,"p",r.url,"site");if(r.binding)add(detail,"p","关联工序："+r.title+" · 只保存本次网页操作","muted");
 if(r.error)add(detail,"div",r.status==="ERROR"?(r.stagingRecoverable?"原始暂存文件仍在，可继续保存和整理。":"本次无可恢复的录制文件。请查看下方具体原因。"):r.status==="CAPTURED"?"原始脚本已保存，尚未通过执行范围检查。无需重新操作网页。":r.status==="BLOCKED"?"本次办理有需要核对的结果，系统不会自动再次提交。":r.status==="CONFIGURED"?"本次未办理完成："+r.error:r.error,"alert");
@@ -71,6 +71,15 @@ if(["RECORDING","LOGIN_OPEN"].includes(r.status)){
  add(p,"span",r.browserRunning?"● 浏览器窗口已打开":"浏览器窗口已关闭，或者正在等待启动","badge");
  if(recording){add(p,"p","完成本次业务后，回到这里结束录制。");button(p,"结束录制",()=>post("/stop"),true,"big")}
  else {add(p,"p","确认业务页面已经就绪后，点击下方按钮；系统将在同一个浏览器窗口开始记录。");let start=button(p,"页面已就绪，开始录制",()=>post("/record"),true,"big");start.disabled=!r.preparationReady;button(p,"取消准备",()=>post("/stop"),false,"quiet")}
+}
+if(r.downloads?.length){
+ const files=panel(detail,"本次下载的文件")
+ for(const item of r.downloads)button(files,item.name,async()=>{
+   const response=await fetch('/api/lab/'+r.id+'/downloads/'+item.id,{headers:{'X-Recorder-Token':token}})
+   if(!response.ok)throw Error('无法读取下载文件')
+   const url=URL.createObjectURL(await response.blob()),a=document.createElement('a')
+   a.href=url;a.download=item.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)
+ })
 }
 let program=r.program;
 if(r.status==="CAPTURED"||r.stagingRecoverable){

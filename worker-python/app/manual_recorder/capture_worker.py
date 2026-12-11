@@ -14,6 +14,7 @@ import secrets
 import signal
 import time
 from pathlib import Path
+from . import downloads
 from .icon_target import CAPTURE_ICON, recorded_icon
 from .click_intent import CLICK_INTENT
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
@@ -26,6 +27,11 @@ INIT = """(() => {
  const intent = """+CLICK_INTENT+""";
  const send=window.__nexusCaptureEvidence; const nonce=__NEXUS_NONCE__;
  let seq=0;
+ window.addEventListener('contextmenu',e=>{
+   if (!e.isTrusted) return;
+   const el=e.composedPath()[0];
+   if(el instanceof HTMLImageElement) send({nonce,kind:'image-menu',url:el.currentSrc}).catch(()=>{});
+ },true);
  window.addEventListener('click', e => {
    if (!e.isTrusted || ![1,2].includes(e.detail)) return;
    const path=e.composedPath().filter(x=>x instanceof Element).slice(0,6);
@@ -52,9 +58,65 @@ class Capture:
         self.nonce=secrets.token_urlsafe(32)
         self.pending={}
         self.events={}
+        self.download_signals=[]
+        self.download_events=[]
+        self.download_jobs=set()
+        self.menu_images={}
+        self.download_page=None
+
+    def download_started(self, download):
+        if self.paused or download.page != self.download_page:
+            return
+        page=download.page
+        guid=page._impl_obj._guid
+        try:
+            if origin(page.url) != self.download_scope:
+                raise ValueError("下载页面已离开授权网站")
+        except ValueError:
+            self.gaps.append("download-origin")
+            self.flush()
+            return
+        event={"guid":guid, "image":self.menu_images.pop(guid, None)==download.url}
+        self.download_events.append(event)
+        async def store():
+            try:
+                batch=downloads.current_batch(self.folder) or downloads.new_batch(self.folder)
+                event["item"]=await downloads.save_download(batch,download)
+            except Exception:
+                event["failed"]=True
+            self.flush()
+        job=asyncio.create_task(store())
+        self.download_jobs.add(job)
+        job.add_done_callback(self.download_jobs.discard)
+        self.flush()
+
+    def download_proofs(self):
+        proofs={}
+        gaps=[]
+        for index in range(max(len(self.download_events),len(self.download_signals))):
+            if index>=len(self.download_events) or index>=len(self.download_signals):
+                gaps.append("download-unmatched")
+                continue
+            event=self.download_events[index]
+            signal=self.download_signals[index]
+            candidates=[a for a in self.actions if a.get("time",float("inf"))<=signal["time"]]
+            action=candidates[-1] if candidates else {}
+            right=action.get("button")=="right"
+            valid=(action.get("guid")==signal["guid"]==event["guid"] and action.get("frame")==signal["frame"] and
+                   action.get("action") in {"click","press","dblclick"} and
+                   signal["time"]-action["time"] <= (60000 if right else 5000) and
+                   (not right or event["image"]) and event.get("item"))
+            if not valid or id(action) in proofs:
+                gaps.append("download-failed" if event.get("failed") else "download-unmatched")
+                continue
+            proofs[id(action)]={"mode":"image" if right else "event","name":event["item"]["name"]}
+        return proofs,gaps
     def observer(self,source,data):
         if not isinstance(data,dict) or data.get("nonce")!=self.nonce or source["frame"]!=source["page"].main_frame:return
         guid=source["page"]._impl_obj._guid
+        if data.get("kind")=="image-menu" and not self.paused:
+            self.menu_images[guid]=data.get("url")
+            return
         key=(guid,str(data.get("id",""))[:100])
         if data.get("kind")=="before" and len(self.events)<1000 and data.get("detail") in {1,2}:
             raw=data.get("before",[])
@@ -98,7 +160,11 @@ class Capture:
         if self.paused:return
         if event.get("event")=="signalAdded":
             name=event.get("data",{}).get("signal",{}).get("name")
-            if name and name!="navigation":
+            if name=="download":
+                data=event["data"]
+                self.download_signals.append({"guid":data["frame"]["pageGuid"],"frame":data["frame"].get("framePath"),"time":data["timestamp"]})
+                self.flush()
+            elif name and name!="navigation":
                 self.gaps.append(name if name in {"popup","download","dialog"} else "other")
                 self.flush()
             return
@@ -122,7 +188,7 @@ class Capture:
             pending=self.pending.pop(guid,[])
             candidates=[x for x in pending if x["detail"]==a["clickCount"] and time.monotonic()-x["time"]<2]
             if len(candidates)==1:proof=candidates[0]
-        entry={"code":code,"action":a.get("name"),"clickCount":a.get("clickCount"),"proof":proof}
+        entry={"guid":frame.get("pageGuid"),"frame":frame.get("framePath"),"time":data.get("startTime",0),"button":a.get("button"),"code":code,"action":a.get("name"),"clickCount":a.get("clickCount"),"proof":proof}
         if event["event"]=="actionUpdated" and self.actions and not self.actions[-1].get("manualAfter") and not self.actions[-1].get("field"):
             old=self.actions[-1]
             if old["action"]=="click" and entry["action"]=="click" and entry["clickCount"]==2:
@@ -141,11 +207,14 @@ class Capture:
         proofs=[];manual=[];fields={};editors={}
         # A crash during a fill must never publish the suffix without its input.
         incomplete=False
+        download_actions,download_gaps=self.download_proofs()
+        download_lines={}
         for entry in self.actions:
             if entry.get("pending"):
                 incomplete=True
                 break
             code=entry["code"];line=len(lines)+1;lines.extend(code.splitlines())
+            if id(entry) in download_actions:download_lines[str(line)]=download_actions[id(entry)]
             if entry.get("manualAfter"):manual.append(line)
             if entry.get("field"):fields[str(line)]=entry["field"]
             if entry.get("editor"):editors[str(line)]=entry["editor"]
@@ -162,7 +231,8 @@ class Capture:
                     for key in ("editor","submit","submitLabelHash"):
                         if key in proof:proofs[-1][key]=proof[key]
         source="\n".join(lines)+"\n"
-        manifest={"version":1,"sourceHash":source_hash(source),"actions":proofs,"gaps":self.gaps}
+        manifest={"version":1,"sourceHash":source_hash(source),"actions":proofs,"gaps":[*self.gaps,*download_gaps]}
+        if download_lines:manifest["downloads"]=download_lines
         if self.assist:manifest["guided"]=True
         if incomplete:manifest["gaps"]=[*self.gaps,"pending-fill"]
         if editors:manifest["editors"]=editors
@@ -175,6 +245,10 @@ class Capture:
         tmp.write_text(value);tmp.chmod(0o600);tmp.replace(path)
 
 async def attach(context,capture,existing_page=None):
+    if existing_page is not None:
+        capture.download_page=existing_page
+        capture.download_scope=origin(existing_page.url) if existing_page.url!="about:blank" else None
+        existing_page.on("download",capture.download_started)
     await context.expose_binding("__nexusCaptureEvidence",capture.observer)
     init=INIT.replace("__NEXUS_NONCE__",json.dumps(capture.nonce))
     await context.add_init_script(init)
@@ -349,10 +423,12 @@ async def main(folder,url,prepare=False):
                 except Exception:pass
                 if not await wait_for_recording_start(folder,context,page,url,stop,cap):return
             else:
-                await attach(context,cap)
+                await attach(context,cap,existing_page=page)
+                cap.download_scope=origin(url)
                 await page.goto(url)
             await stop.wait()
         finally:
+            if cap.download_jobs:await asyncio.gather(*list(cap.download_jobs),return_exceptions=True)
             cap.flush()
             try:await context.close()
             except Exception:pass
