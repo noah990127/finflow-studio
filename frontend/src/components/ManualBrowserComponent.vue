@@ -3,14 +3,14 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { api, type GuidedPrompt } from '../api/client'
 
 const props=defineProps<{taskId:string}>()
-const emit=defineEmits<{finished:[]}>()
+const emit=defineEmits<{finished:[]; resourcesChanged:[]}>()
 type Field={kind:'text'|'file';name:string;label:string;workflowField?:string}
 type State={pageAction?:string;pageDecision?:string;id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
   program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
 const frame=ref<HTMLIFrameElement>(), prompt=shallowRef<GuidedPrompt>(), state=shallowRef<State>()
 const downloaded=ref<Record<string,{id:string;name:string}>>({})
-const downloadError=ref(false)
+const failedDownload=ref('')
 const nonce=crypto.randomUUID()
 const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
 const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
@@ -28,7 +28,7 @@ let timer:ReturnType<typeof setTimeout>|undefined
 const connection=setTimeout(()=>{if(!prompt.value)error.value='暂时无法连接本机浏览器，请确认网页服务已启动。'},8000)
 function send(action:string,data:Record<string,unknown>={}){
   waiting=true
-  frame.value?.contentWindow?.postMessage({nonce,action,seq:++seq,data:{...data,stored:Object.keys(downloaded.value),taskId:props.taskId}},origin)
+  frame.value?.contentWindow?.postMessage({nonce,action,seq:++seq,data:{...data,stored:Object.keys(downloaded.value),failedDownload:failedDownload.value,taskId:props.taskId}},origin)
 }
 function act(action:string){
   if(busy.value)return
@@ -78,13 +78,18 @@ async function receive(e:MessageEvent){
       if(!response.ok)throw Error('下载文件已接收，保存到项目资料失败（'+response.status+'）。')
       const saved=await response.json()
       downloaded.value[item.id]={id:saved.id,name:saved.name}
-      downloadError.value=false;error.value=''
+      failedDownload.value='';error.value=''
+      emit('resourcesChanged')
       if(!closed)send('status')
-    }catch(e){error.value=(e as Error).message;downloadError.value=true}
+    }catch(e){
+      error.value=(e as Error).message;failedDownload.value=item.id
+      if(!closed)send('status')
+    }
     finally{busy.value=false}
     return
   }
   state.value=e.data.value
+  if(failedDownload.value)return
   if(demo.value && state.value?.pageAction==='start' && state.value.preparationReady){await startDemo();return}
   if(demo.value && ['accept','reject'].includes(state.value?.pageAction||'')){act('stop');return}
   if(demo.value && state.value?.pageDecision==='reject'){await finish(false);return}
@@ -151,7 +156,7 @@ function choose(name:string,event:Event){
   if(file)uploads.set(name,file);else uploads.delete(name)
 }
 async function finish(accepted:boolean){
-  if(busy.value||done.value||!state.value)return
+  if(busy.value||done.value||!state.value||(accepted && failedDownload.value))return
   const r=state.value
   busy.value=true;error.value=''
   try{
@@ -176,7 +181,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
     <div v-if="Object.keys(downloaded).length" class="files">已保存到项目资料
       <a v-for="f in downloaded" :key="f.id" :href="'/api/files/'+encodeURIComponent(f.id)+'/download?version=1'" :download="f.name">{{ f.name }}</a>
     </div>
-    <button v-if="downloadError" :disabled="busy" @click="act('status')">重新保存文件</button>
+    <button v-if="failedDownload" :disabled="busy" @click="failedDownload='';act('status')">重新保存文件</button>
     <p v-if="done">已收到确认，正在更新工作进度…</p>
     <template v-else-if="prompt && state">
       <strong>{{ prompt.title }}</strong>
@@ -213,7 +218,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
           <button :disabled="busy" @click="finish(false)">不通过，停止本次办理</button>
         </template>
         <template v-else>
-          <button :disabled="busy" @click="finish(true)">结果正确，继续</button>
+          <button :disabled="busy || !!failedDownload" @click="finish(true)">结果正确，继续</button>
           <button class="secondary" :disabled="busy" @click="rejecting=true">结果不对</button>
         </template>
       </template>

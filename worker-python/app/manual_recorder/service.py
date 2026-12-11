@@ -268,6 +268,21 @@ async def downloaded_file(id, file_id:uuid.UUID):
     return FileResponse(batch/(str(file_id)+".bin"),filename=item["name"],media_type="application/octet-stream",
                         headers={"X-Content-Type-Options":"nosniff"})
 
+class ProjectDownloadState(BaseModel):
+    taskId: uuid.UUID
+    saved: bool
+
+@app.post("/api/lab/{id}/downloads/{file_id}/project-state")
+async def project_download_state(id, file_id:uuid.UUID, body:ProjectDownloadState):
+    record=get(id)
+    if record.get("guidedTask") != str(body.taskId):
+        raise HTTPException(409,"下载文件所属的办理任务已切换")
+    batch=downloads.current_batch(folder(record))
+    if batch is None or not (batch / f"{file_id}.json").is_file():
+        raise HTTPException(404,"本次办理没有这个下载文件")
+    downloads.set_project_state(batch, file_id, body.saved)
+    return {"ok":True}
+
 @app.post("/api/lab/{id}/login")
 async def start_preparation(id):
     r=get(id)
@@ -487,7 +502,7 @@ async def run(id,request:Request):
         slot=login_events[id]
         if r.get("guidedTask"):
             from .page_assist import PageAssist
-            guide=PageAssist(page,program["entry"],page_action)
+            guide=PageAssist(page,program["entry"],page_action,download_batch=downloads.current_batch(folder(r)))
             guide.review_fields = {p.get("workflowField") for p in program["parameters"]}
             guide.file_count = sum(p["kind"]=="file" for p in program["parameters"])
             guide.mode="loginReplay"

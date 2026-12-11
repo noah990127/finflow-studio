@@ -35,13 +35,26 @@
     pending=true
     globalThis.__nexusDispatch(JSON.stringify({action,...extra}))
   }
+  const downloadList=el('div','downloads')
+  downloadList.setAttribute('role','status')
+  function updateDownloads(files){
+    state.downloads=files
+    const saved=files.filter(f=>f.state==='saved').length
+    const failed=files.some(f=>f.state==='failed')
+    const badge=shadow.querySelector('.download-badge')
+    if(badge)badge.textContent=failed?'文件保存失败':saved?'已保存到项目 '+saved+' 项':files.length?'正在保存到项目':''
+    downloadList.replaceChildren(...files.map(f=>{
+      const label=f.state==='saved'?'已保存到项目资料':f.state==='failed'?'保存失败，请在 Studio 点「重新保存文件」':'已下载，正在保存到项目'
+      return el('p',f.state==='failed'?'warn':'',label+' · '+f.name)
+    }))
+  }
   function render(next){
     if(state.mode!==next.mode || next.error)folded=false
     state=next;pending=false
     shadow.replaceChildren(); picker=null
     if(folded){
       const orb=button(' '+(state.mode==='record'?'示范中':'Nexus'),'open','orb row')
-      orb.prepend(bot());shadow.append(orb);return
+      orb.prepend(bot());orb.append(el('span','download-badge'));shadow.append(orb);updateDownloads(state.downloads||[]);return
     }
     const panel=el('section','card'), title=el('div','row'), actions=el('div','row')
     panel.setAttribute('aria-label','Nexus 办理助手')
@@ -67,7 +80,7 @@
       const waiting=action==='finish' && (state.filesPending || state.keys.some(key=>!state.used.includes(key)))
       actions.append(button(text,action,waiting||action==='pause'?'quiet':primary?'primary':''))
     }
-    panel.append(actions);shadow.append(panel)
+    panel.append(downloadList,actions);shadow.append(panel);updateDownloads(state.downloads||[])
   }
   const spec = node => {
     if(!node || node===host || !node.matches('textarea,input:not([type]),input:is([type=text],[type=email]),[contenteditable]:not([contenteditable=false])'))return
@@ -145,7 +158,7 @@
   window.addEventListener('input',hide,true)
   window.addEventListener('scroll',hide,true)
   window.addEventListener('keydown',e=>{if(e.key==='Escape')hide()},true)
-  globalThis.__nexusUI={render, shadow}
+  globalThis.__nexusUI={render, updateDownloads, shadow}
   const mount=()=>{document.documentElement.append(host);send('ready')}
   if(document.documentElement)mount()
   else document.addEventListener('DOMContentLoaded',mount,{once:true})

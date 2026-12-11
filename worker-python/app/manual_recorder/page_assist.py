@@ -5,8 +5,10 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import downloads
 from .program import origin, SENSITIVE
 from .context_evidence import DESCRIBE_JS, normalize_state
+from .conditions import wait_until
 from .field_text import observed_text_matches
 from .login_prepare import ready_business_page
 
@@ -35,7 +37,9 @@ PANELS = {
 
 
 class PageAssist:
-    def __init__(self, page, entry, handler):
+    def __init__(self, page, entry, handler, *, download_batch=None):
+        self.download_batch = download_batch
+        self.download_status = []
         self.page, self.entry, self.handler = page, entry, handler
         self.world = "nexus-" + secrets.token_hex(16)
         self.frame = None
@@ -68,6 +72,24 @@ class PageAssist:
             "__ALLOWED_ORIGIN__", "new URL(" + json.dumps(site) + ").origin")
         await self.cdp.send("Page.addScriptToEvaluateOnNewDocument",
                             {"source":script, "worldName":self.world, "runImmediately":True})
+
+        if self.download_batch:
+            watcher = asyncio.create_task(self.watch_downloads())
+            self.page.once("close", lambda *_: watcher.cancel())
+
+    async def watch_downloads(self):
+        while not self.page.is_closed():
+            records = [{"name": item["name"], "state": item.get("projectState", "pending")}
+                       for item in downloads.items(self.download_batch)]
+            if records != self.download_status:
+                self.download_status = records
+                if self.current in self.contexts:
+                    try:
+                        await self.cdp.send("Runtime.evaluate", {"contextId": self.current,
+                            "expression": "globalThis.__nexusUI?.updateDownloads("+json.dumps(records)+")"})
+                    except Exception:
+                        pass  # A new document receives the latest receipts when it renders.
+            await asyncio.sleep(0.5)
 
     def created(self, event):
         ctx = event["context"]
@@ -113,7 +135,7 @@ class PageAssist:
         if self.mode=="record" and self.note:
             message += "\n" + self.note
         state = dict(mode=self.mode,title=title,message=message,buttons=buttons,
-                     keys=list(self.fields),used=list(self.used),error=self.error,
+                     keys=list(self.fields),used=list(self.used),error=self.error,downloads=self.download_status,
                      filesPending=self.files_recorded < self.file_count)
         try:
             await self.cdp.send("Runtime.evaluate", {"contextId":self.current,
@@ -148,10 +170,8 @@ class PageAssist:
         verified = False
         try:
             await target.fill(text, timeout=3000)
-            await asyncio.sleep(.15)
-            if not await observed_text_matches(target, text):
-                raise ValueError(LABELS[key]+"已尝试填入，但未能完整记录。请先别提交。"
-                                 "如果仍在编辑，请清空该栏，再点空白处重新填入。已提交请勿重发。")
+            await wait_until(lambda: observed_text_matches(target,text),seconds=8,
+                             message=LABELS[key]+"填写结果未能在时限内核实，请核对当前页面。")
             verified = True
         finally:
             capture.end_fill(slot, verified)

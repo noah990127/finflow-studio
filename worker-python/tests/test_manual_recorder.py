@@ -475,3 +475,20 @@ def test_guided_authorized_files_and_body_are_bound_to_current_task(tmp_path, mo
         rec["expectedFileCount"]=2
         service.adapt_capture(rec)
         assert rec["status"]=="CAPTURED" and "未完整记录" in rec["error"]
+
+
+def test_image_cache_uses_request_url_within_owning_document():
+    from app.manual_recorder.downloads import cached_image_resource
+
+    document = "https://example.test/mail?account=1"
+    image = "https://cdn.example.test/image?id=2"
+    target = {"url": image + "#detail", "doc": document + "#/message/3", "mainFrame": True}
+    resources = [{"type":"Image", "url":image}, {"type":"Image", "url":image.replace("id=2", "id=20")}]
+    child = {"frame":{"id":"child", "url":document}, "resources":resources}
+    tree = {"frame":{"id":"main", "url":document}, "resources":resources, "childFrames":[child]}
+    assert cached_image_resource(tree, target) == {"frameId":"main", "url":image}
+    assert cached_image_resource(tree, {**target, "mainFrame":False}) == {"frameId":"child", "url":image}
+    with pytest.raises(ValueError, match="所在的页面"):
+        cached_image_resource(tree, {**target, "doc":document.replace("account=1", "account=2")})
+    with pytest.raises(ValueError, match="原始图片资源"):
+        cached_image_resource(tree, {**target, "url":image.replace("id=2", "id=3")})

@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from . import downloads
+from .conditions import wait_until
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
 from .login_prepare import confirmed_entry, prepared_entry
 from .icon_target import resolve_icon
@@ -302,15 +303,27 @@ class NativeStep:
             # business write. Never retry the actual click.
             await loc.click(trial=True,timeout=CONTROL_TIMEOUT_MS,position=getattr(self,"position",None))
         if origin(run.page.url)!=run.scope:raise ValueError("执行前页面已离开授权站点")
-        if self.final:run.receipt["submission"]="DISPATCHING"
+        if self.final:
+            self.feedback_url=run.page.url
+            self.feedback=None
+            if self.step is run.program["steps"][-1]:
+                try:self.feedback=await self.visible_feedback()
+                except Exception:pass
+            run.receipt["submission"]="DISPATCHING"
         self.record["state"]="DISPATCHING";run.report(run.receipt)
+    async def visible_feedback(self):
+        # Compare visible live-region text only in memory. A changed message
+        # might report rejection; business acceptance remains a separate state.
+        return await self.runner.page.locator('[role="status"]:visible,[role="alert"]:visible').all_inner_texts()
+
     async def save_download(self, download):
         item=await downloads.save_download(self.runner.download_batch,download)
         self.record["download"]=item
         self.runner.report(self.runner.receipt)
 
     async def save_target_image(self):
-        item=await downloads.save_image(self.runner.download_batch,self.runner.page,self.loc,self.step["download"].get("name","image"))
+        item=await downloads.save_image(self.runner.download_batch,self.runner.page,self.loc,self.step["download"].get("name","image"),
+                                        image_key=self.step["download"].get("imageKey"))
         self.record["download"]=item
         self.runner.report(self.runner.receipt)
 
@@ -321,29 +334,45 @@ class NativeStep:
         if self.final:
             run.receipt["submission"]="DISPATCHED";run.report(run.receipt)
         if s["action"]=="fill":
-            # Observe the local result, but don't require transient search
-            # inputs to still exist at final submit.
-            try:
-                expected = resolve(s["args"],run.values)[0]
-                self.record["inputObserved"] = await asyncio.wait_for(observed_text_matches(loc, expected), 1)
-            except Exception:self.record["inputObserved"]=None
-            if self.record["inputObserved"] is not True and any(
-                    field.get("workflowField") and {"param":field["name"]} in s["args"]
-                    for field in run.program["parameters"]):
-                raise ValueError("网页未保留本轮填写内容，已暂停后续操作")
+            expected = resolve(s["args"],run.values)[0]
+            required = any(p.get("workflowField") and {"param":p["name"]} in s["args"]
+                           for p in run.program["parameters"])
+            if required:
+                self.record["inputObserved"]=False
+                self.record["inputObserved"]=await wait_until(
+                    lambda: observed_text_matches(loc, expected), seconds=CONTROL_TIMEOUT_MS/1000,
+                    message="等待填写结果超时，页面未保留本轮填写内容")
+            else:
+                try:self.record["inputObserved"]=await asyncio.wait_for(observed_text_matches(loc, expected),1)
+                except Exception:self.record["inputObserved"]=None
         if s["action"]=="set_input_files":
             args=resolve(s["args"],run.values)
             requested=args[0] if isinstance(args[0],list) else [args[0]]
-            actual=await loc.evaluate("el=>Array.from(el.files||[]).map(f=>f.name)")
-            if sorted(actual)!=sorted(Path(x).name for x in requested):raise ValueError("附件选择未核验")
+            names=sorted(Path(x).name for x in requested)
+            async def selected():
+                actual=await loc.evaluate("el=>Array.from(el.files||[]).map(f=>f.name)")
+                return sorted(actual)==names
+            await wait_until(selected,seconds=CONTROL_TIMEOUT_MS/1000,message="等待附件选择超时，文件清单未与本轮一致")
             run.receipt["attachmentUncertain"]=False;run.receipt["attachmentSelected"]=True
         try:self.record["afterContext"]=normalize_state(await asyncio.wait_for(loc.evaluate(DESCRIBE_JS),.7))
         except Exception:self.record["afterContext"]=None
         self.record["observedContextChange"]=observed_change(self.record.get("beforeContext"),self.record.get("afterContext"))
-        if self.final:
-            # Allow asynchronous page feedback to arrive before exposing the
-            # review state or tearing down a headless test browser.
-            await run.page.wait_for_timeout(1000)
+        if self.final and self.step is run.program["steps"][-1]:
+            async def feedback_changed():
+                if run.page.url!=self.feedback_url:
+                    return "NAVIGATED"
+                if self.feedback is not None:
+                    messages=await self.visible_feedback()
+                    if any(text.strip() and text not in self.feedback for text in messages):
+                        return "MESSAGE_CHANGED"
+                return None
+            try:
+                self.record["pageFeedback"]=await wait_until(feedback_changed,
+                    seconds=CONTROL_TIMEOUT_MS/1000,message="页面反馈尚未出现")
+            except Exception:
+                self.record["pageFeedback"]="UNCONFIRMED"
+            run.report(run.receipt)
+
 
 class NativeRun:
     def __init__(self,program,page,values,receipt,report,assist=None):
@@ -372,7 +401,9 @@ class NativeRun:
             detail=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
             if detail=="TimeoutError" and s["action"] in {"click","dblclick"}:
                 # Do not expose Playwright's DOM dump or page data in receipts.
-                if "intercepts pointer events" in str(exc):
+                if s.get("download",{}).get("mode")=="event" and 'event "download"' in str(exc):
+                    detail="等待下载事件超时，未收到网站返回的文件"
+                elif "intercepts pointer events" in str(exc):
                     detail="点击位置被其他元素遮挡，等待超时"
                 elif "not visible" in str(exc):
                     detail="目标仍不可见，等待超时"

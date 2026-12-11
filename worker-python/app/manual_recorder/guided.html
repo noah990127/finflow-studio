@@ -41,7 +41,16 @@ async function handle(action,data) {
   }
   if(current.guidedTask!==job)throw Error("此网页操作已切换，请重新打开当前工序")
   const {id,status,error,pageAction,pageDecision,preparationReady,program,python,runs,browserRunning}=current
-  const next=(current.downloads||[]).find(f=>!(data.stored||[]).includes(f.id))
+  const files=current.downloads||[]
+  for(const file of files){
+    const stored=data.stored?.includes(file.id)
+    const projectState=stored?'saved':data.failedDownload===file.id?'failed':null
+    if(projectState && file.projectState!==projectState){
+      await request('/'+encodeURIComponent(id)+'/downloads/'+encodeURIComponent(file.id)+'/project-state',
+        {taskId:job,saved:!!stored})
+    }
+  }
+  const next=!data.failedDownload && files.find(f=>!data.stored?.includes(f.id))
   let downloaded
   if(next){
     const response=await fetch('/api/lab/'+encodeURIComponent(id)+'/downloads/'+encodeURIComponent(next.id),{headers:{'X-Recorder-Token':token}})

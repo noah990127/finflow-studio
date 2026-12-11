@@ -12,9 +12,10 @@ class Page(BaseHTTPRequestHandler):
         self.wfile.write("""<!doctype html><meta charset=utf-8><h1>模拟采购邮件</h1>
         <label>收件人<input id="recipient"></label><label>主题<input id="subject"></label>
         <label>正文<textarea id="body"></textarea></label><input id="files" type="file" multiple>
-        <button id="send" type="button">发送</button><script>
+        <div role="status"></div><button id="send" type="button">发送</button><script>
         send.onclick=async()=>{const es=id=>document.getElementById(id), fs=await Promise.all([...es('files').files].map(async f=>({name:f.name,bytes:Array.from(new Uint8Array(await f.arrayBuffer()))})));
-        await fetch('/receipt',{method:'POST',body:JSON.stringify({recipient:es('recipient').value,subject:es('subject').value,body:es('body').value,files:fs,url:location.href})})}</script>""".encode())
+        await fetch('/receipt',{method:'POST',body:JSON.stringify({recipient:es('recipient').value,subject:es('subject').value,body:es('body').value,files:fs,url:location.href})});
+        if(es('subject').value.endsWith('1'))setTimeout(()=>document.querySelector('[role=status]').textContent='模拟已接收',400)}</script>""".encode())
     def do_POST(self):
         self.receipts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.send_response(200);self.end_headers()
@@ -46,6 +47,7 @@ async def main():
             receipt=await replay(p,params,files,Path(d)/"profile",lambda v:results.append(json.loads(json.dumps(v))),headless=True)
             assert receipt["status"]=="AWAITING_BUSINESS_REVIEW",receipt
             assert receipt["submission"]=="DISPATCHED" and receipt["completed"]==len(p["steps"])
+            assert receipt["entries"][-1]["pageFeedback"]==("MESSAGE_CHANGED" if batch==1 else "UNCONFIRMED")
             assert len(Page.receipts)==batch
             sent=Page.receipts[-1]
             assert [sent[k] for k in ("recipient","subject","body")]==list(params.values())

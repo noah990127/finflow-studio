@@ -14,7 +14,7 @@ import WorkScheduleDialog from './WorkScheduleDialog.vue'
 import { workSchedule, type WorkSchedule } from '../api/business'
 
 const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[]; shared?: WorkShareState; repairing?: boolean }>()
-const emit = defineEmits<{ executed: []; talk: []; repair: [result: WorkRepairResult]; state: [sessionId: string, state: FixedWorkState] }>()
+const emit = defineEmits<{ executed: []; resourcesChanged: []; talk: []; repair: [result: WorkRepairResult]; state: [sessionId: string, state: FixedWorkState] }>()
 const assistant = useAssistantStore()
 const scheduleOpen = ref(false), scheduleBinding = ref<WorkSchedule>()
 let scheduleGeneration=0, schedulePoll:ReturnType<typeof setInterval>|undefined
@@ -306,7 +306,7 @@ async function stopExecution() {
       <button v-if="nextAction.label" class="next-action-button" :disabled="checking || repairing || assistant.canInterrupt || !online" @click="handleNextAction">{{ nextAction.label }}</button>
     </section>
     <p v-if="repairResult?.ready && !running" class="execution-health" role="status">{{ repairResult.message }}</p>
-    <ManualBrowserComponent v-if="!shared && waiting?.kind === 'GUIDED_BROWSER'" :key="waiting.taskId" :task-id="waiting.taskId" @finished="refreshRuns()"/>
+    <ManualBrowserComponent v-if="!shared && waiting?.kind === 'GUIDED_BROWSER'" :key="waiting.taskId" :task-id="waiting.taskId" @resources-changed="emit('resourcesChanged')" @finished="refreshRuns()"/>
     <BrowserApprovalDialog v-if="waiting?.kind === 'APPROVAL'" :key="`${waiting.taskId}-${waiting.promptId}`" :content="waiting.message || ''" :error="error || fixedError" :busy="interactionBusy || stopping || !!fixedError" @approve="interact('approve')" @cancel="stopExecution" />
     <p v-if="waiting && waiting.kind !== 'APPROVAL' && waiting.kind !== 'GUIDED_BROWSER'" class="interaction-message" role="status">{{ waiting.message }}</p>
     <div v-if="open" class="execution-content">

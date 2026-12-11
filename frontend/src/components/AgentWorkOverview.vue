@@ -147,7 +147,7 @@ function readable(text: string) {
     <p v-if="error" role="alert" class="work-error">{{ error }}</p>
     <div v-if="loading" class="resource-state">正在读取工作记录</div>
     <template v-else-if="work">
-      <WorkExecution ref="execution" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @executed="executionChanged" @state="fixedUpdated" @talk="talk" @repair="repairWithAgent">
+      <WorkExecution ref="execution" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @resources-changed="emit('resourcesChanged')" @executed="executionChanged" @state="fixedUpdated" @talk="talk" @repair="repairWithAgent">
         <template #heading>
       <header class="agent-work-heading compact-heading"><div class="work-title-line"><h1>{{ workTitle }}</h1><button v-if="!shared" class="text-button compact-icon" title="重命名工作" aria-label="重命名工作" @click="renameWork"><Pencil :size="14"/></button><span class="work-status">{{ status }}</span><button class="text-button compact-icon" title="原始要求" aria-label="原始要求" :aria-expanded="goalOpen" @click="goalOpen = !goalOpen"><Info :size="15"/></button><button v-if="!shared" class="text-button compact-icon" title="分享工作流" aria-label="分享工作流" @click="sharing = true"><Share2 :size="15"/></button></div></header>
         </template>

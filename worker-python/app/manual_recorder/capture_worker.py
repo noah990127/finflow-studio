@@ -30,7 +30,7 @@ INIT = """(() => {
  window.addEventListener('contextmenu',e=>{
    if (!e.isTrusted) return;
    const el=e.composedPath()[0];
-   if(el instanceof HTMLImageElement) send({nonce,kind:'image-menu',url:el.currentSrc}).catch(()=>{});
+   if(el instanceof HTMLImageElement) send({nonce,kind:'image-menu',url:el.currentSrc,key:("""+downloads.IMAGE_KEY+""")(el)}).catch(()=>{});
  },true);
  window.addEventListener('click', e => {
    if (!e.isTrusted || ![1,2].includes(e.detail)) return;
@@ -76,7 +76,8 @@ class Capture:
             self.gaps.append("download-origin")
             self.flush()
             return
-        event={"guid":guid, "image":self.menu_images.pop(guid, None)==download.url}
+        menu=self.menu_images.pop(guid, {})
+        event={"guid":guid, "image":menu.get("url")==download.url, "imageKey":menu.get("key")}
         self.download_events.append(event)
         async def store():
             try:
@@ -110,12 +111,14 @@ class Capture:
                 gaps.append("download-failed" if event.get("failed") else "download-unmatched")
                 continue
             proofs[id(action)]={"mode":"image" if right else "event","name":event["item"]["name"]}
+            if right and event.get("imageKey"):
+                proofs[id(action)]["imageKey"]=event["imageKey"]
         return proofs,gaps
     def observer(self,source,data):
         if not isinstance(data,dict) or data.get("nonce")!=self.nonce or source["frame"]!=source["page"].main_frame:return
         guid=source["page"]._impl_obj._guid
         if data.get("kind")=="image-menu" and not self.paused:
-            self.menu_images[guid]=data.get("url")
+            self.menu_images[guid]={"url":data.get("url"),"key":downloads.image_fingerprint(data.get("key"))}
             return
         key=(guid,str(data.get("id",""))[:100])
         if data.get("kind")=="before" and len(self.events)<1000 and data.get("detail") in {1,2}:
@@ -349,7 +352,7 @@ async def install_guide(cap,page,url,stop):
             await ui.show("saving")
             cap._write(request,json.dumps({"action":action}))
             stop.set()
-    ui=PageAssist(page,url,handle)
+    ui=PageAssist(page,url,handle,download_batch=downloads.current_batch(cap.folder))
     await ui.install()
     cap.assist=ui
 
