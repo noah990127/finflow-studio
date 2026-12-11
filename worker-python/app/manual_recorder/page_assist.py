@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .program import origin, SENSITIVE
+from .context_evidence import DESCRIBE_JS, normalize_state
 from .field_text import observed_text_matches
 from .login_prepare import ready_business_page
 
@@ -142,17 +143,17 @@ class PageAssist:
             raise ValueError("请返回原业务网站")
         # The exact locator is pinned to the checked element for the live fill.
         # Store the native statement ourselves even when Codegen emits no input.
-        capture.writing = True
+        editor = normalize_state(await target.evaluate(DESCRIBE_JS))
+        slot = capture.begin_fill(key, selector, text, editor["chain"] if editor else None)
+        verified = False
         try:
             await target.fill(text, timeout=3000)
             await asyncio.sleep(.15)
             if not await observed_text_matches(target, text):
                 raise ValueError(LABELS[key]+"已尝试填入，但未能完整记录。请先别提交。"
                                  "如果仍在编辑，请清空该栏，再点空白处重新填入。已提交请勿重发。")
-            capture.actions.append({"action":"fill","field":key,
-                                    "code":f"    page.locator({selector!r}).fill({text!r})"})
-            capture.flush()
-            self.used.add(key)
+            verified = True
         finally:
-            capture.writing = False
+            capture.end_fill(slot, verified)
+        self.used.add(key)
         await self.show("record")

@@ -14,21 +14,25 @@ import secrets
 import signal
 import time
 from pathlib import Path
+from .click_intent import CLICK_INTENT
 from .context_evidence import DESCRIBE_JS, normalize_state, source_hash
 from .login_prepare import ready_business_page
 from .program import origin, import_codegen, guided_hashes, check_guided_inputs
 
 INIT = """(() => {
  const describe = """+DESCRIBE_JS+""";
+ const intent = """+CLICK_INTENT+""";
  const send=window.__nexusCaptureEvidence; const nonce=__NEXUS_NONCE__;
  let seq=0;
  window.addEventListener('click', e => {
    if (!e.isTrusted || ![1,2].includes(e.detail)) return;
    const path=e.composedPath().filter(x=>x instanceof Element).slice(0,6);
-   if (!path.length || path.some(x=>x.matches('input[type=password],input[autocomplete=one-time-code]'))) return;
+   if (!path.length || path[0].localName==='nexus-assist' || path.some(x=>x.matches('input[type=password],input[autocomplete=one-time-code]'))) return;
    const id=String(++seq)+':'+String(performance.timeOrigin);
    const before=path.map(describe);
-   send({nonce,kind:'before',id,detail:e.detail,before}).catch(()=>{});
+   const evidence = e.detail===1 && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
+       && e.button===0 ? intent(path[0]) : {}
+   send({nonce,kind:'before',id,detail:e.detail,before,...evidence}).catch(()=>{});
    setTimeout(()=>send({nonce,kind:'after',id,after:path.map(describe)}).catch(()=>{}),250);
  },true);
 })()"""
@@ -41,7 +45,7 @@ class Capture:
         self.actions=[]
         self.gaps=[]
         self.paused=False
-        self.writing=False
+        self.writing=None
         self.assist=None
         self.nonce=secrets.token_urlsafe(32)
         self.pending={}
@@ -56,12 +60,36 @@ class Capture:
             before=[s for v in raw[:6] if (s:=normalize_state(v))]
             if not before:return
             event={"key":key,"detail":data["detail"],"before":before,"after":None,"time":time.monotonic()}
+            depth=data.get("editorDepth")
+            if type(depth) is int and 0<=depth<len(before) and before[depth].get("active"):
+                event["editor"]=before[depth]["chain"]
+            if data.get("submit") in ("form","submit","send"):
+                event["submit"]=data["submit"]
+                # Only the digest of the short control label leaves this handler.
+                event["submitLabelHash"]=source_hash(data.get("action",""))
             self.events[key]=event;self.pending.setdefault(guid,[]).append(event)
         elif data.get("kind")=="after" and key in self.events:
             raw=data.get("after",[])
             if not isinstance(raw,list):return
             self.events[key]["after"]=[s for v in raw[:6] if (s:=normalize_state(v))]
             self.flush()
+    def begin_fill(self, key, selector, text, editor):
+        # Reserve the position before Playwright dispatches DOM events. Keep
+        # the unverified action out of the archived Python until readback.
+        slot={"action":"fill","field":key,"editor":editor,"pending":True,
+              "code":f"    page.locator({selector!r}).fill({text!r})"}
+        self.actions.append(slot)
+        self.writing=(slot,text)
+        return slot
+
+    def end_fill(self,slot,verified):
+        self.writing=None
+        if verified:
+            del slot["pending"]
+        else:
+            self.actions.remove(slot)
+        self.flush()
+
     def on_recorder(self,event):
         if self.paused:return
         if event.get("event")=="signalAdded":
@@ -72,7 +100,14 @@ class Capture:
             return
         if event.get("event") not in {"actionAdded","actionUpdated"}:return
         data=event.get("data",{});a=data.get("action",{});frame=data.get("frame",{})
-        if self.writing and a.get("name")=="fill":return
+        if self.writing and a.get("name")=="fill":
+            slot, expected = self.writing
+            # Codegen reads rendered innerText, including extra BR line breaks.
+            # Deduplicate only the immediate echo. The verified slot retains
+            # the exact input and later user actions keep their own positions.
+            if (self.actions[-1] is slot and isinstance(a.get("text"),str)
+                    and a["text"].split()==expected.split()):
+                return
         code=event.get("code")
         if not isinstance(code,str) or not code.strip():return
         proof=None
@@ -99,11 +134,17 @@ class Capture:
         lines=["import re","from playwright.sync_api import Playwright, sync_playwright","",
                "def run(playwright: Playwright):","    browser = playwright.chromium.launch(headless=False)",
                "    context = browser.new_context()","    page = context.new_page()"]
-        proofs=[];manual=[];fields={}
+        proofs=[];manual=[];fields={};editors={}
+        # A crash during a fill must never publish the suffix without its input.
+        incomplete=False
         for entry in self.actions:
+            if entry.get("pending"):
+                incomplete=True
+                break
             code=entry["code"];line=len(lines)+1;lines.extend(code.splitlines())
             if entry.get("manualAfter"):manual.append(line)
             if entry.get("field"):fields[str(line)]=entry["field"]
+            if entry.get("editor"):editors[str(line)]=entry["editor"]
             if entry.get("files"):
                 proofs.append({"line":line,"action":"set_input_files","files":entry["files"]})
             proof=entry.get("proof")
@@ -111,8 +152,14 @@ class Capture:
                 first=entry.get("firstProof",proof)
                 proofs.append({"line":line,"action":"dblclick" if entry["clickCount"]==2 else "click",
                                "before":first["before"],"after":proof.get("after")})
+                if self.assist and entry["clickCount"]==1:
+                    for key in ("editor","submit","submitLabelHash"):
+                        if key in proof:proofs[-1][key]=proof[key]
         source="\n".join(lines)+"\n"
         manifest={"version":1,"sourceHash":source_hash(source),"actions":proofs,"gaps":self.gaps}
+        if self.assist:manifest["guided"]=True
+        if incomplete:manifest["gaps"]=[*self.gaps,"pending-fill"]
+        if editors:manifest["editors"]=editors
         if manual:manifest["manualAfter"]=manual
         if fields:manifest["fields"]=fields
         self._write(self.raw,source)

@@ -1,5 +1,6 @@
 """Real Chromium, real Codegen, isolated local rich editor and guided handoff."""
 import asyncio
+from unittest.mock import patch
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 from app.manual_recorder.capture_worker import Capture, install_guide, wait_for_recording_start
-from app.manual_recorder.program import import_codegen, configure
+from app.manual_recorder.program import import_codegen
 from app.manual_recorder.engine import replay
 from app.manual_recorder.field_text import observed_text_matches
 from app.manual_recorder.page_assist import PageAssist
@@ -30,7 +31,8 @@ class Site(BaseHTTPRequestHandler):
           <input id="keep" aria-label="主题" value="不要覆盖">
           <div id="editor" contenteditable="true" aria-label="输入正文"></div>
           <button id="extra" type="button">手工调整</button>
-          <button id="send" type="button">发送</button>
+          <button id="send" type="button" aria-label="发送"><svg width="30" height="30"><rect width="30" height="30"/></svg></button>
+          <button id="receipt" type="button">查看回执</button>
           <script>
           send.onclick=()=>fetch('/receipt',{method:'POST',body:JSON.stringify(
             [document.querySelector('#to').value,memo.value,Array.from(editor.childNodes,row=>row.textContent).join("\\n"),keep.value])})
@@ -103,7 +105,20 @@ async def main(url,folder):
         await click("#keep")
         assert await page.input_value("#keep")=="不要覆盖"
         assert "正文 待记录" in await panel() and "收件人 已记录" in await panel()
-        await click("#editor")
+        # Pause the readback deliberately so a real pointer click arrives in
+        # the gap between the browser mutation and asynchronous verification.
+        entered,release=asyncio.Event(),asyncio.Event()
+        async def delayed(target,text):
+            entered.set()
+            await asyncio.wait_for(release.wait(),4)
+            return await observed_text_matches(target,text)
+        with patch("app.manual_recorder.page_assist.observed_text_matches",delayed):
+            await click("#editor")
+            await asyncio.wait_for(entered.wait(),2)
+            await click("#editor > div:nth-of-type(2)")
+            assert cap.actions[-2].get("pending") and cap.actions[-1]["action"]=="click"
+            release.set()
+            await asyncio.sleep(.45)
         editor=page.locator("#editor")
         assert await observed_text_matches(editor,fields["body"]),ui.message
         assert not await observed_text_matches(editor,fields["body"].replace("\n\n","\n"))
@@ -112,12 +127,14 @@ async def main(url,folder):
         await page.add_style_tag(content="#editor{white-space:normal}")
         assert await observed_text_matches(editor,fields["body"])
         assert "正文 已记录" in await panel() and "待记录" not in await panel()
+        await click("#keep")
         await button(ui,"pause")
         await click("#extra")
         await button(ui,"resume")
-        await click("#send")
+        await click("#send rect")
+        await click("#receipt")
         await button(ui,"finish")
-        assert "已发送" in await panel()
+        assert "已发送" in await panel(),(ui.message,cap.sidecar.read_text()[:220])
         await button(ui,"accept")
         assert stop.is_set()
         assert json.loads((folder/"page-request.json").read_text())["action"]=="accept"
@@ -129,7 +146,10 @@ async def main(url,folder):
     program=import_codegen(raw,url,"本地示范",json.loads(cap.sidecar.read_text()),
         field_hashes={k:hashlib.sha256(v.encode()).hexdigest() for k,v in fields.items()})
     assert [p.get("workflowField") for p in program["parameters"]]==list(fields)
-    program=configure(program,{},program["steps"][-1]["id"])
+    assert program["submitStep"]==program["steps"][-2]["id"]
+    assert program["steps"][-2]["submitKind"]=="send"
+    assert "第二行" not in program["nativeBody"]
+    assert "查看回执" in program["nativeBody"]
     pauses=[]
     async def assist(msg):pauses.append(msg)
     async def login(page):
@@ -151,7 +171,19 @@ async def main(url,folder):
     result=await replay(program,dict(zip([p["name"] for p in program["parameters"]],fresh)),{},
         folder/"profile",lambda state:None,headless=True,prepare_wait=login,assist=assist)
     assert result["status"]=="AWAITING_BUSINESS_REVIEW",result
+    assert result["submission"]=="DISPATCHED"
     assert len(pauses)==1 and len(Site.receipts)==2 and Site.receipts[-1]==fresh+["不要覆盖"],(pauses,Site.receipts)
+    # Keep a matching selector but replace the submit action during replay.
+    from app.manual_recorder.context_evidence import source_hash
+    changed=f"def run(playwright):\n    page.goto({url!r})\n    page.locator('#send').click()\n"
+    proof={"guided":True,"sourceHash":source_hash(changed),"actions":[
+        {"line":3,"action":"click","before":[{"chain":[]}],"submit":"send",
+         "submitLabelHash":source_hash("立即发送")}]}
+    mismatch=import_codegen(changed,url,"控件变化",proof)
+    stopped=await replay(mismatch,{},{},folder/"profile",lambda state:None,headless=True)
+    assert stopped["status"]=="FAILED" and stopped["submission"]=="NOT_STARTED",stopped
+    assert "控件与示范不一致" in stopped["error"] and len(Site.receipts)==2
+    print("PASS: changed control blocked before dispatch")
     print("PASS: isolated controls, typed bindings, native rich text, manual checkpoint, reload, exactly one submission per run")
 
 if __name__=="__main__":

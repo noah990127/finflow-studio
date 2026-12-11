@@ -228,9 +228,81 @@ def metadata(call,action,bound,sid,line,proof=None):
     if proof and proof.get("action")==action:result["contextEvidence"]=proof
     return result
 
+def selector_texts(target):
+    for node in ast.walk(target):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        refs = [k.value for k in node.keywords if k.arg in {"has_text", "text"}]
+        if node.func.attr == "get_by_text":
+            refs.extend(node.args[:1])
+        if node.func.attr == "locator" and node.args and isinstance(node.args[0], ast.Constant):
+            literal = node.args[0].value
+            if isinstance(literal, str) and literal.startswith("text="):
+                yield literal[5:].strip('"').strip("'")
+        for ref in refs:
+            if isinstance(ref, ast.Constant) and isinstance(ref.value, str):
+                yield ref.value
+
+
+def guided_projection(compiled, manifest, proofs, manual, bindings):
+    """Preserve native calls except a proven refocus in the just-filled editor."""
+    events = {a["line"]: a for a in manifest.get("actions", [])
+              if a.get("line") in proofs and a.get("action") == "click"}
+    fields = manifest.get("fields", {})
+    editors = manifest.get("editors", {})
+    dynamic = {name: " ".join(text.split()) for text, name in bindings.items()}
+    seen = set()
+    kept = []
+    submit = None
+    for index, (line, call) in enumerate(compiled):
+        event = events.get(line, {})
+        target = call.func.value
+        action = call.func.attr
+        previous_line, previous = kept[-1] if kept else (None, None)
+        following = compiled[index+1][1].func.attr if index+1 < len(compiled) else None
+        editor = event.get("editor")
+        plain_focus = (
+            editor and editor == editors.get(str(previous_line))
+            and fields.get(str(previous_line)) and previous is not None
+            and previous.func.attr == "fill" and previous.args
+            and action == "click" and not call.args and not call.keywords
+            and line not in manual and previous_line not in manual
+            and following not in {"press","press_sequentially","drag_to","dblclick"}
+            and isinstance(target, ast.Call) and target.func.attr == "get_by_text"
+            and isinstance(target.func.value, ast.Name) and target.func.value.id == "page"
+        )
+        redundant = False
+        for text in selector_texts(target):
+            needle = " ".join(text.split())
+            matches = {name for name, value in dynamic.items() if needle and needle in value}
+            if not matches:
+                continue
+            if plain_focus and ref_name(previous.args[-1]) in matches:
+                redundant = True
+                break
+            # Full later references are parameterized below. Never bind a
+            # fragment to the whole document or use it before its producer.
+            if text in bindings and bindings[text] in seen:
+                continue
+            if editor or len(needle) >= 8 or text in bindings:
+                reject(call,"点击依赖尚未填入或会变化的内容。请在输入框外选择固定控件，已提交请勿重发。")
+        if redundant:
+            continue
+        if event.get("submit") in ("form","submit","send") and action == "click":
+            if submit is not None:
+                reject(call,"发现多个可能的提交操作，无法安全重复办理。请核对本次结果，勿重复提交。")
+            submit = (line, event["submit"], event.get("submitLabelHash"))
+        kept.append((line, call))
+        if action in TEXT_ACTIONS:
+            seen.update(ref_name(arg) for arg in [*call.args, *(k.value for k in call.keywords)])
+    return kept, submit
+
+
 def import_native(source,start_url,title,context_manifest=None,business_start_line=None,field_hashes=None):
     if len(source)>200000:raise SafetyError("录制文件过大")
     entry=canonical_url(start_url);scope=origin(entry)
+    if valid_manifest(source,context_manifest) and "pending-fill" in context_manifest.get("gaps", []):
+        raise SafetyError("填写仍在核验，本次示范未完整保存。请先核对网页结果，勿重复提交。")
     if valid_manifest(source,context_manifest) and context_manifest.get("gaps"):
         raise SafetyError("原始录制包含需独立授权的弹窗、下载或其他事件；脚本已保存")
     calls=original_calls(source)
@@ -310,6 +382,9 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
                     reject(node,"正则含业务输入，需明确该参数，而非保留原值")
                 return node
             return self.generic_visit(node)
+    submit = None
+    if manifest.get("guided"):
+        compiled, submit = guided_projection(compiled, manifest, proofs, manual, bindings)
     steps=[];body=[]
     for i,(line,call) in enumerate(compiled,1):
         if call.func.attr!="goto":call.func.value=Substitute().visit(call.func.value)
@@ -324,6 +399,12 @@ def import_native(source,start_url,title,context_manifest=None,business_start_li
     native_body="def recorded(page, params):\n"+"\n".join(body)+"\n"
     result={"version":3,"title":title.strip()[:120],"entry":entry,"steps":steps,
             "parameters":params,"submitStep":None,"originalSourceHash":source_hash(source),"nativeBody":native_body}
+    if submit:
+        submitted = next(step for step in steps if step["sourceLine"] == submit[0])
+        submitted["submitKind"] = submit[1]
+        if submit[2]:
+            submitted["submitLabelHash"] = submit[2]
+        result["submitStep"] = submitted["id"]
     if business_start_line is not None:result["businessStartLine"]=business_start_line
     result["nativeSource"]=hooked_source(result)
     result["hash"]=hash_program(result)

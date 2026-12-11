@@ -356,12 +356,6 @@ async def stop(id):
             r.update(status="ERROR",error=str(e) if isinstance(e,ValueError) else "原始文件归档失败，暂存文件已保留")
         else:
             adapt_capture(r)
-            if r.get("guidedTask") and r["status"]=="DRAFT":
-                # Keep the demonstrated native actions. No extra submit to test the recording.
-                p=r["program"]
-                last=p["steps"][-1]
-                if last["action"]=="click" and not last.get("manualAfter"):
-                    retain_recording(r,configure(p,{},last["id"]))
     save(r);return status(r)
 
 @app.post("/api/lab/{id}/import")

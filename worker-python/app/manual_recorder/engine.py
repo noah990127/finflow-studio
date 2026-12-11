@@ -17,8 +17,9 @@ import time
 import uuid
 from pathlib import Path
 from .program import origin, canonical_url, resolve, hash_program, SENSITIVE, editing_shortcut, compile_native
+from .click_intent import CLICK_INTENT
 from .field_text import observed_text_matches
-from .context_evidence import DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
+from .context_evidence import source_hash, DESCRIBE_JS, normalize_state, context_depth, relaxed_context_depth, observed_change
 
 
 def persist(path, value):
@@ -252,6 +253,9 @@ class NativeStep:
             await run.assist("未找到唯一的操作位置。请恢复到原页面，不要手动提交。继续后只会重新定位一次。")
             loc=await native_target(locator,self.step,self.record)
         if origin(run.page.url)!=run.scope:raise ValueError("等待控件时页面已离开授权站点")
+        if self.step.get("submitKind") and hasattr(loc, "element_handle"):
+            # Bind the semantic check, trial and click to one DOM node.
+            loc = await loc.element_handle(timeout=CONTROL_TIMEOUT_MS)
         self.loc=loc
         try:self.record["beforeContext"]=normalize_state(await asyncio.wait_for(loc.evaluate(DESCRIBE_JS),.7))
         except Exception:pass
@@ -263,8 +267,14 @@ class NativeStep:
         info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:(el.getAttribute('aria-label')||el.title||el.innerText||'').trim(),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
         if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):raise ValueError("拒绝录制或重复执行登录凭据操作")
         action=s["action"]
-        if action in {"click","dblclick"} and not self.final:
-            if info["type"]=="submit" or re.fullmatch(r"(?i)(发送|投递|提交|付款|删除|send|submit|delete)",info["label"]):
+        if action in {"click","dblclick"}:
+            intent = await loc.evaluate(CLICK_INTENT)
+            if s.get("submitKind") and (
+                not self.final or intent.get("submit") != s["submitKind"]
+                or (s.get("submitLabelHash") and source_hash(intent.get("action","")) != s["submitLabelHash"])
+            ):
+                raise ValueError("网页提交控件与示范不一致，已停止，未点击")
+            if not self.final and (intent.get("submit") or info["type"]=="submit" or re.fullmatch(r"(?i)(发送|投递|提交|付款|删除|send|submit|delete)",info["label"])):
                 raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
         if action=="press":
             if editing_shortcut(s["args"][0]) and not info["editable"]:raise ValueError("文本编辑快捷键的目标不是可编辑控件")

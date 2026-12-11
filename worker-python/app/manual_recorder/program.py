@@ -195,3 +195,17 @@ def check_guided_inputs(program, manifest, expected_files, hashes):
             raise ValueError("未完整记录本轮附件。请核对网页实际结果，不要重复提交。")
     if "body" in hashes and not any(p.get("workflowField")=="body" for p in program["parameters"]):
         raise ValueError("未记录完整正文。网页里即使有文字，下次也无法自动填写。还没发送，请点「继续示范」，在空白正文框选择「正文」。已发送或不确定，请保留记录并停止，到「已发送」核对本次邮件，勿重发。")
+    if "recipient" not in hashes:
+        return
+    if not program.get("submitStep"):
+        raise ValueError("没有识别到发送按钮。请先查看「已发送」。已发送或不确定时，请保留记录并停止，勿重复发送。")
+    # A search/login form encountered before composition cannot stand in for
+    # sending the completed message. Only inspect bound task fields and files.
+    inputs = {p["name"] for p in program["parameters"] if p.get("workflowField") or p["kind"] == "file"}
+    submitted = False
+    for step in program["steps"]:
+        if step["id"] == program["submitStep"]:
+            submitted = True
+        elif submitted and (step["action"] == "set_input_files" or any(
+                isinstance(arg,dict) and arg.get("param") in inputs for arg in step["args"])):
+            raise ValueError("记录的提交早于本轮填写或上传，无法确认发送顺序。请核对「已发送」，勿重复发送。")
