@@ -38,19 +38,25 @@ public class EnterpriseAutoAssign {
             "撤回|收回刚|作废|作罢|算了|取消|刚才.{0,15}(?:错|变更)|先不做|先放一放|换人|换成|改由|改请|改让|改为|改成|另行安排|不要再|不用(?:了|再|跟进|做)|先别|别跟进|不[再用]负责|不跟进|不做了|说错了");
     private static final Pattern AMBIGUOUS_TIME = Pattern.compile(
             "(?:本|这|下|上)周|周[一二三四五六日天末内]|礼拜|星期|月|季度|年底|今[天日早晚上]|明[天日早晚]|昨天|后天|日内|天内|下班|[半一两二三四五六七八九十0-9][点时天日周]|上午|下午|中午|晚上|截止|期限|[0-9]{1,2}[-/:：][0-9]");
+    // A second action may be directed at a name outside this team or at an ambiguous nickname.
+    private static final Pattern SECOND_ACTION = Pattern.compile(
+            "(?:跟进|负责|推进|落实|完成|整理|提交|准备|协调|解决|修复|输出|交付|梳理|制定).*"
+            + "(?:[,，、]|并且|另外|同时|以及).*(?:跟进|负责|推进|落实|完成|整理|提交|准备|协调|解决|修复|输出|交付|梳理|制定|处理|检查|更新)");
     private static final Set<String> PRIORITIES = Set.of("P2","P3");
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final EnterprisePolicy policy;
     private final TaskService tasks;
+    private final TeamStaffing staffing;
     private final JdbcTemplate db;
 
     public EnterpriseAutoAssign(TeamDirectory directory, TeamEvents events, EnterprisePolicy policy,
-                                TaskService tasks, JdbcTemplate db) {
+                                TaskService tasks, JdbcTemplate db, TeamStaffing staffing) {
         this.directory = directory;
         this.events = events;
         this.policy = policy;
         this.tasks = tasks;
+        this.staffing = staffing;
         this.db = db;
     }
 
@@ -113,8 +119,15 @@ public class EnterpriseAutoAssign {
         var rule = settings.rule();
         var now = Instant.now();
         if (!rule.enabled() || meeting.heldAt.isBefore(settings.since()) || meeting.heldAt.isAfter(now)) return;
+        var people = new HashMap<String,String>();
+        var eligible = directory.eligibleMembers(tenant, meeting.unitId, meeting.projectId);
+        for (var person : directory.directory(tenant).members()) {
+            if (person.enabled() && person.accountEnabled()) people.put(person.username(),person.displayName());
+        }
+        var scoped = new HashMap<>(people);
+        scoped.keySet().retainAll(eligible);
         var lines = new ArrayList<Integer>();
-        var parsed = TeamMeetingTranscript.parse(text,false,lines);
+        var parsed = TeamMeetingTranscript.parse(text,false,lines).splitDirectives(scoped, lines);
         if (parsed.segments().size() != meeting.segments.size()) return;
         var hostLines = new HashSet<>(verified);
         var raw = text.replaceFirst("^\ufeff","").split("\\R");
@@ -127,11 +140,10 @@ public class EnterpriseAutoAssign {
             if (lines.get(i).equals(lines.get(i-1))) split.add(lines.get(i));
         var suggestions = new HashMap<String, TeamIntake.Suggestion>();
         meeting.items.forEach(item -> suggestions.put(item.segmentId(),item));
-        var people = new HashMap<String,String>();
-        for (var person : directory.directory(tenant).members()) {
-            if (person.enabled() && person.accountEnabled()) people.put(person.username(),person.displayName());
-        }
-        var seen = new HashSet<String>();
+        // The import holds TeamEvents' tenant write lock, so matching and assignment share a snapshot.
+        if (meeting.matchesLimited) return;
+        var unavailable = staffing.unavailable(tenant, now);
+        var seen = new ArrayList<TeamMeetingMatches.Signature>();
         var attendees = new HashSet<>(meeting.participants);
         for (int i=0; i < meeting.segments.size(); i++) {
             var segment = meeting.segments.get(i);
@@ -142,17 +154,20 @@ public class EnterpriseAutoAssign {
             if (!speaker.isEmpty() && !speaker.equals("主持人") && !speaker.equals(meeting.host)
                     && !speaker.equals(people.get(meeting.host))) continue;
             var item = suggestions.get(segment.id());
-            if (item == null || !attendees.contains(item.owner()) || item.owner().equals(meeting.host)
+            if (item == null || unavailable.contains(item.owner()) || meeting.matches.containsKey(segment.id())
+                    || !attendees.contains(item.owner()) || item.owner().equals(meeting.host)
                     || !PRIORITIES.contains(item.priority()) || !explicit(segment.text(),item.owner(),people)) continue;
             boolean defaultDue = item.dueAt()==null;
             boolean defaultCriteria = item.criteria().isBlank();
             if (defaultDue && AMBIGUOUS_TIME.matcher(segment.text()).find()) continue;
             var due = defaultDue ? meeting.heldAt.atZone(ZoneId.of(zone)).toLocalDate().plusDays(rule.days())
                     .atTime(18,0).atZone(ZoneId.of(zone)).toInstant() : item.dueAt();
-            if (!due.isAfter(now) || !seen.add(item.owner()+"\n"+item.title().replaceAll("[\\s。！!，,]",""))) continue;
-            var title = item.title();
-            if (title.matches(".*(?:跟进|负责|推进|落实)(一下)?(这个事|这件事|这事|一下|这个问题)?[。！!]*$"))
-                title = TeamIntakeRules.clip(meeting.title + " · " + title,240);
+            if (!due.isAfter(now)) continue;
+            var title = TeamMeetingMatches.taskTitle(meeting.title,item.title());
+            var signature = TeamMeetingMatches.signature(title,item.owner(),people.get(item.owner()));
+            if (signature.text().isBlank() || seen.stream().anyMatch(s -> TeamMeetingMatches.similarity(s,signature) >= 0.64))
+                continue;
+            seen.add(signature);
             var description = item.description() + (defaultDue ? "\n期限采用主持人设置的默认期限。" : "")
                     + (defaultCriteria ? "\n验收标准采用主持人设置的默认标准。" : "");
             var input = new TaskModels.Input(title,description,meeting.unitId,meeting.projectId,null,List.of(),
@@ -164,7 +179,8 @@ public class EnterpriseAutoAssign {
 
     static boolean explicit(String text, String owner, Map<String,String> people) {
         if (owner == null || owner.isBlank() || !people.containsKey(owner) || text.length()>300
-                || CAUTION.matcher(text).find() || !owner.equals(TeamIntakeRules.owner(text,people))) return false;
+                || CAUTION.matcher(text).find() || SECOND_ACTION.matcher(text).find()
+                || !owner.equals(TeamIntakeRules.owner(text,people))) return false;
         String display = people.get(owner);
         String names = "@?" + Pattern.quote(owner);
         if (display.length() >= 2) names += "|@?" + Pattern.quote(display);

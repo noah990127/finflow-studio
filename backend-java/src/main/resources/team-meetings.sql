@@ -38,3 +38,18 @@ create table if not exists team_meeting_minutes (
   primary key(tenant_id,meeting_id,version),
   foreign key(tenant_id,meeting_id) references team_meeting(tenant_id,id)
 );
+
+-- One later review can refer to an existing task without changing that task's private source.
+-- Tasks are initialized after meetings. Recheck the task's scope and version under the tenant lock.
+create table if not exists team_meeting_reference (
+    tenant_id varchar(64) not null, meeting_id varchar(64) not null, segment_id varchar(64) not null,
+    task_id varchar(64) not null, link_id varchar(64) not null, actor varchar(64) not null, linked_at timestamp with time zone not null,
+    primary key (tenant_id,meeting_id,segment_id),
+    foreign key (tenant_id,meeting_id,segment_id) references team_meeting_segment(tenant_id,meeting_id,id)
+);
+create table if not exists team_meeting_steward (
+    tenant_id varchar(64) not null, meeting_id varchar(64) not null,
+    deputy varchar(64) not null, deputy_version integer not null, version integer not null,
+    primary key (tenant_id,meeting_id),
+    foreign key (tenant_id,meeting_id) references team_meeting(tenant_id,id)
+);

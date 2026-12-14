@@ -43,11 +43,13 @@ final class TaskRules {
         boolean owner = actor.equals(t.owner);
         boolean draft = t.status.equals("DRAFT") || t.status.equals("PENDING_CONFIRMATION");
         if (manages) {
-            if (draft) actions.add("CONFIRM");
+            if (draft) actions.addAll(List.of("CONFIRM","SAVE_DRAFT"));
             else {
                 actions.add("HANDOVER");
                 if (!owner && !t.owner.isEmpty() && t.status.equals("BLOCKED")) actions.add("GUIDANCE");
-                if (!Set.of("SUBMITTED","EXTENSION_REQUESTED").contains(t.status)) actions.add("ASSIGN");
+                if (t.transferPending && !owner) actions.addAll(List.of("APPROVE_TRANSFER","DENY_TRANSFER"));
+                if (!t.transferPending && (!Set.of("SUBMITTED","EXTENSION_REQUESTED").contains(t.status)
+                        || t.risks.contains("OWNER_INACTIVE"))) actions.add("ASSIGN");
                 if (!owner && t.status.equals("EXTENSION_REQUESTED")) actions.addAll(List.of("APPROVE_EXTENSION","DENY_EXTENSION"));
                 if (!t.owner.isEmpty() && !t.status.equals("REJECTED_CLAIM")) actions.add("REMIND");
             }
@@ -56,7 +58,11 @@ final class TaskRules {
             if (t.status.equals("PENDING_CLAIM")) actions.addAll(List.of("CLAIM","REJECT"));
             if (EXECUTING.contains(t.status)) actions.addAll(List.of("PROGRESS","BLOCK","EXTEND","SUBMIT"));
             if (t.status.equals("BLOCKED")) actions.add("RESUME");
-        } else if (actor.equals(t.reviewer) && t.status.equals("SUBMITTED")) {
+            if (EXECUTING.contains(t.status) || t.status.equals("BLOCKED")) {
+                actions.add(t.transferPending ? "WITHDRAW_TRANSFER" : "REQUEST_TRANSFER");
+                if (t.transferPending) actions.remove("EXTEND");
+            }
+        } else if ((actor.equals(t.reviewer) || (manages && t.delegatedReview)) && t.status.equals("SUBMITTED")) {
             actions.addAll(List.of("ACCEPT","RETURN"));
         }
         if (!owner && t.collaborators.contains(actor) && EXECUTING.contains(t.status)) actions.add("PROGRESS");
@@ -91,8 +97,14 @@ final class TaskRules {
         if (action == null || !task.actions.contains(action)) {
             throw new com.finflow.studio.auth.AccessDeniedException("当前状态或身份不允许此操作，请刷新任务");
         }
+        if ("SAVE_DRAFT".equals(action)) {
+            if (c.draft() == null || c.confirmed() || c.draft().confirmed() || c.output() != null
+                    || !clean(c.evidenceUrl()).isEmpty() || !clean(c.noEvidenceReason()).isEmpty())
+                throw new IllegalArgumentException("暂存仅允许保存未确认的任务草稿");
+            return;
+        }
         if (!DIRECT.contains(action) && !c.confirmed()) throw new IllegalArgumentException("请先确认本次操作");
-        if (Set.of("BLOCK","REJECT","RETURN","CANCEL","EXTEND","DENY_EXTENSION").contains(action)
+        if (Set.of("BLOCK","REJECT","RETURN","CANCEL","EXTEND","DENY_EXTENSION","REQUEST_TRANSFER","DENY_TRANSFER").contains(action)
                 || ("ASSIGN".equals(action) && !task.owner.isEmpty())) required(c.reason(),2000,"原因");
         text(c.reason(),2000,"原因");
         text(c.note(),2000,"说明");
@@ -111,7 +123,11 @@ final class TaskRules {
                 task.reviewer = required(c.reviewer(),64,"验收人");
                 task.collaborators = ids(c.collaborators());
             }
-            case "ASSIGN" -> {
+            case "REQUEST_TRANSFER" -> task.transferPending = true;
+            case "WITHDRAW_TRANSFER", "DENY_TRANSFER" -> task.transferPending = false;
+            case "ASSIGN", "APPROVE_TRANSFER" -> {
+                task.transferPending = false;
+                task.requestedDueAt = null;
                 var person = required(c.owner(),64,"负责人");
                 if (person.equals(task.owner) && !task.status.equals("REJECTED_CLAIM"))
                     throw new IllegalArgumentException("请更换负责人");
@@ -140,17 +156,19 @@ final class TaskRules {
             }
             case "SUBMIT" -> {
                 required(c.note(),2000,"提交说明");
+                task.transferPending = false;
                 task.status = "SUBMITTED";
             }
             case "RETURN" -> task.status = "RETURNED_FOR_REVISION";
             case "ACCEPT" -> task.status = "ACCEPTED";
             case "CANCEL" -> {
                 task.requestedDueAt = null;
+                task.transferPending = false;
                 task.status = "CANCELLED";
             }
             default -> throw new IllegalArgumentException("未知任务操作");
         }
-        if (!ownerMessage(action)) {
+        if (!ownerMessage(action) && !action.endsWith("_TRANSFER")) {
             var message = clean(c.note()).isEmpty() ? clean(c.reason()) : clean(c.note());
             if (!message.isEmpty()) task.lastNote = message;
         }

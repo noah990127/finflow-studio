@@ -1,6 +1,6 @@
-import { toLocal } from './formSupport.ts'
+import { toInstant, toLocal } from './formSupport.ts'
 import type { Suggestion } from './meetingApi'
-import type { Task } from './types'
+import type { Task, TaskInput } from './types'
 
 export function taskForm(actor: string, item?: Suggestion | Task) {
   const draft = item && 'version' in item ? item : undefined
@@ -15,6 +15,7 @@ export function taskForm(actor: string, item?: Suggestion | Task) {
   return {
     title: item?.title || '', description, criteria: item?.criteria || '',
     owner: item?.owner || '', reviewer: draft?.reviewer || actor, priority: item?.priority || 'P2',
+    start: toLocal(draft?.plannedStartAt), referenceType: '', referenceId: '',
     due: toLocal(item?.dueAt), collaborators: [...(draft?.collaborators || [])],
     dependencyIds: [...(draft?.dependencyIds || [])],
     reason: item && 'reason' in item ? item.reason : '',
@@ -39,4 +40,42 @@ export function deadlineOptions(now = new Date()) {
     const value = toLocal(date.toISOString())
     return [{ value, label: value.slice(5).replace('T', ' ') }]
   })
+}
+
+const provenance: Record<string, string> = {
+  project: '项目安排', manager: '负责人交办', manual: '手动创建', email: '邮件编号（手工登记）',
+  integration: '外部工单（手工登记）', meeting: '会议纪要', agent: 'Agent 草稿', welink_auto: '已授权会议指令',
+}
+
+export function showSource(task: Pick<Task, 'sourceType' | 'sourceId'>) {
+  const number = ['email', 'integration', 'manager'].includes(task.sourceType) ? task.sourceId : ''
+  return [provenance[task.sourceType] || task.sourceType, number].filter(Boolean).join(' · ')
+}
+
+// A text-only edit should not round the original seconds or change the offset during a repeated DST hour.
+function instant(value: string, original?: string) {
+  return original && toLocal(original) === value ? original : toInstant(value)
+}
+
+export function planningFields(form: ReturnType<typeof taskForm>, projectId: string, draft?: Pick<Task, 'dueAt' | 'plannedStartAt'>) {
+  const plannedStartAt = instant(form.start, draft?.plannedStartAt)
+  const dueAt = instant(form.due, draft?.dueAt)
+  if (plannedStartAt && dueAt && Date.parse(plannedStartAt) > Date.parse(dueAt))
+    throw new Error('计划开始时间不能晚于截止时间')
+  const referenceType = form.referenceType || undefined
+  if (referenceType === 'project' && !projectId) throw new Error('请先关联来源项目')
+  let referenceId: string | undefined
+  if (referenceType === 'email' || referenceType === 'integration') {
+    referenceId = form.referenceId.trim()
+    if (!/^[\p{L}\p{N}._:@+/-]{1,128}$/u.test(referenceId) || referenceId.includes('://'))
+      throw new Error('请填写有效来源编号，勿填写链接或原文')
+  }
+  return { plannedStartAt, dueAt, referenceType, referenceId }
+}
+
+export function draftCommand(draft: Pick<Task, 'version' | 'actions'>, body: TaskInput) {
+  const confirmed = body.confirmed === true
+  const action = confirmed ? 'CONFIRM' : 'SAVE_DRAFT'
+  if (!draft.actions.includes(action)) throw new Error('当前版本无法执行该操作，请关闭后重新打开任务')
+  return { action, version: draft.version, confirmed, draft: body }
 }

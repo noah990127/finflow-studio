@@ -60,13 +60,15 @@ public class TaskService {
                     e.file_name,e.file_format,e.output_version,e.size_bytes,e.checksum from team_activity a
                 left join team_delivery d on d.tenant_id=a.tenant_id and d.task_id=a.task_id and d.version=a.version
                 left join team_output_evidence e on e.tenant_id=a.tenant_id and e.task_id=a.task_id and e.version=a.version
-                where a.tenant_id=? and a.task_id=? order by a.version desc
+                where a.tenant_id=? and a.task_id=? and (? or a.action not in ('DRAFT','SAVE_DRAFT','REVIEW'))
+                order by a.version desc
                 """, (rs,n) -> new Activity(rs.getLong("version"), rs.getString("action"), rs.getString("actor"),
                 instant(rs,"created_at"),rs.getString("from_status"),rs.getString("to_status"),
                 rs.getString("reason"),rs.getString("note"),rs.getObject("progress", Integer.class),
                 rs.getString("next_step"),instant(rs,"eta"),clean(rs.getString("evidence_url")),
                 clean(rs.getString("no_evidence_reason")),rs.getString("owner"),instant(rs,"due_at"),
-                instant(rs,"requested_due_at"),TeamEvidence.attachment(rs)), tenant,id);
+                instant(rs,"requested_due_at"),TeamEvidence.attachment(rs),instant(rs,"planned_start_at"),
+                rs.getString("criteria")), tenant,id,scope.manages(task.unitId,task.projectId));
         Map<String,Object> source = null;
         if (!task.meetingId.isEmpty()) {
             var snapshot = db.queryForObject("select source_json from team_task where tenant_id=? and id=?", String.class, tenant,id);
@@ -125,18 +127,46 @@ public class TaskService {
                     Integer.class,tenant,t.meetingId,t.segmentId) > 0)
                 throw new IllegalStateException("该会议片段已关联任务，请打开原任务");
         }
+        // Provenance is fixed once, independently of the editable task fields.
+        origin(t,input,agent,directive != null);
         db.update("""
                 insert into team_task(id,tenant_id,unit_id,project_id,parent_id,meeting_id,segment_id,source_json,source_type,title,
-                  description,creator,owner,reviewer,priority,due_at,criteria,status,progress,last_note,version,created_at,updated_at)
-                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'',0,?,?)
+                  description,creator,owner,reviewer,priority,due_at,criteria,status,progress,last_note,version,created_at,updated_at,source_id)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'',0,?,?,?)
                 """,t.id,tenant,t.unitId,t.projectId,nullable(t.parentId),nullable(t.meetingId),nullable(t.segmentId),
-                json.writeValueAsString(source),directive != null ? "welink_auto" : agent ? "agent" : t.meetingId.isEmpty() ? "manual" : "meeting",t.title,t.description,t.creator,t.owner,t.reviewer,t.priority,stamp(t.dueAt),
-                t.criteria,t.status,stamp(t.createdAt),stamp(t.updatedAt));
+                json.writeValueAsString(source),t.sourceType,t.title,t.description,t.creator,t.owner,t.reviewer,t.priority,stamp(t.dueAt),
+                t.criteria,t.status,stamp(t.createdAt),stamp(t.updatedAt),t.sourceId);
         links(tenant,t);
         record(scope,t,"","DRAFT",null);
         if (input.confirmed()) confirm(scope,t);
         else if (t.dueAt == null || t.criteria.isEmpty()) transition(scope,t,"PENDING_CONFIRMATION","REVIEW");
         return save(scope,t,input.requestId(), input.confirmed() ? (t.owner.isEmpty() ? "CONFIRM" : "ASSIGN") : "DRAFT");
+    }
+
+    private static void origin(Task t, Input input, boolean agent, boolean directive) {
+        String type = clean(input.referenceType());
+        String id = clean(input.referenceId());
+        if (!t.meetingId.isEmpty() || agent) {
+            if (!type.isEmpty() || !id.isEmpty()) throw new IllegalArgumentException("不可覆盖会议或 Agent 来源");
+            t.sourceType = directive ? "welink_auto" : agent ? "agent" : "meeting";
+            t.sourceId = t.segmentId.isEmpty() ? t.id : t.segmentId;
+            return;
+        }
+        t.sourceType = type.isEmpty() ? "manual" : type;
+        if (!id.isEmpty() && !Set.of("email","integration").contains(type))
+            throw new IllegalArgumentException("仅手工登记外部来源时可填写编号");
+        t.sourceId = switch (t.sourceType) {
+            case "manual" -> t.id;
+            case "manager" -> t.creator;
+            case "project" -> required(t.projectId,64,"来源项目");
+            case "email","integration" -> {
+                // User-entered identifiers only. Never resolve URLs, fetch mail or infer permissions.
+                if (!id.matches("[\\p{L}\\p{N}._:@+/-]{1,128}") || id.contains("://"))
+                    throw new IllegalArgumentException("请填写有效来源编号，勿填写链接或原文");
+                yield id;
+            }
+            default -> throw new IllegalArgumentException("来源类型无效");
+        };
     }
 
     private void populate(TeamDirectory.Scope scope, Task t, Input input) {
@@ -149,6 +179,9 @@ public class TaskService {
         t.priority = clean(input.priority()).isEmpty() ? "P2" : input.priority();
         if (!t.priority.matches("P[0-3]")) throw new IllegalArgumentException("优先级应为 P0 至 P3");
         t.dueAt = input.dueAt();
+        t.plannedStartAt = input.plannedStartAt();
+        if (t.plannedStartAt != null && t.dueAt != null && t.plannedStartAt.isAfter(t.dueAt))
+            throw new IllegalArgumentException("计划开始时间不能晚于截止时间");
         t.owner = clean(input.owner());
         t.reviewer = clean(input.reviewer()).isEmpty() ? scope.actor() : clean(input.reviewer());
         t.collaborators = ids(input.collaborators());
@@ -252,25 +285,38 @@ public class TaskService {
         if (t.version != c.version()) throw new IllegalStateException("任务已更新，请核对最新进展后重试");
         String previous = t.status;
         TaskRules.apply(t,c);
+        if (t.delegatedReview && Set.of("ACCEPT","RETURN").contains(c.action())) {
+            directory.requireMember(tenant,t.reviewer,t.unitId,t.projectId);
+        }
         if (!ownerMessage(c.action())) t.updatedAt = Instant.now();
-        if (c.action().equals("CONFIRM")) {
+        if (Set.of("CONFIRM","SAVE_DRAFT").contains(c.action())) {
             if (c.draft() != null) {
                 if (!clean(c.draft().meetingId()).equals(t.meetingId) || !clean(c.draft().segmentId()).equals(t.segmentId)
                         || !clean(c.draft().unitId()).equals(t.unitId) || !clean(c.draft().projectId()).equals(t.projectId)
-                        || !clean(c.draft().parentId()).equals(t.parentId))
-                    throw new IllegalArgumentException("确认时不可更改任务范围及来源");
+                        || !clean(c.draft().parentId()).equals(t.parentId)
+                        || !clean(c.draft().referenceType()).isEmpty() || !clean(c.draft().referenceId()).isEmpty())
+                    throw new IllegalArgumentException("不可更改草稿范围及来源");
                 populate(scope,t,c.draft());
                 links(tenant,t);
             } else verifyPeople(tenant,t);
             if (!t.meetingId.isEmpty()) meetings.source(tenant,t.meetingId,t.segmentId,t.unitId,t.projectId);
-            confirm(scope,t);
+            if ("SAVE_DRAFT".equals(c.action())) {
+                if (t.dueAt == null || t.criteria.isEmpty()) t.status = "PENDING_CONFIRMATION";
+                record(scope,t,previous,c.action(),null);
+            } else confirm(scope,t);
         } else {
             if (c.action().equals("HANDOVER")) {
+                // A reassignment must not let a contributor become the reviewer of their own work.
+                if (db.queryForObject("""
+                        select count(*) from team_activity where tenant_id=? and task_id=? and actor=?
+                        and action in ('CLAIM','PROGRESS','SUBMIT')
+                        """,Integer.class,tenant,id,t.reviewer)>0)
+                    throw new IllegalArgumentException("请指定未参与本任务执行的独立验收人");
                 // Permit recovery if both owner and reviewer left the organization.
                 verifyPeople(tenant,t,false);
                 links(tenant,t);
             }
-            if (c.action().equals("ASSIGN")) {
+            if (Set.of("ASSIGN","APPROVE_TRANSFER").contains(c.action())) {
                 t.collaborators.remove(t.owner);
                 verifyPeople(tenant,t);
                 links(tenant,t);
@@ -298,11 +344,13 @@ public class TaskService {
         t.version++;
         db.update("""
                 insert into team_activity(tenant_id,task_id,version,actor,action,created_at,from_status,to_status,reason,
-                note,progress,next_step,eta,owner,due_at,requested_due_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                note,progress,next_step,eta,owner,due_at,requested_due_at,planned_start_at,criteria)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, scope.tenant(),t.id,t.version,scope.actor(),action,stamp(Instant.now()),previous,t.status,
                 c == null ? "" : clean(c.reason()),c == null ? "" : clean(c.note()),
                 action.equals("PROGRESS") ? t.progress : null,c == null ? "" : clean(c.nextStep()),
-                c == null ? null : stamp(c.eta()),t.owner,stamp(t.dueAt),stamp(t.requestedDueAt));
+                c == null ? null : stamp(c.eta()),t.owner,stamp(t.dueAt),stamp(t.requestedDueAt),stamp(t.plannedStartAt),
+                Set.of("DRAFT","SAVE_DRAFT","CONFIRM").contains(action) ? t.criteria : null);
         if (c != null && (action.equals("SUBMIT") || c.output() != null || !clean(c.evidenceUrl()).isEmpty())) {
             db.update("""
                     insert into team_delivery(tenant_id,task_id,version,evidence_url,no_evidence_reason) values(?,?,?,?,?)
@@ -312,27 +360,28 @@ public class TaskService {
 
     private Detail save(TeamDirectory.Scope scope, Task t, String request, String action) {
         db.update("""
-                update team_task set title=?,description=?,owner=?,reviewer=?,priority=?,criteria=?,due_at=?,
-                    requested_due_at=?,progress=?,status=?,last_note=?,version=?,updated_at=? where tenant_id=? and id=?
-                """, t.title,t.description,t.owner,t.reviewer,t.priority,t.criteria,stamp(t.dueAt),stamp(t.requestedDueAt),t.progress,
-                t.status,t.lastNote,t.version,stamp(t.updatedAt),scope.tenant(),t.id);
+                update team_task set title=?,description=?,owner=?,reviewer=?,priority=?,criteria=?,planned_start_at=?,due_at=?,
+                    requested_due_at=?,progress=?,status=?,last_note=?,version=?,updated_at=?,transfer_pending=? where tenant_id=? and id=?
+                """, t.title,t.description,t.owner,t.reviewer,t.priority,t.criteria,stamp(t.plannedStartAt),stamp(t.dueAt),stamp(t.requestedDueAt),t.progress,
+                t.status,t.lastNote,t.version,stamp(t.updatedAt),t.transferPending,scope.tenant(),t.id);
         var recipients = new HashSet<String>();
         boolean closedDraft = action.equals("CANCEL") && db.queryForObject("""
                 select count(*) from team_activity where tenant_id=? and task_id=? and action='CONFIRM'
                 """,Integer.class,scope.tenant(),t.id) == 0;
-        if (!"DRAFT".equals(action) && !closedDraft) {
+        if (!Set.of("DRAFT","SAVE_DRAFT").contains(action) && !closedDraft) {
             recipients.add(t.owner);
             if (!ownerMessage(action)) {
                 recipients.add(t.reviewer);
                 recipients.add(t.creator);
                 recipients.addAll(t.collaborators);
             }
-            if (Set.of("BLOCK","EXTEND","REJECT").contains(action))
+            if (Set.of("BLOCK","EXTEND","REJECT","REQUEST_TRANSFER").contains(action))
                 recipients.addAll(directory.recipients(scope.tenant(),t.unitId,t.projectId));
         }
         events.emit(scope.tenant(),request,"task",t.id,action,
                 Map.of("version",t.version,"status",t.status,"reviewer",t.reviewer,
-                        "owner",t.owner,"collaborators",t.collaborators),recipients);
+                        "owner",t.owner,"collaborators",t.collaborators,
+                        "onBehalfOf",t.delegatedReview && Set.of("ACCEPT","RETURN").contains(action) ? t.reviewer : ""),recipients);
         if ("ACCEPT".equals(action)) events.dependenciesReady(scope.tenant(), t.id,
                 () -> directory.eligibleMembers(scope.tenant(),t.unitId,t.projectId));
         return detail(scope.tenant(),t.id);

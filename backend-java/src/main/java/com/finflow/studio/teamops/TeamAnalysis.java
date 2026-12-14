@@ -18,7 +18,10 @@ public class TeamAnalysis {
     private final TeamDirectory directory;
     private final TeamNoticePolicy policy;
 
-    public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy) {
+    private final TeamStaffing staffing;
+
+    public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy, TeamStaffing staffing) {
+        this.staffing = staffing;
         this.query = query;
         this.directory = directory;
         this.policy = policy;
@@ -31,9 +34,17 @@ public class TeamAnalysis {
         var eligible = directory.eligibleMembers(tenant,unit,project);
         var loads = query.loads(scope);
         var text = text(q, 8500, "任务说明").toLowerCase(Locale.ROOT);
+        var away = staffing.unavailable(tenant, java.time.Instant.now());
+        var history = query.experience(scope, unit, project);
         record Ranked(Suggestion suggestion, int score) {}
-        return directory.directory(scope).members().stream()
-                .filter(m -> eligible.contains(m.username()) && !m.username().equals(scope.actor()))
+        var data = directory.directory(scope);
+        var units = TeamDirectory.descendants(data.units(),clean(unit));
+        var projectRoster = data.projects().stream().filter(p -> p.id().equals(clean(project)))
+                .flatMap(p -> p.memberIds().stream()).collect(Collectors.toSet());
+        return data.members().stream()
+                .filter(m -> clean(project).isEmpty() ? units.contains(m.unitId()) || m.teamIds().stream().anyMatch(units::contains)
+                        : projectRoster.contains(m.username()))
+                .filter(m -> eligible.contains(m.username()) && !away.contains(m.username()) && !m.username().equals(scope.actor()))
                 .map(m -> {
                     long load = loads.getOrDefault(m.username(),0L);
                     var skills = m.skills().stream().filter(skill -> text.contains(skill.toLowerCase(Locale.ROOT))).toList();
@@ -41,10 +52,12 @@ public class TeamAnalysis {
                     var why = new ArrayList<String>();
                     if (!skills.isEmpty()) why.add("匹配技能 " + String.join("、",skills));
                     if (position) why.add("岗位匹配 " + m.position());
+                    boolean related = TeamPlanning.experienced(text,history.get(m.username()));
+                    if (related) why.add("有同范围相似任务验收记录");
                     if (why.isEmpty()) why.add("范围内候选，技能待核实");
                     why.add("可见未结 " + load + " 项");
                     return new Ranked(new Suggestion(m.username(),String.join(" · ",why),load),
-                            2 * skills.size() + (position ? 1 : 0));
+                            2 * skills.size() + (position ? 1 : 0) + (related ? 2 : 0));
                 })
                 .sorted(Comparator.comparingInt(Ranked::score).reversed()
                         .thenComparingLong(r -> r.suggestion.load()).thenComparing(r -> r.suggestion.username()))

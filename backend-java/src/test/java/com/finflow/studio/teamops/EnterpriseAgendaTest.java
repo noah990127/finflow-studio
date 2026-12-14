@@ -76,6 +76,7 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
     @Autowired SessionTokenService tokens;
     @Autowired TeamMeetings meetings;
     @Autowired TaskService tasks;
+    @Autowired TeamStaffing staffing;
     @Autowired ObjectMapper json;
     @Value("${local.server.port}") int port;
     private final HttpClient client = HttpClient.newHttpClient();
@@ -261,7 +262,8 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
         for (String line : List.of("请陈静跟进这个事","陈静，这个事你来跟进一下。","这个问题，陈静来跟进","预算复核由陈静负责。"))
             assertThat(EnterpriseAutoAssign.explicit(line,"peer",people)).as(line).isTrue();
         for (String line : List.of("陈静跟进了吗","陈静跟进预算怎么样","陈静负责的预算","陈静跟进预算。李铭负责核对",
-                "陈静负责预算。还有其他事项","陈静跟进那个项目吧","陈静跟进过这个事","陈静负责预算还是李铭负责","陈静跟进的结果"))
+                "陈静负责预算。还有其他事项","陈静跟进那个项目吧","陈静跟进过这个事","陈静负责预算还是李铭负责","陈静跟进的结果","陈静整理周报，未入组同事负责提交",
+                "陈静整理周报，林强准备会议纪要"))
             assertThat(EnterpriseAutoAssign.explicit(line,"peer",people)).as(line).isFalse();
         assertThat(EnterpriseAutoAssign.explicit("陈静跟进预算","peer",java.util.Map.of("peer","陈静","other","陈静"))).isFalse();
     }
@@ -293,10 +295,28 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
             var reviewOnly = input.replace("wl-directive","wl-review-"+(++sample)).replace("请@peer 跟进接口联调。",risky);
             assertThat(post(MEETINGS, WELINK, reviewOnly, 200).get("assignedCount").asInt()).as(risky).isZero();
         }
+        try (var peer = ActorContext.bind("peer")) {
+            staffing.change("dept", new TeamStaffing.Change("LEAVE",held.minusSeconds(60),held.plusSeconds(3600),
+                    "","","",0,true,"busy-peer"));
+        }
+        var leave = input.replace("wl-directive","wl-person-away");
+        assertThat(post(MEETINGS,WELINK,leave,200).get("assignedCount").asInt()).isZero();
+        try (var peer = ActorContext.bind("peer")) {
+            staffing.change("dept",new TeamStaffing.Change("AVAILABLE",null,null,"","","",1,true,"back-peer"));
+        }
         var receipt = post(MEETINGS, WELINK, input, 200);
         var id = receipt.get("meetingId").asString();
         assertThat(receipt.get("assignedCount").asInt()).isOne();
         assertThat(receipt.get("status").asString()).isEqualTo("DRAFT");
+        // A different occurrence with a changed due date still refers to the same open task.
+        var followup = input.replace("wl-directive", "wl-followup").replace("跟进接口联调", "明天推进接口联调");
+        var reviewed = post(MEETINGS, WELINK, followup, 200);
+        assertThat(reviewed.get("assignedCount").asInt()).isZero();
+        try (var host = ActorContext.bind("default")) {
+            var next = meetings.detail("dept", reviewed.get("meetingId").asString());
+            assertThat(next.matches).hasSize(2);
+            assertThat(next.linkedTasks).isEmpty();
+        }
         assertThat(agenda("default").get("imports").toString()).contains("wl-directive", "\"assignedCount\":1");
         jdbc.sql("update team_host_rule set employee_hash=? where tenant_id='dept' and unit_id=?")
                 .params(EnterpriseAgenda.digest("previous-employee"), unit).update();

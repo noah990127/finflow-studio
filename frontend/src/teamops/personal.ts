@@ -13,7 +13,7 @@ export type Filter = keyof typeof filters
 export interface InboxItem extends TaskRef {
   tenantName: string
   title: string
-  role: 'OWNER' | 'COLLABORATOR' | 'REVIEWER' | 'CREATOR'
+  role: 'OWNER' | 'COLLABORATOR' | 'REVIEWER' | 'DEPUTY' | 'CREATOR'
   unitName: string
   projectName: string
   status: string

@@ -2,7 +2,8 @@
 
 Creates 10 departments, each with a manager and individual contributors. Uses
 the public invitation, membership, task and inbox endpoints; no database access.
-Distinct user sessions, at most 12 concurrent requests, not a peak-load test.
+Distinct sessions, 12 simultaneous requests by default. Optional mixed-load
+profiling only runs against the local service started by --isolated.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -25,22 +26,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--isolated", action="store_true", help="Start the packaged JAR with a temporary database")
     parser.add_argument("--members", choices=(100, 1000), type=int, default=int(os.getenv("TEAMOPS_TEST_MEMBERS", "100")))
+    parser.add_argument("--parallel", type=int, default=12, help="Simultaneous operations on isolated data, 1..96")
+    parser.add_argument("--mixed", action="store_true", help="Read today, inbox and revision while tasks change")
     parser.add_argument("--java", default="java")
     parser.add_argument("--jar", type=Path, default=helpers["DEFAULT_JAR"])
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run without -O, assertions are required")
+    if not 1 <= args.parallel <= 96 or (not args.isolated and (args.mixed or args.parallel != 12)):
+        parser.error("Use --isolated for custom load profiles, parallelism 1..96")
     if args.isolated:
         password = secrets.token_urlsafe(32)
         with tempfile.TemporaryDirectory(prefix="teamops-hierarchy-") as tmp:
             with helpers["backend"](args.java, args.jar.resolve(), Path(tmp), password) as port:
-                verify(f"http://127.0.0.1:{port}", args.members, "organizer", password)
+                verify(f"http://127.0.0.1:{port}", args.members, "organizer", password, args.parallel, args.mixed)
     else:
         verify(os.environ.get("TEAMOPS_URL", "http://127.0.0.1:5174").rstrip("/"), args.members,
                os.environ["FINFLOW_TEST_USERNAME"], os.environ["FINFLOW_TEST_PASSWORD"])
 
 
-def verify(origin, count, username, password):
+def verify(origin, count, username, password, parallel=12, mixed=False):
     if urlparse(origin).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise SystemExit("Use an isolated local instance.")
     if count not in (100, 1000):
@@ -54,7 +59,7 @@ def verify(origin, count, username, password):
     def log(text):
         print(f"{perf_counter() - started:.1f}s {text}", flush=True)
 
-    with ExitStack() as stack, ThreadPoolExecutor(max_workers=12) as pool:
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=parallel) as pool:
         def client():
             return stack.enter_context(httpx.Client(base_url=origin + "/api/", trust_env=False, timeout=60,
                 limits=httpx.Limits(max_keepalive_connections=2, keepalive_expiry=2)))
@@ -112,7 +117,40 @@ def verify(origin, count, username, password):
             assert task["status"] == "SUBMITTED"
             return task
 
-        submitted = dict(zip(staff, pool.map(work, staff)))
+        if mixed:
+            # Individual sessions read their own tasks concurrently. Managers poll while reports arrive.
+            def sample(i):
+                before = perf_counter()
+                if i in managers:
+                    data = read(people[i], route + "today")
+                    assert all(t["owner"] in names[i+1:i+team_size] for t in data["queue"]["items"])
+                    kind = "today"
+                elif i % 3:
+                    revision = read(people[i], route + "revision")
+                    assert revision["revision"] > 0
+                    kind = "revision"
+                else:
+                    data = read(people[i], "inbox?size=5")
+                    assert all(t["id"] == pending[i]["id"] for t in data["items"])
+                    kind = "inbox"
+                return kind, (perf_counter()-before)*1000
+
+            requests, writes = [], {}
+            load_start = perf_counter()
+            for i in range(count):
+                requests.append(pool.submit(sample, i))
+                if i not in managers:
+                    writes[i] = pool.submit(work, i)
+            submitted = {i: future.result() for i, future in writes.items()}
+            samples = [f.result() for f in requests]
+            log(f"mixed run: {len(samples)} sampled reads, {len(submitted)} member workflows, "
+                f"at most {parallel} concurrent requests, elapsed {perf_counter()-load_start:.1f}s")
+            for label in ("today", "inbox", "revision"):
+                times = sorted(ms for name, ms in samples if name == label)
+                log(f"{label}: {len(times)} requests, p50={times[(len(times)-1)//2]:.0f}ms "
+                    f"p95={times[(len(times)*95+99)//100-1]:.0f}ms max={times[-1]:.0f}ms")
+        else:
+            submitted = dict(zip(staff, pool.map(work, staff)))
         log("all contributors saw exactly their own task, claimed, updated and submitted")
         progress = read(admin, route + "tasks?filter=SUBMITTED&size=1")
         assert progress["total"] == len(staff)

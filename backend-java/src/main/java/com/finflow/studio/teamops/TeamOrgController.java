@@ -26,6 +26,12 @@ public class TeamOrgController {
     @GetMapping("/{tenant}/directory")
     Directory directory(@PathVariable String tenant) { return directory.directory(tenant); }
 
+    @GetMapping("/{tenant}/org-history")
+    Timeline timeline(@PathVariable String tenant, @RequestParam String kind, @RequestParam String key,
+                      @RequestParam(required = false) java.time.Instant at, @RequestParam(defaultValue="0") int before) {
+        return service.timeline(tenant,kind,key,at,before);
+    }
+
     @PostMapping("/{tenant}/units")
     Unit unit(@PathVariable String tenant, @RequestBody EditUnit request) { return service.unit(tenant, request); }
 

@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -78,6 +79,60 @@ record TeamMeetingTranscript(String raw, List<Segment> segments) {
                 for (int n = before; n < out.size(); n++) lineNumbers.add(i + 1);
         }
         return new TeamMeetingTranscript(text, out);
+    }
+
+    // Preserve the original text separately. Never split on a name alone (it might be a recipient).
+    // A verified host line split here is *always* left for review by EnterpriseAutoAssign.
+    private static final Pattern BOUNDARY = Pattern.compile("[，,。]|(?:并且|同时|另外|以及)");
+    private static final Pattern HESITANT = Pattern.compile(
+            "[？?“”‘’\"]|如果|或者|是否|考虑|例如|比如|可能|待定|还是|取消|暂停|暂缓|撤回|不要|改为|改由|不再|建议|假如|听说");
+    private static final Pattern DIRECTIVE = Pattern.compile(
+            "负责|提交|交付|落实|跟进|梳理|完成|整理|安排|推进|输出|提供|准备|解决|修复|制定|协调|核对|查明|处理|检查|复核|更新");
+
+    TeamMeetingTranscript splitDirectives(Map<String,String> people, List<Integer> lines) {
+        if (people.isEmpty()) return this;
+        var output = new ArrayList<Segment>();
+        var expanded = new ArrayList<Integer>();
+        for (int index = 0; index < segments.size(); index++) {
+            var segment = segments.get(index);
+            int before = output.size();
+            String text = segment.text();
+            int from = 0;
+            if (!HESITANT.matcher(text).find()) {
+                var boundaries = BOUNDARY.matcher(text);
+                while (boundaries.find()) {
+                    // Check only the next clause so later names do not mask a clear directive.
+                    String right = text.substring(boundaries.end(), Math.min(boundaries.end()+160, text.length())).strip();
+                    var stop = BOUNDARY.matcher(right);
+                    if (stop.find()) {
+                        String first = right.substring(0, stop.start());
+                        // “李强，你来跟进” places a second comma after the addressee.
+                        if (DIRECTIVE.matcher(first).find() || TeamIntakeRules.owner(first,people).isEmpty())
+                            right = first;
+                        else if (stop.find()) right = right.substring(0, stop.start());
+                    }
+                    if (!DIRECTIVE.matcher(right).find()) continue;
+                    String who = TeamIntakeRules.owner(right, people);
+                    if (who.isEmpty()) continue;
+                    String prefix = right.replaceFirst("^(?:请|由|让|安排|交给)?\\s*@?", "");
+                    String name = people.get(who);
+                    if (!prefix.startsWith(who) && !(name.length() >= 2 && prefix.startsWith(name))) continue;
+                    String left = text.substring(from, boundaries.start()).strip();
+                    if (!DIRECTIVE.matcher(left).find() || TeamIntakeRules.owner(left, people).isEmpty()) continue;
+                    output.add(new Segment(UUID.randomUUID().toString(), segment.speaker(), segment.at(), left));
+                    from = boundaries.end();
+                }
+            }
+            output.add(from == 0 ? segment : new Segment(UUID.randomUUID().toString(),
+                    segment.speaker(), segment.at(), text.substring(from).strip()));
+            if (lines != null)
+                for (int n = before; n < output.size(); n++) expanded.add(lines.get(index));
+        }
+        if (lines != null) {
+            lines.clear();
+            lines.addAll(expanded);
+        }
+        return new TeamMeetingTranscript(raw, output);
     }
 
     static TeamMeetingTranscript media(WorkerClient.ParsedDocument transcript) {

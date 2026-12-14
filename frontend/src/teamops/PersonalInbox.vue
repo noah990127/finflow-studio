@@ -18,7 +18,7 @@ const props = defineProps<{ account: string; projectId: string; outputs: Workspa
 const emit = defineEmits<{
   count: [value: number | null]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
-const roles = { OWNER: '我负责', REVIEWER: '我验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
+const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
 const page = ref(1), size = 15
 const filter = ref<Filter>('ALL')

@@ -14,10 +14,11 @@ import TaskComposer from './TaskComposer.vue'
 import TaskDetailPanel from './TaskDetailPanel.vue'
 import TodayPanel from './TodayPanel.vue'
 
+import ExecutionPlan from './ExecutionPlan.vue'
 const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue'))
 const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
 
-const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
+const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
 const tabs = {
   overview: { label: '管理概览', icon: ChartNoAxesCombined },
@@ -82,6 +83,10 @@ async function refresh(force = true) {
       if (JSON.stringify(current) !== JSON.stringify(directory.value)) directory.value = current
       if (first) tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
         : captureId.value ? 'library' : meetingId.value ? 'meetings' : manager.value ? 'overview' : 'mine'
+      if (first && props.initialObjective && current.projects.some(p => p.id === props.initialObjective)) {
+        tab.value = 'projects'
+        objectiveProject.value = projectId.value = props.initialObjective
+      }
       if (!manager.value && tab.value === 'overview') tab.value = 'mine'
       directoryRevision = directoryVersion
       nextRefresh = Date.now() + 60000
@@ -216,6 +221,7 @@ function subtask(parent: Task) {
             aria-label="刷新团队数据" :disabled="syncing" @click="refresh()">
             <RefreshCw :size="14"/><span>{{ issue ? '同步中断' : asOf + ' 同步' }}</span>
           </button>
+          <ExecutionPlan v-if="manager && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
           <button v-if="manager && ['overview','mine','tasks'].includes(tab)" type="button" class="team-btn primary" @click="explorer?.create()">
             <Plus :size="16"/>新建任务
           </button>
@@ -279,6 +285,9 @@ nav button:focus-visible { outline-offset: -2px; }
   nav button { height: 46px; }
 }
 @media (max-width: 485px) {
+  .title { flex-wrap: wrap; gap: 8px; }
+  .actions { gap: 5px; margin-left: auto }
+  .actions :deep(.team-btn) { padding-inline: 8px }
   .suffix { display: none; }
   nav { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 4px; }
   nav button { justify-content: center; height: 38px; }

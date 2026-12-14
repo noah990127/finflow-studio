@@ -81,6 +81,32 @@ class TeamMeetingFiles {
         }
     }
 
+    static String mediaType(Input input) {
+        if (!MEDIA.containsKey(input.suffix())) throw new IllegalArgumentException("请选择录音文件");
+        return MEDIA.get(input.suffix());
+    }
+
+    Instant expiresAt() {
+        return Instant.now().plus(retention, ChronoUnit.DAYS);
+    }
+
+    void upload(String key, Input input, MultipartFile file) {
+        var object = blobs.put(key, stream(file), MEDIA_MAX);
+        if (!object.checksum().equals(input.hash()) || object.size() != input.size())
+            throw new IllegalStateException("上传文件已变化");
+    }
+
+    void transcribe(Input input, String location, long offset, java.util.function.Consumer<WorkerClient.AudioBlock> save) {
+        var path = blobs.materialize(location);
+        try {
+            if (!input.hash().equals(digest(java.nio.file.Files.newInputStream(path))))
+                throw new IllegalArgumentException("录音校验失败");
+        } catch (IOException ex) {
+            throw new IllegalStateException("录音读取失败");
+        }
+        worker.transcribe(path, input.suffix(), offset, save);
+    }
+
     Capture capture(String tenant, String id, Input input, String text, MultipartFile file) {
         if (file == null)
             return new Capture(TeamMeetingTranscript.parse(text, false), "", "text/plain", null);

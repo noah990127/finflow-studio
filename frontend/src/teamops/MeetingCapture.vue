@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { Paperclip, Sparkles, X } from 'lucide-vue-next'
 import { requestId } from './api'
+import { uploadRecording } from './transcriptions'
 import { memberOptions } from './directory'
 import { defaultScope, inScope, message, recordingTypes, timeZone, toInstant, toLocal, transcriptTypes, validateAttachment } from './formSupport'
 import { meetingApi, type Meeting } from './meetingApi'
@@ -9,7 +10,7 @@ import type { Directory } from './types'
 import ScopeFields from './ScopeFields.vue'
 
 const props = defineProps<{ tenant: string; directory: Directory; actor: string }>()
-const emit = defineEmits<{ captured: [meeting: Meeting]; close: [] }>()
+const emit = defineEmits<{ captured: [meeting: Meeting]; queued: [id: string]; close: [] }>()
 const initial = defaultScope(props.directory, props.actor)
 const unitId = ref(initial.unitId)
 const projectId = ref(initial.projectId)
@@ -57,12 +58,17 @@ async function capture() {
   busy.value = true
   failure.value = ''
   try {
-    const meeting = await meetingApi.capture(props.tenant, {
+    const data = {
       unitId: unitId.value, projectId: projectId.value, title: title.value.trim() || automaticTitle.value,
       heldAt: toInstant(held.value), participants: participants.value, agenda: agenda.value.trim(), text: text.value,
       allowModel: allowModel.value, requestId: key, consent: consent.value,
-    }, attachment.value)
-    emit('captured', meeting)
+    }
+    if (recording.value && attachment.value) {
+      const receipt = await uploadRecording(props.tenant, data, attachment.value)
+      emit('queued', receipt.id)
+    } else {
+      emit('captured', await meetingApi.capture(props.tenant, data, attachment.value))
+    }
   } catch (e) { failure.value = message(e) } finally { busy.value = false }
 }
 </script>
@@ -85,7 +91,7 @@ async function capture() {
       <template v-else>
         <textarea v-model="text" class="tf-input" rows="6" maxlength="100000" aria-label="会议原文"
           placeholder="粘贴会议记录，保留原文中的时间、发言人和待办。可用 [时:分:秒] 姓名：发言内容。" />
-        <p class="tf-meta">支持 TXT、MD、SRT、VTT（1 MiB 以内）和 MP3、WAV、M4A、MP4、MOV、MKV（100 MiB 以内）。</p>
+        <p class="tf-meta">支持 TXT、MD、SRT、VTT（1 MiB 以内）和 MP3、WAV、M4A、MP4、MOV、MKV（100 MiB、12 小时以内）。</p>
       </template>
       <label v-if="recording" class="tf-check tf-alert"><input v-model="consent" type="checkbox" />
         已向参会人说明录制、转写和组织留存政策，并获得同意。
@@ -113,9 +119,9 @@ async function capture() {
       <div class="tf-form tf-stack">
         <p v-if="failure" role="alert" class="tf-error">{{ failure }}</p>
         <div class="tf-row tf-between">
-          <span class="tf-meta" role="status">{{ busy ? recording ? '正在转写录音并整理纪要，请保持页面打开…' : '正在整理会议记录…' : '草稿仅自己可见，确认后才会发布。' }}</span>
+          <span class="tf-meta" role="status">{{ busy ? recording ? '正在上传，保存后可离开页面…' : '正在整理会议记录…' : '草稿仅自己可见，确认后才会发布。' }}</span>
           <button class="tf-btn primary" :disabled="busy || !(text.trim() || attachment) || (recording && !consent)" @click="capture">
-            <Sparkles :size="16" />生成纪要草稿
+            <Sparkles :size="16" />{{ recording ? '上传并后台转写' : '生成纪要草稿' }}
           </button>
         </div>
       </div>

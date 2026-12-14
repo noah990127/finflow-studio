@@ -13,8 +13,9 @@ export function get<T>(tenant: string, path: string, params?: Record<string, str
 }
 
 export function post<T>(tenant: string, path: string, body: object) {
-  // The approved inference worker may take 5 s for the snapshot plus 50 s for completion.
-  const timeout = path.endsWith('/decision-brief') ? 65_000 : undefined
+  // Execution uses the fixed worker's streaming deadline. Ordinary writes keep the default.
+  const timeout = path.endsWith('/decision-brief') ? 65_000
+    : path.startsWith('/execution/') && 'useModel' in body && body.useModel ? 345_000 : undefined
   return request<T>(url(tenant, path), { method: 'POST', body: JSON.stringify(body) }, timeout)
 }
 

@@ -49,6 +49,11 @@ public class S3BlobStore implements BlobStore {
     }
 
     @Override
+    public String locationForKey(String key) {
+        return "s3://" + bucket + "/" + key;
+    }
+
+    @Override
     public StoredObject put(String key, InputStream source, long maxBytes) {
         Path temp = null;
         try {
@@ -68,7 +73,7 @@ public class S3BlobStore implements BlobStore {
                 }
             }
             client.putObject(PutObjectRequest.builder().bucket(bucket).key(key).build(), RequestBody.fromFile(temp));
-            return new StoredObject("s3://" + bucket + "/" + key, size,
+            return new StoredObject(locationForKey(key), size,
                     "sha256:" + HexFormat.of().formatHex(digest.digest()));
         } catch (Exception exception) {
             if (exception instanceof IllegalArgumentException illegal) throw illegal;

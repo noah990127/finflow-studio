@@ -12,7 +12,9 @@ import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
+import { showSource } from './taskComposer'
 import ConnectorAction from './ConnectorAction.vue'
+import ExecutionAid from './ExecutionAid.vue'
 import StagePanel from './StagePanel.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
@@ -37,9 +39,10 @@ const drafts = new Map<string, ActionDraft>()
 const history = computed(() => [...(detail.value?.history || [])].sort((a, b) => b.version - a.version))
 const guidance = computed(() => {
   if (task.value?.status !== 'BLOCKED') return
-  const latest = history.value.find(h => ['GUIDANCE', 'BLOCK', 'ASSIGN'].includes(h.action))
+  const latest = history.value.find(h => ['GUIDANCE', 'BLOCK', 'ASSIGN', 'APPROVE_TRANSFER'].includes(h.action))
   return latest?.action === 'GUIDANCE' ? latest : undefined
 })
+const transfer = computed(() => task.value?.transferPending && history.value.find(h => h.action === 'REQUEST_TRANSFER'))
 const pending = computed(() => history.value.find(h => h.action === 'SUBMIT'))
 const maySplit = computed(() => task.value?.actions.includes('CANCEL')
   && !['DRAFT', 'PENDING_CONFIRMATION', 'SUBMITTED'].includes(task.value.status))
@@ -76,14 +79,17 @@ const activityLimit = ref(20)
 const dateChange = computed(() => ['APPROVE_EXTENSION', 'DENY_EXTENSION'].includes(action.value))
 const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION', 'GUIDANCE'].includes(action.value))
 const showEvidence = computed(() => ['SUBMIT', 'ACCEPT', 'RETURN'].includes(action.value))
-const label = (id: string) => id === 'ASSIGN' && task.value?.owner ? '改派负责人' : actionLabels[id] || id
-const negative = ['DENY_EXTENSION', 'RETURN', 'CANCEL', 'REJECT']
+const label = (id: string) => id === 'CONFIRM' ? '编辑草稿' : id === 'ASSIGN' && task.value?.owner ? '改派负责人' : actionLabels[id] || id
+const negative = ['DENY_TRANSFER', 'DENY_EXTENSION', 'RETURN', 'CANCEL', 'REJECT']
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
 const reviewers = computed(() => {
   const t = task.value
   if (!t) return []
-  return memberOptions(reviewersInScope(props.directory, t.unitId, t.projectId).filter(m => m.username !== t.owner))
+  const contributors = new Set(history.value
+    .filter(h => ['CLAIM','PROGRESS','SUBMIT'].includes(h.action)).map(h => h.actor))
+  return memberOptions(reviewersInScope(props.directory, t.unitId, t.projectId)
+    .filter(m => m.username !== t.owner && !contributors.has(m.username)))
 })
 const collaborators = computed(() => {
   const t = task.value
@@ -118,7 +124,7 @@ async function load() {
     if (marker !== epoch) return
     failure.value = ''
     if (!action.value) detail.value = result
-    else if (result.task.version !== task.value?.version) latest.value = result
+    else if (result.task.version !== task.value?.version || !result.task.actions.includes(action.value)) latest.value = result
   } catch (e) {
     if (marker !== epoch) return
     failure.value = message(e)
@@ -198,6 +204,8 @@ function confirmed(id: string) {
 }
 
 function historyLabel(entry: Activity) {
+  if (entry.action === 'APPROVE_TRANSFER') return '同意转派给 ' + names.value.person(entry.owner)
+  if (entry.action === 'SAVE_DRAFT') return '修改草稿'
   if (entry.action === 'ASSIGN') return '指派给 ' + names.value.person(entry.owner)
   return actionLabels[entry.action] || statusLabels[entry.toStatus] || entry.action
 }
@@ -227,6 +235,7 @@ function historyLabel(entry: Activity) {
           <span class="tf-chip" :class="{done: task.status === 'ACCEPTED'}">{{ statusLabels[task.status] || task.status }}</span>
           <span class="tf-chip">{{ task.priority }}</span>
           <span v-for="risk in task.risks" :key="risk" class="tf-chip warn">{{ riskLabels[risk] || risk }}</span>
+          <span v-if="task.plannedStartAt" class="tf-meta">计划开始 {{ dateTime(task.plannedStartAt) }}</span>
           <span class="tf-meta tf-row"><CalendarClock :size="14" />{{ task.dueAt ? dateTime(task.dueAt) + ' 截止' : '尚无期限' }}</span>
         </div>
         <dl class="tf-grid task-people">
@@ -249,6 +258,7 @@ function historyLabel(entry: Activity) {
             <span class="tf-meta">{{ statusLabels[child.status] }}</span>
           </div>
         </details>
+        <p v-if="task.sourceType && task.sourceType !== 'manual' && !source?.text" class="tf-meta">来源 · {{ showSource(task) }}</p>
         <details v-if="source?.text">
           <summary>会议依据 · {{ source.speaker || '发言人未标注' }} {{ source.at }}</summary>
           <blockquote>{{ source.text }}</blockquote>
@@ -268,6 +278,10 @@ function historyLabel(entry: Activity) {
             <strong>{{ task.progress }}%</strong>
           </div>
           <progress :value="task.progress" max="100" aria-label="人工进度" />
+          <p v-if="transfer" class="tf-alert tf-pre">转派申请待审批 · {{ transfer.reason }}</p>
+          <p v-if="task.delegatedReview" class="tf-hint">受 {{ accountLabel(task.reviewer) }} 委托，可代理验收或退回。操作将记录你的身份。</p>
+          <p v-if="task.risks.includes('TEAM_INACTIVE')" class="tf-alert">请先通过「交接验收与协作」更换已停用的验收人或移除无效协作人。</p>
+          <p v-if="task.risks.includes('OWNER_INACTIVE')" class="tf-alert">负责人已停用。改派后保留原有进度与记录，新负责人需要重新认领。</p>
           <p v-if="task.requestedDueAt" class="tf-alert">申请延期至 {{ dateTime(task.requestedDueAt) }}</p>
           <div v-if="task.status === 'SUBMITTED' && pending" class="tf-card">
             <strong>提交说明</strong>
@@ -309,6 +323,7 @@ function historyLabel(entry: Activity) {
             <button class="tf-link" v-if="task.status === 'ACCEPTED' && task.projectId
               && (task.owner === actor || directory.managedProjects.includes(task.projectId))" @click="emit('capture', task.id)">整理为项目方法</button>
           </div>
+          <ExecutionAid v-if="task.owner === actor || task.reviewer === actor" :tenant="tenant" :task="task" :revision="revision"/>
           <StagePanel :task="task" :directory="directory" :actor="actor" :revision="revision" @changed="emit('saved', task.id)"/>
         </template>
         <TaskComposer v-if="action === 'CONFIRM'" :actor="actor" :draft="task" :directory="directory" :tenant="tenant"
@@ -326,7 +341,10 @@ function historyLabel(entry: Activity) {
           <div v-if="latest" class="tf-alert" role="alert">任务在编辑期间有更新。请先核对最新进展，再重新操作。
             <button class="tf-link" @click="stopEditing">查看最新版本</button>
           </div>
-          <AssigneeField v-if="action === 'ASSIGN'" v-model="form.owner" :tenant="tenant" :directory="directory"
+          <p v-if="action === 'REQUEST_TRANSFER'" class="tf-hint">只需说明工作原因，请勿填写私人信息。管理者同意并改派前仍由你负责，可以继续更新或撤回。提交验收会结束申请。</p>
+          <p v-if="action === 'APPROVE_TRANSFER'" class="tf-hint">新负责人将收到待认领任务，并可查看本任务的历史与交付物。原负责人的参与权限将移除。</p>
+          <p v-if="action === 'WITHDRAW_TRANSFER'" class="tf-hint">撤回后仍由你负责，已有进展将保留。</p>
+          <AssigneeField v-if="action === 'ASSIGN' || action === 'APPROVE_TRANSFER'" v-model="form.owner" :tenant="tenant" :directory="directory"
             :unit-id="task.unitId" :project-id="task.projectId" :query="task.title"
             :excluded="task.status === 'REJECTED_CLAIM' ? [task.reviewer] : [task.owner, task.reviewer]" />
           <template v-if="action === 'HANDOVER'">
@@ -402,6 +420,11 @@ function historyLabel(entry: Activity) {
                   <strong>{{ actorName(h.actor) }} · {{ historyLabel(h) }}{{ h.action === 'PROGRESS' ? ' ' + h.progress + '%' : '' }}</strong>
                   <time class="tf-meta">{{ dateTime(h.createdAt) }}</time>
                 </div>
+                <details v-if="h.criteria != null && ['DRAFT','SAVE_DRAFT'].includes(h.action)">
+                  <summary>当时的安排</summary>
+                  <p class="tf-meta">负责人 {{ names.person(h.owner) }} · 开始 {{ dateTime(h.plannedStartAt) }} · 截止 {{ dateTime(h.dueAt) }}</p>
+                  <p class="tf-pre">验收标准 · {{ h.criteria || '待补充' }}</p>
+                </details>
                 <p v-if="h.reason" class="tf-pre">{{ h.reason }}</p>
                 <p v-if="h.note && h.note !== h.reason" class="tf-pre">{{ h.note }}</p>
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>

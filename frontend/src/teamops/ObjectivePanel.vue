@@ -7,6 +7,7 @@ import { dateTime, namesOf } from './labels'
 import { quantity, remaining, states, variance, type Objectives, type ObjectiveEdit } from './objectives'
 import type { Directory } from './types'
 import ObjectiveEditor from './ObjectiveEditor.vue'
+import ExecutionPlan from './ExecutionPlan.vue'
 import ObjectiveHistory from './ObjectiveHistory.vue'
 import './forms.css'
 
@@ -140,6 +141,7 @@ watch([tenant, () => props.projectId, () => props.actor, project, () => props.re
               <ObjectiveHistory :tenant="tenant" :path="path" :item="item" :revision="revision" :person="names.person" />
               <div class="tf-row actions">
                 <template v-if="data.canManage">
+                  <ExecutionPlan v-if="!archived" :directory="directory" :actor="actor" :revision="revision" :objective="item" @changed="saved"/>
                   <button v-if="!archived" class="team-icon" title="调整目标" :aria-label="'调整目标 · ' + item.name"
                     @click="edit = {mode:'edit', item}"><Pencil :size="16" /></button>
                   <button class="team-icon" :title="archived ? '恢复目标' : '归档目标'"

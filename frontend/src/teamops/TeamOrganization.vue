@@ -8,6 +8,9 @@ import { write } from './api'
 import type { Directory, Member, TaskScope, Unit } from './types'
 import { namesOf, roleLabels } from './labels'
 import { indexUnits, memberOptions, parseRoster, splitSkills } from './directory'
+import StaffingPanel from './StaffingPanel.vue'
+import TeamGovernance from './TeamGovernance.vue'
+import OrgHistory from './OrgHistory.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
 import AccountInvitations from './AccountInvitations.vue'
 
@@ -165,6 +168,8 @@ async function save() {
 </script>
 
 <template>
+  <StaffingPanel :directory="directory" :account="account" @changed="emit('changed')" />
+  <TeamGovernance v-if="canManage" :key="tenant.id" :tenant="tenant.id" />
   <div class="org">
     <aside class="team-box tree">
       <header>
@@ -199,6 +204,7 @@ async function save() {
         <button v-if="canManage && activeUnit" class="icon" title="编辑部门或团队" @click="openUnit(activeUnit)"><Pencil :size="15" /></button>
         <button v-if="activeUnit" class="team-link" @click="emit('drill', { unitId: selected })">查看任务</button>
         <div v-if="canManage" class="actions">
+          <OrgHistory :directory="directory" />
           <button v-if="admin" class="team-link" @click="inviting = true">邀请账号</button>
           <button class="team-btn" @click="openMember(undefined, true)">批量添加</button>
           <button class="team-btn primary" @click="openMember()"><UserPlus :size="15" />添加成员</button>

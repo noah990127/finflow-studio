@@ -33,7 +33,14 @@ public class TeamOrgService {
     public record Enroll(List<EditMember> members, String requestId, boolean confirmed) {}
     public record EditProject(String id, String name, String unitId, String owner, String goal, String status,
                               List<String> memberIds, Instant startAt, Instant dueAt, List<Milestone> milestones,
-                              Integer plannedProgress, Integer version, String requestId, boolean confirmed) {
+                              Integer plannedProgress, Integer version, String requestId, boolean confirmed,
+                              @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                              ProjectPlan plan) {
+        public EditProject(String id, String name, String unitId, String owner, String goal, String status,
+                           List<String> memberIds, Instant startAt, Instant dueAt, List<Milestone> milestones,
+                           Integer plannedProgress, Integer version, String requestId, boolean confirmed) {
+            this(id,name,unitId,owner,goal,status,memberIds,startAt,dueAt,milestones,plannedProgress,version,requestId,confirmed,null);
+        }
         public EditProject {
             if (version == null) version = 0;
             if (plannedProgress == null) plannedProgress = 0;
@@ -236,7 +243,7 @@ public class TeamOrgService {
         confirm(request.confirmed());
         var prior = events.begin(tenant, request.requestId(), request);
         var scope = directory.scope(tenant);
-        if (prior != null) return findProject(scope, prior);
+        if (prior != null) return findProject(scope, prior).forScope(scope);
         String unit = blank(request.unitId()), id = blank(request.id());
         scope.requireManage(unit, id);
         var previous = id.isEmpty() ? null : findProject(scope, id);
@@ -279,12 +286,33 @@ public class TeamOrgService {
         if (id.isEmpty()) id = UUID.randomUUID().toString();
         var project = new Project(id, required(request.name(), 150, "项目名称"), unit, owner,
                 text(request.goal(), 2000, "项目目标"), status, List.copyOf(members), start, due, milestones,
-                request.plannedProgress(), request.version() + 1);
+                request.plannedProgress(), request.version() + 1, plan(scope,unit,previous,request.plan()));
         saveProject(tenant, project);
         if (previous != null && !previous.owner().equals(owner)) added.add(owner);
         events.emit(tenant, request.requestId(), "project", id, previous == null ? "CREATE" : "UPDATE",
                 Map.of("version", project.version(), "status", status, "owner", owner), added);
-        return directory.projects(tenant, Set.of(id)).getFirst();
+        return directory.projects(tenant, Set.of(id)).getFirst().forScope(scope);
+    }
+
+    private static ProjectPlan plan(Scope scope, String unit, Project previous, ProjectPlan input) {
+        var prior = previous == null ? new ProjectPlan("","","P2","","",List.of()) : previous.plan();
+        if (input == null) return prior;
+        String priority = blank(input.priority()).isEmpty() ? "P2" : blank(input.priority());
+        if (!priority.matches("P[0-3]")) throw new IllegalArgumentException("项目优先级应为 P0 至 P3");
+        List<String> units = prior.unitIds();
+        if (input.unitIds() != null) {
+            var requested = new TreeSet<>(values(input.unitIds(),100,64,"参与部门"));
+            requested.remove(unit);
+            if (!scope.managedUnits().containsAll(requested)) throw denied();
+            // Managers can only change their slice. Retain other departments, even after an ownership change.
+            var editable = prior.unitIds().stream().filter(scope.managedUnits()::contains).toList();
+            if (!scope.managedUnits().contains(unit) && !requested.equals(Set.copyOf(editable))) throw denied();
+            prior.unitIds().stream().filter(id -> !scope.managedUnits().contains(id)).forEach(requested::add);
+            if (requested.size() > 100) throw new IllegalArgumentException("参与部门最多 100 个，请联系组织管理员核对");
+            units = List.copyOf(requested);
+        }
+        return new ProjectPlan(text(input.description(),4000,"项目描述"), text(input.projectType(),60,"项目类型"),
+                priority,text(input.riskNotes(),2000,"项目风险"),text(input.acceptance(),2000,"项目验收说明"),units);
     }
 
     private void saveProject(String tenant, Project project) {
@@ -304,6 +332,18 @@ public class TeamOrgService {
             jdbc.sql("delete from team_milestone where tenant_id=? and project_id=?").params(tenant, id).update();
             jdbc.sql("delete from team_project_member where tenant_id=? and project_id=?").params(tenant, id).update();
         }
+        var plan = project.plan();
+        jdbc.sql("update team_project set description=?,project_type=?,priority=?,risk_notes=?,acceptance=? where tenant_id=? and id=?")
+                .params(plan.description(), plan.projectType(), plan.priority(), plan.riskNotes(), plan.acceptance(), tenant, id).update();
+        if (project.version() > 1)
+            jdbc.sql("delete from team_project_participant where tenant_id=? and project_id=?").params(tenant, id).update();
+        if (!plan.unitIds().isEmpty()) batch.batchUpdate(
+                "insert into team_project_participant(tenant_id,project_id,unit_id) values(?,?,?)",
+                plan.unitIds(),100,(ps, unit) -> {
+                    ps.setString(1, tenant);
+                    ps.setString(2, id);
+                    ps.setString(3, unit);
+                });
         batch.batchUpdate("insert into team_project_member(tenant_id,project_id,username) values(?,?,?)",
                 project.memberIds(), 100, (ps, username) -> {
                     ps.setString(1, tenant);
@@ -315,6 +355,31 @@ public class TeamOrgService {
             jdbc.sql("insert into team_milestone(tenant_id,project_id,ordinal,name,due_at,completed) values(?,?,?,?,?,?)")
                     .params(tenant, id, ordinal++, milestone.name(), timestamp(milestone.dueAt()), milestone.completed()).update();
         history(tenant, "project", id, project.version(), project);
+    }
+
+    public record Revision(int version, String actor, Instant effectiveAt, Instant until, Object snapshot) {}
+    public record Timeline(List<Revision> items, boolean more) {}
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Timeline timeline(String tenant, String kind, String key, Instant at, int before) {
+        admin(tenant);
+        if (!Set.of("member","unit","project").contains(kind) || before < 0)
+            throw new IllegalArgumentException("请选择查询对象及有效版本");
+        String id = required(key,64,"记录编号");
+        // Window before date filtering so a past snapshot shows its actual end time.
+        var result = batch.query("""
+                select * from (
+                  select version,actor,effective_at,snapshot,
+                         lead(effective_at) over(order by version) as ended_at
+                  from team_org_history where tenant_id=? and kind=? and aggregate_id=?
+                ) revisions where version<? and effective_at<=?
+                order by version desc limit 21
+                """, (rs,n) -> {
+                    var end = rs.getTimestamp("ended_at");
+                    return new Revision(rs.getInt("version"),rs.getString("actor"),rs.getTimestamp("effective_at").toInstant(),
+                            end == null ? null : end.toInstant(),json.readTree(rs.getString("snapshot")));
+                }, tenant,kind,id,before == 0 ? Integer.MAX_VALUE : before,timestamp(at == null ? Instant.now() : at));
+        return new Timeline(result.stream().limit(20).toList(), result.size() > 20);
     }
 
     private void history(String tenant, String kind, String id, int version, Object snapshot) {

@@ -2,8 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, FileText, History, PencilLine, PlayCircle, Send, Sparkles } from 'lucide-vue-next'
-import { meetingApi, minuteLabels, type Meeting, type MeetingLink, type Minutes, type Segment, type Suggestion } from './meetingApi'
-import { dateTime, namesOf } from './labels'
+import { meetingApi, minuteLabels, type Meeting, type MeetingMatch, type AccessChange, type MeetingLink, type Minutes, type Segment, type Suggestion } from './meetingApi'
+import { dateTime, namesOf, statusLabels } from './labels'
 import { message, unitPath } from './formSupport'
 import type { Directory } from './types'
 import TaskComposer from './TaskComposer.vue'
@@ -17,7 +17,10 @@ onBeforeUnmount(() => { mounted = false })
 const names = computed(() => namesOf(props.directory))
 const composing = ref<MeetingLink>()
 const batch = ref(false)
-const draftable = computed(() => props.record.items.filter(item => !openLink(item.segmentId)))
+const unlinked = computed(() => props.record.items.filter(item => !openLink(item.segmentId)))
+const draftable = computed(() => unlinked.value.filter(item => !props.record.matches?.[item.segmentId]?.length))
+const deputy = ref(props.record.deputy || '')
+watch(() => props.record.accessVersion, () => { deputy.value = props.record.deputy || '' })
 const failure = ref('')
 const busy = ref(false)
 const edit = ref(false)
@@ -26,7 +29,7 @@ const editVersion = ref(0)
 const selected = ref(props.record.version)
 const revision = ref<Awaited<ReturnType<typeof meetingApi.revision>>>()
 const loadingRevision = ref(false)
-const earliest = computed(() => props.record.canEdit ? 1 : 2)
+const earliest = computed(() => props.record.canEdit && (props.record.host === props.actor || props.record.version === 1) ? 1 : 2)
 const versions = computed(() => Array.from({ length: props.record.version - earliest.value + 1 }, (_, i) => props.record.version - i))
 const prior = computed(() => selected.value !== props.record.version)
 const visibleMinutes = computed(() => prior.value ? revision.value?.minutes : props.record.minutes)
@@ -44,6 +47,14 @@ const matching = computed(() => props.record.segments.filter(segment =>
   (segment.speaker + ' ' + segment.at + ' ' + segment.text).toLowerCase().includes(filter.value.toLowerCase())))
 const minuteKeys = Object.keys(minuteLabels) as (keyof Minutes)[]
 watch(() => props.record.version, value => { selected.value = value })
+watch(() => props.record.canEdit, allowed => {
+  if (allowed) return
+  selected.value = props.record.version
+  edit.value = false
+  fields.value = {}
+  batch.value = false
+  composing.value = undefined
+})
 watch(selected, async (value, _, invalidate) => {
   let active = true
   invalidate(() => { active = false })
@@ -92,7 +103,53 @@ async function publish() {
   } catch (e) { failure.value = message(e) } finally { busy.value = false }
 }
 
-function create(id: string, suggestion?: Suggestion) {
+async function access(action: AccessChange) {
+  if (busy.value) return
+  const meeting = props.record
+  const user = action === 'DEPUTY' ? deputy.value : ''
+  const description = action === 'TAKE_OVER'
+    ? '主持人已失去管理权限。接手后你可更正纪要、处理行动项，无法回放录音或代发邮件。'
+    : action === 'PRUNE'
+      ? '从参会名单移除已失去访问权限的成员 ' + meeting.inactiveParticipants?.map(names.value.person).join('、') + '。此操作只缩小分享范围。'
+      : user
+        ? names.value.person(user) + '（' + user + '）将可查看原文和当前纪要、发布更正、处理行动项。录音和外发邮件权限仍属于主持人。'
+        : '撤销协管后，对方作为参会人仍可查看已发布的纪要。'
+  failure.value = ''
+  busy.value = true
+  try {
+    const ok = await ElMessageBox.confirm(description, '确认会议权限', {
+      confirmButtonText: '确认', cancelButtonText: '取消', closeOnClickModal: false,
+    }).then(() => true, () => false)
+    if (!ok || !mounted) return
+    const next = await meetingApi.access(props.tenant, meeting, action, user)
+    if (mounted) { emit('changed', next); ElMessage.success('已更新会议权限') }
+  } catch (e) {
+    if (mounted) failure.value = message(e)
+  } finally { busy.value = false }
+}
+
+async function reference(segment: string, match?: MeetingMatch) {
+  if (busy.value || !confirmed.value || !props.record.canEdit) return
+  busy.value = true
+  failure.value = ''
+  try {
+    const result = await meetingApi.reference(props.tenant, props.record, segment, match)
+    if (!mounted) return
+    emit('changed', result)
+    ElMessage.success(match ? '已关联原任务，未重复派发' : '已取消关联，原任务未改动')
+  } catch (e) {
+    if (mounted) { failure.value = message(e); ElMessage.error(failure.value) }
+  } finally { busy.value = false }
+}
+
+async function create(id: string, suggestion?: Suggestion) {
+  if (busy.value) return
+  if (props.record.matches?.[id]?.length) {
+    const ok = await ElMessageBox.confirm('发现相近的未结任务。确实需要单独处理时，再创建新任务。', '确认另建任务', {
+      confirmButtonText: '另建任务', cancelButtonText: '核对原任务',
+    }).then(() => true, () => false)
+    if (!mounted || !ok) return
+  }
   const segment = segments.value.get(id)
   if (segment && confirmed.value && props.record.canEdit && !openLink(id)) {
     composing.value = { meetingId: props.record.id, segment, suggestion }
@@ -126,7 +183,7 @@ function openLink(segmentId: string) {
 </script>
 
 <template>
-  <article class="tf-stack">
+  <article class="tf-stack tf-form ux-surface">
     <header class="tf-stack">
       <div class="tf-row tf-between">
         <div class="tf-row">
@@ -141,19 +198,36 @@ function openLink(segmentId: string) {
           </select>
         </label>
       </div>
-      <h2>{{ record.title }}</h2>
+      <h2 class="ux-page-title">{{ record.title }}</h2>
       <div class="tf-meta tf-row">
-        <span>{{ dateTime(record.heldAt) }}</span> · <span>{{ names.person(record.host) }} 主持</span>
+        <span class="ux-caption">{{ dateTime(record.heldAt) }}</span> · <span>{{ names.person(record.host) }} 主持</span>
+        <span v-if="record.deputy"> · {{ names.person(record.deputy) }} 协管</span>
+        <button v-if="record.canTakeOver && !prior" class="tf-link" :disabled="busy" @click="access('TAKE_OVER')">接手会议</button>
         <details v-if="record.participants.length">
           <summary>参会人 {{ record.participants.length }} 位</summary>
           <span>{{ record.participants.map(names.person).join('、') }}</span>
         </details>
       </div>
+      <details v-if="!prior && record.canEdit && record.host === actor && (record.deputies?.length || record.deputy)" class="tf-meta">
+        <summary>设置会议协管</summary>
+        <div class="tf-row">
+          <label for="meeting-deputy">会议协管人</label>
+          <select id="meeting-deputy" v-model="deputy" :disabled="busy">
+            <option value="">仅主持人</option>
+            <option v-for="user in record.deputies" :key="user" :value="user">{{ names.person(user) }}（{{ user }}）</option>
+          </select>
+          <button class="tf-link" :disabled="deputy === record.deputy || busy" @click="access('DEPUTY')">保存</button>
+        </div>
+      </details>
+      <p v-if="record.canEdit && !prior && record.inactiveParticipants?.length" class="tf-hint">
+        {{ record.inactiveParticipants.length }} 位参会人权限已变化，发布前请核对。
+        <button class="tf-link" :disabled="busy" @click="access('PRUNE')">核对并移除</button>
+      </p>
       <p v-if="record.agenda" class="tf-pre tf-meta">议程 · {{ record.agenda }}</p>
     </header>
     <section class="tf-section tf-stack">
       <div class="tf-row tf-between">
-        <h3>会议纪要</h3>
+        <h3 class="ux-section-title">会议纪要</h3>
         <div v-if="record.canEdit && !prior" class="tf-buttons">
           <button class="tf-link" @click="editMinutes"><PencilLine :size="14" />{{ confirmed ? '更正纪要' : '编辑纪要' }}</button>
           <ConnectorAction v-if="outlook && confirmed && record.host === actor" destination="outlook" :tenant="tenant"
@@ -179,13 +253,18 @@ function openLink(segmentId: string) {
     </section>
     <section v-if="record.canEdit && !prior" class="tf-section tf-stack">
       <div class="tf-row tf-between">
-        <h3>{{ assigned ? '行动项' : '行动项建议' }} · {{ record.items.length }}</h3>
+        <h3 class="ux-section-title">{{ assigned ? '行动项' : '行动项建议' }} · {{ record.items.length }}</h3>
         <button v-if="confirmed && draftable.length > 1" class="tf-link" @click="batch = true">批量保存草稿</button>
         <span v-else-if="assigned" class="tf-chip done">{{ confirmed ? '已关联' : '已派' }} {{ assigned }} 项</span>
         <span v-else class="tf-meta">{{ confirmed ? '核对后再派发' : '纪要发布后可转为任务' }}</span>
       </div>
-      <p v-if="!confirmed && assigned" class="tf-hint">任务和对应发言片段已进入负责人的个人待办，完整纪要仍仅自己可见。<template
-        v-if="draftable.length">还有 {{ draftable.length }} 项待核对，发布纪要后可转为任务。</template></p>
+      <p v-if="!confirmed && assigned" class="tf-hint">任务和对应发言片段已进入负责人的个人待办，完整纪要尚未发布。<template
+        v-if="unlinked.length">还有 {{ unlinked.length }} 项待核对，发布纪要后可转为任务。</template></p>
+      <p v-if="record.matchesLimited" class="tf-hint">本次仅核对最近更新的 2,000 项未结任务，已暂停自动派发。请先检查其他历史任务。</p>
+      <p v-if="unlinked.length > draftable.length" class="tf-hint">
+        {{ unlinked.length - draftable.length }} 项可能已有任务，已跳过批量保存。
+        {{ confirmed ? '关联原任务可避免重复派发，不会共享本次会议原文。' : '发布纪要后可关联原任务。' }}
+      </p>
       <p v-if="!record.items.length" class="tf-meta">未提取到明确行动项，可从下方发言片段手动创建。</p>
       <div v-for="item in record.items" :key="item.segmentId" class="tf-card meeting-action">
         <div>
@@ -197,9 +276,16 @@ function openLink(segmentId: string) {
             <span v-else class="tf-chip done">{{ confirmed ? '已关联任务' : '已自动派单' }}</span>
             <button class="tf-link" @click="locate(item.segmentId)"><FileText :size="14" />查看原文</button>
           </div>
+          <button v-if="record.referenceIds?.[item.segmentId]" class="tf-link" :disabled="busy" @click="reference(item.segmentId)">取消关联</button>
+          <div v-for="match in record.matches?.[item.segmentId]" :key="match.id" class="tf-row tf-meta match">
+            <span>{{ match.reason }}</span>
+            <button class="tf-link" @click="emit('open', match.id)">{{ match.title }}</button>
+            <span>{{ names.person(match.owner) }} · {{ statusLabels[match.status] || match.status }}</span>
+            <button v-if="confirmed" class="tf-link" :disabled="busy" @click="reference(item.segmentId, match)">关联原任务</button>
+          </div>
         </div>
         <button v-if="openLink(item.segmentId)" class="tf-link" @click="emit('open', openLink(item.segmentId)!)">查看任务</button>
-        <button v-else-if="confirmed" class="tf-btn" @click="create(item.segmentId, item)"><Send :size="14" />转为任务</button>
+        <button v-else-if="confirmed" class="tf-btn" @click="create(item.segmentId, item)"><Send :size="14" />{{ record.matches?.[item.segmentId]?.length ? '另建任务' : '转为任务' }}</button>
       </div>
     </section>
     <details ref="transcript" class="tf-section">
@@ -258,13 +344,17 @@ function openLink(segmentId: string) {
 
 <style scoped>
 header.tf-stack { gap: 10px; }
-select { padding: 4px 6px; color: #40576e; border: 0; background: #f4f7fb; border-radius: 6px; font-size: 13px; }
+select { padding: 4px 6px; color: #40576e; border: 0; background: #f4f7fb; border-radius: 6px; font-size: var(--font-control); }
 .minute-list { gap: 12px; }
 .minute-list > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 12px; }
 .minute-list ul { padding-left: 16px; }
 .minute-list li::marker { color: #8fa5c1; }
 .meeting-action { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+.meeting-action > div { min-width: 0; overflow-wrap: anywhere; }
 .meeting-action > button { flex-shrink: 0; }
+.match { padding: 8px 10px; background: #f5f8fd; border-radius: 8px; }
+.match button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+details select { max-width: 100%; margin-top: 6px; }
 .meeting-action .tf-row { margin-top: 5px; }
 audio { width: 100%; }
 .segment { padding: 9px 12px; border-radius: 8px; background: #f7f9fc; }

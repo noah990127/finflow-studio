@@ -51,18 +51,23 @@ public class TeamIntake {
             仅提取明确的待办，紧扣原文，不能自行指定负责人、时限、批准状态或实际结果。每段至多一条，
             不超过100条。segmentNo 使用输入的片段编号，标题1至160字，验收建议最多1000字。无内容返回空数组。
             """;
+    private final TeamGovernance governance;
     private final WorkerClient worker;
     private final ObjectMapper json;
     private final boolean modelEnabled;
+    private final String approved;
 
-    public TeamIntake(WorkerClient worker, ObjectMapper json,
+    public TeamIntake(WorkerClient worker, ObjectMapper json, TeamGovernance governance,
+                      @Value("${finflow.teamops.meeting-model-base-url:}") String approved,
                       @Value("${finflow.teamops.meeting-model-enabled:false}") boolean modelEnabled) {
+        this.governance = governance;
+        this.approved = approved.strip();
         this.worker = worker;
         this.json = json;
         this.modelEnabled = modelEnabled;
     }
 
-    Run generate(List<Segment> segments, boolean meeting, boolean allowModel, Map<String, String> people, ZonedDateTime base) {
+    Run generate(List<Segment> segments, boolean meeting, boolean allowModel, Map<String, String> people, ZonedDateTime base, String tenant) {
         long start = System.nanoTime();
         String model = "", hash = "", warning = "";
         Extraction output = null;
@@ -70,15 +75,22 @@ public class TeamIntake {
             if (segments.stream().mapToInt(s -> s.text().length()).sum() > 32_000) {
                 warning = "原文超过模型处理范围，已按本地规则整理。";
             } else {
-                try {
+                try (var run = governance.start(tenant,meeting ? TeamGovernance.MEETING : TeamGovernance.INTAKE,
+                        "segments=" + segments.size())) {
+                    var excerpts = minimize(segments, governance.maskingNames(tenant));
                     var snapshot = worker.fixedWorkModel("snapshot", Map.of(), Duration.ofSeconds(5));
+                    requireSafeEndpoint(snapshot,approved);
                     model = TeamIntakeRules.clip(Objects.toString(snapshot.get("model"), ""), 160);
                     hash = TeamIntakeRules.clip(Objects.toString(snapshot.get("hash"), ""), 128);
-                    var excerpts = minimize(segments, people);
+                    run.model(snapshot);
                     var result = worker.fixedWorkModel("execute", Map.of(
-                            "snapshot", snapshot, "prompt", PROMPT, "jsonOutput", true,
+                            "snapshot", snapshot, "prompt", PROMPT, "jsonOutput", true, "includeUsage", true,
                             "inputs", Map.of("numberedSegments", json.writeValueAsString(excerpts))), Duration.ofSeconds(50));
+                    run.receipt(result);
                     output = validatedOutput(Objects.toString(result.get("content"), ""), excerpts);
+                    run.success();
+                } catch (TeamGovernance.Blocked blocked) {
+                    warning = blocked.getMessage() + "，已按本地规则整理。";
                 } catch (RuntimeException error) {
                     warning = "模型暂不可用或输出未通过校验，已按本地规则整理。";
                 }
@@ -93,6 +105,16 @@ public class TeamIntake {
         if (suggestions.size() == 100) warning += "仅列出前 100 条建议，请核对原文。";
         return new Run(new Draft(mode, warning, suggestions, output.minutes()), model, hash,
                 Duration.ofNanos(System.nanoTime() - start).toMillis());
+    }
+
+    static void requireSafeEndpoint(Map<String,Object> snapshot, String approved) {
+        var address = Objects.toString(snapshot.get("baseUrl"),"");
+        var uri = java.net.URI.create(address);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || !approved.isEmpty() && !approved.equals(address)
+                || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty())
+            throw new IllegalStateException("会议模型地址或工具配置不符合要求，未发送资料");
     }
 
     // Drop the entire inference attempt for likely credentials. A value may contain

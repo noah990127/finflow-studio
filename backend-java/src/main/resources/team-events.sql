@@ -37,3 +37,20 @@ create table if not exists team_tool_call (
     created_at timestamp with time zone not null
 );
 create index if not exists team_calls_by_actor on team_tool_call(tenant_id,actor,created_at);
+
+-- Recording work is private until the associated draft has been published.
+-- Each checkpoint commits its PCM cursor and accumulated text in the same row.
+create table if not exists team_transcription (
+    id varchar(64) primary key,
+    tenant_id varchar(64) not null references team_tenant(id),
+    owner varchar(64) not null, unit_id varchar(64) not null, project_id varchar(64) not null,
+    state varchar(16) not null check (state in ('UPLOADING','QUEUED','RUNNING','RETRY','PAUSED','PURGE','DONE')),
+    payload text not null, file_location text not null,
+    created_at timestamp with time zone not null, expires_at timestamp with time zone not null,
+    available_at timestamp with time zone not null, lease_id varchar(64) not null,
+    attempt integer not null, cursor_samples bigint not null, final_block boolean not null,
+    fragments text not null
+);
+create index if not exists team_transcription_queue on team_transcription(state,available_at);
+create index if not exists team_transcription_owner on team_transcription(tenant_id,owner,created_at);
+create index if not exists team_transcription_retention on team_transcription(expires_at);

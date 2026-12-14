@@ -69,7 +69,7 @@ public class TeamInbox {
 
     private enum Filter {
         ALL("1=1"),
-        REVIEW("i.relation='REVIEWER'"),
+        REVIEW("i.relation in ('REVIEWER','DEPUTY')"),
         CLAIM("i.relation='OWNER' and t.status='PENDING_CLAIM'"),
         OVERDUE("i.relation<>'CREATOR' and t.due_at<:now"),
         DUE("i.relation<>'CREATOR' and t.due_at>=:now and t.due_at<:dueLimit"),
@@ -98,6 +98,11 @@ public class TeamInbox {
                     and exists(select 1 from team_stage s where s.tenant_id=v.tenant_id and s.task_id=v.id
                     and s.submitted_by=v.owner and s.status='SUBMITTED')))
                 union all
+                select t.tenant_id,t.id,'DEPUTY' from team_availability dw
+                join team_task t on t.tenant_id=dw.tenant_id and t.reviewer=dw.username
+                where dw.tenant_id in (:tenants) and dw.deputy=:actor and dw.starts_at<=:now and dw.ends_at>:now and
+                """ + TeamStaffing.DEPUTY_REVIEW + """
+                union all
                 select tenant_id,task_id,'COLLABORATOR' from team_collaborator
                 where tenant_id in (:tenants) and username=:actor
                 union all
@@ -118,7 +123,7 @@ public class TeamInbox {
 
     private static final String ORDER = """
             order by case
-                when i.relation='REVIEWER' then 0
+                when i.relation in ('REVIEWER','DEPUTY') then 0
                 when i.relation='OWNER' and t.status='PENDING_CLAIM' then 1
                 when i.relation='CREATOR' then 6
                 when t.status in ('SUBMITTED','EXTENSION_REQUESTED','REJECTED_CLAIM','UNASSIGNED')
@@ -170,7 +175,7 @@ public class TeamInbox {
             args.put("affiliated", affiliated);
             member += " or (t.tenant_id,t.unit_id) in (:affiliated)";
         }
-        return " and (" + supervise + " or (i.relation<>'CREATOR' and (pm.username=:actor or (t.project_id='' and (" +
+        return " and (" + supervise + " or (i.relation not in ('CREATOR','DEPUTY') and (pm.username=:actor or (t.project_id='' and (" +
                 member + "))))) ";
     }
 

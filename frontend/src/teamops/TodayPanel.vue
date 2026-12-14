@@ -12,6 +12,7 @@ import TeamPager from './TeamPager.vue'
 type Focus = Pick<Task, 'id' | 'title' | 'priority' | 'owner' | 'status' | 'dueAt'> & { reason: string }
 type Changes = { items: { id: string; title: string; action: string; actor: string; at: string }[]; total: number }
 type Digest = {
+  signals?: {id: string; title: string; owner: string; reason: string}[]; signalCount?: number; signalsTruncated?: boolean
   revision: number; lastReview?: string; since: number; changes: Changes; asOf: string
   queue: { total: number; assigned: number; risks: number; items: Focus[] }
   decisions: DecisionSummary[]; decisionCount: number
@@ -120,6 +121,9 @@ async function mark() {
       <button class="lead" v-else-if="risk" @click="emit('project',risk.projectId)">
         <b>{{ states[risk.state] }}</b><span>{{ risk.projectName }} · {{ risk.name }} · {{ remaining(risk) }}</span><ArrowUpRight :size="15"/>
       </button>
+      <button class="lead" v-else-if="digest.signals?.[0] && !first" @click="emit('open', digest.signals[0].id)">
+        <b>需协调</b><span>{{ digest.signals[0].title }} · {{ digest.signals[0].reason }}</span><ArrowUpRight :size="15"/>
+      </button>
       <button class="lead" v-else-if="first" @click="emit('open',first.id)">
         <b>{{ explain(first) }}</b><span>{{ first.title }}</span><ArrowUpRight :size="15"/>
       </button>
@@ -131,8 +135,9 @@ async function mark() {
       <button class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
-    <div class="facts" v-if="digest.decisionCount || digest.queue.assigned || digest.objectives.activeCount || drafts.length">
+    <div class="facts" v-if="digest.signalCount || digest.signalsTruncated || digest.decisionCount || digest.queue.assigned || digest.objectives.activeCount || drafts.length">
       <button v-if="digest.decisionCount" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
+      <button v-if="digest.signalCount || digest.signalsTruncated" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
       <button v-if="digest.queue.risks" class="warn" @click="emit('drill','DELEGATED_RISK')">交办有风险 {{ digest.queue.risks }}</button>
       <button v-if="digest.objectives.activeCount" @click="expanded = true">目标达成 {{ digest.objectives.metCount }} / {{ digest.objectives.activeCount }} · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</button>
@@ -140,6 +145,14 @@ async function mark() {
     </div>
     <div v-if="expanded" class="briefing">
       <div>
+        <template v-if="digest.signalCount || digest.signalsTruncated">
+          <p v-if="digest.signalsTruncated" class="ux-caption">本次仅核对最早到期的 2,000 项，完整清单请看任务中心。</p>
+          <h3 class="ux-section-title">需协调 · {{ digest.signalCount }}</h3>
+          <p class="ux-caption">逾期及未来 14 天到期的工作，优先展示 10 条。忙闲和工作量仅用于协调。</p>
+          <button v-for="s in digest.signals" :key="s.id" class="row" @click="emit('open',s.id)">
+            <span>{{ s.title }} · {{ names.person(s.owner) }}</span><small>{{ s.reason }}</small>
+          </button>
+        </template>
         <h3 class="ux-section-title">优先跟进</h3>
         <p class="ux-caption">先看协调与审批，再看执行和交办风险。组内按优先级、期限排列，最多 10 项。</p>
         <button v-for="t in digest.queue.items" :key="t.id" class="row" @click="emit('open', t.id)">

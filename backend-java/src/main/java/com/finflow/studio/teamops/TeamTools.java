@@ -1,11 +1,8 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.AccessDeniedException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.util.*;
 
 import static com.finflow.studio.teamops.TaskRules.*;
@@ -17,14 +14,14 @@ public class TeamTools {
     private final TeamDirectory directory;
     private final TaskService tasks;
     private final TeamAnalysis analysis;
-    private final JdbcTemplate db;
+    private final TeamGovernance governance;
     private final TeamToday today;
     private final TeamStages stages;
     private final TeamDecisions decisions;
     private final TeamPlaybooks playbooks;
     private final TeamObjectives objectives;
 
-    public TeamTools(TeamDirectory directory, TaskService tasks, TeamAnalysis analysis, JdbcTemplate db,
+    public TeamTools(TeamDirectory directory, TaskService tasks, TeamAnalysis analysis, TeamGovernance governance,
                      TeamToday today, TeamStages stages, TeamDecisions decisions, TeamPlaybooks playbooks,
                      TeamObjectives objectives) {
         this.today = today;
@@ -35,7 +32,7 @@ public class TeamTools {
         this.directory = directory;
         this.tasks = tasks;
         this.analysis = analysis;
-        this.db = db;
+        this.governance = governance;
     }
 
     private static final Map<String,Integer> LIMITS = Map.of("unitId",64,"projectId",64,"owner",64,"filter",40,
@@ -67,50 +64,44 @@ public class TeamTools {
 
     public Map<String,Object> invoke(String tenant, String name, Map<String,Object> args, String key) {
         if (clean(tenant).isEmpty()) throw new AccessDeniedException("请先选择组织");
-        var scope = directory.scope(tenant);
+        directory.scope(tenant);
         Tool tool = TOOLS.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow(TeamDirectory::denied);
-        String correlation = UUID.randomUUID().toString();
-        long start = System.nanoTime();
-        String outcome = "FAILED";
-        try {
-            validate(tool,args);
-            var unit = (String) args.getOrDefault("unitId","");
-            var project = (String) args.getOrDefault("projectId","");
-            var owner = (String) args.getOrDefault("owner","");
-            var mine = Boolean.TRUE.equals(args.get("mine"));
-            var q = (String) args.getOrDefault("q","");
-            Object data = switch (name) {
-                case "team.get_today" -> today.today(tenant);
-                case "task.get_stages" -> stages.read(tenant,(String) args.get("id"));
-                case "decision.search" -> decisions.list(tenant,(String) args.getOrDefault("filter","TODO"),q,
-                        (String) args.getOrDefault("id",""),project,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
-                case "project.get_objective_risks" -> objectives.risks(tenant);
-                case "playbook.search" -> playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
-                case "task.get" -> tasks.detail(tenant,(String) args.get("id"));
-                case "task.search" -> tasks.list(tenant,unit,project,owner,(String) args.getOrDefault("filter","ALL"),
-                        q,mine,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
-                case "task.suggest_owners" -> analysis.suggest(tenant,unit,project,q);
-                case "team.get_overview" -> analysis.brief(tenant,q.isBlank() ? "进展" : q,unit,project,owner,mine);
-                case "team.get_weekly_report" -> analysis.brief(tenant,"周报",unit,project,owner,mine);
-                case "task.create_draft" -> tasks.agentDraft(tenant,new TaskModels.Input((String) args.get("title"),
-                        (String) args.get("description"),unit,project,null,null,null,null,null,null,null,
-                        (String) args.get("criteria"),null,null,required(key,128,"幂等键"),false));
-                default -> throw TeamDirectory.denied();
-            };
-            outcome = "OK";
-            return Map.of("success",true,"correlation_id",correlation,"warnings",List.of(),"data",data);
-        } catch (AccessDeniedException e) {
-            outcome = "FORBIDDEN";
-            throw e;
-        } catch (IllegalArgumentException e) {
-            outcome = "INVALID_REQUEST";
-            throw e;
-        } finally {
-            db.update("""
-                    insert into team_tool_call(id,tenant_id,actor,tool_name,outcome,elapsed_ms,created_at)
-                    values(?,?,?,?,?,?,?)
-                    """, correlation,tenant,scope.actor(),name,outcome,(System.nanoTime()-start)/1_000_000,
-                    Timestamp.from(Instant.now()));
+        var run = governance.start(tenant, name, "fields=" + args.size());
+        try (run) {
+            try {
+                validate(tool,args);
+                var unit = (String) args.getOrDefault("unitId","");
+                var project = (String) args.getOrDefault("projectId","");
+                var owner = (String) args.getOrDefault("owner","");
+                var mine = Boolean.TRUE.equals(args.get("mine"));
+                var q = (String) args.getOrDefault("q","");
+                Object data = switch (name) {
+                    case "team.get_today" -> today.today(tenant);
+                    case "task.get_stages" -> stages.read(tenant,(String) args.get("id"));
+                    case "decision.search" -> decisions.list(tenant,(String) args.getOrDefault("filter","TODO"),q,
+                            (String) args.getOrDefault("id",""),project,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
+                    case "project.get_objective_risks" -> objectives.risks(tenant);
+                    case "playbook.search" -> playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
+                    case "task.get" -> tasks.detail(tenant,(String) args.get("id"));
+                    case "task.search" -> tasks.list(tenant,unit,project,owner,(String) args.getOrDefault("filter","ALL"),
+                            q,mine,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
+                    case "task.suggest_owners" -> analysis.suggest(tenant,unit,project,q);
+                    case "team.get_overview" -> analysis.brief(tenant,q.isBlank() ? "进展" : q,unit,project,owner,mine);
+                    case "team.get_weekly_report" -> analysis.brief(tenant,"周报",unit,project,owner,mine);
+                    case "task.create_draft" -> tasks.agentDraft(tenant,new TaskModels.Input((String) args.get("title"),
+                            (String) args.get("description"),unit,project,null,null,null,null,null,null,null,
+                            (String) args.get("criteria"),null,null,required(key,128,"幂等键"),false));
+                    default -> throw TeamDirectory.denied();
+                };
+                run.success();
+                return Map.of("success",true,"correlation_id",run.id(),"warnings",List.of(),"data",data);
+            } catch (AccessDeniedException e) {
+                run.forbidden();
+                throw e;
+            } catch (IllegalArgumentException e) {
+                run.invalid();
+                throw e;
+            }
         }
     }
 

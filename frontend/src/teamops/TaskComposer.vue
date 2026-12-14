@@ -4,8 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, ClipboardPenLine, Send, Sparkles } from 'lucide-vue-next'
 import { get, requestId, write } from './api'
 import { memberOptions } from './directory'
-import { defaultScope, inScope, message, person, reviewersInScope, timeZone, toInstant } from './formSupport'
-import { deadlineOptions, dispatchMissing, taskForm } from './taskComposer'
+import { defaultScope, inScope, message, person, reviewersInScope, timeZone } from './formSupport'
+import { deadlineOptions, dispatchMissing, draftCommand, planningFields, showSource, taskForm } from './taskComposer'
 import { dateTime } from './labels'
 import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
 import type { PlaybookTask } from './playbooks'
@@ -71,7 +71,7 @@ const deadlines = computed(() => form.value && !form.value.due ? deadlineOptions
 const previous = shallowRef<{ cards: typeof cards.value; index: number; source: string }>()
 const source = computed(() => JSON.stringify([text.value, unitId.value, projectId.value, groupProject.value, allowModel.value]))
 const canResume = computed(() => previous.value?.source === source.value)
-const title = computed(() => props.draft ? '确认任务草稿' : props.meeting ? '从会议创建任务' : props.parent ? '拆分子任务' : '安排任务')
+const title = computed(() => props.draft ? '编辑任务草稿' : props.meeting ? '从会议创建任务' : props.parent ? '拆分子任务' : '安排任务')
 const people = computed(() => inScope(props.directory, unitId.value, projectId.value))
 const collaborators = computed(() => memberOptions(people.value.filter(m => m.username !== form.value?.owner && m.username !== form.value?.reviewer)))
 const reviewers = computed(() => memberOptions(reviewersInScope(props.directory, unitId.value, projectId.value, people.value)))
@@ -97,6 +97,7 @@ watch([unitId, projectId], () => {
     if (!people.value.some(m => m.username === card.owner)) card.owner = ''
     card.collaborators = card.collaborators.filter(id => people.value.some(m => m.username === id))
     card.dependencyIds = []
+    if (card.referenceType === 'project' && !projectId.value) card.referenceType = ''
     if (!reviewers.value.some(m => m.value === card.reviewer)) card.reviewer = props.actor
   }
   if (advanced.value) void findDependencies()
@@ -147,8 +148,9 @@ function input(confirmed: boolean): TaskInput {
   if (confirmed && missing.value.length) throw new Error('请补齐' + missing.value.join('和'))
   if (f.title.length > 240 || f.description.length > 8000 || f.criteria.length > 2000) throw new Error('名称、说明或验收标准过长，请精简后重试')
   return {
+    ...planningFields(f,projectId.value,props.draft),
     title: f.title.trim(), description: f.description.trim(), criteria: f.criteria.trim(), priority: f.priority,
-    unitId: unitId.value, projectId: projectId.value, owner: f.owner, reviewer: f.reviewer, dueAt: toInstant(f.due),
+    unitId: unitId.value, projectId: projectId.value, owner: f.owner, reviewer: f.reviewer,
     parentId: props.parent?.id || props.draft?.parentId, dependencyIds: f.dependencyIds,
     collaborators: f.collaborators.filter(c => c !== f.owner && c !== f.reviewer),
     meetingId: props.meeting?.meetingId || props.draft?.meetingId,
@@ -168,6 +170,9 @@ async function save(confirmed: boolean) {
         h('div', { class: 'ux-surface tf-form tf-stack', style: { maxHeight: '50dvh', overflow: 'auto' } }, [
           h('strong', body.title),
           h('p', who),
+          body.plannedStartAt && h('p', '计划开始　' + dateTime(body.plannedStartAt)),
+          body.referenceId && h('p', '来源编号　' + body.referenceId),
+          props.draft && ['integration','email'].includes(props.draft.sourceType) && h('p', showSource(props.draft)),
           h('p', `截止时间　${dateTime(body.dueAt)}（${timeZone}）`),
           h('p', `验收人　${person(props.directory, body.reviewer)}（${body.reviewer}）`),
           h('p', { class: 'tf-pre' }, '验收标准　' + body.criteria),
@@ -177,9 +182,7 @@ async function save(confirmed: boolean) {
       if (!accepted || !mounted) return
     }
     const result = props.draft
-      ? await write<TaskDetail>(props.tenant, '/tasks/' + props.draft.id + '/actions', {
-          action: 'CONFIRM', version: props.draft.version, confirmed: true, draft: body,
-        })
+      ? await write<TaskDetail>(props.tenant, '/tasks/' + props.draft.id + '/actions', draftCommand(props.draft, body))
       : await write<TaskDetail>(props.tenant, '/tasks', body)
     lastSaved.value = result.task.id
     ElMessage.success(!confirmed ? '草稿已保存' : body.owner ? '已发出认领通知' : '已登记待分派任务')
@@ -268,9 +271,27 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
           <textarea v-model="form.criteria" maxlength="2000" rows="2" placeholder="例如，报表金额与明细逐项一致，并附复核记录。" />
         </label>
         <details class="tf-section" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open; if (advanced) findDependencies()">
-          <summary>任务说明、协作人和前置任务{{ form.description || form.collaborators.length || form.dependencyIds.length ? ' · 已填写' : '' }}</summary>
+          <summary>说明、开始时间、来源、协作人与前置任务{{ form.description || form.start || form.referenceType || form.collaborators.length || form.dependencyIds.length ? ' · 已填写' : '' }}</summary>
           <div class="tf-stack">
             <label class="tf-field"><span>任务说明</span><textarea v-model="form.description" rows="4" maxlength="8000" /></label>
+            <div class="tf-grid">
+              <label class="tf-field"><span>计划开始时间</span>
+                <input v-model="form.start" type="datetime-local" :max="form.due" :title="timeZone" />
+              </label>
+              <p v-if="draft" class="tf-meta">来源 · {{ showSource(draft) }}</p>
+              <label v-else-if="!meeting" class="tf-field"><span>任务来源</span>
+                <select v-model="form.referenceType" @change="form.referenceId = ''">
+                  <option value="">手动创建</option><option value="manager">负责人交办</option>
+                  <option v-if="projectId" value="project">项目安排</option>
+                  <option value="email">邮件编号</option><option value="integration">外部工单</option>
+                </select>
+              </label>
+            </div>
+            <label v-if="['email','integration'].includes(form.referenceType)" class="tf-field">
+              <span>来源编号</span>
+              <input v-model.trim="form.referenceId" maxlength="128" placeholder="仅填写可共享的编号" />
+              <small class="tf-meta">手工登记，保存后不可修改。仅向有权查看任务的人展示，不读取外部内容。</small>
+            </label>
             <div class="tf-field"><span>协作人</span>
               <el-select-v2 v-model="form.collaborators" :options="collaborators" :multiple-limit="30" filterable multiple clearable aria-label="协作人"
                 no-match-text="未找到成员" placeholder="可选，多人协作" />
@@ -288,7 +309,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
       <div class="ux-surface tf-form tf-stack">
         <p v-if="error" class="tf-error" role="alert">{{ error }}</p>
         <p v-else-if="form && !form.title.trim()" class="tf-meta" role="status">请先填写任务名称。</p>
-        <p v-else-if="form && missing.length" class="tf-meta" role="status">请补齐{{ missing.join('、') }}{{ draft ? '后确认' : '，也可以先存草稿' }}。</p>
+        <p v-else-if="form && missing.length" class="tf-meta" role="status">请补齐{{ missing.join('、') }}，也可以先存草稿。</p>
         <div class="tf-row tf-between">
           <template v-if="!form">
             <button class="tf-link" :disabled="busy" @click="manual()"><ClipboardPenLine :size="15" />{{ previous ? '改为手动重填' : '手动填写' }}</button>
@@ -298,7 +319,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
             <button v-if="!draft && !meeting && !playbook && !lastSaved" class="tf-link" :disabled="busy" @click="restart"><ArrowLeft :size="15" />返回输入</button>
             <span v-else />
             <div class="tf-buttons">
-              <button v-if="!draft" class="tf-btn" :disabled="busy" @click="save(false)">保存草稿</button>
+              <button v-if="!draft || draft.actions.includes('SAVE_DRAFT')" class="tf-btn" :disabled="busy" @click="save(false)">保存草稿</button>
               <button class="tf-btn primary" :disabled="busy" @click="save(true)"><Send :size="15" />{{ form.owner ? '核对并派发' : '创建待分派任务' }}</button>
             </div>
           </template>

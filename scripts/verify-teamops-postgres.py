@@ -40,7 +40,8 @@ def main():
             env = dict(os.environ, TEAMOPS_TEST_PG_PORT=port, TEAMOPS_TEST_PG_PASSWORD=password,
                        FINFLOW_STORAGE_PROVIDER="local", FINFLOW_RELEASE_MODE="local",
                        FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="",
-                       FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="")
+                       FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="",
+                       FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
             tests = "Team*Test,Enterprise*Test,!TeamS3CacheTest"
             run("mvn", "-Dtest=" + tests, "test", env=env,
                 cwd=Path(__file__).resolve().parents[1] / "backend-java")

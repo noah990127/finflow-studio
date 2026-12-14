@@ -29,3 +29,27 @@ create table if not exists team_decision_history (
     foreign key(tenant_id,decision_id) references team_decision(tenant_id,id),
     foreign key(tenant_id,actor) references team_member(tenant_id,username)
 );
+
+-- Tenant policy is additive to the service's own permissions and configuration.
+-- One reservation per invocation. A rollback in the domain command must not erase it.
+create table if not exists team_agent_policy (
+    tenant_id varchar(64) not null references team_tenant(id),
+    agent varchar(64) not null,
+    enabled boolean not null, daily_limit integer not null check (daily_limit between 0 and 1000000),
+    input_price numeric(14,6), output_price numeric(14,6),
+    version integer not null, primary key(tenant_id,agent)
+);
+alter table team_tool_call add column if not exists policy_version integer;
+alter table team_tool_call add column if not exists input_summary varchar(160);
+alter table team_tool_call add column if not exists model_name varchar(160);
+alter table team_tool_call add column if not exists model_hash varchar(64);
+alter table team_tool_call add column if not exists input_tokens bigint;
+alter table team_tool_call add column if not exists output_tokens bigint;
+alter table team_tool_call add column if not exists cached_tokens bigint;
+alter table team_tool_call add column if not exists input_price numeric(14,6);
+alter table team_tool_call add column if not exists output_price numeric(14,6);
+alter table team_tool_call add column if not exists estimated_cny numeric(24,10);
+alter table team_tool_call add column if not exists finished_at timestamp with time zone;
+create index if not exists team_agent_usage on team_tool_call(tenant_id,tool_name,created_at);
+create index if not exists team_call_audit on team_tool_call(tenant_id,created_at,id);
+create index if not exists team_event_audit on team_event(tenant_id,created_at,id);

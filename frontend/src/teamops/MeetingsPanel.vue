@@ -7,6 +7,7 @@ import { dateTime, namesOf } from './labels'
 import type { Directory } from './types'
 import TeamPager from './TeamPager.vue'
 import MeetingCapture from './MeetingCapture.vue'
+import RecordingQueue from './RecordingQueue.vue'
 import MeetingRecord from './MeetingRecord.vue'
 import MeetingAgenda from './MeetingAgenda.vue'
 import MeetingRuleDialog from './MeetingRuleDialog.vue'
@@ -26,6 +27,13 @@ const total = ref(0)
 const loading = ref(true)
 const failure = ref('')
 const capturing = ref(false)
+const submitted = ref('')
+function queued(id: string) {
+  submitted.value = id
+  capturing.value = false
+  page.value = 1
+  emit('changed')
+}
 const active = ref(props.meetingId || '')
 const record = shallowRef<Meeting>()
 const recordError = ref('')
@@ -76,6 +84,8 @@ watch([active, () => props.revision], read, { immediate: true })
 <template>
   <div class="tf-form tf-stack">
     <div v-if="failure" class="tf-error tf-row" role="alert">{{ failure }}<button class="tf-link" @click="load">重试</button></div>
+    <RecordingQueue v-if="canCreate" :key="tenant + ':' + actor" :tenant="tenant" :revision="revision"
+      :submitted="submitted" @refresh="load" />
     <div class="meeting-layout" :class="{selected: active}">
       <aside class="meeting-list team-box">
         <div class="tf-row tf-between">
@@ -116,7 +126,7 @@ watch([active, () => props.revision], read, { immediate: true })
       </div>
     </div>
     <MeetingCapture v-if="capturing" :tenant="tenant" :directory="directory" :actor="actor"
-      @captured="changed" @close="capturing = false" />
+      @captured="changed" @queued="queued" @close="capturing = false" />
     <MeetingRuleDialog v-if="configure && connectors?.welink && canCreate" :directory="directory" :actor="actor"
       :current="record" @close="configure = false" />
   </div>

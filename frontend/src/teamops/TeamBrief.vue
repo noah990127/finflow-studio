@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
-import { asksForMyDecisions, briefText, draftScope, isDraftRequest, type BriefMode } from './brief'
+import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
+import TeamPublications from './TeamPublications.vue'
 import { post } from './api'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
 const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; revision: number }>()
 const emit = defineEmits<{ decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
+const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
 const mode = ref<BriefMode>('auto')
 const draft = computed(() => isDraftRequest(prompt.value, mode.value, props.canCreate))
@@ -68,6 +70,12 @@ async function run(input: string, query = !draft.value, refresh = false) {
     emit('create', text, inferred.value)
     return
   }
+  const report = reportRequest(text)
+  if (!refresh && report && publications.value) {
+    clear()
+    publications.value.launch(report)
+    return
+  }
   if (!refresh && asksForMyDecisions(text)) {
     if (props.scope.unitId || props.scope.projectId || props.scope.owner) {
       clear()
@@ -122,6 +130,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
     <div v-else class="suggest">
       <button v-for="example in ['生成日报','生成周报']" :key="example"
         type="button" :disabled="asking" @click="run(example, true)">{{ example }}<ArrowUpRight :size="12"/></button>
+      <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
       <slot />
     </div>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>

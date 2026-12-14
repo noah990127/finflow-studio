@@ -18,7 +18,15 @@ export type MeetingSummary = {
   id: string; title: string; unitId: string; projectId: string; participants: string[]; agenda: string
   heldAt: string; recordingAvailable?: boolean; recordingExpiresAt?: string; host: string; status: 'DRAFT' | 'CONFIRMED'; version: number; createdAt: string; canEdit: boolean
 }
-export type Meeting = MeetingSummary & DraftResult & { segments: Segment[]; linkedTasks: Record<string, string> }
+export type MeetingMatch = {
+  id: string; title: string; owner: string; status: string; version: number; reason: string
+}
+export type AccessChange = 'TAKE_OVER' | 'PRUNE' | 'DEPUTY'
+export type Meeting = MeetingSummary & DraftResult & {
+  segments: Segment[]; linkedTasks: Record<string, string>
+  matches?: Record<string, MeetingMatch[]>; matchesLimited?: boolean; referenceIds?: Record<string, string>
+  accessVersion?: number; deputy?: string; deputies?: string[]; canTakeOver?: boolean; inactiveParticipants?: string[]
+}
 export type MeetingLink = { meetingId: string; segment: Segment; suggestion?: Suggestion }
 type Intake = { text: string; unitId: string; projectId: string; allowModel: boolean; requestId: string }
 type Capture = Intake & { title: string; participants: string[]; agenda: string; consent: boolean; heldAt?: string }
@@ -42,6 +50,18 @@ export const meetingApi = {
     form.append('file', file)
     form.append('request', json)
     return request<Meeting>(base(tenant) + '/meetings/upload', { method: 'POST', body: form }, 1200000)
+  },
+  reference(tenant: string, meeting: Meeting, segmentId: string, match?: MeetingMatch) {
+    return write<Meeting>(tenant, '/meetings/' + encodeURIComponent(meeting.id) + '/reference', {
+      version: meeting.version, segmentId, taskId: match?.id || meeting.linkedTasks[segmentId],
+      taskVersion: match?.version ?? 0, releaseId: match ? undefined : meeting.referenceIds?.[segmentId], confirmed: true,
+    })
+  },
+  access(tenant: string, meeting: Meeting, action: AccessChange, deputy: string) {
+    return write<Meeting>(tenant, '/meetings/' + encodeURIComponent(meeting.id) + '/access', {
+      action, version: meeting.version, accessVersion: meeting.accessVersion ?? 0, deputy,
+      inactiveParticipants: action === 'PRUNE' ? meeting.inactiveParticipants : undefined, confirmed: true,
+    })
   },
   confirm(tenant: string, meeting: Meeting, minutes: Minutes) {
     return write<Meeting>(tenant, '/meetings/' + encodeURIComponent(meeting.id) + '/confirm', {

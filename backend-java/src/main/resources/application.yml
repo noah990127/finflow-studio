@@ -30,8 +30,10 @@ management:
 finflow:
   teamops:
     connectors: ${FINFLOW_TEAMOPS_CONNECTORS:}
+    execution-model-base-url: ${FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL:}
     decision-model-base-url: ${FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL:}
     meeting-model-enabled: ${FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED:false}
+    meeting-model-base-url: ${FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL:}
     recording-retention-days: ${FINFLOW_TEAMOPS_RECORDING_RETENTION_DAYS:30}
     zone: ${FINFLOW_TEAMOPS_ZONE:Asia/Shanghai}
   release:

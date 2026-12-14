@@ -43,7 +43,12 @@ public class TeamMeetings {
     public record Revision(int version, Minutes minutes, String actor, Instant createdAt) { }
     public static final class Meeting {
         public String id, title, unitId, projectId, agenda, host, status, mode, warning;
-        public int version;
+        public int version, accessVersion;
+        public String deputy;
+        public boolean canTakeOver, matchesLimited;
+        public List<String> deputies = List.of(), inactiveParticipants = List.of();
+        public Map<String,List<TeamMeetingMatches.Match>> matches = Map.of();
+        public Map<String,String> referenceIds = Map.of();
         public boolean canEdit, recordingAvailable;
         public Instant createdAt, heldAt, recordingExpiresAt;
         public List<String> participants = List.of();
@@ -56,6 +61,7 @@ public class TeamMeetings {
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final TeamIntake intake;
+    private final TeamMeetingMatches matches;
     private final TeamMeetingFiles files;
     private final BlobStore blobs;
     private final JdbcTemplate db;
@@ -66,7 +72,8 @@ public class TeamMeetings {
     private final Set<String> running = ConcurrentHashMap.newKeySet();
 
     public TeamMeetings(TeamDirectory directory, TeamEvents events, TeamIntake intake, TeamMeetingFiles files,
-                        BlobStore blobs, JdbcTemplate db, JdbcClient jdbc, ObjectMapper json, TransactionTemplate tx) {
+                        BlobStore blobs, JdbcTemplate db, JdbcClient jdbc, ObjectMapper json, TransactionTemplate tx,
+                        TeamMeetingMatches matches) {
         this.directory = directory;
         this.events = events;
         this.intake = intake;
@@ -76,6 +83,7 @@ public class TeamMeetings {
         this.jdbc = jdbc;
         this.json = json;
         this.tx = tx;
+        this.matches = matches;
     }
 
     public Draft suggest(String tenant, Request request) {
@@ -86,7 +94,9 @@ public class TeamMeetings {
         return detail(tenant, prepare(tenant, request, file, true));
     }
 
-    private String prepare(String tenant, Request request, MultipartFile file, boolean meeting) {
+    record Context(TeamDirectory.Scope scope, Set<String> eligible, List<String> participants, ZonedDateTime base) { }
+
+    Context validate(String tenant, Request request, boolean meeting) {
         var scope = directory.scope(tenant);
         String unit = blank(request.unitId()), project = blank(request.projectId());
         scope.requireManage(unit, project);
@@ -106,6 +116,12 @@ public class TeamMeetings {
             base = (meeting && request.heldAt() != null ? request.heldAt() : Instant.now())
                     .atZone(ZoneId.of(blank(request.timeZone()).isEmpty() ? "UTC" : request.timeZone()));
         } catch (DateTimeException ex) { throw new IllegalArgumentException("时间或时区无效"); }
+        return new Context(scope, eligible, participants, base);
+    }
+
+    private String prepare(String tenant, Request request, MultipartFile file, boolean meeting) {
+        var context = validate(tenant, request, meeting);
+        var scope = context.scope();
         String actor = scope.actor();
         var input = TeamMeetingFiles.inspect(request.text(), file, request.consent());
         var command = new Command(meeting ? "MEETING" : "INTAKE", request, input);
@@ -119,42 +135,11 @@ public class TeamMeetings {
             throw new RateLimitException("转写和整理任务繁忙，请稍后重试");
         }
         try {
-            var people = new HashMap<String, String>();
-            for (var member : directory.directory(scope).members())
-                if (eligible.contains(member.username())) people.put(member.username(), member.displayName());
             var id = UUID.randomUUID().toString();
             var capture = files.capture(tenant, id, input, request.text(), file);
             boolean committed = false;
             try {
-                var run = intake.generate(capture.transcript().segments(), meeting, request.allowModel(), people, base);
-                // Hold the tenant lock only while saving. Recheck authorization after external I/O.
-                var result = tx.execute(status -> {
-                    var prior = events.begin(tenant, request.requestId(), command);
-                    directory.scope(tenant).requireManage(unit, project);
-                    if (prior != null) return prior;
-                    if (!directory.eligibleMembers(tenant, unit, project).containsAll(participants)) throw denied();
-                    var now = Timestamp.from(Instant.now());
-                    db.update("""
-                            insert into team_intake_run(id,tenant_id,actor,request_id,mode,model_name,model_hash,
-                            prompt_version,input_hash,result_json,elapsed_ms,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)
-                            """, id, tenant, actor, request.requestId(), run.draft().mode(), run.model(), run.hash(),
-                            PROMPT_VERSION, input.hash(), json.writeValueAsString(run.draft()), run.elapsedMs(), now);
-                    if (meeting) {
-                        db.update("""
-                                insert into team_meeting(id,tenant_id,host,title,agenda,unit_id,project_id,held_at,created_at,
-                                    status,version,transcript,transcript_version,consent,file_location,file_hash,file_bytes,media_type,retention_until)
-                                values(?,?,?,?,?,?,?,?,?,'DRAFT',1,?,1,?,?,?,?,?,?)
-                                """, id, tenant, actor, blank(request.title()), blank(request.agenda()), unit, project,
-                                Timestamp.from(base.toInstant()), now, capture.transcript().raw(), request.consent(), capture.location(),
-                                input.hash(), input.size(), capture.mediaType(), capture.expiresAt() == null ? null : Timestamp.from(capture.expiresAt()));
-                        saveTranscript(tenant, id, participants, capture.transcript().segments());
-                        saveMinutes(tenant, id, 1, run.draft().minutes(), actor);
-                    }
-                    events.emit(tenant, request.requestId(), meeting ? "meeting" : "intake", id,
-                            meeting ? "DRAFT" : "SUGGEST", Map.of("mode", run.draft().mode(), "prompt", PROMPT_VERSION,
-                            "items", run.draft().items().size(), "elapsedMs", run.elapsedMs(), "consent", request.consent()), List.of());
-                    return id;
-                });
+                var result = save(tenant, request, meeting, id, input, context, capture, command, () -> {});
                 committed = id.equals(result);
                 return result;
             } finally {
@@ -164,6 +149,61 @@ public class TeamMeetings {
             capacity.release();
             running.remove(actor);
         }
+    }
+
+    void saveRecording(String tenant, Request request, String id, TeamMeetingFiles.Input input, Instant held,
+                       TeamMeetingFiles.Capture capture, Runnable complete) {
+        var current = validate(tenant, request, true);
+        var context = new Context(current.scope(), current.eligible(), current.participants(),
+                held.atZone(current.base().getZone()));
+        save(tenant, request, true, id, input, context, capture, new Command("RECORDING", request, input), complete);
+    }
+
+    private String save(String tenant, Request request, boolean meeting, String id, TeamMeetingFiles.Input input,
+                        Context context, TeamMeetingFiles.Capture capture, Command command, Runnable complete) {
+        // Identity and project participants may have changed while reading a file or transcribing.
+        var latest = request.allowModel() ? validate(tenant, request, meeting) : context;
+        var scope = latest.scope();
+        var actor = scope.actor();
+        var participants = latest.participants();
+        String unit = blank(request.unitId()), project = blank(request.projectId());
+        var eligible = latest.eligible();
+        var base = context.base();
+        var people = new HashMap<String, String>();
+        for (var member : directory.directory(scope).members())
+            if (eligible.contains(member.username())) people.put(member.username(), member.displayName());
+        var segments = meeting ? capture.transcript().splitDirectives(people, null).segments()
+                : capture.transcript().segments();
+        var run = intake.generate(segments, meeting, request.allowModel(), people, base, tenant);
+        // Hold the tenant lock only while saving. Recheck authorization after external I/O.
+        return tx.execute(status -> {
+            var prior = events.begin(tenant, request.requestId(), command);
+            directory.scope(tenant).requireManage(unit, project);
+            if (prior != null) return prior;
+            if (!directory.eligibleMembers(tenant, unit, project).containsAll(participants)) throw denied();
+            var now = Timestamp.from(Instant.now());
+            db.update("""
+                    insert into team_intake_run(id,tenant_id,actor,request_id,mode,model_name,model_hash,
+                    prompt_version,input_hash,result_json,elapsed_ms,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, id, tenant, actor, request.requestId(), run.draft().mode(), run.model(), run.hash(),
+                    PROMPT_VERSION, input.hash(), json.writeValueAsString(run.draft()), run.elapsedMs(), now);
+            if (meeting) {
+                db.update("""
+                        insert into team_meeting(id,tenant_id,host,title,agenda,unit_id,project_id,held_at,created_at,
+                            status,version,transcript,transcript_version,consent,file_location,file_hash,file_bytes,media_type,retention_until)
+                        values(?,?,?,?,?,?,?,?,?,'DRAFT',1,?,1,?,?,?,?,?,?)
+                        """, id, tenant, actor, blank(request.title()), blank(request.agenda()), unit, project,
+                        Timestamp.from(base.toInstant()), now, capture.transcript().raw(), request.consent(), capture.location(),
+                        input.hash(), input.size(), capture.mediaType(), capture.expiresAt() == null ? null : Timestamp.from(capture.expiresAt()));
+                saveTranscript(tenant, id, participants, segments);
+                saveMinutes(tenant, id, 1, run.draft().minutes(), actor);
+            }
+            events.emit(tenant, request.requestId(), meeting ? "meeting" : "intake", id,
+                    meeting ? "DRAFT" : "SUGGEST", Map.of("mode", run.draft().mode(), "prompt", PROMPT_VERSION,
+                    "items", run.draft().items().size(), "elapsedMs", run.elapsedMs(), "consent", request.consent()), List.of());
+            complete.run();
+            return id;
+        });
     }
 
     private void saveTranscript(String tenant, String id, List<String> participants, List<Segment> segments) {
@@ -203,14 +243,20 @@ public class TeamMeetings {
         if (!directory.eligibleMembers(tenant, current.unitId, current.projectId).containsAll(recipients))
             throw new IllegalStateException("参会人授权范围已变化，已停止发布");
         db.update("update team_meeting set version=version+1,status='CONFIRMED' where tenant_id=? and id=?", tenant, id);
-        saveMinutes(tenant, id, current.version + 1, request.minutes(), current.host);
+        saveMinutes(tenant, id, current.version + 1, request.minutes(), directory.actor());
         events.emit(tenant, request.requestId(), "meeting", id, current.version == 1 ? "CONFIRM" : "CORRECT",
                 Map.of("version", current.version + 1), recipients);
         return detail(tenant, id);
     }
 
     private static final String HEAD = """
-            select id,title,unit_id,project_id,agenda,host,status,version,created_at,held_at,retention_until
+            select id,title,unit_id,project_id,agenda,host,status,version,created_at,held_at,retention_until,
+                (select s.deputy from team_meeting_steward s
+                    join team_member u on u.tenant_id=s.tenant_id and u.username=s.deputy
+                    join user_account a on a.username=u.username
+                    where s.tenant_id=m.tenant_id and s.meeting_id=m.id and u.enabled=true
+                    and a.enabled=true and s.deputy_version=u.version) deputy,
+                (select s.version from team_meeting_steward s where s.tenant_id=m.tenant_id and s.meeting_id=m.id) access_version
             from team_meeting m
             """;
 
@@ -226,9 +272,12 @@ public class TeamMeetings {
         m.version = r.getInt("version");
         m.createdAt = r.getTimestamp("created_at").toInstant();
         m.heldAt = r.getTimestamp("held_at").toInstant();
-        m.canEdit = m.host.equals(scope.actor()) && scope.manages(m.unitId, m.projectId);
+        m.deputy = blank(r.getString("deputy"));
+        m.accessVersion = r.getInt("access_version");
+        m.canEdit = (m.host.equals(scope.actor()) || m.deputy.equals(scope.actor()))
+                && scope.manages(m.unitId, m.projectId);
         var retention = r.getTimestamp("retention_until");
-        if (m.canEdit && retention != null) {
+        if (m.canEdit && m.host.equals(scope.actor()) && retention != null) {
             m.recordingExpiresAt = retention.toInstant();
             m.recordingAvailable = m.recordingExpiresAt.isAfter(Instant.now());
         }
@@ -267,7 +316,10 @@ public class TeamMeetings {
                 "projects", ids(scope.managedProjects()), "eligible", eligible, "visible", ids(scope.visibleProjects()));
         var where = """
                 where m.tenant_id=:tenant and (
-                    (m.host=:actor and (
+                    ((m.host=:actor or exists (select 1 from team_meeting_steward s
+                        join team_member u on u.tenant_id=s.tenant_id and u.username=s.deputy
+                        where s.tenant_id=m.tenant_id and s.meeting_id=m.id and s.deputy=:actor
+                        and s.deputy_version=u.version)) and (
                         (m.project_id='' and m.unit_id in (:managed)) or m.project_id in (:projects)
                     ))
                     or (m.status='CONFIRMED' and exists (
@@ -321,6 +373,13 @@ public class TeamMeetings {
 
     // Reuse the same authorization and published version, without loading the private transcript.
     Meeting minutesForDelivery(String tenant, String id) {
+        var meeting = readMinutes(tenant, id);
+        // A deputy can publish internally, but cannot act as the host in their mailbox.
+        meeting.canEdit &= directory.actor().equals(meeting.host);
+        return meeting;
+    }
+
+    private Meeting readMinutes(String tenant, String id) {
         var meeting = authorized(tenant, id);
         meeting.participants = participants(tenant, id);
         meeting.minutes = jdbc.sql("""
@@ -332,7 +391,19 @@ public class TeamMeetings {
 
     @Transactional(readOnly = true)
     public Meeting detail(String tenant, String id) {
-        var meeting = minutesForDelivery(tenant, id);
+        var meeting = readMinutes(tenant, id);
+        var actor = directory.actor();
+        if (meeting.canEdit || "CONFIRMED".equals(meeting.status)) {
+            var managers = directory.recipients(tenant, meeting.unitId, meeting.projectId);
+            meeting.canTakeOver = !meeting.canEdit && managers.contains(actor) && meeting.participants.contains(actor)
+                    && !managers.contains(meeting.host) && !managers.contains(meeting.deputy);
+            if (meeting.canEdit) {
+                var enabled = directory.eligibleMembers(tenant, meeting.unitId, meeting.projectId);
+                meeting.inactiveParticipants = meeting.participants.stream().filter(p -> !enabled.contains(p)).toList();
+                if (meeting.host.equals(actor)) meeting.deputies = meeting.participants.stream()
+                        .filter(p -> !p.equals(actor) && managers.contains(p)).toList();
+            }
+        }
         meeting.segments = jdbc.sql("""
                 select id,speaker,at_label,transcript from team_meeting_segment
                 where tenant_id=? and meeting_id=? order by ordinal_no
@@ -347,15 +418,27 @@ public class TeamMeetings {
                     select segment_id,id from team_task where tenant_id=? and meeting_id=? and unit_id=? and project_id=?
                     """).params(tenant, id, meeting.unitId, meeting.projectId)
                     .query((rs,n) -> links.put(rs.getString(1), rs.getString(2))).list();
+            var references = new HashMap<String,String>();
+            jdbc.sql("""
+                    select r.segment_id,r.task_id,r.link_id from team_meeting_reference r
+                    join team_task t on t.tenant_id=r.tenant_id and t.id=r.task_id
+                    where r.tenant_id=? and r.meeting_id=? and t.unit_id=? and t.project_id=?
+                    """).params(tenant,id,meeting.unitId,meeting.projectId)
+                    .query((rs,n) -> {
+                        links.put(rs.getString(1),rs.getString(2));
+                        return references.put(rs.getString(1),rs.getString(3));
+                    }).list();
+            meeting.referenceIds = references;
             meeting.linkedTasks = links;
             meeting.items = draft.items().stream().map(s -> s.linked(links.get(s.segmentId()))).toList();
+            matches.annotate(tenant, meeting);
         }
         return meeting;
     }
 
     public Revision revision(String tenant, String id, int version) {
         var meeting = authorized(tenant, id);
-        if ((!meeting.canEdit && version <= 1) || version < 1 || version > meeting.version) throw denied();
+        if (((!meeting.canEdit || !meeting.host.equals(directory.actor())) && version == 1 && meeting.version > 1) || version < 1 || version > meeting.version) throw denied();
         return jdbc.sql("""
                 select minutes_json,actor,created_at from team_meeting_minutes
                 where tenant_id=? and meeting_id=? and version=?
@@ -377,6 +460,9 @@ public class TeamMeetings {
         var m = authorized(tenant, meetingId);
         if (!m.canEdit || !m.unitId.equals(blank(unitId)) || !m.projectId.equals(blank(projectId))) throw denied();
         if (!"CONFIRMED".equals(m.status)) throw new IllegalStateException("请先确认会议纪要");
+        if (!jdbc.sql("select 1 from team_meeting_reference where tenant_id=? and meeting_id=? and segment_id=?")
+                .params(tenant,meetingId,blank(segmentId)).query(Integer.class).list().isEmpty())
+            throw new IllegalStateException("此段已关联原任务。若需另建，请先取消关联");
         return jdbc.sql("""
                 select speaker,at_label,transcript from team_meeting_segment
                 where tenant_id=? and meeting_id=? and id=?

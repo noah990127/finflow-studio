@@ -50,12 +50,14 @@ class Client:
 
 
 @contextmanager
-def backend(java, jar, work, password, policy=None):
+def backend(java, jar, work, password, policy=None, *, worker_port=1, execution_endpoint=None):
     # Deliberately exclude inherited database, auth, mail and Spring configuration.
     env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
     env.update(FINFLOW_AUTH_DEFAULT_USERNAME="organizer", FINFLOW_AUTH_DEFAULT_PASSWORD=password,
-               FINFLOW_AUTH_JWT_SECRET=secrets.token_hex(32), WORKER_BASE_URL="http://127.0.0.1:1",
+               FINFLOW_AUTH_JWT_SECRET=secrets.token_hex(32), WORKER_BASE_URL=f"http://127.0.0.1:{int(worker_port)}",
                DATABASE_URL="jdbc:h2:file:./data/acceptance;MODE=PostgreSQL")
+    if execution_endpoint:
+        env["FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL"] = execution_endpoint
     if policy:
         env["FINFLOW_TEAMOPS_CONNECTORS"] = str(policy)
     command = [java, "-Djava.io.tmpdir=" + str(work), "-jar", str(jar),

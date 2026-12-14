@@ -7,13 +7,14 @@ export const statusLabels: Record<string, string> = {
   ACCEPTED: '已验收', RETURNED_FOR_REVISION: '已退回', CANCELLED: '已取消',
 }
 export const riskLabels: Record<string, string> = {
+  TRANSFER: '申请转派', OWNER_INACTIVE: '负责人已停用', TEAM_INACTIVE: '验收或协作人已停用',
   BLOCKED: '阻塞', OVERDUE: '逾期', DUE: '临期', STALE: '长期未更新', DEPENDENCY: '依赖未完成',
   EXTENSION_REQUESTED: '申请延期', REJECTED_CLAIM: '拒绝认领',
 }
 export const filterLabels: Record<string, string> = {
   PRIORITY: '需要我处理', MY_APPROVAL: '等我审批', MY_REVIEW: '等我验收', NEEDS_HELP: '等我协调',
   MY_RESPONSE: '已收到协调意见', DELEGATED: '我交办的未结任务', DELEGATED_RISK: '我交办的风险任务', STAGE_REVIEW: '待我核验阶段', MY_NEXT: '可认领或推进',
-  WAITING_REPLY: '已协调待反馈', REASSIGN: '待定负责人',
+  WAITING_REPLY: '已协调待反馈', REASSIGN: '待分派或交接',
   ALL: '全部任务', MINE: '与我相关', OPEN: '未完成', TODAY: '今日到期',
   ACCEPTED_TODAY: '今日验收通过', ACCEPTED_YESTERDAY: '昨日验收通过', ACCEPTED_THIS_WEEK: '本周验收通过',
   WEEK: '近 7 天更新', DAILY: '今日更新', DECISION: '待跟进', RISK: '有风险', ...riskLabels, ...statusLabels,

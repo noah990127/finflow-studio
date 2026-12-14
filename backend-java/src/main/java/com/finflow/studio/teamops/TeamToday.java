@@ -21,7 +21,8 @@ public class TeamToday {
     public record Changes(List<Change> items, long total) {}
     public record Decision(String id, String question, Instant dueAt, String status, String taskStatus, boolean needsHandover) {}
     public record Digest(Instant asOf, long revision, Instant lastReview, long since, Changes changes,
-                         Queue queue, long decisionCount, List<Decision> decisions, TeamObjectives.Summary objectives) {}
+                         Queue queue, long decisionCount, List<Decision> decisions, TeamObjectives.Summary objectives,
+                         List<TeamFollowThrough.Signal> signals,int signalCount,boolean signalsTruncated) {}
     public record Mark(long revision, String requestId, boolean confirmed) {}
     private record Checkpoint(long revision, Instant marked) {}
 
@@ -63,8 +64,9 @@ public class TeamToday {
         var pending = decisions.pending(scope);
         var actions = pending.items().stream().map(d -> new Decision(d.id(),d.question(),d.dueAt(),
                 d.status(),d.taskStatus(),d.needsHandover())).toList();
+        var signals = tasks.signals(scope,now);
         return new Digest(now,current,point.marked,point.revision,updates,tasks.focus(scope,now),
-                pending.total(),actions,objectives.risks(tenant));
+                pending.total(),actions,objectives.risks(tenant),signals.items().stream().limit(10).toList(),signals.items().size(),signals.truncated());
     }
 
     @GetMapping("/changes")

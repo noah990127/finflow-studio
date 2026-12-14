@@ -71,3 +71,28 @@ create table if not exists team_evidence_access (
     foreign key (tenant_id, task_id, version) references team_output_evidence(tenant_id, task_id, version)
 );
 create index if not exists team_evidence_history on team_evidence_access(tenant_id,task_id,version,created_at);
+
+-- A transfer request does not take work out of circulation or hide its blocker.
+alter table team_task add column if not exists transfer_pending boolean not null default false;
+
+-- Only the account holder sees the reason for unavailability. Explicit review
+-- delegation never grants task visibility. Each party's membership must remain current.
+create table if not exists team_availability (
+    tenant_id varchar(64) not null, username varchar(64) not null, version bigint not null,
+    state varchar(16) not null check(state in ('AVAILABLE','LEAVE','BUSY')),
+    starts_at timestamp with time zone, ends_at timestamp with time zone,
+    deputy varchar(64) not null, unit_id varchar(64) not null, project_id varchar(64) not null,
+    member_version integer not null, deputy_version integer not null, project_version integer not null,
+    primary key(tenant_id,username),
+    foreign key(tenant_id,username) references team_member(tenant_id,username)
+);
+-- An older grant with no account-version snapshot is invalid until explicitly renewed.
+alter table team_availability add column if not exists grantor_session integer not null default -1;
+alter table team_availability add column if not exists deputy_session integer not null default -1;
+create index if not exists team_deputy_window on team_availability(tenant_id,deputy,ends_at);
+
+alter table team_task add column if not exists planned_start_at timestamp with time zone;
+alter table team_task add column if not exists source_id varchar(128) not null default '';
+-- Retain the criteria that were actually reviewed, without exposing old drafts in member activity feeds.
+alter table team_activity add column if not exists planned_start_at timestamp with time zone;
+alter table team_activity add column if not exists criteria text;

@@ -138,6 +138,23 @@ public class WorkerClient {
         return result;
     }
 
+    public record Speech(long sample, String text) {}
+    public record AudioBlock(long start, long end, boolean done, List<Speech> segments) {}
+
+    /** JDBC checkpoint callbacks run on the caller thread, never on a Netty event loop. */
+    public void transcribe(Path path, String suffix, long offset, Consumer<AudioBlock> checkpoint) {
+        var parts = new MultipartBodyBuilder();
+        parts.part("file", new FileSystemResource(path)).filename("recording" + suffix);
+        parts.part("original_name", "recording" + suffix);
+        parts.part("offset", Long.toString(offset));
+        try (var blocks = client.post().uri("/v1/meetings/transcribe")
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(BodyInserters.fromMultipartData(parts.build())).retrieve()
+                .bodyToFlux(AudioBlock.class).timeout(Duration.ofMinutes(15)).toStream(1)) {
+            blocks.forEachOrdered(checkpoint);
+        }
+    }
+
     public ParsedDocument parse(Path path, String originalName) {
         var parts = new MultipartBodyBuilder();
         parts.part("file", new FileSystemResource(path));

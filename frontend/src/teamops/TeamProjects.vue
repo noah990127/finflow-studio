@@ -9,7 +9,8 @@ import { write } from './api'
 import { dateTime, namesOf } from './labels'
 import { acceptance, indexUnits, projectChoices } from './directory'
 import { toInstant, toLocal } from './formSupport'
-import { executionProgress, type Directory, type Group, type Project, type TaskScope } from './types'
+import { editablePlan } from './projectPlanning'
+import { executionProgress, type Directory, type Group, type Project, type ProjectPlan, type TaskScope } from './types'
 
 const props = defineProps<{ directory: Directory, account: string, groups?: Group[] | null, projectId?: string, initialObjective?: string, revision?: number }>()
 const emit = defineEmits<{ changed: [], clear: [], drill: [scope: TaskScope], create: [scope: TaskScope] }>()
@@ -44,7 +45,8 @@ const matches = computed(() => {
   return props.directory.projects.filter(p => {
     if (focusId.value && p.id !== focusId.value) return false
     if (status.value && status.value !== p.status) return false
-    return !q || [p.name, p.goal, p.owner, names.value.person(p.owner), index.value.labels.get(p.unitId) || '']
+    return !q || [p.name, p.goal, p.owner, p.plan?.projectType || '', p.plan?.priority || '', p.plan?.description || '',
+      ...(p.plan?.unitIds || []).map(names.value.unit), names.value.person(p.owner), index.value.labels.get(p.unitId) || '']
       .some(s => s.toLowerCase().includes(q))
   }).map(project => {
     const group = stats.value.get(project.id)
@@ -68,7 +70,9 @@ const timeline = computed(() => matches.value.flatMap(({project, milestones}) =>
 }).sort((a,b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)))
 watch([mode, status, search], () => { limit.value = 24 })
 
-const edit = ref<Project>()
+const edit = ref<Project & { plan: ProjectPlan }>()
+const participation = computed(() => units.value.filter(u => u.id !== edit.value?.unitId)
+  .map(u => ({ value: u.id, label: u.path })))
 const objectiveId = ref(props.initialObjective || '')
 watch(() => props.directory.projects, projects => {
   if (objectiveId.value && !projects.some(p => p.id === objectiveId.value)) objectiveId.value = ''
@@ -95,7 +99,7 @@ const suggestedLead = computed(() => {
 function open(project?: Project) {
   if (project) {
     edit.value = {
-      ...project, memberIds: project.memberIds.filter(id => id !== project.owner),
+      ...project, plan: editablePlan(project.plan), memberIds: project.memberIds.filter(id => id !== project.owner),
       startAt: toLocal(project.startAt), dueAt: toLocal(project.dueAt),
       milestones: project.milestones.map(m => ({ ...m, dueAt: toLocal(m.dueAt) })),
     }
@@ -104,7 +108,7 @@ function open(project?: Project) {
   const current = props.directory.members.find(m => m.username === props.account)
   edit.value = {
     id: '', version: 0, name: '', unitId: current?.unitId || '', owner: props.account, goal: '', status: 'ACTIVE',
-    memberIds: [], milestones: [], plannedProgress: 0, startAt: '', dueAt: '',
+    memberIds: [], milestones: [], plannedProgress: 0, startAt: '', dueAt: '', plan: editablePlan(),
   }
 }
 watch(managedProjects, projects => {
@@ -123,6 +127,7 @@ function changeOwner(username: string) {
 }
 function changeUnit() {
   const draft = edit.value!
+  draft.plan.unitIds = draft.plan.unitIds.filter(id => id !== draft.unitId)
   if (!choices.value.owners.some(option => option.value === draft.owner)) draft.owner = ''
 }
 function review() {
@@ -218,6 +223,7 @@ function saved() {
             <div class="summary">
               <div class="heading">
                 <button class="project-name" @click="emit('drill', { projectId: p.id })">{{ p.name }}</button>
+                <small v-if="p.plan && ['P0','P1'].includes(p.plan.priority)" class="risk">{{ p.plan.priority }}</small>
                 <small v-if="!column.label" class="status" :class="p.status">{{ statuses[p.status] }}</small>
                 <button class="team-link objective-link" :aria-label="'量化目标 · ' + p.name" @click="objectiveId = p.id">
                   <Target :size="15" />量化目标
@@ -244,6 +250,13 @@ function saved() {
             <details>
               <summary>项目详情 · {{ milestones.filter(m => m.completed).length }} / {{ milestones.length }} 里程碑</summary>
               <p>计划 {{ dateTime(p.startAt) }} 至 {{ dateTime(p.dueAt) }}</p>
+              <template v-if="p.plan">
+                <p>{{ p.plan.priority }}<template v-if="p.plan.projectType"> · {{ p.plan.projectType }}</template></p>
+                <p v-if="p.plan.description">{{ p.plan.description }}</p>
+                <p v-if="p.plan.unitIds.length">可见参与部门 · {{ p.plan.unitIds.map(names.unit).join('、') }}</p>
+                <p v-if="p.plan.acceptance">项目验收 · {{ p.plan.acceptance }}</p>
+                <p v-if="p.plan.riskNotes" class="risk">风险与应对 · {{ p.plan.riskNotes }}</p>
+              </template>
               <p>成员 {{ p.memberIds.map(names.person).join('、') }}</p>
               <div v-for="(m,i) in milestones" :key="i" class="milestone">
                 <component :is="m.completed ? CheckCircle2 : Circle" :size="15" :class="{ done: m.completed }" />
@@ -297,6 +310,24 @@ function saved() {
         </div>
       </div>
       <label class="full">项目目标<textarea v-model.trim="edit.goal" rows="2" class="team-input" maxlength="2000" placeholder="要解决什么问题，如何衡量结果？" /></label>
+      <details class="full project-plan">
+        <summary>项目类型、参与部门与验收说明（可选）</summary>
+        <div class="plan-fields">
+          <label>项目类型<input v-model.trim="edit.plan.projectType" class="team-input" maxlength="60" placeholder="例如，客户交付" /></label>
+          <label>优先级<select v-model="edit.plan.priority" class="team-input">
+            <option value="P0">P0 · 紧急</option><option value="P1">P1 · 高</option>
+            <option value="P2">P2 · 常规</option><option value="P3">P3 · 低</option>
+          </select></label>
+          <label v-if="canAssign && participation.length" class="full">参与部门
+            <el-select-v2 v-model="edit.plan.unitIds" aria-label="参与部门" :options="participation" filterable multiple
+              :multiple-limit="100" collapse-tags collapse-tags-tooltip :max-collapse-tags="4" placeholder="选择归属部门以外的协同部门" no-match-text="未找到部门" />
+            <small>仅显示可管理的部门。登记协作范围不会授予成员权限。</small>
+          </label>
+          <label class="full">项目描述<textarea v-model.trim="edit.plan.description" class="team-input" rows="2" maxlength="4000" /></label>
+          <label class="full">项目验收说明<textarea v-model.trim="edit.plan.acceptance" class="team-input" rows="2" maxlength="2000" placeholder="交付物、达标要求和核验方式" /></label>
+          <label class="full">风险与应对<textarea v-model.trim="edit.plan.riskNotes" class="team-input" rows="2" maxlength="2000" /></label>
+        </div>
+      </details>
       <label>项目状态<select v-model="edit.status" class="team-input">
         <option v-for="(label,key) in statuses" :key="key" :value="key">{{ label }}</option>
       </select></label>
@@ -354,6 +385,8 @@ small { font-size: 12px; color: var(--text-muted); }
 footer { margin-top: 14px; padding-top: 14px; border-top: 1px solid #edf1f6; }
 details[open] { width: 100%; }
 summary { color: #52677f; cursor: pointer; }
+.plan-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; margin-top: 14px; }
+.project-plan { font-size: 13px; }
 .milestone { margin-top: 10px; }
 .milestone svg { flex: none; }
 .milestone small, .actions { margin-left: auto; }

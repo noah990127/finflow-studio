@@ -31,7 +31,16 @@ export interface Milestone {
   dueAt: string
   completed: boolean
 }
+export interface ProjectPlan {
+  description: string
+  projectType: string
+  priority: string
+  riskNotes: string
+  acceptance: string
+  unitIds: string[]
+}
 export interface Project {
+  plan?: ProjectPlan
   version: number
   id: string
   name: string
@@ -65,13 +74,18 @@ export interface TaskInput {
   collaborators?: string[]
   priority?: string
   dueAt?: string
+  plannedStartAt?: string
+  referenceType?: string
+  referenceId?: string
   criteria?: string
   meetingId?: string
   segmentId?: string
   requestId?: string
   confirmed?: boolean
 }
-export interface Task extends Required<Omit<TaskInput, 'confirmed' | 'requestId' | 'dueAt'>> {
+export interface Task extends Required<Omit<TaskInput, 'confirmed' | 'requestId' | 'dueAt' | 'plannedStartAt' | 'referenceType' | 'referenceId'>> {
+  plannedStartAt?: string
+  sourceId?: string
   id: string
   creator: string
   status: string
@@ -79,6 +93,8 @@ export interface Task extends Required<Omit<TaskInput, 'confirmed' | 'requestId'
   version: number
   dueAt?: string
   requestedDueAt?: string
+  transferPending?: boolean
+  delegatedReview?: boolean
   createdAt: string
   updatedAt: string
   lastNote: string
@@ -87,6 +103,8 @@ export interface Task extends Required<Omit<TaskInput, 'confirmed' | 'requestId'
   sourceType: string
 }
 export interface Activity {
+  plannedStartAt?: string
+  criteria?: string
   attachment?: Attachment | null
   version: number
   requestedDueAt?: string

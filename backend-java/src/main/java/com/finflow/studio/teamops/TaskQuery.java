@@ -48,9 +48,12 @@ class TaskQuery {
               and exists(select 1 from team_stage s where s.tenant_id=t.tenant_id and s.task_id=t.id
                    and s.status='SUBMITTED' and s.submitted_by=t.owner))
             """;
-    private static final String MINE = "(t.owner=:actor or " + COLLAB + " or (t.reviewer=:actor and t.status='SUBMITTED') or " + STAGE_REVIEW + ")";
+    private static final String INACTIVE = """
+            not exists (select 1 from team_member tm join user_account ua on ua.username=tm.username
+                where tm.tenant_id=t.tenant_id and tm.username=%s and tm.enabled=true and ua.enabled=true)
+            """;
     private static final List<String> RISKS = List.of("BLOCKED","OVERDUE","DUE","STALE","DEPENDENCY",
-            "EXTENSION_REQUESTED","REJECTED_CLAIM");
+            "EXTENSION_REQUESTED","REJECTED_CLAIM","TRANSFER","OWNER_INACTIVE","TEAM_INACTIVE");
 
     private static String in(String column, String param, Collection<String> values, Map<String,Object> args) {
         if (values.isEmpty()) return "1=0";
@@ -103,7 +106,15 @@ class TaskQuery {
         args.put("startWeek", Timestamp.from(today.minusDays(6).toInstant()));
         args.put("dueLimit", Timestamp.from(today.plusDays(1L + policy.dueDays()).toInstant()));
         f.put("ALL","1=1");
-        f.put("MINE",MINE);
+        // Skip expanding a repeated predicate in every dashboard count when there is no deputy duty.
+        boolean deputy = !db.queryForList("""
+                select 1 from team_availability where tenant_id=:tenant and deputy=:actor
+                  and starts_at<=:now and ends_at>:now limit 1
+                """,args,Integer.class).isEmpty();
+        String delegated = deputy ? "(" + sel.manage + " and " + TeamStaffing.DEPUTY_REVIEW + ")" : "1=0";
+        f.put("DEPUTY_REVIEW",delegated);
+        f.put("MY_REVIEW","((t.reviewer=:actor and t.status='SUBMITTED') or " + delegated + ")");
+        f.put("MINE","(t.owner=:actor or " + COLLAB + " or " + f.get("MY_REVIEW") + " or " + STAGE_REVIEW + ")");
         f.put("OPEN",OPEN);
         for (String status : List.of("PENDING_CONFIRMATION","UNASSIGNED","PENDING_CLAIM","REJECTED_CLAIM",
                 "IN_PROGRESS","BLOCKED","EXTENSION_REQUESTED","SUBMITTED","RETURNED_FOR_REVISION","ACCEPTED","CANCELLED"))
@@ -124,21 +135,27 @@ class TaskQuery {
             stale.add("(t.priority='P"+n+"' and t.updated_at<=:age"+n+")");
         }
         f.put("STALE","(t.status in ('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION') and (" + stale + "))");
+        f.put("TRANSFER","t.transfer_pending=true");
+        f.put("OWNER_INACTIVE","(" + sel.manage + " and " + OPEN + " and t.owner<>'' and "
+                + INACTIVE.formatted("t.owner") + ")");
+        f.put("TEAM_INACTIVE","(" + sel.manage + " and " + OPEN + " and (" + INACTIVE.formatted("t.reviewer")
+                + " or exists(select 1 from team_collaborator c where c.tenant_id=t.tenant_id and c.task_id=t.id and "
+                + INACTIVE.formatted("c.username") + ")))");
         f.put("RISK", RISKS.stream().map(f::get).collect(Collectors.joining(" or ","(",")")));
         // Only instructions after the current blocking event count. A re-opened blocker needs fresh help.
         String guided = """
                 exists(select 1 from team_activity g where g.tenant_id=t.tenant_id and g.task_id=t.id
                   and g.action='GUIDANCE' and g.owner=t.owner and g.version > (
                     select max(b.version) from team_activity b where b.tenant_id=t.tenant_id
-                    and b.task_id=t.id and b.action in ('BLOCK','ASSIGN')))
+                    and b.task_id=t.id and b.action in ('BLOCK','ASSIGN','APPROVE_TRANSFER')))
                 """;
         String support = "(" + sel.manage + " and t.status='BLOCKED' and t.owner<>:actor";
         f.put("NEEDS_HELP",support + " and not " + guided + ")");
         f.put("WAITING_REPLY",support + " and " + guided + ")");
         f.put("MY_RESPONSE","(t.owner=:actor and t.status='BLOCKED' and " + guided + ")");
-        f.put("MY_REVIEW","(t.reviewer=:actor and t.status='SUBMITTED')");
-        f.put("MY_APPROVAL","(" + sel.manage + " and t.status='EXTENSION_REQUESTED' and t.owner<>:actor)");
-        f.put("REASSIGN","(" + sel.manage + " and t.status in ('UNASSIGNED','REJECTED_CLAIM'))");
+        f.put("MY_APPROVAL","(" + sel.manage + " and (t.status='EXTENSION_REQUESTED' or t.transfer_pending=true) and t.owner<>:actor)");
+        f.put("REASSIGN","((" + sel.manage + " and t.status in ('UNASSIGNED','REJECTED_CLAIM')) or "
+                + f.get("OWNER_INACTIVE") + " or " + f.get("TEAM_INACTIVE") + ")");
         f.put("STAGE_REVIEW", STAGE_REVIEW);
         f.put("DELEGATED", "(" + OPEN + " and t.creator=:actor and t.owner<>'' and t.owner<>:actor)");
         f.put("DELEGATED_RISK","(" + f.get("DELEGATED") + " and " + f.get("RISK") + ")");
@@ -146,7 +163,7 @@ class TaskQuery {
                 + DEPENDENCY + ")))");
         f.put("PRIORITY", "(" + String.join(" or ", f.get("NEEDS_HELP"), f.get("MY_APPROVAL"),
                 f.get("MY_REVIEW"), f.get("REASSIGN"), STAGE_REVIEW) + ")");
-        f.put("DECISION","((t.reviewer=:actor and t.status='SUBMITTED') or (" + sel.manage +
+        f.put("DECISION","(" + f.get("MY_REVIEW") + " or " + f.get("REASSIGN") + " or " + f.get("MY_APPROVAL") + " or (" + sel.manage +
                 " and (t.status in ('BLOCKED','REJECTED_CLAIM','EXTENSION_REQUESTED','UNASSIGNED') or " + OVERDUE + ")))");
         f.put("DECISION_ELIGIBLE","(t.owner<>'' and (t.owner=:actor or " + sel.manage + ") and t.status in "
                 + "('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION','EXTENSION_REQUESTED','SUBMITTED'))");
@@ -160,9 +177,11 @@ class TaskQuery {
 
     private List<Task> read(TeamDirectory.Scope scope, String where, Map<String,Object> args, Map<String,String> filters) {
         var risks = RISKS.stream().map(k -> ", (" + filters.get(k) + ") as risk_" + k).collect(Collectors.joining());
-        var tasks = db.query("select t.*" + risks + " from team_task t" + where, args, (rs,n) -> {
+        var tasks = db.query("select t.*, (" + filters.get("DEPUTY_REVIEW") + ") as proxy_review" + risks + " from team_task t" + where, args, (rs,n) -> {
             var t = new Task();
             t.id = rs.getString("id");
+            t.transferPending = rs.getBoolean("transfer_pending");
+            t.delegatedReview = rs.getBoolean("proxy_review");
             t.title = rs.getString("title");
             t.description = rs.getString("description");
             t.unitId = rs.getString("unit_id");
@@ -174,6 +193,9 @@ class TaskQuery {
             t.meetingId = clean(rs.getString("meeting_id"));
             t.segmentId = clean(rs.getString("segment_id"));
             t.sourceType = rs.getString("source_type");
+            t.sourceId = rs.getString("source_id");
+            if (t.sourceId.isEmpty()) t.sourceId = t.segmentId.isEmpty() ? t.id : t.segmentId;
+            t.plannedStartAt = instant(rs,"planned_start_at");
             t.criteria = rs.getString("criteria");
             t.priority = rs.getString("priority");
             t.dueAt = instant(rs,"due_at");
@@ -235,21 +257,21 @@ class TaskQuery {
         return " and t." + name + "=:" + key;
     }
 
-    private String within(TeamDirectory.Scope scope, Selection sel, String unitId, String projectId, String owner, boolean mine) {
+    private String within(TeamDirectory.Scope scope, Selection sel, String unitId, String projectId, String owner, String personal) {
         var args = sel.args;
         String where = sel.where + condition("project_id","project",projectId,args) + condition("owner","owner",owner,args);
         if (!clean(unitId).isEmpty()) {
             var units = "~".equals(unitId) ? Set.of("") : TeamDirectory.descendants(directory.units(scope.tenant()), unitId);
             where += " and " + in("t.unit_id","selectedUnits",units,args);
         }
-        if (mine) where += " and " + MINE;
+        if (personal != null) where += " and " + personal;
         return where;
     }
 
     Map<String,Long> activity(TeamDirectory.Scope scope, String unitId, String projectId, String owner,
                               boolean mine, Instant from, Instant to) {
         var sel = authorized(scope);
-        var where = within(scope,sel,unitId,projectId,owner,mine);
+        var where = within(scope,sel,unitId,projectId,owner,mine ? filters(sel,to).get("MINE") : null);
         sel.args.put("first",Timestamp.from(from));
         sel.args.put("last",Timestamp.from(to));
         var counts = new HashMap<String,Long>();
@@ -269,7 +291,7 @@ class TaskQuery {
         var f = filters(sel,now);
         if (clean(filter).isEmpty()) filter = "ALL";
         if (!f.containsKey(filter)) throw new IllegalArgumentException("未知任务筛选条件");
-        String where = within(scope,sel,unitId,projectId,owner,mine);
+        String where = within(scope,sel,unitId,projectId,owner,mine ? f.get("MINE") : null);
         if (!clean(q).isEmpty()) {
             args.put("search",text(q,200,"搜索内容").toLowerCase(Locale.ROOT));
             where += " and (position(:search in lower(t.title))>0 or position(:search in lower(t.description))>0)";
@@ -364,6 +386,7 @@ class TaskQuery {
                   and e.kind='task' and e.change_revision>:since and e.change_revision<=:until and e.actor<>:actor
                   and e.action in ('CONFIRM','ASSIGN','REJECT','CLAIM','PROGRESS','BLOCK','RESUME','EXTEND',
                     'APPROVE_EXTENSION','DENY_EXTENSION','SUBMIT','ACCEPT','RETURN','CANCEL','HANDOVER',
+                    'REQUEST_TRANSFER','APPROVE_TRANSFER','DENY_TRANSFER','WITHDRAW_TRANSFER',
                     'GUIDANCE','STAGE_PLAN','STAGE_SUBMIT','STAGE_VERIFY','STAGE_RETURN','DEPENDENCY_READY')
                 ) newest where rn=1 order by change_revision desc,id limit 20 offset :offset
                 """,sel.args,(rs,i) -> {
@@ -372,6 +395,62 @@ class TaskQuery {
                     rs.getString("actor"),rs.getString("action"),instant(rs,"created_at"));
         });
         return new TeamToday.Changes(items,total[0]);
+    }
+
+    // Restrict diagnostics to work the caller can coordinate. Do not reveal a private prerequisite.
+    TeamFollowThrough.Signals signals(TeamDirectory.Scope scope, Instant now) {
+        if (scope.managedProjects().isEmpty() && scope.managedUnits().isEmpty()) return new TeamFollowThrough.Signals(List.of(),false);
+        var s=authorized(scope);
+        s.args.put("clock",Timestamp.from(now));
+        s.args.put("horizon",Timestamp.from(now.plus(java.time.Duration.ofDays(14))));
+        var rows=db.query("""
+                select t.id,t.title,t.owner,t.due_at,t.progress,
+                  exists(select 1 from team_availability w where w.tenant_id=t.tenant_id and w.username=t.owner
+                    and w.state<>'AVAILABLE' and w.starts_at<=t.due_at and w.ends_at>:clock
+                    and (w.starts_at<=:clock or w.ends_at>t.due_at)) as absent,
+                  exists(select 1 from team_dependency d join team_task p on p.tenant_id=d.tenant_id and p.id=d.depends_on
+                    where d.tenant_id=t.tenant_id and d.task_id=t.id and p.status<>'ACCEPTED'
+                    and (p.due_at>=t.due_at or p.status in ('BLOCKED','CANCELLED') or p.due_at<:clock)) as stalled,
+                  (select cast(sum(case when v.status='VERIFIED' then v.weight else 0 end) as integer) from team_stage v
+                    where v.tenant_id=t.tenant_id and v.task_id=t.id) as verified,
+                  exists(select 1 from team_member m join user_account a on a.username=m.username
+                    where m.tenant_id=t.tenant_id and m.username=t.owner and m.enabled=true and a.enabled=true) as active
+                from (select t.* from team_task t
+                """ +s.where+" and ("+s.manage+") and "+OPEN+
+                " and t.status<>'SUBMITTED' and t.owner<>'' and t.due_at<=:horizon"+
+                " order by t.due_at,t.id limit 2001) t order by t.due_at,t.id",s.args,
+                (r,i)->new TeamFollowThrough.Check(r.getString(1),r.getString(2),r.getString(3),
+                        r.getTimestamp(4).toInstant(),r.getInt(5),r.getBoolean(6),r.getBoolean(7),
+                        r.getObject(8,Integer.class),r.getBoolean(9)));
+        return new TeamFollowThrough.Signals(TeamFollowThrough.prioritize(
+                rows.subList(0,Math.min(2000,rows.size())),policy.zone()),rows.size()>2000);
+    }
+
+    Map<String,List<Instant>> bookings(TeamDirectory.Scope scope, Instant from, Instant to) {
+        var sel = authorized(scope);
+        sel.args.put("since",Timestamp.from(from));
+        sel.args.put("untilAt",Timestamp.from(to));
+        var result = new HashMap<String,List<Instant>>();
+        db.query("select t.owner,t.due_at from team_task t" + sel.where + " and " + OPEN +
+                " and t.due_at>=:since and t.due_at<:untilAt",sel.args,rs -> {
+            result.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getTimestamp(2).toInstant());
+        });
+        return result;
+    }
+
+    // Only previously accepted work in exactly the selected management scope.
+    Map<String,List<String>> experience(TeamDirectory.Scope scope, String unit, String project) {
+        scope.requireManage(unit,project);
+        var sel = authorized(scope);
+        sel.args.put("historyUnit",clean(unit));
+        sel.args.put("historyProject",clean(project));
+        var result = new HashMap<String,List<String>>();
+        db.query("select t.owner,t.title from team_task t" + sel.where +
+                " and t.status='ACCEPTED' and t.unit_id=:historyUnit and t.project_id=:historyProject" +
+                " order by t.updated_at desc,t.id limit 500",sel.args,rs -> {
+            result.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2));
+        });
+        return result;
     }
 
     Map<String,Long> loads(TeamDirectory.Scope scope) {

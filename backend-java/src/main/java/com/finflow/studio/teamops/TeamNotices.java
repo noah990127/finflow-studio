@@ -81,9 +81,9 @@ public class TeamNotices {
         try {
             var visible = new ArrayList<Item>(1);
             scan(directory.scope(tenant), noticeId, true, visible::addAll);
-            // Decisions and coordination replies are for the in-app inbox only.
+            // Decisions, coordination replies and private meeting appointments stay in-app.
             return visible.size() == 1 && !"decision".equals(visible.getFirst().kind())
-                    && !"GUIDANCE".equals(visible.getFirst().action());
+                    && !Set.of("GUIDANCE","DEPUTY").contains(visible.getFirst().action());
         } catch (AccessDeniedException denied) {
             return false;
         }
@@ -142,7 +142,11 @@ public class TeamNotices {
         var label = switch (kind) {
             case "project" -> action.equals("MILESTONE_OVERDUE") ? "项目里程碑已逾期" : "项目成员或计划已更新";
             case "member" -> "你的组织信息已更新";
-            case "meeting" -> action.equals("CORRECT") ? "会议纪要已更正" : "会议纪要已发布";
+            case "meeting" -> switch (action) {
+                case "DEPUTY" -> "已受托协管会议";
+                case "CORRECT" -> "会议纪要已更正";
+                default -> "会议纪要已发布";
+            };
             case "decision" -> switch (action) {
                 case "CREATE" -> "收到决策请求";
                 case "DECISION_LATE" -> "已过决策期限，请决策或要求补充";
@@ -170,6 +174,10 @@ public class TeamNotices {
                 case "STAGE_RETURN" -> "阶段已退回";
                 case "RESUME" -> "任务恢复执行";
                 case "EXTEND" -> "申请延期";
+                case "REQUEST_TRANSFER" -> "申请转派，请审核";
+                case "APPROVE_TRANSFER" -> "工作已转派";
+                case "DENY_TRANSFER" -> "转派申请未通过";
+                case "WITHDRAW_TRANSFER" -> "已撤回转派申请";
                 case "APPROVE_EXTENSION" -> "已批准延期";
                 case "DENY_EXTENSION" -> "延期申请未通过";
                 case "SUBMIT" -> "已提交验收";

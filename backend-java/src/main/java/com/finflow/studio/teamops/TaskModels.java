@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import java.time.Instant;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.*;
 
 public final class TaskModels {
@@ -9,7 +10,17 @@ public final class TaskModels {
     public record Input(String title, String description, String unitId, String projectId, String parentId,
                         List<String> dependencyIds, String owner, String reviewer, List<String> collaborators,
                         String priority, Instant dueAt, String criteria, String meetingId, String segmentId,
-                        String requestId, Boolean confirmed) {
+                        String requestId, Boolean confirmed,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Instant plannedStartAt,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String referenceType,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String referenceId) {
+        public Input(String title, String description, String unitId, String projectId, String parentId,
+                     List<String> dependencyIds, String owner, String reviewer, List<String> collaborators,
+                     String priority, Instant dueAt, String criteria, String meetingId, String segmentId,
+                     String requestId, Boolean confirmed) {
+            this(title,description,unitId,projectId,parentId,dependencyIds,owner,reviewer,collaborators,
+                    priority,dueAt,criteria,meetingId,segmentId,requestId,confirmed,null,null,null);
+        }
         public Input { confirmed = Boolean.TRUE.equals(confirmed); }
     }
 
@@ -33,10 +44,11 @@ public final class TaskModels {
     /** Loaded from the database only. HTTP and tool callers cannot bind status, actor or source data. */
     public static final class Task {
         public String id, unitId, projectId, parentId, creator, owner, reviewer, title, description, priority,
-                criteria, status, lastNote, meetingId, segmentId, sourceType;
+                criteria, status, lastNote, meetingId, segmentId, sourceType, sourceId;
+        public boolean transferPending, delegatedReview;
         public long version;
         public int progress;
-        public Instant createdAt, updatedAt, dueAt, requestedDueAt;
+        public Instant createdAt, updatedAt, plannedStartAt, dueAt, requestedDueAt;
         public List<String> dependencyIds = new ArrayList<>(), collaborators = new ArrayList<>(),
                 risks = new ArrayList<>(), actions = new ArrayList<>();
     }
@@ -44,7 +56,7 @@ public final class TaskModels {
     public record Activity(long version, String action, String actor, Instant createdAt, String fromStatus,
                            String toStatus, String reason, String note, Integer progress, String nextStep,
                            Instant eta, String evidenceUrl, String noEvidenceReason, String owner, Instant dueAt,
-                           Instant requestedDueAt, Attachment attachment) {}
+                           Instant requestedDueAt, Attachment attachment, Instant plannedStartAt, String criteria) {}
     public record Related(String id, String title, String status) {}
     public record Detail(Task task, List<Activity> history, Map<String,Object> source, Related parent,
                          List<Related> dependencies, List<Related> children) {}

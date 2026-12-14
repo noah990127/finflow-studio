@@ -55,13 +55,14 @@ export function reviewersInScope(directory: Directory, unitId: string, projectId
 
 export const actionLabels: Record<string, string> = {
   HANDOVER: '交接验收与协作', CREATE: '创建任务', DRAFT: '保存草稿', CONFIRM: '确认任务', ASSIGN: '指派负责人',
+  REQUEST_TRANSFER: '申请转派', WITHDRAW_TRANSFER: '撤回转派申请', APPROVE_TRANSFER: '同意并转派', DENY_TRANSFER: '拒绝转派',
   CLAIM: '认领任务', REJECT: '拒绝认领', PROGRESS: '更新进展', BLOCK: '上报阻塞', GUIDANCE: '协调意见',
   RESUME: '解除阻塞', EXTEND: '申请延期', APPROVE_EXTENSION: '同意延期', DENY_EXTENSION: '拒绝延期',
   SUBMIT: '提交验收', RETURN: '退回修改', ACCEPT: '验收通过', CANCEL: '取消任务', REMIND: '提醒跟进',
 }
 
 export function needsReason(action: string, owner: string) {
-  return ['BLOCK', 'REJECT', 'RETURN', 'CANCEL', 'EXTEND', 'DENY_EXTENSION', 'HANDOVER'].includes(action)
+  return ['BLOCK', 'REJECT', 'RETURN', 'CANCEL', 'EXTEND', 'DENY_EXTENSION', 'HANDOVER', 'DENY_TRANSFER', 'REQUEST_TRANSFER'].includes(action)
     || (action === 'ASSIGN' && !!owner)
 }
 
@@ -82,7 +83,7 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
   }
   if (needsReason(action, task.owner) && !reason.trim()) throw new Error('请填写原因')
   if (reason.trim()) input.reason = reason.trim()
-  if (action === 'ASSIGN') {
+  if (action === 'ASSIGN' || action === 'APPROVE_TRANSFER') {
     if (!owner || (owner === task.owner && task.status !== 'REJECTED_CLAIM')) throw new Error('请选择新的负责人')
     if (owner === task.reviewer) throw new Error('负责人和验收人需要由不同成员担任')
     input.owner = owner
@@ -138,7 +139,7 @@ export function progressHint(text: string) {
 }
 
 export function nextActions(task: Pick<Task, 'actions' | 'status' | 'owner'>) {
-  const ordering = ['CLAIM', 'CONFIRM', 'PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN', 'RESUME', 'GUIDANCE', 'APPROVE_EXTENSION',
-    'DENY_EXTENSION', 'REJECT', 'REMIND', 'ASSIGN', 'EXTEND', 'BLOCK', 'HANDOVER', 'CANCEL']
+  const ordering = ['APPROVE_TRANSFER', 'DENY_TRANSFER', 'CLAIM', 'CONFIRM', 'PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN', 'RESUME', 'GUIDANCE', 'APPROVE_EXTENSION',
+    'DENY_EXTENSION', 'REJECT', 'REMIND', 'ASSIGN', 'EXTEND', 'BLOCK', 'REQUEST_TRANSFER', 'WITHDRAW_TRANSFER', 'HANDOVER', 'CANCEL']
   return ordering.filter(action => task.actions.includes(action))
 }

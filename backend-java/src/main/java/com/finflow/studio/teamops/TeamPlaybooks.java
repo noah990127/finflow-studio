@@ -153,7 +153,41 @@ public class TeamPlaybooks {
         // Never copy submission text into the fields to be published.
         Content content = prior == null ? new Content(TeamIntakeRules.clip(task.title,160),task.title,"",task.criteria,"")
                 : prior.content();
+        // Only a project manager can see the entire delivery chain. Keep raw notes, identities and
+        // files out of the draft, and never replace an author's previous edition.
+        if (manager && baseVersion==0) content=retrospective(scope,task,content);
         return privateResponse(new Draft(taskId,task.version,task.projectId,content,submitted,baseVersion,prior,manager));
+    }
+
+    private Content retrospective(Scope scope,TaskModels.Task source,Content fallback) {
+        record Part(String id,String goal,String title,String criteria,String state,boolean late,int revisions) {}
+        var rows=db.sql("""
+                select t.id,e.goal,t.title,t.criteria,t.status,t.updated_at>t.due_at as late,
+                  (select count(*) from team_activity a where a.tenant_id=t.tenant_id and a.task_id=t.id
+                     and a.action='RETURN') as revisions
+                from team_execution_item anchor join team_execution e on e.tenant_id=anchor.tenant_id and anchor.plan_id=e.id
+                  join team_execution_item i on i.tenant_id=e.tenant_id and i.plan_id=e.id
+                  join team_task t on t.id=i.task_id and t.tenant_id=i.tenant_id and t.project_id=e.project_id
+                where anchor.tenant_id=? and anchor.task_id=? and e.project_id=? order by i.step_no
+                """).params(scope.tenant(),source.id,source.projectId).query((r,i)->new Part(r.getString(1),r.getString(2),
+                r.getString(3),r.getString(4),r.getString(5),r.getBoolean(6),r.getInt(7))).list();
+        if (rows.isEmpty() || !rows.getLast().id.equals(source.id) || rows.stream().anyMatch(r->!"ACCEPTED".equals(r.state)))
+            return fallback;
+        var steps=new StringJoiner("\n");
+        var checks=new StringJoiner("\n");
+        var lessons=new StringJoiner("\n");
+        int index=0;
+        for (var r:rows) {
+            index++;
+            steps.add(index+"、"+r.title);
+            checks.add(index+"、"+TeamIntakeRules.clip(r.criteria,230));
+            if (r.revisions>0) lessons.add("步骤 "+index+" 曾退回 "+r.revisions+" 次，可在交付前先核对验收条件。");
+            if (r.late) lessons.add("步骤 "+index+" 验收晚于期限，请预留核对和修改时间。");
+        }
+        String goal=rows.getFirst().goal;
+        var parts=List.of(goal,steps.toString(),checks.toString(),lessons.toString());
+        if (parts.stream().anyMatch(s->PRIVATE.matcher(s).find())) return fallback;
+        return new Content(TeamIntakeRules.clip(goal,160),goal,steps.toString(),checks.toString(),lessons.toString());
     }
 
     private static Content checked(Content raw) {

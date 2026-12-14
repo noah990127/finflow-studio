@@ -19,6 +19,10 @@ function submitted(task: Task) {
 }
 
 function nextAction(task: Task) {
+  if (task.actions.includes('APPROVE_TRANSFER')) return '审批转派'
+  if (task.risks.includes('TEAM_INACTIVE')) return '交接验收与协作'
+  if (task.risks.includes('OWNER_INACTIVE')) return '改派负责人'
+  if (task.delegatedReview) return '代理验收'
   if (task.actions.includes('GUIDANCE')) return '给出协调意见'
   if (task.actions.includes('ASSIGN') && ['UNASSIGNED','REJECTED_CLAIM'].includes(task.status)) return '安排负责人'
   if (task.actions.includes('CLAIM')) return '去认领'
@@ -59,7 +63,9 @@ function nextAction(task: Task) {
             <span><i :style="{width: (submitted(task) ? 100 : task.progress) + '%'}"/></span>{{ submitted(task) ? 100 : task.progress }}%
           </span>
         </span>
-        <span v-if="nextAction(task) && (mine || ['BLOCKED','EXTENSION_REQUESTED','SUBMITTED','UNASSIGNED','REJECTED_CLAIM'].includes(task.status))" class="next">{{ nextAction(task) }}</span>
+        <span v-if="nextAction(task) && (mine || task.actions.includes('APPROVE_TRANSFER') || task.risks.includes('OWNER_INACTIVE')
+          || task.risks.includes('TEAM_INACTIVE') || ['BLOCKED','EXTENSION_REQUESTED','SUBMITTED','UNASSIGNED','REJECTED_CLAIM'].includes(task.status))"
+          class="next">{{ nextAction(task) }}</span>
         <ChevronRight :size="15" color="#8497af"/>
       </button>
     </section>

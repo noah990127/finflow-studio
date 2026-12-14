@@ -96,7 +96,7 @@ onBeforeUnmount(() => { mounted = false; clearWrites() })
     <main v-if="loading" class="team-empty" role="status">正在读取组织信息…</main>
     <TeamSpace v-else-if="current && !issue" :key="current.id" :tenant="current" :account="account" :admin="!!admin"
       :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
-      :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
+      :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
       @accounts="accounts = true" @reload="load"/>
     <main v-else class="welcome team-box">
       <Building2 :size="30" color="#215fc8"/>

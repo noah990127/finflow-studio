@@ -32,6 +32,7 @@ public class TeamDecisionBrief {
             仅输出 JSON，结构为 {"options":[{"title":"方案名称","impact":"取舍和影响"}],"recommendation":"建议及依据"}。
             标题不超过120字，影响与建议分别不超过1000字，禁止输出链接、代码或额外字段。
             """;
+    private final TeamGovernance governance;
     private final WorkerClient worker;
     private final TeamDirectory directory;
     private final TeamDecisions decisions;
@@ -42,8 +43,9 @@ public class TeamDecisionBrief {
     private final Semaphore slots = new Semaphore(4);
 
     public TeamDecisionBrief(WorkerClient worker, TeamDirectory directory, TeamDecisions decisions, TaskQuery tasks,
-                             JdbcTemplate db, ObjectMapper json,
+                             JdbcTemplate db, ObjectMapper json, TeamGovernance governance,
                              @Value("${finflow.teamops.decision-model-base-url:}") String approved) {
+        this.governance = governance;
         this.worker = worker;
         this.directory = directory;
         this.decisions = decisions;
@@ -97,7 +99,7 @@ public class TeamDecisionBrief {
                 throw new IllegalStateException("本次生成已发起，请核对原请求结果");
             }
             String hash = "", outcome = "FAILED";
-            try {
+            try (var run = governance.start(tenant,TeamGovernance.DECISION,"question,title,criteria")) {
                 Map<String,Object> snapshot;
                 try {
                     snapshot = worker.fixedWorkModel("snapshot",Map.of(),Duration.ofSeconds(5));
@@ -108,21 +110,20 @@ public class TeamDecisionBrief {
                         || !tools.isEmpty()) throw new IllegalStateException("当前推理服务与组织配置不一致，未发送资料");
                 hash = required(Objects.toString(snapshot.get("hash"),""),128,"推理版本");
                 var model = required(Objects.toString(snapshot.get("model"),""),160,"模型名称");
-                var names = new HashMap<String,String>();
-                // The UI directory excludes some managers and former members. Their names must
-                // still be masked. This tenant-local dictionary never leaves the service.
-                db.query("select username,display_name from team_member where tenant_id=?",
-                        rs -> { names.put(rs.getString(1),rs.getString(2)); },tenant);
+                run.model(snapshot);
+                var names = governance.maskingNames(tenant);
                 var data = input(question,authorize(tenant,id,command.taskVersion),names);
                 Suggestion result;
                 try {
                     var response = worker.fixedWorkModel("execute", Map.of("snapshot",snapshot,
-                            "prompt",PROMPT,"jsonOutput",true,"inputs",data),Duration.ofSeconds(50));
+                            "prompt",PROMPT,"jsonOutput",true,"includeUsage",true,"inputs",data),Duration.ofSeconds(50));
+                    run.receipt(response);
                     result = validate(Objects.toString(response.get("content"),""),model);
                 } catch (RuntimeException failed) {
                     throw new IllegalStateException("推理未完成或草案未通过校验，可继续手动填写");
                 }
                 authorize(tenant,id,command.taskVersion);
+                run.success();
                 outcome = "DRAFT";
                 return result;
             } finally {

@@ -19,9 +19,25 @@ public class TeamDirectory {
                          List<String> skills, String manager, boolean enabled, List<String> teamIds,
                          boolean accountEnabled, int version) {}
     public record Milestone(String name, Instant dueAt, boolean completed) {}
+    public record ProjectPlan(String description, String projectType, String priority, String riskNotes,
+                              String acceptance, List<String> unitIds) {}
     public record Project(String id, String name, String unitId, String owner, String goal, String status,
                           List<String> memberIds, Instant startAt, Instant dueAt, List<Milestone> milestones,
-                          int plannedProgress, int version) {}
+                          int plannedProgress, int version, ProjectPlan plan) {
+        public Project(String id, String name, String unitId, String owner, String goal, String status,
+                       List<String> memberIds, Instant startAt, Instant dueAt, List<Milestone> milestones,
+                       int plannedProgress, int version) {
+            this(id,name,unitId,owner,goal,status,memberIds,startAt,dueAt,milestones,plannedProgress,version,
+                    new ProjectPlan("","","P2","","",List.of()));
+        }
+
+        Project forScope(Scope scope) {
+            if (scope.leader() || plan.unitIds().isEmpty()) return this;
+            var participating = plan.unitIds().stream().filter(scope.managedUnits()::contains).toList();
+            return new Project(id,name,unitId,owner,goal,status,memberIds,startAt,dueAt,milestones,plannedProgress,version,
+                    new ProjectPlan(plan.description(),plan.projectType(),plan.priority(),plan.riskNotes(),plan.acceptance(),participating));
+        }
+    }
     public record Directory(Tenant tenant, List<Unit> units, List<Member> members, List<Project> projects,
                             Set<String> managedUnits, Set<String> managedProjects) {}
     public record Scope(String tenant, String actor, boolean admin, boolean leader, Set<String> managedUnits,
@@ -102,7 +118,7 @@ public class TeamDirectory {
         var tenant = scope.tenant();
         var name = jdbc.sql("select name from team_tenant where id=?").param(tenant).query(String.class).single();
         var units = units(tenant);
-        var projects = projects(tenant, scope.visibleProjects());
+        var projects = projects(tenant, scope.visibleProjects()).stream().map(p -> p.forScope(scope)).toList();
         var visibleUnits = new HashSet<>(scope.managedUnits());
         visibleUnits.add(scope.primaryUnit());
         projects.forEach(p -> visibleUnits.add(p.unitId()));
@@ -235,6 +251,7 @@ public class TeamDirectory {
     List<Project> projects(String tenant, Set<String> ids) {
         if (ids.isEmpty()) return List.of();
         var members = grouped("select project_id,username from team_project_member where tenant_id=:tenant and project_id in (:ids) order by username", tenant, ids);
+        var participating = grouped("select project_id,unit_id from team_project_participant where tenant_id=:tenant and project_id in (:ids) order by unit_id", tenant, ids);
         var milestones = new HashMap<String,List<Milestone>>();
         jdbc.sql("select * from team_milestone where tenant_id=:tenant and project_id in (:ids) order by ordinal")
                 .param("tenant", tenant).param("ids", ids).query((r,i) -> {
@@ -249,7 +266,9 @@ public class TeamDirectory {
                     return new Project(id, r.getString("name"), blank(r.getString("unit_id")), r.getString("owner"),
                             r.getString("goal"), r.getString("status"), members.getOrDefault(id, List.of()),
                             instant(r.getTimestamp("start_at")), instant(r.getTimestamp("due_at")),
-                            milestones.getOrDefault(id, List.of()), r.getInt("planned_progress"), r.getInt("version"));
+                            milestones.getOrDefault(id, List.of()), r.getInt("planned_progress"), r.getInt("version"),
+                            new ProjectPlan(r.getString("description"),r.getString("project_type"),r.getString("priority"),
+                                    r.getString("risk_notes"),r.getString("acceptance"),participating.getOrDefault(id,List.of())));
                 }).list();
     }
 

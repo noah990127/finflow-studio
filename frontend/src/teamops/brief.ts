@@ -62,3 +62,12 @@ export function briefText(brief: Brief, tenant: string, href: string) {
   }
   return lines.join('\n')
 }
+
+// A separate, permission-filtered workspace search. Never reinterpret a task assignment as a report.
+export function reportRequest(input: string) {
+  const text = input.trim().replace(/[。！!？?]+$/, '')
+  const digest = text.match(/^(?:请)?(?:生成|打开|查看)?(?:综合|团队综合|项目综合)(简报|日报|周报)$/)
+  if (digest) return { days: digest[1] === '日报' ? 1 : 7, q: '' }
+  const search = text.match(/^(?:请)?(?:跨来源搜索|搜索团队资料|检索团队资料|搜索纪要|搜索会议纪要|搜索全部来源)[：:\s]+(.{1,100})$/)
+  return search ? { days: 0, q: search[1].trim() } : undefined
+}

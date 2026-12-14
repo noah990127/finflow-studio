@@ -107,3 +107,18 @@ create table if not exists team_org_history (
 );
 
 alter table team_tenant add column if not exists directory_revision bigint not null default 0;
+
+-- Participating departments describe coordination only. They confer no membership or task visibility.
+alter table team_project add column if not exists description text not null default '';
+alter table team_project add column if not exists project_type varchar(60) not null default '';
+alter table team_project add column if not exists priority varchar(2) not null default 'P2';
+alter table team_project add column if not exists risk_notes text not null default '';
+alter table team_project add column if not exists acceptance text not null default '';
+create table if not exists team_project_participant (
+    tenant_id varchar(64) not null,
+    project_id varchar(64) not null,
+    unit_id varchar(64) not null,
+    primary key(tenant_id,project_id,unit_id),
+    foreign key(tenant_id,project_id) references team_project(tenant_id,id),
+    foreign key(tenant_id,unit_id) references team_unit(tenant_id,id)
+);
