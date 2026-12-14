@@ -71,8 +71,16 @@ export function workResults(work: AgentWork, state?: FixedWorkState | null, stag
               versions: versions.map(o => ({ ref: o.file, runId: o.run.id, createdAt: o.run.createdAt, status: o.status })) }
           })
         }
+        // Retries may return the same immutable version. Keep each run in the execution log.
+        const seen = new Set<string>()
+        const distinct = outputs.filter(({file,status}) => {
+          const key = JSON.stringify([file.resourceId, file.version, status])
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
         return [{ key: contract.stepId, title: contract.title, scope: contract.scope,
-          versions: outputs.map(o => ({ ref: o.file, runId: o.run.id, createdAt: o.run.createdAt, status: o.status })) }]
+          versions: distinct.map(o => ({ ref: o.file, runId: o.run.id, createdAt: o.run.createdAt, status: o.status })) }]
       })
       // A replay of another business stage is not evidence that this stage
       // has replay outputs. Never replace its saved files with empty slots.

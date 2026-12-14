@@ -25,8 +25,12 @@ import java.util.concurrent.CancellationException;
 
 @Service
 public class FixedWorkService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RunObservations observations;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.finflow.studio.business.BusinessService businessObjects;
     private final ProjectService projects;
     private final WorkspaceResourceService workspace;
     private final KnowledgeService knowledge;
@@ -110,13 +114,16 @@ public class FixedWorkService {
     private FixedInteractionService interactions;
     public record Run(String id, String definitionId, String status, Map<String, Bound> snapshot,
                       List<StageResult> stages, String error, Instant createdAt, List<AgentWorkService.Stage> businessStages,
-                      FixedInteractionService.Interaction interaction, String actor, String inputText, String shareId, String parentRunId, int queuePosition, FixedWorkQuality.Report quality, boolean canResume, String resumeBlockedReason, String requestId) { }
+                      FixedInteractionService.Interaction interaction, String actor, String inputText, String shareId, String parentRunId, int queuePosition, FixedWorkQuality.Report quality, boolean canResume, String resumeBlockedReason, String requestId, String recoveryAction) { }
     public record Preparation(String state, String message, String sourceTaskId, String sourceGoal) { }
     public record State(Definition definition, List<Run> runs, List<TechnicalArtifactService.Artifact> artifacts, Preparation preparation, WorkflowCaptureService.Capture capture) {
         public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts) { this(definition,runs,artifacts,null,null); }
         public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts,Preparation preparation) { this(definition,runs,artifacts,preparation,null); }
     }
-    public record Start(String definitionId, String requestId) { }
+    public record Start(String definitionId, String requestId, Map<String,String> inputs) {
+        public Start(String definitionId,String requestId){this(definitionId,requestId,Map.of());}
+        public Start { inputs=inputs==null?Map.of():Map.copyOf(inputs); }
+    }
     public record PreflightIssue(String stepId, String title, String message) { }
     public record Preflight(boolean ready, String definitionId, List<PreflightIssue> issues) { }
     public Preflight preflight(String project, String session) {
@@ -327,6 +334,80 @@ public class FixedWorkService {
                 .param("session", session).param("project", project).param("actor", ActorContext.current()).query(Integer.class).single() != 1)
             throw new IllegalArgumentException("工作不属于当前项目或用户");
     }
+    public record SavedDownload(String id, String name) { }
+
+    List<SavedDownload> savedDownloads(String project, String session, String run) {
+        authorize(project, session);
+        var interaction = interactions.get(run);
+        // Older runs retained the final interaction before per-task observations existed.
+        var lastTask = interaction != null && "GUIDED_BROWSER".equals(interaction.kind()) ? interaction.taskId() : "";
+        return jdbc.sql("""
+                select distinct f.id, f.name from fixed_work_run r
+                join fixed_work_definition def on def.id=r.definition_id
+                join guided_browser_download receipt on receipt.task_id=:lastTask or exists (
+                    select 1 from guided_attempt_observation a where a.run_id=r.id and a.task_id=receipt.task_id)
+                join file_resource f on f.id=receipt.resource_id and f.project_id=def.project_id
+                where r.id=:run and r.session_id=:session and def.project_id=:project
+                order by f.name, f.id
+                """).param("lastTask",lastTask).param("run",run).param("session",session).param("project",project)
+                .query((rs,n) -> new SavedDownload(rs.getString("id"),rs.getString("name"))).list();
+    }
+    List<RunObservations.Usage> usage(String project, String session, String run) {
+        authorize(project,session);
+        boolean allowed = jdbc.sql("""
+            select count(*) from (
+                select r.id from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id
+                where r.id=:run and r.session_id=:session and d.project_id=:project
+                union all select r.id from assistant_run r join assistant_plan p on p.id=r.plan_id
+                join assistant_context_snapshot c on c.id=p.context_snapshot_id
+                where r.id=:run and r.session_id=:session and c.project_id=:project
+            ) scoped
+            """).param("run",run).param("session",session).param("project",project).query(Integer.class).single()>0;
+        if (!allowed) throw new IllegalArgumentException("执行记录不存在");
+        var rows = new ArrayList<>(observations.usage(session,run));
+        // Older Codex turns already stored numeric receipts but no per-call identifiers.
+        var legacy = jdbc.sql("select payload_json from assistant_event where session_id=:s and run_id=:r and event_type='agent.usage'")
+            .param("s",session).param("r",run).query(String.class).list();
+        long count=0,input=0,output=0,cached=0;
+        for (String raw:legacy) {
+            var data=json.readTree(raw);
+            if (data.has("callId") || !data.path("inputTokens").isIntegralNumber() || !data.path("outputTokens").isIntegralNumber()) continue;
+            count++; input+=data.path("inputTokens").asLong(); output+=data.path("outputTokens").asLong();
+            cached+=data.path("cachedInputTokens").asLong(0);
+        }
+        if (count>0) rows.add(new RunObservations.Usage("历史已回报用量","Codex",count,count,input,output,cached,0,0,0));
+        return rows;
+    }
+
+    record TurnUsage(List<RunObservations.Usage> rows,boolean active) {}
+    TurnUsage turnUsage(String project,String session,String run) {
+        var rows=new ArrayList<>(usage(project,session,run));
+        boolean active=false;
+        // Only follow the server-issued dispatch receipt for this specific turn.
+        var child=jdbc.sql("select effects_json from assistant_run where id=:r and session_id=:s")
+            .param("r",run).param("s",session).query(String.class).optional()
+            .map(raw->json.readTree(raw).path("fixedRunId").asString("")).orElse("");
+        if(!child.isBlank()){
+            var status=jdbc.sql("select status from fixed_work_run where id=:id and session_id=:s")
+                .param("id",child).param("s",session).query(String.class).optional();
+            if(status.isPresent()){
+                rows.addAll(observations.usage(session,child));
+                active=Set.of("RUNNING","QUEUED","CANCEL_REQUESTED").contains(status.get());
+            }
+        }
+        return new TurnUsage(rows,active);
+    }
+
+    private java.util.function.Consumer<Map<String,Object>> observeModel(String session,String run,String stage,
+            java.util.function.Consumer<Map<String,Object>> progress) {
+        var repairing = new java.util.concurrent.atomic.AtomicBoolean();
+        return event -> {
+            var phase = event.get("phase");
+            if ("model_validation".equals(phase) || "quality_revision".equals(phase)) repairing.set(true);
+            if (!observations.record(session,run,stage,repairing.get(),event)) progress.accept(event);
+        };
+    }
+
     private void lock(String session) {
         jdbc.sql("select id from assistant_session where id=:id for update").param("id", session).query(String.class).single();
     }
@@ -588,15 +669,22 @@ public class FixedWorkService {
                     : stages.stream().filter(f->f.id().equals(s.id())).findFirst().orElse(s)).toList();
             var result=new LinkedHashMap<>(work.result());
             if (!active && merged.stream().anyMatch(st->"SUCCEEDED".equals(st.status())) && merged.stream().anyMatch(st->!"SUCCEEDED".equals(st.status()))) result.put("workStatus","MIXED_PARTIAL");
-            return new AgentWorkService.Work(work.id(),work.sessionId(),work.goal(),active?latest.status():work.status(),work.resultSummary(),work.title(),work.createdAt(),merged,result);
+            return new AgentWorkService.Work(work.id(),work.sessionId(),work.goal(),active?latest.status():work.status(),work.resultSummary(),work.title(),work.createdAt(),merged,result,work.description());
         }
         return new AgentWorkService.Work(work.id(), work.sessionId(), work.goal(), latest.status(), latest.error(), work.title(),
-                work.createdAt(), stages, Map.of("fixedRunId", latest.id(), "definitionId", latest.definitionId()));
+                work.createdAt(), stages, Map.of("fixedRunId", latest.id(), "definitionId", latest.definitionId()), work.description());
     }
     public List<Map<String,Object>> executionProgress(String project, String session, String run) {
         authorize(project, session);
         getRun(project, session, run); // Enforce project/session/run ownership before reading task evidence.
         return browserAgent.executionProgress(session, run);
+    }
+    public record Revision(String id,int version,boolean verified,Instant createdAt) {}
+    public List<Revision> versions(String project,String session){
+        authorize(project,session);
+        return jdbc.sql("select id,version,verified,created_at from fixed_work_definition where project_id=:p and session_id=:s order by version desc")
+                .param("p",project).param("s",session)
+                .query((r,n)->new Revision(r.getString(1),r.getInt(2),r.getBoolean(3),r.getTimestamp(4).toInstant())).list();
     }
     public Definition definition(String project, String session, String id) {
         authorize(project, session);
@@ -651,7 +739,11 @@ public class FixedWorkService {
                 rs.getString("error"), rs.getTimestamp("created_at").toInstant(),
                 BusinessWorkProjection.project(json.readValue(implementation, FixedWorkDefinition.class), stages), interaction,
                 rs.getString("actor_id"), rs.getString("input_text"), rs.getString("share_id"), rs.getString("parent_run_id"), position,
-                json.readValue(rs.getString("quality_json"), FixedWorkQuality.Report.class), blocked.isEmpty(), blocked, rs.getString("request_id"));
+                json.readValue(rs.getString("quality_json"), FixedWorkQuality.Report.class), blocked.isEmpty(), blocked, rs.getString("request_id"),
+                blocked.isEmpty()?"RESUME":Set.of("FAILED","CANCELED").contains(status) && stages.stream().anyMatch(stage ->
+                    Set.of("FAILED","CANCELED").contains(stage.status()) && !stage.error().isBlank() &&
+                    definition.steps().stream().anyMatch(step->step.id().equals(stage.id()) && !safeToRepeat(step))) &&
+                    !reviewed(runId)?"VERIFY":"NONE");
     }
     public void controlInteraction(String project, String session, String runId, String taskId, int promptId, String action) {
         authorize(project, session);
@@ -775,6 +867,43 @@ public class FixedWorkService {
                 .param("id", runId).query(Integer.class).single() == 0 && published.isBlank())
             throw new UnpublishedWork();
     }
+    /** Small, constrained routing request. A non-match leaves the normal planner in charge. */
+    Map<String,Object> progressPlan(String project,String session,String run,String goal,
+            com.finflow.studio.workspace.WorkspaceModels.Response workspace) {
+        var current=latestDefinition(project,session);
+        if(current!=null && current.implementation().steps().stream().noneMatch(s->"TOOL".equals(s.kind())
+                && "object.merge_file".equals(FixedToolCall.parse(json,s).tool())))return null;
+        if(!ProgressPlan.candidate(goal,current!=null)) return null;
+        var sources=ProgressPlan.sources(workspace);
+        if(sources.isEmpty() || sources.size()>40) return null;
+        var request=modelRequest(session);
+        request.put("prompt",ProgressPlan.ROUTE);
+        request.put("jsonOutput",true);
+        var names=new LinkedHashMap<String,String>();
+        for(int i=0;i<sources.size();i++)names.put(Integer.toString(i),sources.get(i).name());
+        request.put("inputs",Map.of("业务需求",goal,"当前工作",current==null?"尚未创建":current.implementation().title(),
+                "候选资料（序号从0开始）",json.writeValueAsString(names)));
+        tools.jackson.databind.JsonNode choice;
+        try {
+            request.put("snapshot",worker.fixedWorkModel("snapshot",modelRequest(session)));
+            var answer=worker.fixedWorkModelStreaming(request,observeModel(session,run,"识别业务需求",e->{}));
+            choice=ModelJsonOutput.validate(json,Objects.toString(answer.get("content"),""),List.of());
+        } catch(RuntimeException unavailable) { return null; }
+        if(!choice.path("intent").asString("").equals(current==null?"create":"update"))return null;
+        var number=choice.path("source");
+        if(!number.isIntegralNumber() || number.asLong()<0 || number.asLong()>=sources.size())return null;
+        var file=sources.get(number.asInt());
+        String title=current==null?choice.path("title").asString(""):current.implementation().title();
+        if(title.isBlank() || title.length()>40)title="事项跟踪与进展汇报";
+        var plan=ProgressPlan.build(session,title,file.id());
+        // A user-edited implementation must not be silently replaced by the recipe.
+        if(current!=null && reusableInputs(current.implementation(),ComponentCompiler.compile(run,plan,json))==null)return null;
+        var graph=new LinkedHashMap<String,Object>();
+        graph.put("title",title);graph.put("components",plan.components());graph.put("businessStages",plan.businessStages());
+        graph.put("description","按资料更新任务负责人、进度和阻塞原因，保留历史，汇总人员剩余工时与待协调事项。");
+        return graph;
+    }
+
     private Map<String, Object> modelRequest(String session) {
         var config = models.resolve(session);
         return config.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(Map.of("configuration", config));
@@ -811,7 +940,24 @@ public class FixedWorkService {
                             && (share == null || share.equals(r.shareId()))).findFirst().orElse(null);
             var overrides = new LinkedHashMap<String, String>();
             var definition = latestDefinition(project, session);
-            if (previous != null && definition != null && !previous.inputText().isBlank()) {
+            if(!request.inputs().isEmpty()){
+                if(share!=null || definition==null || !definition.id().equals(request.definitionId()))
+                    throw new IllegalArgumentException("当前版本不支持替换输入");
+                var allowed=new HashSet<String>();
+                var protectedIds=new HashSet<String>();
+                for(var step:definition.implementation().steps()) {
+                    var call="TOOL".equals(step.kind())?FixedToolCall.parse(json,step):null;
+                    for(var input:step.inputs()) if(input.resourceId()!=null && !input.resourceId().isBlank()){
+                        if(input.previousOutput()!=null && !input.previousOutput().isBlank() ||
+                                call!=null && "table.update".equals(call.tool()) && input.alias().equals(call.arguments().get("input")))
+                            protectedIds.add(input.resourceId());
+                        else allowed.add(input.resourceId());
+                    }
+                }
+                allowed.removeAll(protectedIds);
+                if(!allowed.containsAll(request.inputs().keySet())) throw new IllegalArgumentException("只能替换当前工作流的普通输入资料");
+                overrides.putAll(request.inputs());
+            } else if (previous != null && definition != null && !previous.inputText().isBlank()) {
                 for (var step : definition.implementation().steps()) for (var input : step.inputs()) {
                     if (input.resourceId() == null || input.resourceId().isBlank()
                             || (input.previousOutput() != null && !input.previousOutput().isBlank())) continue;
@@ -821,7 +967,7 @@ public class FixedWorkService {
                 }
             }
             return start(project, session, request, "", overrides, initiator,
-                    previous == null ? "" : previous.inputText(), share == null ? "" : share);
+                    previous == null || !request.inputs().isEmpty() ? "" : previous.inputText(), share == null ? "" : share);
         });
     }
     /** First-run document generation, independent of definition publication.
@@ -1134,6 +1280,40 @@ public class FixedWorkService {
         return content;
     }
 
+    /** A document renderer consumes a typed document, so diagnose structural errors
+     * while the producing step can still be repaired, before saving a broken input. */
+    static boolean feedsDocument(ObjectMapper mapper, FixedWorkDefinition plan, String stepId) {
+        for(var consumer:plan.steps()) {
+            if(!"TOOL".equals(consumer.kind()) || consumer.inputs().stream().noneMatch(i->stepId.equals(i.stepId()))) continue;
+            var call=FixedToolCall.parse(mapper,consumer);
+            if("document.render".equals(call.tool()) && call.arguments().get("document") instanceof Map<?,?> binding
+                    && !binding.containsKey("path") && "json".equals(binding.get("as"))
+                    && consumer.inputs().stream().anyMatch(i->stepId.equals(i.stepId()) && i.alias().equals(binding.get("$input"))))
+                return true;
+        }
+        return false;
+    }
+
+    static void validateDocument(ObjectMapper mapper, tools.jackson.databind.JsonNode tree,
+            List<FixedWorkDefinition.QualityCheck> checks,String stepId) {
+        // Only a declared layout option can be supplied by the system. Never edit business assertions.
+        for(var rule:checks) if(stepId.equals(rule.stepId()) && "JSON_EQUALS".equals(rule.type())
+                && "/presentationBrief/include_cover".equals(rule.path()) && mapper.readTree(rule.expected()).isBoolean()
+                && tree.path("presentationBrief") instanceof tools.jackson.databind.node.ObjectNode brief)
+            brief.put("include_cover",mapper.readTree(rule.expected()).asBoolean());
+        if(!tree.path("sections").isArray() || tree.path("sections").isEmpty())
+            throw new ModelJsonOutput.Invalid("请提供非空章节数组 sections");
+        for(var section:tree.path("sections")) {
+            if(!section.path("heading").isString() || section.path("heading").asString().isBlank())
+                throw new ModelJsonOutput.Invalid("每个章节必须提供标题 heading");
+            var refs=section.path("citations");
+            if(refs.isMissingNode() || refs.isNull())continue;
+            if(!refs.isArray()) throw new ModelJsonOutput.Invalid("citations 需要引用对象数组");
+            for(var ref:refs) if(!ref.isObject() || !ref.path("id").isString() && !ref.path("url").isString())
+                throw new ModelJsonOutput.Invalid("章节 citations 只能包含有真实 id 或 url 的引用对象。发言原文写在正文，不可作为字符串引用或编造编号");
+        }
+    }
+
     private String generateJsonContent(FixedWorkDefinition plan, FixedWorkDefinition.Step step,
                                        Map<String,Object> request, Runnable check,
                                        java.util.function.Consumer<Map<String,Object>> progress, boolean validateChecks) {
@@ -1142,6 +1322,8 @@ public class FixedWorkService {
         var instruction = "\n本阶段只返回一个完整 JSON 对象，不要代码围栏、注释或报告正文。";
         if (!required.isEmpty()) instruction += "必填路径（JSON Pointer）：" +
                 json.writeValueAsString(required.stream().map(FixedWorkDefinition.QualityCheck::path).toList()) + "。";
+        boolean renderInput=feedsDocument(json,plan,step.id());
+        if(renderInput) instruction+="章节 citations 需要有真实 id 或 url 的引用对象数组，原话写入正文，禁止编造编号。";
         request.put("jsonOutput", true);
         String feedback = "";
         for (int attempt = 1; ; attempt++) {
@@ -1153,6 +1335,11 @@ public class FixedWorkService {
             if (raw.length() > 500000) throw new IllegalStateException("模型成果超过允许大小，未保存本阶段");
             try {
                 var tree = ModelJsonOutput.validate(json, raw, required);
+                if(renderInput)validateDocument(json,tree,plan.checks(),step.id());
+                if (ProgressPlan.EXTRACT.equals(step.code())) {
+                    var inputs=(Map<?,?>)request.get("inputs");
+                    ProgressPlan.validateChanges(tree,Objects.toString(inputs.get("source"),""));
+                }
                 // Never ask the model to change a business value to pass an equality check.
                 if (validateChecks) {
                     for (var rule : plan.checks()) {
@@ -1300,9 +1487,9 @@ public class FixedWorkService {
                 phases.set(i,new StageResult(step.id(),step.title(),"RUNNING",List.copyOf(boundInputs.values()),null,""));
                 saveGeneration(job,sourceRun,phases,"RUNNING","");
                 final int index=i;var completed=phases.stream().filter(p->"SUCCEEDED".equals(p.status())).count();
-                java.util.function.Consumer<Map<String,Object>> phaseProgress=event->{
+                java.util.function.Consumer<Map<String,Object>> phaseProgress=observeModel(session,sourceRun,step.title(),event->{
                     var enriched=new LinkedHashMap<String,Object>(event);enriched.put("generationId",job.id());enriched.put("phaseTitle",step.title());enriched.put("phaseIndex",index+1);enriched.put("phaseCount",phases.size());enriched.put("completedPhases",completed);progress.accept(enriched);check.run();
-                };
+                });
                 StageResult committed;
                 if("QUALITY".equals(step.kind())){
                     var key=generationQualityKey(job.id(),step);
@@ -1362,6 +1549,53 @@ public class FixedWorkService {
         return Map.of("artifacts",outputs,"implementation",plan,"modelSnapshot",plan.modelSnapshot(),"generationId",job.id(),"phaseCount",phases.size());
     }
 
+    Run dispatchCompiled(String sourceRun,FixedWorkDefinition proposal,int base) {
+        var session=jdbc.sql("select session_id from assistant_run where id=:r and status='RUNNING'")
+                .param("r",sourceRun).query(String.class).single();
+        var project=projectForRun(sourceRun);
+        lock(session);
+        var previous=latestDefinition(project,session);
+        if((previous==null?0:previous.version())!=base) throw new IllegalStateException("工作流版本已变化，请重新确认");
+        if(previous!=null) {
+            var overrides=reusableInputs(previous.implementation(),proposal);
+            if(overrides!=null) {
+                String requestId=UUID.nameUUIDFromBytes((sourceRun+":"+previous.id()).getBytes(StandardCharsets.UTF_8)).toString();
+                return start(project,session,new Start(previous.id(),requestId),sourceRun,overrides,ActorContext.current(),"","");
+            }
+        }
+        var definition=publish(sourceRun,Map.of("implementation",proposal,"expected_version",base));
+        var fixed=startForAgent(sourceRun);
+        if(!definition.id().equals(fixed.definitionId())) throw new IllegalStateException("执行版本已发生变化");
+        return fixed;
+    }
+
+    // The whole graph must agree, including validation rules. Only file identities may vary.
+    Map<String,String> reusableInputs(FixedWorkDefinition prior,FixedWorkDefinition next) {
+        if(!prior.title().equals(next.title()) || !prior.businessStages().equals(next.businessStages())
+                || !prior.results().equals(next.results()) || !prior.checks().equals(next.checks())
+                || !Objects.equals(prior.inputGuide(),next.inputGuide()) || prior.steps().size()!=next.steps().size())return null;
+        var overrides=new LinkedHashMap<String,String>();
+        for(int i=0;i<prior.steps().size();i++) {
+            var old=prior.steps().get(i);var fresh=next.steps().get(i);
+            if(!old.id().equals(fresh.id()) || !old.kind().equals(fresh.kind()) || !old.title().equals(fresh.title())
+                    || !old.outputName().equals(fresh.outputName())
+                    || !old.code().equals(fresh.code()) && (!"TOOL".equals(old.kind())
+                        || !json.readTree(old.code()).equals(json.readTree(fresh.code())))
+                    || old.inputs().size()!=fresh.inputs().size()) return null;
+            for(int n=0;n<old.inputs().size();n++) {
+                var a=old.inputs().get(n);var b=fresh.inputs().get(n);
+                if(a.resourceId()==null || a.resourceId().isBlank() || a.previousOutput()!=null) {
+                    if(!a.equals(b))return null;
+                    continue;
+                }
+                if(b.resourceId()==null || b.resourceId().isBlank() || b.previousOutput()!=null ||
+                        !a.alias().equals(b.alias()) || !Objects.equals(a.stepId(),b.stepId()))return null;
+                var mapped=overrides.putIfAbsent(a.resourceId(),b.resourceId());
+                if(mapped!=null && !mapped.equals(b.resourceId()))return null;
+            }
+        }
+        return overrides;
+    }
     Run startForAgent(String sourceRun) {
         var session = jdbc.sql("select session_id from assistant_run where id=:id and status='RUNNING'")
                 .param("id", sourceRun).query(String.class).single();
@@ -1399,7 +1633,19 @@ public class FixedWorkService {
             lock(session);
             var existing = jdbc.sql("select id from fixed_work_run where session_id=:session and request_id=:request")
                     .param("session", session).param("request", request.requestId()).query(String.class).optional();
-            if (existing.isPresent()) return existing.get();
+            if (existing.isPresent()) {
+                var prior=getRun(project,session,existing.get());
+                if(!prior.definitionId().equals(request.definitionId()))throw new IllegalArgumentException("重复请求版本不一致");
+                if(!request.inputs().isEmpty()){
+                    var impl=definition(project,session,prior.definitionId()).implementation();
+                    for(var step:impl.steps()) for(var input:step.inputs()) if(input.resourceId()!=null && !input.resourceId().isBlank()
+                            && (input.previousOutput()==null || input.previousOutput().isBlank())){
+                        var expected=request.inputs().getOrDefault(input.resourceId(),input.resourceId());
+                        if(!expected.equals(prior.snapshot().get(step.id()+"/"+input.alias()).resourceId()))throw new IllegalArgumentException("重复请求输入不一致");
+                    }
+                }
+                return existing.get();
+            }
             var pendingQuality=generationPreparation(session);
             if(pendingQuality!=null&&"RESUME_GENERATION".equals(pendingQuality.state()))throw new IllegalStateException("已有生成或质量验收断点，请使用继续执行；不要重跑未验收初稿");
             assertNoUnverifiedSubmission(session);
@@ -1492,7 +1738,12 @@ public class FixedWorkService {
         if (capacityActor == null || capacityActor.isBlank()) capacityActor = ActorContext.current();
         if (!capacity.acquire("fixed", capacityActor)) { threads.remove(id, Thread.currentThread()); return; }
         try {
-            int changed = claim(project, session, id) ? 1 : 0;
+            // Keep the original snapshot, queue position and session lease when returning from a human step.
+            var continuation=jdbc.sql("""
+                update guided_checkpoint set state='CONSUMING' where run_id=:run and state='READY'
+                and exists(select 1 from fixed_work_run where id=:run and status='RUNNING')
+                """).param("run",id).update()==1;
+            int changed = continuation || claim(project, session, id) ? 1 : 0;
             if (changed == 0) {
                 jdbc.sql("update fixed_work_run set status='CANCELED', finished_at=:now where id=:id and status='CANCEL_REQUESTED'")
                         .param("id", id).param("now", Instant.now()).update();
@@ -1517,42 +1768,61 @@ public class FixedWorkService {
                     }
                     stages.set(index, new StageResult(step.id(), step.title(), "RUNNING", List.copyOf(inputs.values()), null, ""));
                     saveStages(id, stages);
-                    journal.begin(id, run.definitionId(), implementation, step, index, inputs, safeToRepeat(step));
                     Bound output;
-                    if ("SQL".equals(step.kind())) {
-                        var upstream = new LinkedHashMap<String, Map<String, Object>>();
-                        var aliases = new LinkedHashMap<String, String>();
-                        inputs.forEach((alias, input) -> {
-                            if (!"FILE".equals(input.type())) throw new IllegalArgumentException("SQL输入需要数据文件：" + input.name());
-                            upstream.put(alias, Map.of("fileId", input.resourceId(), "version", input.version())); aliases.put(alias, alias);
-                        });
-                        var result = transforms.execute(project, Map.of("script", step.code(), "inputAliases", aliases, "outputName", step.outputName(), "outputFormat", "csv"), upstream);
-                        output = new Bound(result.resource().id(), result.resource().currentVersion(), result.resource().name(), "FILE");
-                    } else if ("TOOL".equals(step.kind())) {
-                        var texts = new LinkedHashMap<String, String>();
-                        var call=FixedToolCall.parse(json,step);
-                        var fileInputs=FixedToolCall.attachmentBindings(call.arguments()).values();
-                        for (var entry : inputs.entrySet()) if(!fileInputs.contains(entry.getKey())) texts.put(entry.getKey(), readText(entry.getValue()));
-                        output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor());
-                    } else if("QUALITY".equals(step.kind())) {
-                        var key=fixedQualityKey(id,step);
-                        try {
-                            output=artifactQuality.execute(key,project,session,implementation,step,inputs,originalQualityEvidence(implementation,step,(origin,input)->input.stepId()==null?run.snapshot().get(origin.id()+"/"+input.alias()):stages.stream().filter(p->p.id().equals(input.stepId())).map(StageResult::output).findFirst().orElse(null)),()->check(id),event->journal.modelProgress(id,step.id(),event)).receipt();
-                        }finally{
-                            applyQualityCandidates(stages,step,artifactQuality.candidates(key));
-                            saveStages(id,stages);
-                        }
+                    if (continuation) {
+                        var result=jdbc.sql("select result_json from guided_checkpoint where run_id=:id and step_id=:step and state='CONSUMING'")
+                                .param("id",id).param("step",step.id()).query(String.class).single();
+                        var receipt=json.readValue(result,GuidedBrowserService.Result.class);
+                        if(receipt.output()==null) throw new IllegalStateException(receipt.error());
+                        output=receipt.output();
+                        continuation=false;
                     } else {
-                        var texts = new LinkedHashMap<String, String>();
-                        for (var entry : inputs.entrySet()) texts.put(entry.getKey(), readText(entry.getValue()));
-                        if(!run.shareId().isBlank()) texts.put("_execution",json.writeValueAsString(Map.of("actor",run.actor(),"runId",run.id())));
-                        var content=generatePromptContent(session,implementation,step,texts,()->check(id),event->journal.modelProgress(id,step.id(),event),false);
-                        output=savePromptOutput(project,step,content);
+                        journal.begin(id, run.definitionId(), implementation, step, index, inputs, safeToRepeat(step));
+                        if ("SQL".equals(step.kind())) {
+                            var upstream = new LinkedHashMap<String, Map<String, Object>>();
+                            var aliases = new LinkedHashMap<String, String>();
+                            inputs.forEach((alias, input) -> {
+                                if (!"FILE".equals(input.type())) throw new IllegalArgumentException("SQL输入需要数据文件：" + input.name());
+                                upstream.put(alias, Map.of("fileId", input.resourceId(), "version", input.version())); aliases.put(alias, alias);
+                            });
+                            var result = transforms.execute(project, Map.of("script", step.code(), "inputAliases", aliases, "outputName", step.outputName(), "outputFormat", "csv"), upstream);
+                            output = new Bound(result.resource().id(), result.resource().currentVersion(), result.resource().name(), "FILE");
+                        } else if ("TOOL".equals(step.kind())) {
+                            var texts = new LinkedHashMap<String, String>();
+                            var call=FixedToolCall.parse(json,step);
+                            var fileInputs=FixedToolCall.attachmentBindings(call.arguments()).values();
+                            for (var entry : inputs.entrySet()) if(!fileInputs.contains(entry.getKey())) texts.put(entry.getKey(), readText(entry.getValue()));
+                            output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor());
+                        } else if("QUALITY".equals(step.kind())) {
+                            var key=fixedQualityKey(id,step);
+                            try {
+                                output=artifactQuality.execute(key,project,session,implementation,step,inputs,originalQualityEvidence(implementation,step,(origin,input)->input.stepId()==null?run.snapshot().get(origin.id()+"/"+input.alias()):stages.stream().filter(p->p.id().equals(input.stepId())).map(StageResult::output).findFirst().orElse(null)),()->check(id),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event))).receipt();
+                            }finally{
+                                applyQualityCandidates(stages,step,artifactQuality.candidates(key));
+                                saveStages(id,stages);
+                            }
+                        } else {
+                            var texts = new LinkedHashMap<String, String>();
+                            for (var entry : inputs.entrySet()) texts.put(entry.getKey(), readText(entry.getValue()));
+                            if(!run.shareId().isBlank()) texts.put("_execution",json.writeValueAsString(Map.of("actor",run.actor(),"runId",run.id())));
+                            boolean tracking=ProgressPlan.EXTRACT.equals(step.code())
+                                    && texts.containsKey("source") && texts.containsKey("current");
+                            boolean duplicate=tracking && businessObjects.processed(project,ProgressPlan.key(session),texts.get("source"));
+                            if (tracking && !duplicate)
+                                texts.put("current",ProgressPlan.matchingContext(json,texts.get("current")));
+                            var content=duplicate ? json.writeValueAsString(Map.of("changes",List.of(),"duplicate",true))
+                                    : generatePromptContent(session,implementation,step,texts,()->check(id),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event)),false);
+                            output=savePromptOutput(project,step,content);
+                        }
                     }
                     // Keep already-produced outputs visible even if cancellation arrived during a tool call.
                     stages.set(index, new StageResult(step.id(), step.title(), "SUCCEEDED", List.copyOf(inputs.values()), output, ""));
-                    journal.complete(id, step.id(), output);
-                    saveStages(id, stages);
+                    tx.executeWithoutResult(t->{
+                        journal.complete(id, step.id(), output);
+                        saveStages(id, stages);
+                        jdbc.sql("update guided_checkpoint set state='DONE' where run_id=:id and step_id=:step and state='CONSUMING'")
+                                .param("id",id).param("step",step.id()).update();
+                    });
                     checks.removeIf(c -> c.stepId().equals(step.id()));
                     var evaluated = quality.evaluate(implementation, step.id(), output);
                     checks.addAll(evaluated);
@@ -1581,6 +1851,8 @@ public class FixedWorkService {
                         if (!adapted && !firstDemo) jdbc.sql("update fixed_work_definition set verified=true where id=:id").param("id",run.definitionId()).update();
                     }
                 });
+            } catch (GuidedBrowserService.Suspended waiting) {
+                dispatched=false;
             } catch (Exception failure) {
                 Thread.interrupted();
                 var current = jdbc.sql("select status from fixed_work_run where id=:id").param("id", id).query(String.class).single();
@@ -1624,7 +1896,7 @@ public class FixedWorkService {
     private boolean safeToRepeat(FixedWorkDefinition.Step step) {
         if (!"TOOL".equals(step.kind())) return true;
         return Set.of("research.discover","research.fetch","research.collect","document.render","document.markdown","document.model_view","presentation.render",
-                "catalog.read","object.read","object.view","source.pending","external.read","external.verify").contains(FixedToolCall.parse(json,step).tool());
+                "catalog.read","object.read","object.view","object.progress","object.merge_file","source.pending","external.read","external.verify").contains(FixedToolCall.parse(json,step).tool());
     }
     private String resumeBlocked(FixedWorkDefinition definition, List<StageResult> stages, String status,String runId,String session) {
         if (!Set.of("FAILED","CANCELED").contains(status)) return "仅已结束的失败或中止任务可以恢复";
@@ -1636,8 +1908,21 @@ public class FixedWorkService {
         }
         return "";
     }
+    private String verification(String run){
+        return jdbc.sql("select outcome from execution_review where run_id=:id and kind='VERIFICATION' order by created_at desc,id desc limit 1")
+                .param("id",run).query(String.class).optional().orElse("UNKNOWN");
+    }
+    private boolean reviewed(String run){return Set.of("CONFIRMED","NOT_CONFIRMED").contains(verification(run));}
     private boolean browserNotSubmitted(FixedWorkDefinition.Step step,String runId,String session) {
-        if (!"TOOL".equals(step.kind()) || !"browser.replay".equals(FixedToolCall.parse(json,step).tool())) return false;
+        if (!"TOOL".equals(step.kind())) return false;
+        var tool=FixedToolCall.parse(json,step).tool();
+        if ("browser.guided".equals(tool)) {
+            var outcome=jdbc.sql("select a.outcome from guided_checkpoint c join guided_attempt_observation a on a.task_id=c.task_id where c.run_id=:run and c.step_id=:step")
+                    .param("run",runId).param("step",step.id()).query(String.class).optional();
+            return outcome.isEmpty() || "BEFORE_ACTION".equals(outcome.get()) ||
+                    (!"ACCEPTED".equals(outcome.get()) && "NOT_CONFIRMED".equals(verification(runId)));
+        }
+        if (!"browser.replay".equals(tool)) return false;
         var snapshot=jdbc.sql("select last_result from browser_agent_task where session_id=:session and step_id=:step and owner_id=:owner")
                 .param("session",session).param("step",runId+":"+step.id()).param("owner",ActorContext.current()).query(String.class).optional();
         if(snapshot.isEmpty()) return false;
@@ -1711,6 +1996,12 @@ public class FixedWorkService {
     }
     private Set<String> unresolvedSubmissionRuns(String session) {
         var unresolved = new LinkedHashSet<String>();
+        jdbc.sql("""
+            select distinct r.id from fixed_work_run r join guided_checkpoint c on c.run_id=r.id
+            join guided_attempt_observation a on a.task_id=c.task_id
+            where r.session_id=:session and r.status in ('FAILED','CANCELED')
+              and a.outcome not in ('ACCEPTED','BEFORE_ACTION')
+            """).param("session",session).query(String.class).list().stream().filter(id->!reviewed(id)).forEach(unresolved::add);
         var tasks=jdbc.sql("select r.id,b.last_result from fixed_work_run r join browser_agent_task b on b.session_id=r.session_id and b.step_id like concat(r.id,':%') where r.session_id=:session and r.status in ('FAILED','CANCELED')")
             .param("session",session).query((rs,i)->List.of(rs.getString(1),rs.getString(2))).list();
         for(var row:tasks) {
@@ -1770,6 +2061,16 @@ public class FixedWorkService {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.fixed-work.queue-poll-ms:1000}")
     public void dispatchQueued() {
         if(!queueReady) return;
+        closeStoppedCheckpoints();
+        var ready=jdbc.sql("""
+                select r.id,r.session_id,d.project_id,c.owner_id from guided_checkpoint c join fixed_work_run r on r.id=c.run_id
+                join fixed_work_definition d on d.id=r.definition_id where c.state='READY' and r.status='RUNNING'
+                order by r.created_at limit 100
+                """).query((r,n)->List.of(r.getString(1),r.getString(2),r.getString(3),r.getString(4))).list();
+        for(var item:ready) if(!threads.containsKey(item.get(0))) {
+            try { executor.execute(()->ActorContext.runAs(item.get(3),()->execute(item.get(2),item.get(1),item.get(0)))); }
+            catch(org.springframework.core.task.TaskRejectedException busy) { break; }
+        }
         var queued=jdbc.sql("select r.id,r.session_id,d.project_id,p.owner_id from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id join project p on p.id=d.project_id where r.status='QUEUED' and not exists(select 1 from fixed_work_run active where active.session_id=r.session_id and active.status in ('RUNNING','CANCEL_REQUESTED')) and not exists(select 1 from fixed_work_run earlier where earlier.session_id=r.session_id and earlier.status='QUEUED' and (earlier.created_at<r.created_at or (earlier.created_at=r.created_at and earlier.id<r.id))) order by r.created_at,r.id limit 100")
                 .query((r,n)->List.of(r.getString(1),r.getString(2),r.getString(3),r.getString(4))).list();
         for(var item:queued) if(!threads.containsKey(item.get(0))) {
@@ -1788,9 +2089,28 @@ public class FixedWorkService {
         if (Files.size(path) > 2_000_000) throw new IllegalArgumentException("模型输入超过2MB，不自动截断：" + input.name());
         return Files.readString(path, StandardCharsets.UTF_8);
     }
+    private void closeStoppedCheckpoints() {
+        var stopped=jdbc.sql("""
+                select r.id from fixed_work_run r join guided_checkpoint c on c.run_id=r.id
+                where r.status in ('CANCEL_REQUESTED','CANCELED','FAILED') and c.state in ('WAITING','READY','CONSUMING')
+                """).query(String.class).list();
+        for(var id:stopped) if(!threads.containsKey(id)) tx.executeWithoutResult(t->{
+            var run=jdbc.sql("select stages_json from fixed_work_run where id=:id for update").param("id",id).query(String.class).single();
+            String reason="网页操作中止，需核对实际结果";
+            var stages=Arrays.stream(json.readValue(run,StageResult[].class)).map(s->"RUNNING".equals(s.status())?
+                    new StageResult(s.id(),s.title(),"CANCELED",s.inputs(),null,reason):s).toList();
+            jdbc.sql("update fixed_work_run set status='CANCELED',stages_json=:stages,finished_at=:now,error=:reason where id=:id and status in ('CANCEL_REQUESTED','CANCELED')")
+                    .param("id",id).param("stages",json.writeValueAsString(stages)).param("now",Instant.now()).param("reason",reason).update();
+            jdbc.sql("update guided_checkpoint set state='STOPPED',pending_json='{}' where run_id=:id and state<>'DONE'").param("id",id).update();
+            jdbc.sql("update guided_attempt_observation set outcome='INTERRUPTED',finished_at=:now where run_id=:id and outcome='WAITING'").param("id",id).param("now",Instant.now()).update();
+            journal.interrupted(id,reason);
+        });
+    }
     @EventListener(ApplicationReadyEvent.class)
     public void recoverInterruptedRuns() {
-        var interrupted=jdbc.sql("select id,stages_json from fixed_work_run where status in ('RUNNING','CANCEL_REQUESTED')").query((rs,n)->List.of(rs.getString(1),rs.getString(2))).list();
+        closeStoppedCheckpoints();
+        jdbc.sql("update guided_checkpoint set state='READY' where state='CONSUMING' and run_id in (select id from fixed_work_run where status='RUNNING')").update();
+        var interrupted=jdbc.sql("select id,stages_json from fixed_work_run where status in ('RUNNING','CANCEL_REQUESTED') and id not in (select run_id from guided_checkpoint where state in ('WAITING','READY'))").query((rs,n)->List.of(rs.getString(1),rs.getString(2))).list();
         for(var row:interrupted) {
             var stages=Arrays.stream(json.readValue(row.get(1),StageResult[].class)).map(stage -> "RUNNING".equals(stage.status()) || "WAITING_INPUT".equals(stage.status())
                 ? new StageResult(stage.id(),stage.title(),"FAILED",stage.inputs(),stage.output(),"服务重启中断，请核验已保存成果和外部提交结果") : stage).toList();
@@ -1798,7 +2118,7 @@ public class FixedWorkService {
                 .param("stages",json.writeValueAsString(stages)).param("now",Instant.now()).param("id",row.get(0)).update();
         }
         jdbc.sql("update technical_step_execution set status='FAILED',error='服务重启中断；可安全继续执行',finished_at=:now where status='DISPATCHING' and replay_safe=true").param("now",Instant.now()).update();
-        jdbc.sql("update technical_step_execution set status='NEEDS_VERIFICATION',error='服务重启，需核验执行结果',finished_at=:now where status='DISPATCHING'").param("now",Instant.now()).update();
+        jdbc.sql("update technical_step_execution set status='NEEDS_VERIFICATION',error='服务重启，需核验执行结果',finished_at=:now where status='DISPATCHING' and run_id not in (select run_id from guided_checkpoint where state in ('WAITING','READY'))").param("now",Instant.now()).update();
         queueReady = true;
     }
 }

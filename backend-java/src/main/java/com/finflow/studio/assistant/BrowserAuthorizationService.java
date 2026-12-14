@@ -227,8 +227,9 @@ public class BrowserAuthorizationService {
     @Transactional
     public void approve(List<AssistantModels.PlanStep> steps, boolean remember) {
         for (var step : steps) {
-            if (!"PENDING".equals(step.status()) || !step.requiresConfirmation() || !handles(step.tool())) continue;
-            if ("browser.delegate".equals(step.tool())) {
+            boolean graphDomains="work.run_components".equals(step.tool()) && step.arguments().containsKey("url");
+            if (!"PENDING".equals(step.status()) || !step.requiresConfirmation() || (!handles(step.tool()) && !graphDomains)) continue;
+            if ("browser.delegate".equals(step.tool()) || graphDomains) {
                 for (var host : requestedDomains(step.arguments())) {
                     var domain = domainScope(host);
                     var grant = activeGrant(domain);

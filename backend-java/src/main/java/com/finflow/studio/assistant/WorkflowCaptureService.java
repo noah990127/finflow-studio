@@ -132,6 +132,24 @@ public class WorkflowCaptureService {
                 else if("SUCCEEDED".equals(s.businessStatus()))state="ARCHIVING";
                 else if("FAILED".equals(s.businessStatus())||gen!=null)state="CONTINUE_REQUIRED";
             }
+            // A complete definition can run interactively before its first demonstration.
+            // Keep script readiness separate from the success of a business run.
+            if(impl!=null && "READY".equals(state) && task==null){
+                for(var member:impl.definition().steps()){
+                    if(!steps.contains(member.id()) || !"TOOL".equals(member.kind()))continue;
+                    var call=FixedToolCall.parse(json,member);
+                    if(!"browser.guided".equals(call.tool()))continue;
+                    var binding=jdbc.sql("""
+                        select m.status from guided_browser_binding b join manual_browser_component m on m.id=b.component_id
+                        where b.slot_id=:slot and b.session_id=:session and b.project_id=:project and b.owner_id=:owner and b.stage_id=:stage
+                        """).param("slot",call.arguments().get("slot")).param("stage",call.arguments().get("stage"))
+                        .param("session",session).param("project",project).param("owner",ActorContext.current())
+                        .query(String.class).optional();
+                    if(binding.isEmpty()){taskState="GUIDED_DEMO";break;}
+                    if(!"VERIFIED".equals(binding.get()))taskState="GUIDED_REPLAY";
+                    else if(taskState.isEmpty())taskState="GUIDED_VERIFIED";
+                }
+            }
             projected.add(new Stage(s.id(),s.title(),s.goal(),s.sourceRunId(),s.businessStatus(),s.inputs(),s.outputs(),state,
                     steps.isEmpty()?"":impl.id(),steps,gen==null?"":gen.id(),task==null?"":task.task(),task==null?"":task.step(),taskState));
         }

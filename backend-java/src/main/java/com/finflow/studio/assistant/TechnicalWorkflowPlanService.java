@@ -40,16 +40,17 @@ public class TechnicalWorkflowPlanService {
                 ||plan.components()==null||plan.components().isEmpty()||plan.components().size()>20
                 ||plan.businessStages()==null||plan.businessStages().isEmpty()||plan.businessStages().size()>20)
             throw new IllegalArgumentException("需要技术组件计划与业务展示分组");
+        boolean compiled=ComponentCompiler.nativePlan(plan);
         var seen=new LinkedHashSet<String>();var tools=new HashSet<String>();
         for(var node:plan.components()){
-            if(node==null||!validId(node.id())||seen.contains(node.id())||!ADAPTERS.contains(node.tool())
+            if(node==null||!validId(node.id())||seen.contains(node.id())||!(compiled?ComponentCompiler.tools():ADAPTERS).contains(node.tool())
                     ||node.arguments()==null||node.dependsOn()==null||!seen.containsAll(node.dependsOn())
                     ||new HashSet<>(node.dependsOn()).size()!=node.dependsOn().size())
                 throw new IllegalArgumentException("技术组件或前序依赖无效");
             // Current adapters support one durable generation bundle and one
             // terminal browser segment. Reject unsupported composition before
             // any effects instead of silently constructing a broken replay.
-            if(!tools.add(node.tool())||tools.contains("browser.delegate")&&!node.tool().equals("browser.delegate"))
+            if(!compiled && (!tools.add(node.tool())||tools.contains("browser.delegate")&&!node.tool().equals("browser.delegate")))
                 throw new IllegalArgumentException("当前组件适配器只支持一个生成子图及末尾一个浏览器子图");
             if(node.arguments().containsKey("stage_id")||node.arguments().containsKey("stage_ids"))
                 throw new IllegalArgumentException("业务分组由平台投影，技术参数不应提供业务工序ID");
@@ -64,7 +65,7 @@ public class TechnicalWorkflowPlanService {
             grouped.addAll(group.componentIds());
             // One outer component owns its technical subgraph. UI can show
             // one meaningful business group per adapter in this initial slice.
-            if(group.componentIds().size()!=1)throw new IllegalArgumentException("当前适配器的业务分组需关联一个技术组件");
+            if(!compiled && group.componentIds().size()!=1)throw new IllegalArgumentException("当前适配器的业务分组需关联一个技术组件");
         }
         if(!grouped.equals(new ArrayList<>(seen)))throw new IllegalArgumentException("业务分组必须按顺序覆盖技术计划，不能改写依赖");
     }
@@ -113,6 +114,14 @@ public class TechnicalWorkflowPlanService {
 
     private Receipt guidedReceipt(Receipt receipt) {
         if (!"DELEGATED".equals(receipt.status()) || !(receipt.output().get("fixedRunId") instanceof String id)) return receipt;
+        if(receipt.output().containsKey("definitionId")){
+            var stages=jdbc.sql("select stages_json from fixed_work_run where id=:id").param("id",id).query(String.class).single();
+            for(var stage:json.readValue(stages,FixedWorkService.StageResult[].class)) if(stage.id().equals(receipt.componentId())){
+                var output=new LinkedHashMap<>(receipt.output());
+                if(stage.output()!=null)output.put("file",stage.output());
+                return new Receipt(stage.id(),stage.status(),stage.id(),receipt.arguments(),output,stage.error());
+            }
+        }
         return jdbc.sql("select status,error from fixed_work_run where id=:id").param("id",id)
                 .query((row,n)-> switch(row.getString(1)) {
                     case "SUCCEEDED" -> new Receipt(receipt.componentId(),"SUCCEEDED",receipt.stepId(),receipt.arguments(),receipt.output(),"");
@@ -123,9 +132,26 @@ public class TechnicalWorkflowPlanService {
     boolean exists(String run){return jdbc.sql("select count(*) from technical_workflow_plan where run_id=:run").param("run",run).query(Integer.class).single()>0;}
 
     Planned install(String run,Map<String,Object> arguments){
-        var contract=json.convertValue(arguments,Contract.class);
+        // Purpose is display metadata, independent of the executable graph and its hash.
+        var graph = new LinkedHashMap<>(arguments);
+        var description = (String) graph.remove("description");
+        var contract=json.convertValue(graph,Contract.class);
         validate(contract);
-        for(var node:contract.components()){
+        if(ComponentCompiler.nativePlan(contract)) {
+            ComponentCompiler.compile(run,contract,json);
+            // Literal revision references are checked against the project before any object is created.
+            for(var component:contract.components()) if("object.commit".equals(component.tool())
+                    && component.arguments().get("sourceRevisions") instanceof List<?> refs) {
+                for(var ref:refs) if(ref instanceof String id && jdbc.sql("""
+                    select count(*) from business_source_revision v
+                    join business_source_collection c on c.id=v.collection_id
+                    join assistant_session s on s.project_id=c.project_id
+                    join assistant_run r on s.id=r.session_id where v.id=:id and r.id=:run
+                    """).param("id",id).param("run",run).query(Integer.class).single()!=1)
+                    throw new IllegalArgumentException("任务表需要资料修订记录。请先登记资料并绑定 source.pending 的 revisionIds，不能使用文件编号或拼接版本。");
+            }
+        }
+        else for(var node:contract.components()){
             var args=new LinkedHashMap<>(node.arguments());
             var group=group(contract,node);
             if(node.tool().equals("document.generate_bundle")){
@@ -174,12 +200,18 @@ public class TechnicalWorkflowPlanService {
                 throw new IllegalStateException("已有业务执行凭据；不能另建技术计划覆盖");
             jdbc.sql("insert into technical_workflow_plan(run_id,plan_hash,plan_json,created_at) values(:run,:hash,:plan,:now)")
                     .param("run",run).param("hash",hash).param("plan",encoded).param("now",Instant.now()).update();
+            if(ComponentCompiler.nativePlan(contract))jdbc.sql("""
+                    update technical_workflow_plan set base_version=(select coalesce(max(d.version),0) from fixed_work_definition d
+                    join assistant_run r on r.session_id=d.session_id where r.id=:run) where run_id=:run
+                    """).param("run",run).update();
             int order=0;
             for(var node:contract.components())jdbc.sql("insert into technical_component_execution(run_id,component_id,component_order,status,updated_at) values(:run,:id,:order,'PENDING',:now)")
                     .param("run",run).param("id",node.id()).param("order",order++).param("now",Instant.now()).update();
             // Materialize a display projection only after storing the graph.
             var stages=contract.businessStages().stream().map(g->new AgentWorkService.Stage(g.id(),g.title(),"PENDING",g.goal(),"",List.of(),List.of())).toList();
             writeProjection(run,stages);
+            if (description != null) jdbc.sql("update agent_work set description=:description where run_id=:run")
+                    .param("description", description.strip()).param("run", run).update();
             return get(run).orElseThrow();
         });
     }
@@ -191,6 +223,7 @@ public class TechnicalWorkflowPlanService {
 
     Optional<Ready> next(String run){
         var plan=get(run).orElseThrow(()->new IllegalStateException("请先保存技术计划"));
+        if(ComponentCompiler.nativePlan(plan.contract()))return Optional.empty();
         var succeeded=new LinkedHashMap<String,Map<String,Object>>();
         for(var receipt:plan.receipts()){
             if("SUCCEEDED".equals(receipt.status())){succeeded.put(receipt.componentId(),receipt.output());continue;}
@@ -294,7 +327,30 @@ public class TechnicalWorkflowPlanService {
             }
         });
     }
+    FixedWorkService.Run dispatch(String run,FixedWorkService runner) {
+        return tx.execute(t->{
+            var base=jdbc.sql("select base_version from technical_workflow_plan where run_id=:run for update")
+                    .param("run",run).query(Integer.class).single();
+            var plan=get(run).orElseThrow();
+            var first=plan.receipts().getFirst();
+            if(first.output().get("fixedRunId") instanceof String id){
+                var session=jdbc.sql("select session_id from assistant_run where id=:run").param("run",run).query(String.class).single();
+                return runner.authorizedRun(runner.projectForRun(run),session,id);
+            }
+            var fixed=runner.dispatchCompiled(run,ComponentCompiler.compile(run,plan.contract(),json),base);
+            int count=jdbc.sql("""
+                update technical_component_execution set status='DELEGATED',output_json=:out,updated_at=:now
+                where run_id=:run and status='PENDING'
+                """).param("run",run).param("now",Instant.now())
+                .param("out",json.writeValueAsString(Map.of("fixedRunId",fixed.id(),"definitionId",fixed.definitionId()))).update();
+            if(count!=plan.receipts().size())throw new IllegalStateException("计划已派发，未重复提交");
+            return fixed;
+        });
+    }
+
     boolean allDispatched(String run){
+        if(jdbc.sql("select count(*) from technical_workflow_plan where run_id=:run and base_version is not null").param("run",run).query(Integer.class).single()>0)
+            return jdbc.sql("select count(*) from technical_component_execution where run_id=:run and status<>'DELEGATED'").param("run",run).query(Integer.class).single()==0;
         return get(run).map(p->p.receipts().stream().allMatch(r->Set.of("SUCCEEDED","DELEGATED").contains(r.status()))).orElse(false);
     }
 

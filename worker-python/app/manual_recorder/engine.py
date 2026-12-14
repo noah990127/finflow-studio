@@ -266,6 +266,7 @@ class NativeStep:
         except ValueError as reason:
             if not run.assist or run.receipt["submission"]!="NOT_STARTED":raise
             hint=str(reason) if self.step.get("iconPoint") else "未找到唯一的操作位置"
+            run.receipt["actionStarted"]=True
             await run.assist(hint+"。请恢复到原页面，不要手动提交。继续后只会重新定位一次。")
             loc=await self.resolve(locator)
         if origin(run.page.url)!=run.scope:raise ValueError("等待控件时页面已离开授权站点")
@@ -310,6 +311,7 @@ class NativeStep:
                 try:self.feedback=await self.visible_feedback()
                 except Exception:pass
             run.receipt["submission"]="DISPATCHING"
+        run.receipt["actionStarted"]=True
         self.record["state"]="DISPATCHING";run.report(run.receipt)
     async def visible_feedback(self):
         # Compare visible live-region text only in memory. A changed message
@@ -387,6 +389,7 @@ class NativeRun:
             yield NativeStep(self,s,record)
             if s.get("manualAfter"):
                 if not self.assist:raise ValueError("此步骤需要人工协助")
+                self.receipt["actionStarted"]=True
                 await self.assist("请完成示范时保留的手动步骤，完成后继续。")
                 record["manualConfirmed"]=True
             if origin(self.page.url)!=self.scope:raise ValueError("页面已离开授权站点")
@@ -424,7 +427,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
     if set(params)!={k for k,v in expected.items() if v=="text"} or set(files)!={k for k,v in expected.items() if v=="file"}:
         raise ValueError("参数或附件项未完整提供")
     if any(not isinstance(v,str) or len(v)>50000 for v in params.values()):raise ValueError("文本参数不合法")
-    scope=origin(program["entry"]);receipt={"executionMode":"NATIVE_PLAYWRIGHT","status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
+    scope=origin(program["entry"]);receipt={"actionStarted":False,"attachmentUncertain":False,"attachmentSelected":False,"executionMode":"NATIVE_PLAYWRIGHT","status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
     report(receipt)
     with tempfile.TemporaryDirectory(prefix="manual-run-") as tmp:
         values=dict(params)

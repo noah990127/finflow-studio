@@ -27,6 +27,8 @@ public class FixedToolExecutor {
     @org.springframework.beans.factory.annotation.Autowired
     private com.finflow.studio.business.BusinessService business;
     @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProjection projection;
+    @org.springframework.beans.factory.annotation.Autowired
     private com.finflow.studio.business.BusinessConnections connections;
     @org.springframework.beans.factory.annotation.Autowired
     private com.finflow.studio.business.BusinessSourcePull sourcePull;
@@ -53,7 +55,38 @@ public class FixedToolExecutor {
         check.run();
         if (com.finflow.studio.business.BusinessComponents.find(call.tool()).isPresent()) {
             var key = Objects.toString(args.get("key"), "");
+            if ("object.progress".equals(call.tool()) || "object.view".equals(call.tool()) && key.equals(ProgressPlan.key(session))) {
+                String view="object.progress".equals(call.tool()) ? "@progress" : Objects.toString(args.get("viewId"));
+                int version=json.convertValue(args.get("version"),Integer.class);
+                String name=step.outputName().endsWith(".view.json")?step.outputName():step.outputName()+".view.json";
+                return projection.save(project,key,version,view,name);
+            }
             Object result = switch(call.tool()) {
+                case "object.merge_file" -> {
+                    if (!key.equals(ProgressPlan.key(session))) throw new IllegalArgumentException("任务表不属于本工作流");
+                    var source=bound.get("source");
+                    var current=json.readTree(inputs.get("current"));
+                    if(!key.equals(current.path("key").asString("")) || !current.path("version").isIntegralNumber()
+                            || source==null || !"FILE".equals(source.type())) throw new IllegalArgumentException("请绑定本轮原文件及任务表版本");
+                    var delta=json.readTree(inputs.get("delta"));
+                    var changes=new ArrayList<com.finflow.studio.business.BusinessService.Change>();
+                    if(!business.processed(project,key,inputs.get("source"))) {
+                        ProgressPlan.validateChanges(delta,inputs.get("source"));
+                        for(var change:delta.path("changes")) {
+                            var values=new LinkedHashMap<String,Object>();
+                            for(String field:List.of("title","owner","status","hours","blocker","evidence"))
+                                values.put(field,json.convertValue(change.path("values").get(field),Object.class));
+                            String item=change.path("id").asString();
+                            values.put("code",item);
+                            if("已完成".equals(values.get("status"))) {
+                                values.put("hours",0); values.put("blocker",null);
+                            }
+                            changes.add(new com.finflow.studio.business.BusinessService.Change(item,values));
+                        }
+                    }
+                    yield business.mergeFile(project,key,current.path("version").asInt(),source.resourceId(),source.version(),
+                            source.name(),inputs.get("source"),changes,run);
+                }
                 case "catalog.read" -> catalog.read(project);
                 case "catalog.organize", "catalog.configure" -> catalog.save(project,json.convertValue(args,com.finflow.studio.business.BusinessCatalog.Save.class));
                 case "source.pull" -> sourcePull.pull(project,key,Objects.toString(args.get("connectionKey")));
@@ -93,10 +126,7 @@ public class FixedToolExecutor {
         if("table.update".equals(call.tool())) return workbook.apply(project,bound.get(args.get("input")),args,actor,check);
         if ("browser.guided".equals(call.tool())) {
             if (!actor.equals(com.finflow.studio.auth.ActorContext.current())) throw new IllegalStateException("请由工作所有者办理网页操作");
-            var summary=guided.await(project,session,run,step,args,bound,check);
-            check.run();
-            var file=knowledge.importBytes(project,step.outputName(),"text/markdown",summary.getBytes(StandardCharsets.UTF_8));
-            return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
+            return guided.request(project,session,run,step,args,bound,check);
         }
         if ("browser.replay".equals(call.tool())) {
             if (session.isBlank() || run.isBlank()) throw new IllegalArgumentException("浏览器重放缺少执行上下文");

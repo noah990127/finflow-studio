@@ -114,7 +114,7 @@ async def main():
             await secretary.goto(BASE)
             await secretary.locator('.project-switcher').click()
             await secretary.locator('.project-card-main').filter(has_text='客服系统上线例会 · 原生工序分享').click()
-            await secretary.locator('.work-navigator article button').filter(has_text='会前议题登记').click()
+            await secretary.get_by_role('combobox',name='选择工作流').select_option(label='会前议题登记')
             await secretary.get_by_role('button',name='分享工作流',exact=True).click()
             await secretary.get_by_role('dialog',name='分享工作流').wait_for()
             await secretary.get_by_role('textbox',name='成员账号').nth(3).wait_for()

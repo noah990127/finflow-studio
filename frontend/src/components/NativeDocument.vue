@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Eye, Pencil, Columns2, Save, Bold, Italic, Heading2, List, Link, RotateCcw, Download } from 'lucide-vue-next'
+import { Eye, Pencil, Columns2, Save, Bold, Italic, Heading2, List, Link, RefreshCw, Download, GitCompare, MoreHorizontal } from 'lucide-vue-next'
 import { api } from '../api/client'
 import { renderNativeSections, linkResourceReferences } from '../domain/nativeDocument'
-import { ElMessageBox } from 'element-plus'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus'
 import { workSharing } from '../api/workSharing'
 
 const props = defineProps<{ resourceId: string; kind: 'files' | 'deliverables'; requestedVersion?: number; projectId?: string; shareId?: string }>()
@@ -11,6 +11,7 @@ const emit = defineEmits<{ saved: []; openReference: [href: string]; state: [sta
 const content = ref(''), original = ref(''), version = ref(0), format = ref('markdown')
 const mode = ref<'read' | 'edit' | 'split'>('read'), loading = ref(true), saving = ref(false), error = ref(''), notice = ref('')
 const editor = ref<HTMLTextAreaElement>()
+const actionMenu = ref<InstanceType<typeof ElDropdown>>()
 const dirty = computed(() => content.value !== original.value)
 const documentName = ref('document.md'), latest = ref<{ content: string; version: number } | null>(null), compareOpen = ref(false)
 watch([dirty, version, loading], () => emit('state', { dirty: dirty.value, version: version.value, loading: loading.value }), { immediate: true })
@@ -107,15 +108,24 @@ onBeforeUnmount(() => { persist(); window.removeEventListener('beforeunload', be
 </script>
 
 <template>
-  <section class="native-document" aria-label="原生文档">
+  <section class="native-document" :data-mode="mode" aria-label="原生文档">
     <header class="native-toolbar">
       <nav v-if="!requestedVersion && !shareId" aria-label="文档模式"><button v-for="item in [{id:'read',title:'阅读',icon:Eye},{id:'edit',title:'编辑',icon:Pencil},{id:'split',title:'编辑与预览',icon:Columns2}]" :key="item.id" :title="item.title" :aria-label="item.title" :aria-pressed="mode === item.id" @click="mode = item.id as typeof mode"><component :is="item.icon" :size="17"/></button></nav>
       <span>{{ loading ? '正在打开' : `第 ${version} 版 · ${dirty ? '有未提交修改 · 草稿暂存于本标签页' : '已保存'}` }}</span>
-      <button title="重新载入最新版本" aria-label="重新载入最新版本" :disabled="saving || loading" @click="reload"><RotateCcw :size="17"/></button>
-      <button v-if="!requestedVersion && !shareId" title="保存" aria-label="保存文档" :disabled="!dirty || saving || loading" @click="save"><Save :size="17"/></button>
-      <button :title="dirty ? '下载草稿' : '下载文档'" :aria-label="dirty ? '下载草稿' : '下载文档'" :disabled="loading" @click="downloadDraft"><Download :size="17"/></button>
-      <button v-if="!shareId" title="比较服务器版本" aria-label="比较服务器版本" :disabled="loading" @click="compareLatest"><Columns2 :size="17"/></button>
-      <div class="native-extra-actions"><slot name="actions" /></div>
+      <div class="native-tools">
+        <button :title="requestedVersion ? '重新载入当前版本' : '重新载入最新版本'" :aria-label="requestedVersion ? '重新载入当前版本' : '重新载入最新版本'" :disabled="saving || loading" @click="reload"><RefreshCw :size="17"/></button>
+        <button v-if="!requestedVersion && !shareId" title="保存" aria-label="保存文档" :disabled="!dirty || saving || loading" @click="save"><Save :size="17"/></button>
+        <button :title="dirty ? '下载草稿' : '下载文档'" :aria-label="dirty ? '下载草稿' : '下载文档'" :disabled="loading" @click="downloadDraft"><Download :size="17"/></button>
+        <ElDropdown v-if="!shareId" ref="actionMenu" trigger="click" placement="bottom-end" :show-arrow="false">
+          <button type="button" title="更多文档操作" aria-label="更多文档操作" @keydown.esc="actionMenu?.handleClose()"><MoreHorizontal :size="17"/></button>
+          <template #dropdown>
+            <ElDropdownMenu class="native-action-menu">
+              <ElDropdownItem :icon="GitCompare" :disabled="loading" @click="compareLatest">比较服务器版本</ElDropdownItem>
+              <slot v-if="!requestedVersion" name="actions" />
+            </ElDropdownMenu>
+          </template>
+        </ElDropdown>
+      </div>
     </header>
     <section v-if="compareOpen && latest" class="version-comparison"><strong>服务器第 {{ latest.version }} 版 / {{ requestedVersion ? `引用的第 ${requestedVersion} 版` : '当前编辑内容' }}</strong><div><pre>{{ latest.content }}</pre><textarea v-model="content" :readonly="!!requestedVersion" aria-label="合并后的内容" @input="persist" /></div><button v-if="!requestedVersion && !shareId" class="merge-action" @click="useLatestAsBase">保留编辑内容，基于此版本合并</button><button class="merge-action" @click="compareOpen = false">关闭对比</button></section>
     <p v-if="/!\[.*?\]\(/.test(content) && !allowImages" class="native-message">文档含图片，载入会请求图片来源地址。<button class="load-images" @click="allowImages = true">载入图片</button></p>
@@ -137,14 +147,14 @@ onBeforeUnmount(() => { persist(); window.removeEventListener('beforeunload', be
 </template>
 
 <style scoped>
-.native-extra-actions{display:flex;align-items:center;gap:4px}
-.native-extra-actions :deep(button){display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border:0;border-radius:4px;background:transparent;color:#57606a;cursor:pointer}
-.native-extra-actions :deep(button:hover){background:#eef2f5}
-.native-document{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;background:#fff;color:#24292f;overflow:hidden}
+.native-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.native-action-menu :deep(.el-dropdown-menu__item) { min-height: 36px; font-size: var(--font-control, 14px); }
+.native-action-menu :deep(.native-delete) { color: #b42318; }
+.native-document{container: native-document / inline-size;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;background:#fff;color:#24292f;overflow:hidden}
 .native-toolbar,.native-source nav{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid #d8dee4;flex-wrap:wrap}
-.native-toolbar nav{display:flex;gap:4px;flex-shrink:0}.native-toolbar span{flex:1;min-width:0;font-size:12px;color:#57606a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.native-toolbar>button{flex-shrink:0}
+.native-toolbar nav{display:flex;gap:4px;flex-shrink:0}.native-toolbar > span{flex:1;min-width:0;font-size:12px;color:#57606a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid transparent;background:transparent;border-radius:4px;color:inherit;cursor:pointer}button:hover,button[aria-pressed=true]{background:#e7f2ed;color:#176a49}button:disabled{opacity:.4;cursor:default}
-.native-body{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-height:0;overflow:auto}.native-body[data-mode=split]{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.native-body{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-height:0;overflow:auto}.native-body[data-mode=split]{grid-template-columns:minmax(0, 0.9fr) minmax(0, 1.1fr)}
 .native-source{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-right:1px solid #d8dee4}.native-source textarea{flex:1;width:100%;height:0;min-height:0;overflow:auto;resize:none;border:0;outline:none;padding:18px 18px 32px;box-sizing:border-box;font:13px/1.7 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9fa;color:#24292f}
 .native-toolbar,.native-source nav,.native-message{flex-shrink:0}
 .native-body{grid-template-rows:minmax(0,1fr)}
@@ -153,5 +163,19 @@ button{display:inline-flex;align-items:center;justify-content:center;width:32px;
 .native-rendered :deep(.diagram-preview){min-height:0;padding:12px 0;max-width:100%;background:transparent}
 .native-rendered :deep(.diagram-canvas){min-width:0;min-height:120px;padding:16px;overflow:auto}
 .native-rendered :deep(.diagram-canvas svg){width:100%;max-height:65vh;object-fit:contain}
-@media(max-width:700px){.native-body[data-mode=split]{grid-template-columns:minmax(0,1fr)}.native-rendered{padding:16px}}
+@container native-document (max-width: 700px) {
+  .native-body[data-mode=split] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+  .native-body[data-mode=split] .native-source {
+    border-right: 0;
+    border-bottom: 1px solid #d8dee4;
+  }
+  .native-rendered { padding: 16px; }
+  .native-toolbar > span { flex-basis: 7em; white-space: normal; }
+}
+@container native-document (max-width: 390px) {
+  .native-toolbar > span { order: 1; flex-basis: 100%; }
+}
 </style>

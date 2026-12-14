@@ -39,7 +39,7 @@ const download = computed(() => {
       <select v-if="results.length > 1" :value="result?.key" aria-label="选择成果" @change="select(($event.target as HTMLSelectElement).value)"><option v-for="item in results" :key="item.key" :value="item.key">{{ name(item) }}</option></select>
       <strong v-else>{{ result ? name(result) : '工作成果' }}</strong>
       <span v-if="busy" class="result-progress" role="status">正在处理</span>
-      <div class="result-actions">
+      <div class="work-result-actions">
         <select v-if="result && result.versions.length > 1" v-model="selectedRun" aria-label="成果历史"><option value="">{{ result.scope === 'CURRENT' ? '当前成果' : '最近产物' }}</option><option v-for="item in result.versions" :key="item.runId" :value="item.runId">{{ new Date(item.createdAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }} · v{{ item.ref.version }}</option></select>
         <button v-if="!stageId" title="向 Agent 提问或提出修改" aria-label="向 Agent 提问或提出修改" @click="emit('talk')"><MessageSquare :size="16"/></button>
         <a v-if="resource && download" :href="download" title="下载成果" aria-label="下载成果"><Download :size="16"/></a>
@@ -66,21 +66,36 @@ const download = computed(() => {
 </template>
 
 <style scoped>
-.work-results{min-width:0;display:flex;flex-direction:column;min-height:320px}
+.work-results{container:work-results / inline-size;min-width:0;display:flex;flex-direction:column;min-height:320px}
 .work-results-toolbar{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 0;box-sizing:border-box;border-bottom:1px solid #e4eaf0;flex-wrap:wrap}
-.work-results-toolbar>strong{font-size:13px;font-weight:500;line-height:1.6;overflow-wrap:anywhere;min-width:0;flex:1}
-.work-results-toolbar select{font:inherit;font-size:12px;border:0;background:transparent;color:#52657a;max-width:100%;min-width:0;text-overflow:ellipsis;padding:6px 0}
+.work-results-toolbar>strong{font-size:var(--font-body);font-weight:500;line-height:1.5;overflow-wrap:anywhere;min-width:0;flex:1}
+.work-results-toolbar select{font:inherit;font-size:var(--font-control);line-height:1.5;height:36px;box-sizing:border-box;border:0;background:transparent;color:#52657a;max-width:100%;min-width:0;text-overflow:ellipsis;padding:6px 0}
 .work-results-toolbar>select{flex:1;width:0;min-width:100px}
-.result-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0}
-.result-actions select{max-width:160px}
+.work-result-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0}
+.work-result-actions select{max-width:160px}
 .work-results button,.result-empty a{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;background:transparent;color:#526b87;font:inherit;font-size:13px;cursor:pointer}
-.result-actions button,.result-actions a{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex-shrink:0;border-radius:4px;color:#526b87}
-.result-actions button:hover{background:#f0f4f8;color:#236dcc}
+.work-result-actions button,.work-result-actions a{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;flex-shrink:0;border-radius:4px;color:#526b87}
+.work-result-actions button:hover{background:#f0f4f8;color:#236dcc}
 .result-note{margin:8px 0;color:#748296;font-size:12px;line-height:1.6}
 .result-empty{padding:64px 16px;text-align:center;color:#8190a2;font-size:13px}
 .result-progress{font-size:12px;color:#236dcc;white-space:nowrap}
 .work-results :deep(.resource-workbench){min-height:0;background:#fff}
-@media(max-width:600px){.result-actions select{max-width:100px}}
+/* Inline results live in a scrolling page. Give editable panes a real block
+   size; the editor's flexing textarea cannot supply an intrinsic height. */
+.work-results :deep(.native-document) { flex: none; }
+.work-results :deep(.native-document[data-mode=read] .native-body) {
+  flex: none;
+  max-block-size: 65dvh;
+}
+.work-results :deep(.native-document:is([data-mode=edit], [data-mode=split]) .native-body) {
+  flex: none;
+  block-size: clamp(16rem, 52dvh, 46rem);
+}
+@container work-results (max-width: 330px) {
+  .work-results-toolbar { row-gap: 4px; }
+  .work-results-toolbar > strong, .work-results-toolbar > select { flex-basis: 100%; }
+  .work-result-actions { max-width: 100%; }
+}
 </style>
 
 <style scoped>

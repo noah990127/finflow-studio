@@ -2,7 +2,7 @@
 :root {
   --font-caption: 12px;
   --font-body: 14px;
-  --font-control: 14px;
+  --font-control: var(--font-body);
   --font-section: 16px;
   --font-title: 22px;
   --text-strong: #17263a;
@@ -23,6 +23,32 @@ body {
   line-height: 1.5;
   letter-spacing: 0;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Opt-in typography for Studio pages and cards. See frontend/AGENTS.md. */
+.ux-surface {
+  font-size: var(--font-body);
+  color: var(--text-body);
+  line-height: 1.5;
+}
+.ux-surface .ux-page-title,
+.ux-surface .ux-section-title {
+  margin: 0;
+  color: var(--text-strong);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ux-surface .ux-page-title { font-size: var(--font-title); }
+.ux-surface .ux-section-title { font-size: var(--font-section); }
+.ux-surface :where(p, label, summary) { font-size: var(--font-body); }
+.ux-surface :where(button, input, select, textarea) {
+  font-family: inherit;
+  font-size: var(--font-control);
+  line-height: 1.5;
+}
+.ux-surface .ux-caption {
+  font-size: var(--font-caption);
+  color: var(--text-muted);
 }
 
 /* Session login */

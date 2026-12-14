@@ -46,7 +46,7 @@ class AssistantLongTextTest {
         assertThat(text.length()).isGreaterThan(1000);
         var step = new AssistantModels.PlanStep(UUID.randomUUID().toString(), 1, "folder.create", "tool", "创建目录", "待确认",
                 Map.of(), AssistantModels.RiskLevel.CREATE_VERSION, true, "PENDING");
-        when(planner.plan(anyString(), anyString(), any(), any(), anyString(), anyString()))
+        when(planner.plan(anyString(), anyString(), any(), any(), anyString(), anyString(), any(TacitAgentTask.class)))
                 .thenReturn(new AssistantPlanner.PlannedWork("已安排工作", List.of(step), false));
         var project = projects.create("长文本回归", "隔离测试");
         var session = assistant.createSession(project.id(), "长文本");
@@ -65,7 +65,7 @@ class AssistantLongTextTest {
             assertThat(message.get("role").asText()).isEqualTo("USER");
             assertThat(message.get("content").asText()).isEqualTo(text);
         });
-        verify(planner).plan(eq(text), anyString(), any(), any(), eq(session.id()), eq("APPROVAL"));
+        verify(planner).plan(eq(text), anyString(), any(), any(), eq(session.id()), eq("APPROVAL"), eq(TacitAgentTask.OTHER));
     }
 
     @Test

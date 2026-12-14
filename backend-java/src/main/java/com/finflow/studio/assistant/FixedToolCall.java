@@ -7,6 +7,7 @@ import tools.jackson.databind.ObjectMapper;
 public record FixedToolCall(String tool, int version, Map<String, Object> arguments) {
     private record PendingInput(String alias) { }
     private static final Map<String, Set<String>> PARAMETERS = parameters();
+    static Set<String> registered() { return PARAMETERS.keySet(); }
     private static Map<String,Set<String>> parameters() {
         var map = new LinkedHashMap<String,Set<String>>(Map.of(
             "presentation.render", Set.of("document"),
@@ -19,7 +20,7 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
             "document.markdown", Set.of("content"),
             "document.model_view", Set.of("model","view","receipt"),
             "table.update", Set.of("input", "sheet", "keyColumn", "ownerColumn", "columns", "scope", "changes")));
-        map.put("browser.guided",Set.of("slot","stage","url","goal","attachments","allowed_domains","form_values"));
+        map.put("browser.guided",Set.of("slot","stage","url","goal","attachments","allowed_domains","form_values","download"));
         com.finflow.studio.business.BusinessComponents.ALL.forEach(c -> map.put(c.id(),c.parameters()));
         return Collections.unmodifiableMap(map);
     }
@@ -53,6 +54,7 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
         if ("browser.guided".equals(call.tool)) {
             if (containsBinding(call.arguments) || !Objects.toString(call.arguments.get("slot"),"").matches("[a-f0-9-]{36}"))
                 throw new IllegalArgumentException("网页操作需要固定的业务范围");
+            if (call.arguments.containsKey("download")) string(call.arguments.get("download"), "download", 200);
             string(call.arguments.get("stage"),"stage",160);
             string(call.arguments.get("goal"),"goal",2000);
             BrowserAuthorizationService.requestedDomains(call.arguments);
@@ -88,6 +90,9 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
         });
         var aliases = new HashSet<String>();
         step.inputs().forEach(i -> aliases.add(i.alias()));
+        if ("object.merge_file".equals(call.tool()) && (!aliases.equals(Set.of("current","source","delta"))
+                || step.inputs().stream().noneMatch(i->"source".equals(i.alias()) && i.resourceId()!=null && !i.resourceId().isBlank())))
+            throw new IllegalArgumentException("更新台账需要原始资料、当前台账和变更清单");
         validateBindings(call.arguments, aliases);
         @SuppressWarnings("unchecked")
         var pending = (Map<String, Object>) bind(call.arguments, Map.of(), json, true);

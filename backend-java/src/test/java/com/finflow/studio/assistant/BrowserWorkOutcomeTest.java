@@ -27,7 +27,15 @@ class BrowserWorkOutcomeTest {
 
     @Test void pendingTasksRemainRunningAndFailureIsNotSuccess() {
         var work = work();
-        assertThat(AgentWorkService.projectBrowserOutcome(work, Map.of("status", Map.of("state", "working")), List.of())).isSameAs(work);
+        var pending=AgentWorkService.projectBrowserOutcome(work, Map.of("status", Map.of("state", "working")), List.of());
+        assertThat(pending.id()).isEqualTo(work.id());
+        assertThat(pending.stages()).singleElement().satisfies(stage->{
+            assertThat(stage.id()).isEqualTo("stage");
+            assertThat(stage.status()).isEqualTo("RUNNING");
+            assertThat(stage.outputs()).isEmpty();
+        });
+        assertThat(AgentWorkService.projectBrowserOutcome(work,Map.of("status",Map.of("state","input-required")), List.of())
+                .stages().getFirst().status()).isEqualTo("WAITING_INPUT");
         assertThat(AgentWorkService.projectBrowserOutcome(work, Map.of("status", Map.of("state", "failed")), List.of()).status()).isEqualTo("FAILED");
     }
 }

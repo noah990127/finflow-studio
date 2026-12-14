@@ -60,7 +60,7 @@ defineExpose({refresh})
     <button class="category" :aria-expanded="!closed.includes(category.id)" @click="toggle(category.id)"><ChevronRight v-if="closed.includes(category.id)" :size="13"/><ChevronDown v-else :size="13"/><span>{{category.title}}</span><small>{{filtered.filter(e=>e.category===category.id).length}}</small></button>
     <div v-if="!closed.includes(category.id)">
      <article v-for="entry in filtered.filter(e=>e.category===category.id)" :key="entry.key" class="library-entry" :class="{active:activeKey===entry.key}">
-      <button class="entry-open" @click="emit('open',entry)" :title="entry.title"><component :is="icon(entry)" :size="17"/><span><strong>{{entry.title}}</strong><small>{{catalogSubtitle(entry)}}</small><small v-if="(duplicates.get(entry.title)??0)>1">{{entry.workTitle||'独立资料'}} · {{new Date(entry.members[0]?.date||'').toLocaleTimeString('zh-CN')}}</small></span></button>
+      <button class="entry-open" @click="emit('open',entry)" :title="entry.title"><component :is="icon(entry)" :size="17"/><span><strong>{{entry.title}}</strong><small>{{catalogSubtitle(entry)}}</small><small v-if="entry.members[0]?.date && (duplicates.get(entry.title)??0)>1">{{entry.workTitle||'独立资料'}} · {{new Date(entry.members[0]?.date||'').toLocaleTimeString('zh-CN')}}</small></span></button>
       <button class="entry-edit" :aria-label="`整理${entry.title}`" title="整理名称与分类" @click="edit(entry)"><Settings2 :size="13"/></button>
      </article>
      <p v-if="!filtered.some(e=>e.category===category.id)" class="category-empty">{{search?'没有匹配资料':'暂无资料'}}</p>

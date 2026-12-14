@@ -6,6 +6,7 @@ import shutil
 import signal
 import sys
 import tempfile
+from ..model_usage import call_start, count, receipt
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -127,7 +128,19 @@ Before any generation, browser dispatch or business stage update, inspect curren
 the relevant Skill. Plan the complete technical graph, then call work.plan_components once. It persists
 an immutable component contract before any business execution. This is a draft execution plan, not an
 unverified published implementation. Use technical IDs independent of business labels:
-components=[{id,tool,arguments,dependsOn}]. For multi-Markdown work use one document.generate_bundle
+components=[{id,tool,arguments,dependsOn}]. Choose ONE of the following formats for the entire graph.
+Prefer fixed components for composable workflows. Use prompt, sql, document.markdown, browser.guided,
+and supported business tools in execution order. Repeat any tool. Group adjacent components in businessStages.
+In arguments supply stepTitle, outputName, inputs:[{alias,resourceId} or {alias,stepId}], optional role
+(PRIMARY/SUPPORTING/INTERNAL; last in group defaults PRIMARY), and code for prompt/sql or the original
+fixed tool parameters for other tools. Include every referenced stepId in dependsOn. Tool parameters can
+read outputs with {"$input":"alias","as":"text"} or as json with optional path. Never invent source IDs.
+For browser.guided give url, goal, allowed_domains, optional form_values and inputs (message_body alias
+for body, other aliases for attachments). For a downloaded file used downstream set download to the exact
+filename or "*" for a single file. Omit download for a receipt. Example: browser.guided download "*"
+-> prompt inputs [{"alias":"minutes","stepId":"export"}] -> another prompt or object.commit -> object.view.
+Use stepTitle rather than title for labels. Never embed session data in prompts.
+Compatibility format for evidence-reviewed bundles only: for multi-Markdown work use one document.generate_bundle
 component with arguments {title,instruction,source_refs,output_specs}. For evidence-based business knowledge modeling, including business process, gap, and analysis reports, explicitly set each output_specs item view to FLOW, GAPS, or REPORT respectively (not inferred from filenames). The platform validates one shared model before rendering all views. For other Markdown tasks omit view. The adapter expands the component into its
 shared facts, individual generation and quality-review technical steps BEFORE invoking models.
 For public web research and a summary, use document.generate_bundle with research_topic (short public search
@@ -138,7 +151,7 @@ to the delivery browser. If delivery is requested use a SECOND component dependi
 For email, supply form_values with recipient from the user and a suitable subject. Bind the generated report
 in attachment_refs with alias "message_body" for inline delivery by default. Use a regular alias like "report"
 for a requested file attachment instead. Never include a login token in a search, instruction or summary.
-For website delivery add a terminal browser.delegate component with exact url, goal, human_login,
+For delivery in that compatibility format only, add a terminal browser.delegate component with exact url, goal, human_login,
 allowed_domains and attachment_refs. Omit stage_id and stage_ids; the platform projects these from
 businessStages=[{id,title,goal,acceptance,componentIds}]. Assign a meaningful business group to each
 component; business stages are read-only explanations, not executable instructions.
@@ -184,7 +197,7 @@ HTML is a sandboxed read-only document: no scripts, remote assets, forms or app 
 Task views provide WBS, board and Gantt. Generate Excel and the view from the SAME current data.
 Use existing document.render for Word/PPT. Declare the user-facing final view PRIMARY and intermediate
 files INTERNAL or SUPPORTING. Do not publish raw technical JSON as the main business outcome.
-For ALL new website tasks plan browser.delegate(url,goal,human_login) as the terminal technical component and let work.run_components dispatch it once.
+For new fixed graphs plan browser.guided at the required position. For legacy bundle delivery only use browser.delegate. Dispatch once via work.run_components.
 Only add this component if the user's request needs a website. For guidedBrowserRun the workflow itself
 shows the website, login, demonstration and human review prompts at the right step. Tell the user briefly
 to follow the prompt in 我的工作. Never ask them to configure components or record separately. The first
@@ -388,6 +401,7 @@ async def run_opencode_stream(request):
         try:
             yield {"type": "planning", "message": "正在安排业务工序", "mode": "opencode"}
             async with asyncio.timeout(request.timeout_seconds):
+                call = None
                 while True:
                     activity.check()
                     if (root / "guided.pending").exists():
@@ -423,7 +437,20 @@ async def run_opencode_stream(request):
                             content.append(message)
                             yield {"type": "message", "message": message,
                                    "activity_id": part.get("id") or f"reply-{len(content)}", "status": "completed"}
+                    if event.get("type") == "step_start":
+                        call = call_start(settings.opencode_model)
+                        yield call
                     if event.get("type") == "step_finish":
+                        if call is None:
+                            call = call_start(settings.opencode_model)
+                            yield call
+                        tokens = event.get("part", {}).get("tokens") or {}
+                        cache = tokens.get("cache") or {}
+                        inp, out = count(tokens.get("input")), count(tokens.get("output"))
+                        yield receipt(call,
+                                      inp + (count(cache.get("read")) or 0) + (count(cache.get("write")) or 0) if inp is not None else None,
+                                      out + (count(tokens.get("reasoning")) or 0) if out is not None else None, cache.get("read"))
+                        call = None
                         terminal = event.get("part", {}).get("reason") == "stop"
                 await process.wait()
                 if (root / "approval.json").exists():
