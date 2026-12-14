@@ -5,6 +5,7 @@ import logging
 
 import httpx
 
+from .model_usage import call_start, receipt
 from .config import settings
 from .llm import CodexCliTimeout, extract_response_text
 
@@ -57,6 +58,8 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
         path = "/chat/completions"
         payload = {"model": model, "stream": True, "max_tokens":settings.fixed_model_max_output_tokens, "messages": [
             {"role": "system", "content": prompt}, {"role": "user", "content": user}]}
+    if provider == "deepseek":
+        payload["stream_options"] = {"include_usage": True}
     # Only opt in on the supported non-thinking endpoint. Keep custom and legacy transports unchanged.
     if json_output and provider == "deepseek" and thinking == "disabled" and "json" in prompt.lower():
         payload["response_format"] = {"type": "json_object"}
@@ -105,6 +108,9 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
     logger = logging.getLogger(__name__)
     logger.info("API inference started provider=%s model=%s input_chars=%d", provider, model, len(prompt)+len(user))
     on_progress({"type": "progress", "phase": "waiting", "elapsedSeconds": 0})
+    call = call_start(model)
+    on_progress({**call, "phase": "model_start"})
+    usage = {}
     try:
         async with asyncio.timeout(total_seconds):
             async with httpx.AsyncClient(base_url=base, timeout=httpx.Timeout(idle_seconds, connect=min(30, idle_seconds))) as client:
@@ -113,15 +119,24 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
                 try:
                     response.raise_for_status()
                     lines = response.aiter_lines()
-                    while not completed:
+                    # DeepSeek may send the usage-only chunk after finish_reason.
+                    while not completed or (provider == "deepseek" and not usage):
                         budget = min(total_seconds - (loop.time()-start), (idle_seconds - (loop.time()-last)) if started_inference else (first_token_seconds - (loop.time()-start)))
+                        if completed:
+                            budget = min(1.0, budget)
+                        if budget <= 0 and completed:
+                            break
                         if budget <= 0:
                             raise timeout_error()
                         try:
                             line = await asyncio.wait_for(anext(lines), budget)
                         except StopAsyncIteration:
                             break
-                        except asyncio.TimeoutError as exc:
+                        except (TimeoutError, httpx.TransportError) as exc:
+                            if completed:
+                                break
+                            if isinstance(exc, httpx.TransportError):
+                                raise
                             raise timeout_error() from exc
                         if not line.startswith("data:"):
                             continue
@@ -136,6 +151,11 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
                             raise FixedInferenceError("protocol","独立模型 API 返回无效流式事件；未保存成果") from None
                         if not isinstance(event,dict):
                             raise FixedInferenceError("protocol","独立模型 API 返回无效事件类型；未保存成果")
+                        source = (event.get("response") or {}) if responses else event
+                        if isinstance(source.get("usage"), dict):
+                            usage = source["usage"]
+                        if completed:
+                            continue
                         if event.get("error"):
                             raise FixedInferenceError("provider_response","独立模型 API 返回服务错误；未保存成果")
                         if responses:
@@ -190,6 +210,13 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
     except TimeoutError as exc:
         raise timeout_error() from exc
     finally:
+        if responses:
+            used = receipt(call, usage.get("input_tokens"), usage.get("output_tokens"),
+                           (usage.get("input_tokens_details") or {}).get("cached_tokens"))
+        else:
+            used = receipt(call, usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                           usage.get("prompt_cache_hit_tokens", (usage.get("prompt_tokens_details") or {}).get("cached_tokens")))
+        on_progress({**used, "phase": "model_usage"})
         log=logger.info if completed else logger.warning
         log("API inference ended provider=%s model=%s elapsed=%.1fs last_phase=%s complete=%s terminal=%s reasoning_chars=%d visible_chars=%d",
             provider, model, loop.time()-start, phase, completed, terminal_reason, reasoning_chars, visible_chars)

@@ -30,8 +30,12 @@ public class AgentWorkService {
     public record Stage(String id, String title, String status, String summary, String question,
                         List<ResourceRef> inputs, List<ResourceRef> outputs) { }
     public record Work(String id, String sessionId, String goal, String status, String resultSummary,
-                       String title,
-                       Instant createdAt, List<Stage> stages, Map<String, Object> result) { }
+                       String title, Instant createdAt, List<Stage> stages, Map<String, Object> result, String description) {
+        public Work(String id, String sessionId, String goal, String status, String resultSummary, String title,
+                    Instant createdAt, List<Stage> stages, Map<String, Object> result) {
+            this(id, sessionId, goal, status, resultSummary, title, createdAt, stages, result, null);
+        }
+    }
     public record Review(String resourceId, int version, String reviewedBy, Instant reviewedAt) { }
 
     public List<Stage> stages(String runId) {
@@ -72,11 +76,12 @@ public class AgentWorkService {
                 select r.*, coalesce((select p0.goal from assistant_plan p0
                     join assistant_context_snapshot c0 on c0.id = p0.context_snapshot_id
                     where p0.session_id = r.session_id and c0.project_id = :project
-                    order by p0.created_at asc limit 1), p.goal) as goal, t.title as work_title, w.stages_json from assistant_run r
+                    order by p0.created_at asc limit 1), p.goal) as goal, t.title as work_title, w.description, tp.plan_json as original_plan, w.stages_json from assistant_run r
                 join assistant_plan p on p.id = r.plan_id
                 join assistant_context_snapshot c on c.id = p.context_snapshot_id
                 join assistant_session s on s.id = r.session_id
                 left join agent_work w on w.run_id = r.id
+                left join technical_workflow_plan tp on tp.run_id = r.id and w.description is null
                 left join agent_work_title t on t.project_id = :project and t.session_id = r.session_id
                 where (c.project_id = :project or s.project_id = :project) and s.default_user_id = :actor
                 order by r.created_at desc
@@ -84,7 +89,7 @@ public class AgentWorkService {
                 .query((rs, row) -> new Work(rs.getString("id"), rs.getString("session_id"), rs.getString("goal"),
                         rs.getString("status"), rs.getString("result_summary"), rs.getString("work_title"), rs.getTimestamp("created_at").toInstant(),
                         rs.getString("stages_json") == null ? List.of() : projectStages(Arrays.asList(json.readValue(rs.getString("stages_json"), Stage[].class)), resources),
-                        json.readValue(rs.getString("effects_json"), Map.class))).list();
+                        json.readValue(rs.getString("effects_json"), Map.class), displayDescription(rs.getString("description"), rs.getString("original_plan"), json))).list();
         var latest = new LinkedHashMap<String, Work>();
         runs = runs.stream().filter(r -> projectId.equals(fixedWorks.projectForRun(r.id()))).toList();
         for (var run : runs) if (!Set.of("SCHEDULE_ONLY", "IMPLEMENTATION_ONLY", "VERIFICATION_ONLY").contains(Objects.toString(run.result().get("workStatus"), ""))) latest.putIfAbsent(run.sessionId(), run);
@@ -92,6 +97,7 @@ public class AgentWorkService {
         var result = new ArrayList<>(latest.values().stream().map(current -> {
             var history = projectRuns.stream().filter(r -> r.sessionId().equals(current.sessionId())).toList();
             var goal = history.getLast().goal();
+            var description = history.stream().map(Work::description).filter(d -> d != null && !d.isBlank()).findFirst().orElse(null);
             var stages = current.stages();
             if (stages.isEmpty()) {
                 stages = history.stream().filter(r -> !r.stages().isEmpty()).findFirst().map(r -> r.stages().stream()
@@ -99,10 +105,21 @@ public class AgentWorkService {
             }
             var title = current.title();
             if (title == null || title.startsWith("新对话") || title.length() > 40) title = stages.isEmpty() ? "未命名工作" : stages.getLast().title();
-            return fixedWorks.overlay(projectId, browserOutcome(new Work(current.id(), current.sessionId(), goal, current.status(), current.resultSummary(), title, current.createdAt(), stages, current.result())));
+            return fixedWorks.overlay(projectId, browserOutcome(new Work(current.id(), current.sessionId(), goal, current.status(), current.resultSummary(), title, current.createdAt(), stages, current.result(), description)));
         }).toList());
         for(var published:fixedWorks.publishedWorks(projectId)) if(!latest.containsKey(published.sessionId())) result.add(published);
         return result;
+    }
+
+    static String displayDescription(String description, String originalPlan, ObjectMapper json) {
+        if (description != null && !description.isBlank()) return description;
+        if (originalPlan == null) return null;
+        var goals = new LinkedHashSet<String>();
+        for (var stage : json.readTree(originalPlan).path("businessStages")) {
+            var goal = stage.path("goal").asString("").strip();
+            if (!goal.isEmpty()) goals.add(goal);
+        }
+        return goals.isEmpty() ? null : String.join(" ", goals);
     }
 
     private Work browserOutcome(Work work) {
@@ -144,7 +161,7 @@ public class AgentWorkService {
             if (!bound) return work;
             var active=marker.isBlank()?selected.getFirst().id():marker;
             var projected=work.stages().stream().map(s -> selected.contains(s) && s.id().equals(active)?new Stage(s.id(),s.title(),"input-required".equals(state)?"WAITING_INPUT":"RUNNING","正在执行这一业务阶段，结果以整体核验为准。",s.question(),s.inputs(),s.outputs()):s).toList();
-            return new Work(work.id(),work.sessionId(),work.goal(),work.status(),work.resultSummary(),work.title(),work.createdAt(),projected,work.result());
+            return new Work(work.id(),work.sessionId(),work.goal(),work.status(),work.resultSummary(),work.title(),work.createdAt(),projected,work.result(),work.description());
         }
         var succeeded = "completed".equals(state);
         var outcome = succeeded ? "SUCCEEDED" : "canceled".equals(state) ? "CANCELED" : "FAILED";
@@ -184,7 +201,7 @@ public class AgentWorkService {
         result.put("browserAgentTask", taskSummary);
         result.put("workStatus", succeeded && !(mixed && otherIncomplete) ? "BROWSER_COMPLETED" : partial || mixed ? "BROWSER_PARTIAL" : "BROWSER_FAILED");
         result.put("procedureState", Objects.toString(meta.get("procedureState"), "NOT_GENERATED"));
-        return new Work(work.id(), work.sessionId(), work.goal(), outcome, summary, work.title(), work.createdAt(), stages, result);
+        return new Work(work.id(), work.sessionId(), work.goal(), outcome, summary, work.title(), work.createdAt(), stages, result, work.description());
     }
 
     @Transactional
@@ -220,6 +237,10 @@ public class AgentWorkService {
                 .param("stages", value).param("run", runId).update();
         if (changed == 0) jdbc.sql("insert into agent_work(run_id, stages_json) values (:run, :stages)")
                 .param("stages", value).param("run", runId).update();
+        if (arguments.get("description") instanceof String description && !description.isBlank()) {
+            jdbc.sql("update agent_work set description=:description where run_id=:run")
+                    .param("description", description.strip()).param("run", runId).update();
+        }
         return stages;
     }
 

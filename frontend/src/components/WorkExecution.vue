@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import WorkflowSettings from './WorkflowSettings.vue'
+import RunTokenUsage from "./RunTokenUsage.vue"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw, Play, Square, ExternalLink, MoreHorizontal, Clock3 } from 'lucide-vue-next'
 import { api, type AgentWork, type FixedWorkState, type AssistantEvent, type WorkspaceResource, type FixedRun, type WorkRepairResult } from '../api/client'
@@ -13,7 +15,7 @@ import { workSharing, type WorkShareState } from '../api/workSharing'
 import WorkScheduleDialog from './WorkScheduleDialog.vue'
 import { workSchedule, type WorkSchedule } from '../api/business'
 
-const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[]; shared?: WorkShareState; repairing?: boolean }>()
+const props = defineProps<{ work: AgentWork; projectId: string; resources: WorkspaceResource[]; internal?: Set<string>; shared?: WorkShareState; repairing?: boolean }>()
 const emit = defineEmits<{ executed: []; resourcesChanged: []; talk: []; repair: [result: WorkRepairResult]; state: [sessionId: string, state: FixedWorkState] }>()
 const assistant = useAssistantStore()
 const scheduleOpen = ref(false), scheduleBinding = ref<WorkSchedule>()
@@ -50,6 +52,34 @@ async function loadDefinition(id: string) {
 }
 const pendingRuns = computed(() => (fixed.value?.runs ?? []).filter(r => ['QUEUED','RUNNING','WAITING_INPUT','CANCEL_REQUESTED'].includes(r.status)).slice().reverse())
 const fixedRun = computed(() => pendingRuns.value.find(r => r.status !== 'QUEUED') ?? pendingRuns.value[0] ?? fixed.value?.runs[0])
+const savedFiles = ref<Array<{id:string;name:string}>>([])
+const downloadState = ref<'loading' | 'ready' | 'error'>('loading'), receiptRevision = ref(0)
+const downloadRun = computed(() => props.shared ? '' : fixedRun.value?.id || '')
+const workflowDescription = computed(() => {
+  if (props.work.description?.trim()) return props.work.description.trim()
+  // Older definitions already store model-authored business goals for their stages.
+  const goals = fixed.value?.definition?.implementation.businessStages?.map(stage => stage.goal?.trim()).filter(Boolean) ?? []
+  return [...new Set(goals)].join(' ')
+})
+watch(downloadRun, () => { savedFiles.value = []; downloadState.value = 'loading' }, {flush:'sync'})
+watch([downloadRun, () => fixedRun.value?.status, receiptRevision], ([run, status], _, cleanup) => {
+  if (!run) return
+  let active = true, timer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => { active = false; clearTimeout(timer) })
+  const project = props.projectId, session = props.work.sessionId
+  async function read() {
+    try {
+      const files = await api.savedRunDownloads(project, session, run)
+      if (active) { savedFiles.value = files; downloadState.value = 'ready' }
+    } catch { if (active) downloadState.value = 'error' }
+    if (active && status === 'WAITING_INPUT' && fixedRun.value?.interaction?.kind === 'GUIDED_BROWSER') timer = setTimeout(read, 4000)
+  }
+  void read()
+}, {immediate:true})
+function fileSaved() {
+  receiptRevision.value++
+  emit('resourcesChanged')
+}
 const liveModelProgress = ref<{ runId: string; phase: string; attempt: number; elapsed: number } | null>(null)
 let liveProgressGeneration = 0
 async function syncLiveModelProgress() {
@@ -74,6 +104,7 @@ const latestRun = computed(() => fixed.value?.runs[0])
 const recoverableRun = computed(() => { const run=fixed.value?.runs[0]; return run && run.definitionId === fixed.value?.definition?.id && ['FAILED','CANCELED'].includes(run.status) ? run : undefined })
 const reviewedRuns = ref<Record<string, boolean>>({})
 function requiresVerification(run: FixedRun) {
+  if(run.recoveryAction) return run.recoveryAction==='VERIFY'
   return ['FAILED', 'CANCELED'].includes(run.status) && /可能已经|尚未核实|先.*核验|不能自动重放/.test(run.resumeBlockedReason || '')
 }
 const verificationRun = computed(() => fixed.value?.runs.find(run => requiresVerification(run) && !reviewedRuns.value[run.id]))
@@ -86,9 +117,30 @@ const uncoveredBusinessStages = computed(() => {
   if (!stages.some(stage => covered.has(stage.id))) return [] // legacy plans may use a different grouping
   return stages.filter(stage => !covered.has(stage.id) && stage.status !== 'SUCCEEDED')
 })
+const readinessLabel = computed(()=>{
+  const stages=fixed.value?.capture?.stages ?? []
+  if(stages.some(s=>s.taskState==='GUIDED_DEMO'))return '待网页示范'
+  if(stages.some(s=>s.taskState==='GUIDED_REPLAY'))return '示范已保存 · 待重放'
+  return fixed.value?.definition?.verified?'已验证':'工作流已保存'
+})
+const reviewOpen=ref(false), reviewNote=ref(''), reviewBusy=ref(false)
+watch(()=>verificationRun.value?.id,()=>{reviewOpen.value=false;reviewNote.value=''})
+async function verify(outcome:'CONFIRMED'|'NOT_CONFIRMED'){
+  const run=verificationRun.value, session=props.work.sessionId
+  if(!run || reviewBusy.value || reviewNote.value.trim().length<5)return
+  reviewBusy.value=true
+  try{
+    await api.saveExecutionReview(props.projectId,session,run.id,{
+      requestId:crypto.randomUUID(),kind:'VERIFICATION',outcome,note:reviewNote.value.trim()
+    })
+    if(session===props.work.sessionId)reviewSaved()
+  }catch(e){error.value=(e as Error).message}
+  finally{reviewBusy.value=false}
+}
 const nextAction = computed(() => {
   if (checking.value || props.repairing) return { title: '正在自动处理', description: '系统正在检查执行条件并修复可确定的问题。', label: '', kind: 'wait' }
   if (running.value) return null
+  if(!props.shared && verificationRun.value) return { title:'请核对上次操作',description:verificationRun.value.error || verificationRun.value.resumeBlockedReason, label:'核对结果',kind:'verify' }
   if (!props.shared && fixed.value?.preparation?.state === 'RESUME_GENERATION') return { title: fixed.value.capture ? '工作流已保存 · 生成待继续' : '生成阶段尚未完成', description: fixed.value.preparation.message, label: '继续执行', kind: 'generation' }
   const capture = !props.shared && fixed.value?.capture
   if (capture && capture.totalStages > capture.readyStages) {
@@ -107,11 +159,11 @@ const nextAction = computed(() => {
     if (prep?.state === 'FINALIZING' || prep?.state === 'BUILDING') return { title: '正在自动保存工序', description: prep.message, label: '', kind: 'wait' }
     return { title: '尚未固化实现', description: prep?.message || '业务成果会保留，固定工序尚不可执行。', label: '查看对话', kind: 'talk' }
   }
-  if (verificationRun.value) return { title:'需要核对上次业务结果',description:verificationRun.value.resumeBlockedReason || '请查看原任务结果。',label:'查看对话',kind:'talk' }
   if (uncoveredBusinessStages.value.length) return { title: '已有成果已保存，剩余工序尚未固化', description: `尚未完成：${uncoveredBusinessStages.value.map(stage => stage.title).join('、')}。已固化的前序工序可以独立执行，剩余工序请通过原对话继续，不会自动重复外部提交。`, label: '查看剩余工序', kind: 'talk' }
   return null
 })
 function handleNextAction() {
+  if(nextAction.value?.kind==='verify'){reviewOpen.value=!reviewOpen.value;return}
   if (nextAction.value?.kind === 'generation') emit('repair',{ready:false,definitionId:'',message:'从保存的生成断点继续',repaired:[],issues:[],nextAction:'RESUME_GENERATION'})
   else if (nextAction.value?.kind === 'talk') emit('talk')
   else if (nextAction.value?.kind === 'continue' && fixed.value?.preparation) {
@@ -230,6 +282,22 @@ async function load() {
   finally { if (request === generation) loading.value = false }
 }
 function toggle() { open.value = !open.value; if (open.value) void load() }
+const settingsOpen=ref(false)
+const runInputs=ref<Record<string,string>>({})
+watch(()=>[props.work.sessionId,fixed.value?.definition?.id] as const,([session,id],[previous,oldId])=>{
+  if(session!==previous || id!==oldId){settingsOpen.value=false;runInputs.value={}}
+})
+function selectInputs(inputs:Record<string,string>){
+  runInputs.value=inputs
+  startKey=''
+  settingsOpen.value=false
+}
+async function workflowSaved(){
+  settingsOpen.value=false
+  runInputs.value={}
+  await refreshRuns()
+  emit('resourcesChanged')
+}
 async function startExecution() {
   if (starting.value || running.value || fixedLoading.value || props.shared?.permission === 'VIEW' || props.shared?.outdated) return
   if (recoverableRun.value?.canResume) { await resumeRun(recoverableRun.value); return }
@@ -255,9 +323,15 @@ async function startExecution() {
         startKey=''
       }
     }
-    startKey ||= pendingRequest(`start:${project}:${session}`,definitionId)
+    const inputs=runInputs.value
+    if(definitionId!==fixed.value?.definition?.id && Object.keys(inputs).length){
+      error.value='工作流版本已更新，请重新选择本轮资料'
+      return
+    }
+    startKey ||= pendingRequest(`start:${project}:${session}`,Object.keys(inputs).length?JSON.stringify([definitionId,inputs]):definitionId)
     if (props.shared) await workSharing.repeat(props.shared.id, startKey)
-    else await api.startFixedWork(project, session, definitionId, startKey)
+    else await api.startFixedWork(project, session, definitionId, startKey, inputs)
+    if(props.work.sessionId===session) runInputs.value={}
     clearPendingRequest(`start:${project}:${session}`); startKey = ''
     if (props.projectId !== project || props.work.sessionId !== session) return
     clearTimeout(pollTimer)
@@ -285,14 +359,16 @@ async function stopExecution() {
 
 <template>
   <section class="work-execution-global" aria-label="工作执行">
+    <WorkflowSettings v-if="settingsOpen && fixed?.definition && !shared" :key="fixed.definition.id" :project="projectId" :session="work.sessionId" :definition="fixed.definition" :resources="resources.filter(r=>!internal?.has(r.id))" :selected="runInputs" :locked="running || starting || checking" :resume="!!recoverableRun?.canResume" @close="settingsOpen=false" @saved="workflowSaved" @inputs="selectInputs"/>
     <WorkScheduleDialog v-if="scheduleOpen && !shared" :project-id="projectId" :session-id="work.sessionId" :title="work.title||work.goal" :definition-id="fixed?.definition?.id" :verified="!!fixed?.definition?.verified" :running="running" @close="scheduleOpen=false" @changed="refreshSchedule"/>
     <div class="execution-heading">
       <div class="execution-heading-main"><slot name="heading" /></div>
       <div class="execution-tools">
-      <span v-if="!shared && fixed?.capture?.state === 'READY'" class="waiting-label" :title="`首次执行形成的工作流已保存，${fixed.capture.totalStages} 个工序均已具备固定实现`">工作流已保存</span>
+      <span v-if="!shared && fixed?.capture?.state === 'READY'" class="waiting-label" :title="readinessLabel">{{ readinessLabel }}</span>
       <span v-if="waiting" class="waiting-label">等待操作</span>
       <button v-if="waiting?.canFocus" class="execution-icon" title="打开操作窗口" aria-label="打开操作窗口" :disabled="interactionBusy" @click="interact('focus')"><ExternalLink :size="16"/></button>
       <button v-if="waiting && waiting.kind !== 'APPROVAL' && waiting.kind !== 'GUIDED_BROWSER'" class="execution-command" :disabled="interactionBusy || !!fixedError" @click="interact(browserInteraction(waiting.kind).action)"><Play :size="14"/>{{ interactionBusy ? '正在处理' : browserInteraction(waiting.kind).label }}</button>
+      <button v-if="fixed?.definition && !shared" class="execution-command" title="更换本轮资料、修改工序或查看历史版本" @click="settingsOpen=true">工序与版本</button>
       <button v-if="!shared" class="execution-icon schedule-trigger" :class="{ 'schedule-enabled':scheduleBinding?.enabled }" :title="scheduleBinding?.enabled ? '自动调度已启用，点击设置' : '设置自动调度'" aria-label="设置自动调度" @click="scheduleOpen=true"><Clock3 :size="17"/><span v-if="scheduleBinding?.enabled" class="schedule-indicator"/></button>
       <button class="execution-icon" title="运行详情" aria-label="运行详情" :aria-expanded="open" @click="toggle"><MoreHorizontal :size="16"/></button>
       <button v-if="running && (!shared || shared.permission === 'OWNER' || fixedRun?.actor === shared.viewer && shared.permission === 'RUN')" class="execution-command" :disabled="stopping || fixedLoading || fixedRun?.status === 'CANCEL_REQUESTED'" @click="stopExecution"><Square :size="14"/>{{ stopping || fixedRun?.status === 'CANCEL_REQUESTED' ? '正在中止' : '中止' }}</button>
@@ -300,16 +376,29 @@ async function stopExecution() {
       </div>
     </div>
     <p v-if="running || fixedError || !online" class="execution-health" role="status">{{ !online ? '网络已断开，显示上次同步状态。连接恢复后会自动更新。' : fixedError ? '暂时无法同步执行状态，正在尝试恢复连接。' : fixedRun?.status === 'QUEUED' ? `已接收，排队中（第 ${fixedRun.queuePosition || 1} 位）` : fixedRun?.status === 'CANCEL_REQUESTED' ? '已请求停止，正在等待当前操作结束；已提交的操作不会自动撤销。' : liveModelLabel || executionStatus(fixedActive ? fixedRun?.status : work.status) }}<span v-if="lastUpdated"> · 状态同步于 {{ lastUpdated }}</span><button v-if="online" class="text-button" @click="refreshRuns()">刷新</button></p>
+    <p v-if="Object.keys(runInputs).length" class="interaction-message" role="status">仅本轮使用 {{ Object.values(runInputs).map(id => resources.find(r=>r.id===id)?.name).join('、') }} <button class="text-button" @click="selectInputs({})">恢复默认</button></p>
+    <p v-if="recoverableRun?.canResume && !running" role="status" class="interaction-message">{{ recoverableRun.error }} 继续执行将保留已完成的成果，从未完成的步骤开始。</p>
     <p v-if="error && waiting?.kind !== 'APPROVAL'" role="alert">{{ error }}</p>
     <section v-if="nextAction" class="next-action" role="status" aria-label="下一步">
       <div><strong>{{ nextAction.title }}</strong><p>{{ nextAction.description }}</p></div>
       <button v-if="nextAction.label" class="next-action-button" :disabled="checking || repairing || assistant.canInterrupt || !online" @click="handleNextAction">{{ nextAction.label }}</button>
     </section>
+    <section v-if="reviewOpen && verificationRun && !running && !shared" class="ux-surface verify-result">
+      <label>请先到业务网站核对 {{ new Date(verificationRun.createdAt).toLocaleString() }} 这次操作，再填写核对依据
+        <textarea v-model="reviewNote" rows="2" minlength="5" maxlength="2000" placeholder="至少 5 个字，请勿填写密码或验证码"/>
+      </label>
+      <p class="ux-caption">只记录结果，不会自动提交。无法确认时请保留待核对状态。</p>
+      <button class="text-button" :disabled="reviewBusy || reviewNote.trim().length<5" @click="verify('CONFIRMED')">已确认办理成功</button>
+      <button class="text-button" :disabled="reviewBusy || reviewNote.trim().length<5" @click="verify('NOT_CONFIRMED')">已确认未办理</button>
+    </section>
     <p v-if="repairResult?.ready && !running" class="execution-health" role="status">{{ repairResult.message }}</p>
-    <ManualBrowserComponent v-if="!shared && waiting?.kind === 'GUIDED_BROWSER'" :key="waiting.taskId" :task-id="waiting.taskId" @resources-changed="emit('resourcesChanged')" @finished="refreshRuns()"/>
+    <ManualBrowserComponent v-if="!shared && waiting?.kind === 'GUIDED_BROWSER'" :key="waiting.taskId" :task-id="waiting.taskId" :has-saved-files="savedFiles.length > 0" @resources-changed="fileSaved" @finished="refreshRuns()"/>
+    <p v-if="workflowDescription" class="workflow-description" aria-label="工作流简述">{{ workflowDescription }}</p>
+    <p v-if="downloadState === 'error'" role="status" class="execution-health">下载记录读取失败。<button class="text-button" @click="receiptRevision++">重试</button></p>
     <BrowserApprovalDialog v-if="waiting?.kind === 'APPROVAL'" :key="`${waiting.taskId}-${waiting.promptId}`" :content="waiting.message || ''" :error="error || fixedError" :busy="interactionBusy || stopping || !!fixedError" @approve="interact('approve')" @cancel="stopExecution" />
     <p v-if="waiting && waiting.kind !== 'APPROVAL' && waiting.kind !== 'GUIDED_BROWSER'" class="interaction-message" role="status">{{ waiting.message }}</p>
     <div v-if="open" class="execution-content">
+      <RunTokenUsage v-if="!shared && fixedRun" :project="projectId" :session="work.sessionId" :run="fixedRun.id" :live="fixedActive" :stages="[...fixedRun.stages,...(fixedRun.businessStages || [])]"/>
       <p v-for="item in repairResult?.repaired || []" :key="item">{{ item }}</p>
       <p v-for="(issue,index) in repairResult?.issues || []" :key="`repair-${index}`">{{issue.title}}：{{issue.message}}</p>
       <p :title="readiness.detail">{{ fixed?.definition ? `已保存 v${fixed.definition.version} · ` : '' }}{{ readiness.label }}</p>
@@ -339,6 +428,7 @@ async function stopExecution() {
       </details>
       <details v-if="!shared"><summary>Agent 设计过程</summary>
       <div class="execution-actions"><label>执行记录 <select v-model="runId"><option v-for="id in runIds" :key="id" :value="id">{{ id === work.id ? '当前执行' : '历史执行' }} · {{ id }}</option></select></label><button class="text-button" :disabled="loading" @click="load"><RefreshCw :size="14"/>刷新</button></div>
+      <RunTokenUsage v-if="runId && open" :project="projectId" :session="work.sessionId" :run="runId" :live="runId===work.id && running"/>
       <p v-if="loading" role="status">正在读取执行记录</p>
       <template v-else><p v-if="!visibleEvents.length">本轮暂无技术事件记录</p><details v-for="event in visibleEvents" :key="event.eventId"><summary>{{ event.payload.toolName || event.type }} · {{ new Date(event.createdAt).toLocaleString() }}</summary><pre>{{ JSON.stringify(event.payload, null, 2) }}</pre></details></template>
       <template v-if="runId === work.id"><p>{{ work.resultSummary }}</p><details><summary>全局工序与产物版本</summary><pre>{{ JSON.stringify(work.stages, null, 2) }}</pre></details><details><summary>执行结果与来源记录</summary><pre>{{ JSON.stringify(work.result, null, 2) }}</pre></details></template>
@@ -348,6 +438,12 @@ async function stopExecution() {
 </template>
 
 <style scoped>
+.workflow-description { margin: 12px 0; color: var(--text-muted); font-size: var(--font-body); line-height: 1.5; overflow-wrap: anywhere; }
+
+
+.verify-result{padding:14px;background:var(--surface-subtle);border-radius:8px}
+.verify-result textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px}
+.verify-result button{margin-right:12px}
 .next-action{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:18px 0;margin:12px 0 0;border-top:1px solid #e8edf4;line-height:1.7;color:#334155}.next-action>div{min-width:0}.next-action strong{font-size:14px}.next-action p{margin:5px 0 0;color:#728096;overflow-wrap:anywhere}.next-action-button{flex-shrink:0;border:0;border-radius:7px;padding:10px 16px;background:#246bce;color:white;font:inherit;cursor:pointer}.next-action-button:disabled{opacity:.5}@media(max-width:600px){.next-action{align-items:flex-start;flex-direction:column;gap:12px}}
 .execution-health{font-size:12px;color:#748399;line-height:1.7;margin:8px 0}.execution-health button{margin-left:10px}.preflight-issues{font-size:12px;padding:12px;border-left:2px solid #c99244;background:#fffcf6;overflow-wrap:anywhere}
 

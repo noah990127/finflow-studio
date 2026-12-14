@@ -53,6 +53,8 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class AssistantExecutionService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RunObservations observations;
     private final JdbcClient jdbc;
     private final AssistantEventService events;
     private final TaskExecutor taskExecutor;
@@ -422,7 +424,7 @@ public class AssistantExecutionService {
             request.put("timeout_seconds",90);request.put("idle_timeout_seconds",30);request.put("tool_timeout_seconds",25);
             request.put("goal", "本轮业务已执行且成果已保存。现在仅根据已有工具调用、资源和工序记录，读取 work.implementation_status 并用 work.publish_implementation 保存可重复执行版本。输入使用资源绑定，保留已有技术步骤，不固化旧输出值。不得重新运行工作、发送邮件或提交任何外部操作；不要求用户手动固化。无法安全编译时说明具体缺失证据。");
         }
-        if (resume && isCliRuntime(selectedRuntime)) {
+        if (resume && (isCliRuntime(selectedRuntime) || componentPlans!=null && componentPlans.get(run.id()).map(p->p.contract().components().stream().anyMatch(c->"object.merge_file".equals(c.tool()))).orElse(false))) {
             // A human approved these exact arguments. Execute them once before asking the CLI to continue.
             for (var approved : loadSteps(run.planId()).stream()
                     .filter(step -> "PENDING".equals(step.status()) && step.requiresConfirmation()).toList()) {
@@ -432,7 +434,7 @@ public class AssistantExecutionService {
             }
             effects.putAll(readEffects(run.id()));
             jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
-            if (effects.get("guidedBrowserRun") instanceof String) {
+            if (effects.get("guidedBrowserRun") instanceof String || effects.containsKey("componentRun")) {
                 // The approved terminal step has handed control to the fixed runner.
                 jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status='RUNNING'")
                         .param("id",run.planId()).update();
@@ -463,8 +465,26 @@ public class AssistantExecutionService {
                         .map(step -> Map.of("tool", step.tool(), "arguments", step.arguments())).toList()));
         jdbc.sql("update assistant_plan_step set status = 'RUNNING' where plan_id = :id and tool_name = 'agent.execute' and status = 'PENDING'")
                 .param("id", run.planId()).update();
-        var result = interruptions.token("run", run.id()).await(() -> worker.runContinuousAgentStreaming(request, event -> {
+        Map<String,Object> scoped=null;
+        if (!resume && fixedWorks!=null && componentPlans!=null && !componentPlans.exists(run.id())
+                && runtime.projectId()!=null && !runtime.projectId().isBlank()
+                && !Boolean.TRUE.equals(effects.get("implementationRepairOnly"))
+                && runtime.stage().permits("work.plan_components") && runtime.stage().permits("work.run_components")) {
+            scoped=interruptions.token("run",run.id()).await(()->fixedWorks.progressPlan(runtime.projectId(),run.sessionId(),
+                    run.id(),runtime.goal(),workspace.get(runtime.projectId())));
+            if(isCanceled(run.id())) return;
+            if(scoped!=null) {
+                var planned=componentPlans.install(run.id(),scoped);
+                agentWorks.rename(runtime.projectId(),run.sessionId(),planned.contract().title());
+                workflowCaptures.refreshRun(run.id());
+                events.publish(run.sessionId(),run.id(),"agent.plan_updated",Map.of("message","将核对资料、更新任务表并生成进展简报","stages",agentWorks.stages(run.id())));
+            }
+        }
+        Map<String,Object> result = scoped!=null
+                ? Map.of("type","waiting_confirmation","actions",List.of(Map.of("tool","work.run_components","arguments",Map.of())))
+                : interruptions.token("run", run.id()).await(() -> worker.runContinuousAgentStreaming(request, event -> {
             var type = Objects.toString(event.get("type"), "");
+            if (observations.record(run.sessionId(),run.id(),"Agent 决策",Boolean.TRUE.equals(event.get("retry")),event) && "model_start".equals(type)) return;
             if (Set.of("tool_call", "completed", "heartbeat").contains(type)) return;
             var payload = new LinkedHashMap<String, Object>();
             event.forEach((key, value) -> { if (value != null) payload.put(key, value); });
@@ -484,7 +504,14 @@ public class AssistantExecutionService {
                     if (raw.get("arguments") instanceof Map<?, ?> values) {
                         values.forEach((key, item) -> arguments.put(String.valueOf(key), item));
                     }
-                    var description = "browser.delegate".equals(tool)
+                    if("work.run_components".equals(tool)) {
+                        arguments.clear();
+                        arguments.putAll(ComponentCompiler.approval(componentPlans.get(run.id()).orElseThrow()));
+                    }
+                    var description = "work.run_components".equals(tool)
+                            ? approvalSummary(run.id(),runtime.projectId())
+                                + (arguments.containsKey("url") && !browserAuthorizations.missingDomains(arguments).isEmpty()?"。"+browserAuthorizations.domainApprovalDescription(arguments):"")
+                            : "browser.delegate".equals(tool)
                             ? browserAuthorizations.domainApprovalDescription(arguments)
                             : "resource.delete_batch".equals(tool)
                             ? workspaceTools.deletionDescription(arguments) : "browser.commit".equals(tool)
@@ -493,7 +520,7 @@ public class AssistantExecutionService {
                               + (Boolean.FALSE.equals(arguments.get("human_login")) ? "。本次由Agent浏览公开页面。" : "。本次先交给你操作，再打开网站；登录后由你交还Agent。")
                               + "网站可正常加载数据和维持连接；填写可能触发自动保存。发送、发布、删除等操作另行确认。不允许访问未授权的本机私有服务。记住授权有效期为30天。" : capability.description();
                     var proposed = new PlanStep(UUID.randomUUID().toString(), 0, capability.id(), capability.mode(),
-                            "browser.delegate".equals(tool) ? "授权网站访问" : capability.title(), description, arguments, capability.risk(), true, "PENDING");
+                            "browser.delegate".equals(tool) ? "授权网站访问" : "work.run_components".equals(tool) ? "按资料办理并保存结果" : capability.title(), description, arguments, capability.risk(), true, "PENDING");
                     staged.add(appendDynamicStep(run.planId(), proposed, "APPROVAL",
                             "Agent 已停在执行前，等待确认写入操作"));
                 }
@@ -852,10 +879,53 @@ public class AssistantExecutionService {
         }
     }
 
+    private String approvalSummary(String run,String project) {
+        var graph=componentPlans.get(run).orElseThrow().contract();
+        var stages=String.join("、",graph.businessStages().stream().map(g->g.title()).toList());
+        var ids=new java.util.HashSet<String>();
+        for(var c:graph.components()) if(c.arguments().get("inputs") instanceof List<?> inputs)
+            for(var input:inputs) if(input instanceof Map<?,?> m && m.get("resourceId") instanceof String id) ids.add(id);
+        var files=ids.isEmpty()?List.<String>of():workspace.get(project).resources().stream()
+                .filter(r->ids.contains(r.id())).map(r->"《"+r.name()+"》").toList();
+        if (graph.components().stream().anyMatch(c->c.tool().equals("object.merge_file"))
+                && graph.components().stream().map(c->c.tool()).toList().equals(List.of("object.define","prompt","object.merge_file","object.view","object.progress")))
+            return "使用"+String.join("、",files)+"更新项目任务表并生成进展简报。保留未提到的任务，同一份内容不会重复写入。";
+        var writes=graph.components().stream().filter(c->com.finflow.studio.business.BusinessComponents.find(c.tool())
+                .map(b->!"READ_ONLY".equals(b.effect())).orElse("table.update".equals(c.tool())))
+                .map(c->com.finflow.studio.business.BusinessComponents.find(c.tool()).map(b->b.title()).orElse("更新表格")).distinct().toList();
+        return (files.isEmpty()?"":"使用"+String.join("、",files)+"，")+stages+
+                (writes.isEmpty()?"":"。将写入项目，涉及"+String.join("、",writes));
+    }
+
+    private FixedWorkService.Run dispatchGraph(RunResponse run,Map<String,Object> effects){
+        var plan=componentPlans.get(run.id()).orElseThrow();
+        var approval=ComponentCompiler.approval(plan);
+        if(approval.containsKey("url"))browserAuthorizations.requireDomains(approval);
+        var fixed=componentPlans.dispatch(run.id(),fixedWorks);
+        effects.put("fixedRunId",fixed.id());
+        effects.put("fixedImplementationId",fixed.definitionId());
+        effects.put("componentRun",fixed.id());
+        jdbc.sql("update assistant_run set effects_json=:effects where id=:run").param("run",run.id()).param("effects",writeJson(effects)).update();
+        events.publish(run.sessionId(),run.id(),"work.execution_started",Map.of("fixedRunId",fixed.id()));
+        return fixed;
+    }
+
     private Map<String,Object> executeComponentPlan(RunResponse run,String token){
         var lock=runLock(run.id()).writeLock();lock.lock();
         try {
             if(!componentPlans.exists(run.id()))throw new IllegalStateException("请先保存技术计划");
+            var graph=componentPlans.get(run.id()).orElseThrow();
+            if(ComponentCompiler.nativePlan(graph.contract())){
+                var approval=ComponentCompiler.approval(graph);
+                boolean needsDomains=approval.containsKey("url")&&!browserAuthorizations.missingDomains(approval).isEmpty();
+                if(!componentPlans.allDispatched(run.id()) && (needsDomains || ComponentCompiler.writes(graph.contract())
+                        || !"AUTO".equalsIgnoreCase(loadRuntime(run.planId()).executionMode())))
+                    return Map.of("success",false,"failureType","AUTHORIZATION","error","请确认本次工作流执行范围","retryable",false);
+                var effects=new LinkedHashMap<>(readEffects(run.id()));
+                var fixed=dispatchGraph(run,effects);
+                return Map.of("success",true,"output",Map.of("fixedRunId",fixed.id(),"definitionId",fixed.definitionId()),
+                        "taskComplete",true,"completionSummary","已启动工作流，请在我的工作查看进度和结果。","result","工作流已进入执行队列，禁止重复派发。");
+            }
             for(int i=0;i<20;i++){
                 var ready=componentPlans.next(run.id());
                 if(ready.isEmpty()){
@@ -958,7 +1028,12 @@ public class AssistantExecutionService {
             var stage = runtime.stage();
             if (!stage.permits(step.tool())) throw new IllegalArgumentException("当前消息未授权这项知识整理操作");
             String result;
-            if (TacitAgentTools.TOOLS.contains(step.tool())) {
+            if ("work.run_components".equals(step.tool())) {
+                if(!step.requiresConfirmation() || !step.arguments().equals(ComponentCompiler.approval(componentPlans.get(run.id()).orElseThrow())))
+                    throw new IllegalStateException("授权的计划与当前版本不一致");
+                dispatchGraph(run,effects);
+                result="已确认，工作流已启动。";
+            } else if (TacitAgentTools.TOOLS.contains(step.tool())) {
                 var output = tacitTools.execute(step, runtime.projectId(), stage);
                 effects.put("tacit", output);
                 if (output.get("artifact_receipt") instanceof Map<?,?> receipt) effects.put("tacitArtifactReceipt", receipt);
@@ -1307,12 +1382,12 @@ public class AssistantExecutionService {
         if(fixedDelegated) {
             safeSummary=effects.containsKey("guidedBrowserRun")
                     ? "请在「我的工作」按提示完成网页操作并确认结果。"
-                    : "固定工序已启动，程序将接管进度跟踪，实际执行结果在工作画布中显示；本轮尚未确认业务完成。";
+                    : "已开始办理，进度和成果会显示在「我的工作」。";
             effects.put("workStatus","FIXED_EXECUTING");
             jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
                     .param("effects",writeJson(effects)).param("id",run.id()).update();
         } else if(fixedCompleted) {
-            safeSummary="固定工序已执行成功，实际产物及检查结果已保存，在工作画布查看。";
+            safeSummary="已完成，成果已保存到「我的工作」。";
             effects.put("workStatus","FIXED_COMPLETED");
             jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
                     .param("effects",writeJson(effects)).param("id",run.id()).update();

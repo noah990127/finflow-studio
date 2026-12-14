@@ -9,6 +9,8 @@ export function workflowReadiness(state: FixedWorkState | null, resources: Works
   const runs = state.runs.filter(r => r.definitionId === definition.id)
   const last = runs[0]
   if (last && ['FAILED', 'CANCELED'].includes(last.status)) return { status: 'NEEDS_ATTENTION', label: '需要检查', detail: '本版本最近一次执行未完成，请先查看失败原因和已保存成果。' }
+  if (state.capture?.stages.some(s=>s.taskState==='GUIDED_DEMO')) return { status:'UNVERIFIED', label:'待网页示范', detail:'执行到网页步骤时，请先在网站上示范一次。' }
+  if (state.capture?.stages.some(s=>s.taskState==='GUIDED_REPLAY')) return { status:'UNVERIFIED', label:'待重放', detail:'已保存网页操作，下一轮将使用本轮输入重放，完成后请核对实际结果。' }
   if (!definition.verified) return { status: 'UNVERIFIED', label: '尚未验证', detail: '已保存此版本，尚无完整执行成功记录；首次运行仍需检查结果。' }
   const success = runs.find(r => r.status === 'SUCCEEDED')
   const changed = success && Object.values(success.snapshot).some(input => {

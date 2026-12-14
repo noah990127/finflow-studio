@@ -184,7 +184,7 @@ final class AssistantToolContracts {
             case "browser.act" -> List.of("session", "action", "target");
             case "browser.commit" -> List.of("session", "pending");
             case "document.generate_bundle" -> List.of("stage_id","title","instruction","source_refs","output_specs");
-            case "work.plan_components" -> List.of("title","components","businessStages");
+            case "work.plan_components" -> List.of("title","description","components","businessStages");
             case "work.publish_implementation" -> List.of("implementation", "expected_version");
             case "work.schedule_configure" -> List.of("definition_id", "schedule_type");
             case "browser.inspect" -> List.of("site");
@@ -238,11 +238,13 @@ final class AssistantToolContracts {
     }
 
     private static Map<String, Object> property(String tool, String name) {
+        if (("work.plan_components".equals(tool) || "work.update".equals(tool)) && "description".equals(name))
+            return Map.of("type","string","minLength",1,"maxLength",240,"description","用一两句话概括业务用途和预期产出，省略本次执行细节。");
         if("work.plan_components".equals(tool)){
             if("title".equals(name))return Map.of("type","string","minLength",1,"maxLength",40);
             if("components".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
-                    "id",string("稳定技术组件ID"),"tool",enumeration("组件适配器",List.of("document.generate_bundle","browser.delegate")),
-                    "arguments",Map.of("type","object","additionalProperties",true,"description","原工具参数（不包含stage_id/stage_ids）；动态引用为{$component:前序ID,path:JSON Pointer}"),
+                    "id",string("稳定技术组件ID"),"tool",enumeration("组件适配器",java.util.stream.Stream.concat(ComponentCompiler.tools().stream(),TechnicalWorkflowPlanService.ADAPTERS.stream().sorted()).toList()),
+                    "arguments",Map.of("type","object","additionalProperties",true,"description","固定组件声明 inputs:[{alias,resourceId 或 stepId}],outputName,stepTitle,role,checks 及工具参数。prompt/sql 使用 code。旧版生成组合使用 $component 引用"),
                     "dependsOn",boundedArray(string("前序技术组件ID"),0,20)),
                     "required",List.of("id","tool","arguments","dependsOn"),"additionalProperties",false),1,20);
             if("businessStages".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(

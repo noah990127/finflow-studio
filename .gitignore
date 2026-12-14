@@ -32,6 +32,7 @@ docs/*
 !docs/auto-ontology.md
 !docs/browser-remote-view.md
 !docs/fixed-model-execution.md
+!docs/component-workflows.md
 !docs/browser-human-teaching.md
 !docs/browser-execution-recovery.md
 !docs/teamops*.md

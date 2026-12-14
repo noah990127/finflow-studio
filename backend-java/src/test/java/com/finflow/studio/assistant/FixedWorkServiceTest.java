@@ -57,7 +57,7 @@ class FixedWorkServiceTest {
             if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
             return Map.of("content",prompt.contains("阶段1：")?facts():"# R01 approved artifact");
         };
-        var plan=Map.<String,Object>of("title","采购知识建模","components",List.of(
+        var plan=Map.<String,Object>of("title","采购知识建模","description","从采购文件梳理业务流程、缺口与规则，形成三份建模报告。","components",List.of(
                 Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),
                         "arguments",Map.of("title","采购知识建模","instruction","Use exact evidence",
                                 "source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
@@ -65,6 +65,8 @@ class FixedWorkServiceTest {
                 "businessStages",List.of(Map.of("id","analysis","title","业务知识建模","goal","生成三个成果","acceptance","核对原文","componentIds",List.of("generate"))));
         var installed=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan));
         assertThat(installed.get("success")).isEqualTo(true);
+        assertThat(works.list(c.project())).filteredOn(w -> w.sessionId().equals(c.session()))
+                .extracting(AgentWorkService.Work::description).containsExactly(plan.get("description").toString());
         var hash=technicalPlans.get(c.run()).orElseThrow().hash();
         assertThat(calls.get()).isZero();
         assertThat(works.stages(c.run())).extracting(AgentWorkService.Stage::status).containsExactly("PENDING");
@@ -97,7 +99,7 @@ class FixedWorkServiceTest {
         worker.generate=r->{calls.incrementAndGet();var prompt=r.get("prompt").toString();
             if(prompt.startsWith("质量验收："))return Map.of("content",accepted());
             assertThat(prompt).startsWith(EvidenceModel.MARKER);return Map.of("content",json.writeValueAsString(EvidenceModelTest.model()));};
-        var plan=Map.<String,Object>of("title","共享建模", "components",List.of(Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of("title","业务梳理","instruction","依原文建模，不猜测顺序","source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),"output_specs",List.of(Map.of("key","flow","fileName","flow.md","view","FLOW"),Map.of("key","gaps","fileName","gaps.md","view","GAPS"),Map.of("key","report","fileName","report.md","view","REPORT"))))),"businessStages",List.of(Map.of("id","analysis","title","建模","goal","生成三份视图","acceptance","核对原文","componentIds",List.of("generate"))));
+        var plan=Map.<String,Object>of("title","共享建模","description","根据原文生成三份建模视图。", "components",List.of(Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of("title","业务梳理","instruction","依原文建模，不猜测顺序","source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),"output_specs",List.of(Map.of("key","flow","fileName","flow.md","view","FLOW"),Map.of("key","gaps","fileName","gaps.md","view","GAPS"),Map.of("key","report","fileName","report.md","view","REPORT"))))),"businessStages",List.of(Map.of("id","analysis","title","建模","goal","生成三份视图","acceptance","核对原文","componentIds",List.of("generate"))));
         assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan)).get("success")).isEqualTo(true);
         var result=execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
         assertThat(result.get("success")).withFailMessage(result.toString()).isEqualTo(true);assertThat(calls.get()).isEqualTo(2);
@@ -133,7 +135,7 @@ class FixedWorkServiceTest {
 
     @Test void technicalPlanRecoveryKeepsFrozenGraphAndAlreadyGeneratedReceipts(){
         var c=seed();
-        var plan=Map.<String,Object>of("title","恢复测试","components",List.of(
+        var plan=Map.<String,Object>of("title","恢复测试","description","根据业务资料生成报告。","components",List.of(
                 Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),
                         "arguments",Map.of("title","采购知识建模","instruction","Use exact evidence",
                                 "source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
@@ -167,6 +169,155 @@ class FixedWorkServiceTest {
         assertThat(works.stages(next.run()).getFirst().outputs()).containsAll(original).hasSize(3);
     }
 
+
+    private Map<String,Object> component(String id,String tool,Map<String,Object> args,String...deps){
+        return Map.of("id",id,"tool",tool,"arguments",args,"dependsOn",List.of(deps));
+    }
+    private void planGraph(Context c,List<Map<String,Object>> components){
+        var group=Map.of("id","weekly","title","例会风险分析","goal","生成本周分析","acceptance","核对本轮记录",
+                "componentIds",components.stream().map(n->n.get("id")).toList());
+        var plan=Map.of("title","会议工作流","description","分析例会记录并输出风险清单。","components",components,"businessStages",List.of(group));
+        assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan))).containsEntry("success",true);
+    }
+    private Map<String,Object> runGraph(Context c){
+        return execution.callContinuousTool(c.run(),"token",Map.of("tool","work.run_components","arguments",Map.of()));
+    }
+    @Autowired com.finflow.studio.business.BusinessService registers;
+
+    @Test void progressWorkflowMaintainsIdentityAcrossUpdatesAndDuplicateDocuments() throws Exception {
+        var c=seed();
+        String key=ProgressPlan.key(c.session());
+        String monday="A 验收等数据。B 文档完成。";
+        String friday="A 数据已补齐。";
+        var a=files.importBytes(c.project(),"a.md","text/markdown",monday.getBytes());
+        var b=files.importBytes(c.project(),"b.md","text/markdown",friday.getBytes());
+        var again=files.importBytes(c.project(),"copy.md","text/markdown",friday.getBytes());
+        var graph=ComponentCompiler.compile(c.run(),ProgressPlan.build(c.session(),"项目跟踪",a.id()),json);
+        var rebound=ComponentCompiler.compile(c.run(),ProgressPlan.build(c.session(),"项目跟踪",b.id()),json);
+        assertThat(fixed.reusableInputs(graph,rebound)).containsExactlyEntriesOf(Map.of(a.id(),b.id()));
+        var def=fixed.publish(c.run(),Map.of("implementation",graph,"expected_version",0));
+        completeAgent(c);
+        var count=new java.util.concurrent.atomic.AtomicInteger();
+        var original=worker.generate;
+        try {
+            worker.generate=request->{
+                int n=count.incrementAndGet();
+                var input=(Map<?,?>)request.get("inputs");
+                var history=input.get("current").toString();
+                assertThat(history).doesNotContain("schema","evidence","等数据");
+                if (n==3) assertThat(history).contains("验收","林","文档","王");
+                if(n==1)return Map.of("content","{\"changes\":[]}");
+                String changes=n==2?"""
+                    {"changes":[{"id":"A","values":{"title":"验收","owner":"林","hours":12,"status":"阻塞","blocker":"等数据","evidence":"A 验收等数据。"}},
+                    {"id":"B","values":{"title":"文档","owner":"王","hours":null,"status":"已完成","evidence":"B 文档完成。"}}]}
+                    """:"""
+                    {"changes":[{"id":"A","values":{"title":"数据已补齐","owner":"林","status":"已完成","evidence":"A 数据已补齐。"}}]}
+                    """;
+                return Map.of("content",changes);
+            };
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),"first"));
+            var first=waitRun(c);
+            assertThat(first.status()).as(first.error()).isEqualTo("SUCCEEDED");
+            assertThat(count.get()).isEqualTo(2);
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),"second",Map.of(a.id(),b.id())));
+            var second=waitRun(c);
+            assertThat(second.status()).as(second.error()).isEqualTo("SUCCEEDED");
+            var out=second.stages().getLast().output();
+            assertThat(out.resourceId()).isEqualTo(first.stages().getLast().output().resourceId());
+            assertThat(out.version()).isEqualTo(2);
+            assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),2))).contains("阻塞 → ","验收","已完成");
+            assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),1))).contains("12 小时");
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),"again",Map.of(a.id(),again.id())));
+            var duplicate=waitRun(c);
+            assertThat(duplicate.status()).as(duplicate.error()).isEqualTo("SUCCEEDED");
+            assertThat(duplicate.stages().getLast().output()).isEqualTo(out);
+            assertThat(count.get()).isEqualTo(3);
+            var snapshot=registers.read(c.project(),key,null);
+            assertThat(snapshot.version()).isEqualTo(2);
+            assertThat(snapshot.rows()).hasSize(2);
+            assertThat(snapshot.rows().getFirst()).containsEntry("title","验收").containsEntry("status","已完成");
+            assertThat(snapshot.rows().getLast()).containsEntry("owner","王");
+            assertThat(registers.revision(c.project(),snapshot.evidence().getFirst()).content()).isEqualTo(friday);
+        } finally { worker.generate=original; }
+    }
+
+    @Test void onePlanRunsRepeatedToolsAndRebindsOnlyCurrentInputs() throws Exception {
+        var c=seed();
+        var file=files.importBytes(c.project(),"minutes.md","text/markdown","本周进度良好".getBytes());
+        var other=files.importBytes(c.project(),"next.md","text/markdown","下周存在风险".getBytes());
+        var read=Map.of("$input","source","as","text");
+        planGraph(c,List.of(
+            component("notes","document.markdown",Map.of("inputs",List.of(Map.of("alias","source","resourceId",file.id())),"content",read)),
+            component("report","document.markdown",Map.of("inputs",List.of(Map.of("alias","source","stepId","notes")),"content",read),"notes")));
+        var dispatched=runGraph(c);
+        assertThat(dispatched).containsEntry("success",true);
+        var first=waitRun(c);
+        assertThat(first.status()).as(first.error()).isEqualTo("SUCCEEDED");
+        assertThat(runGraph(c).get("output")).isEqualTo(dispatched.get("output"));
+        assertThat(fixed.state(c.project(),c.session()).runs()).hasSize(1);
+        completeAgent(c);
+        var request=new FixedWorkService.Start(first.definitionId(),"changed",Map.of(file.id(),other.id()));
+        fixed.start(c.project(),c.session(),request);
+        var second=waitRun(c);
+        assertThat(second.status()).as(second.error()).isEqualTo("SUCCEEDED");
+        assertThat(second.snapshot().get("notes/source").resourceId()).isEqualTo(other.id());
+        var out=second.stages().getLast().output();
+        assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),out.version()))).contains("下周存在风险").doesNotContain("本周进度良好");
+        assertThat(first.snapshot().get("notes/source").resourceId()).isEqualTo(file.id());
+        assertThat(second.definitionId()).isEqualTo(first.definitionId());
+        assertThat(fixed.versions(c.project(),c.session())).hasSize(1);
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(first.definitionId(),"changed",Map.of(file.id(),file.id()))))
+            .hasMessageContaining("输入不一致");
+    }
+
+    @Test void downloadCheckpointSurvivesRecoveryAndDoesNotRepeatCompletedSteps() throws Exception {
+        var c=seed();
+        var domain="mail-technical-fixture.invalid";
+        planGraph(c,List.of(
+                component("before","document.markdown",Map.of("content","会议项目")),
+                component("export","browser.guided",Map.of("url","https://"+domain+"/","goal","导出会议记录","download","*"),"before"),
+                component("after","document.markdown",Map.of("inputs",List.of(Map.of("alias","notes","stepId","export")),"content",Map.of("$input","notes")),"export")));
+        assertThat(runGraph(c)).containsEntry("failureType","AUTHORIZATION");
+        var grant=UUID.randomUUID().toString();
+        jdbc.sql("insert into browser_user_grant(id,owner_id,kind,scope_key,label,status,created_at,expires_at) values(:id,:owner,'DOMAIN',:key,:domain,'ACTIVE',:now,:expiry)")
+                .param("id",grant).param("owner",ActorContext.current()).param("domain",domain).param("key",HashSupport.sha256("browser-domain:v1:"+domain))
+                .param("now",Instant.now()).param("expiry",Instant.now().plusSeconds(300)).update();
+        try {
+
+            assertThat(runGraph(c)).containsEntry("success",true);
+            var prompt=webPrompt(c);
+            fixed.recoverInterruptedRuns();
+            assertThat(webPrompt(c).taskId()).isEqualTo(prompt.taskId());
+            var code="async def procedure(page, params, run): pass";
+            var program=Map.<String,Object>of("version",3,"title","模拟操作","entry","https://"+domain+"/","hash","b".repeat(64),
+                    "nativeBody","def recorded(page, params): pass","nativeSource",code,"steps",List.of(Map.of("id","1","action","goto")),"parameters",List.of());
+            var demo=new ManualBrowserComponentService.Save(UUID.randomUUID().toString(),program,code,false);
+
+            assertThatThrownBy(()->guided.decide(prompt.taskId(),new GuidedBrowserService.Decision(true,"",demo,null))).hasMessageContaining("下载文件");
+            var imported=guided.saveDownload(prompt.taskId(),UUID.randomUUID(),new MockMultipartFile("file","minutes.md","text/markdown","会议进度".getBytes()));
+            guided.decide(prompt.taskId(),new GuidedBrowserService.Decision(true,"",demo,null));
+            assertThatThrownBy(()->guided.decide(prompt.taskId(),new GuidedBrowserService.Decision(true,"",demo,null))).isInstanceOf(IllegalStateException.class);
+            var done=waitRun(c);
+            assertThat(done.status()).as(done.error()).isEqualTo("SUCCEEDED");
+            assertThat(done.stages().getLast().inputs().getFirst().resourceId()).isEqualTo(imported.id());
+            completeAgent(c);
+            fixed.start(c.project(),c.session(),new FixedWorkService.Start(done.definitionId(),"replay"));
+            var replay=webPrompt(c);
+            var attempt=new GuidedBrowserService.Attempt(replay.taskId(),"b".repeat(64),"FAILED","NOT_STARTED",false,false,false,1,"未找到目标");
+            guided.decide(replay.taskId(),new GuidedBrowserService.Decision(false,"",null,null,attempt));
+            var failure=waitRun(c);
+            assertThat(failure.recoveryAction()).isEqualTo("RESUME");
+            fixed.resume(c.project(),c.session(),failure.id(),new FixedWorkService.Resume("continue"));
+            var retry=webPrompt(c);
+            assertThat(retry.taskId()).isNotEqualTo(replay.taskId());
+            assertThat(fixed.state(c.project(),c.session()).runs().getFirst().stages().getFirst().output()).isEqualTo(failure.stages().getFirst().output());
+            var uncertain=new GuidedBrowserService.Attempt(retry.taskId(),"b".repeat(64),"FAILED","UNKNOWN",false,false,true,2,"提交结果未知");
+            guided.decide(retry.taskId(),new GuidedBrowserService.Decision(false,"",null,null,uncertain));
+            var stopped=waitRun(c);
+            assertThat(stopped.recoveryAction()).isEqualTo("VERIFY");
+            assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(done.definitionId(),"duplicate"))).isInstanceOf(IllegalStateException.class);
+        } finally {jdbc.sql("delete from browser_user_grant where id=:id").param("id",grant).update();}
+    }
     @Autowired GuidedBrowserService guided;
     private GuidedBrowserService.Prompt webPrompt(Context c) throws Exception {
         for(int i=0;i<150;i++){
@@ -186,7 +337,7 @@ class FixedWorkServiceTest {
         var attachments=List.of(Map.of("alias","message_body",
                 "resourceId",Map.of("$component","generate","path","/artifacts/0/resourceId"),
                 "version",Map.of("$component","generate","path","/artifacts/0/version")));
-        var plan=Map.<String,Object>of("title","行情调研与交付","components",List.of(
+        var plan=Map.<String,Object>of("title","行情调研与交付","description","汇总行情调研成果并发送。","components",List.of(
                 Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of(
                         "title","行情调研","instruction","Use exact evidence","source_refs",List.of(),"research_topic","近期A股行情",
                         "output_specs",List.of(Map.of("key","report","fileName","report.md")))),
@@ -270,7 +421,7 @@ class FixedWorkServiceTest {
         var attachments=new ArrayList<Map<String,Object>>();
         for(int i=0;i<3;i++)attachments.add(Map.of("alias","file"+i,"resourceId",Map.of("$component","generate","path","/artifacts/"+i+"/resourceId"),
                 "version",Map.of("$component","generate","path","/artifacts/"+i+"/version")));
-        var plan=Map.<String,Object>of("title","采购知识建模与交付","components",List.of(
+        var plan=Map.<String,Object>of("title","采购知识建模与交付","description","整理采购文件并交付建模成果。","components",List.of(
                 Map.of("id","generate","tool","document.generate_bundle","dependsOn",List.of(),"arguments",Map.of(
                         "title","采购知识建模","instruction","Use exact evidence","source_refs",List.of(Map.of("alias","source","resourceId",c.input(),"version",1)),
                         "output_specs",List.of(Map.of("key","flow","fileName","flow.md"),Map.of("key","gaps","fileName","gaps.md"),Map.of("key","report","fileName","report.md")))),

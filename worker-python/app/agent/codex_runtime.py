@@ -3,6 +3,7 @@ import asyncio
 import json
 import sys
 import tempfile
+from ..model_usage import call_start, receipt
 from pathlib import Path
 
 from ..config import settings
@@ -97,6 +98,7 @@ async def run_codex_stream(request):
                 await process.stdin.drain()
                 process.stdin.close()
                 yield {"type": "planning", "message": "Codex 正在安排业务工序", "mode": "codex-cli"}
+                call = None
                 while True:
                     activity.check()
                     if (root / "guided.pending").exists():
@@ -119,6 +121,9 @@ async def run_codex_stream(request):
                         event = json.loads(line)
                     except ValueError:
                         continue
+                    if event.get("type") == "turn.started":
+                        call = call_start(llm._codex_cli_model() or "codex-cli")
+                        yield call
                     if event.get("type") == "error":
                         # Codex also uses error events for recoverable network reconnects.
                         last_failure = event.get("message") or event.get("error")
@@ -137,13 +142,12 @@ async def run_codex_stream(request):
                     if event.get("type") == "item.completed" and event.get("item", {}).get("type") == "agent_message":
                         content.append(event["item"].get("text", ""))
                     if event.get("type") == "turn.completed":
-                        usage = event.get("usage")
-                        if isinstance(usage, dict):
-                            def count(key):
-                                value = usage.get(key, 0)
-                                return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
-                            yield {"type": "usage", "inputTokens": count("input_tokens"),
-                                   "outputTokens": count("output_tokens"), "cachedInputTokens": count("cached_input_tokens")}
+                        if call is None:
+                            call = call_start(llm._codex_cli_model() or "codex-cli")
+                            yield call
+                        usage = event.get("usage") or {}
+                        yield receipt(call, usage.get("input_tokens"), usage.get("output_tokens"), usage.get("cached_input_tokens"))
+                        call = None
                         terminal = True
                 await process.wait()
                 await diagnostics

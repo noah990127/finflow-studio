@@ -40,6 +40,12 @@ public class TechnicalExecutionJournal {
     public void interrupted(String run, String error) {
         jdbc.sql("update technical_step_execution set status='FAILED',error=:error,finished_at=:now where run_id=:run and status='DISPATCHING' and replay_safe=true")
                 .param("run", run).param("error", error.isBlank() ? "本步未完成；可安全继续执行" : error).param("now", Instant.now()).update();
+        jdbc.sql("""
+                update technical_step_execution set status='FAILED',error=:error,finished_at=:now
+                where run_id=:run and status='DISPATCHING' and step_id in (
+                    select c.step_id from guided_checkpoint c join guided_attempt_observation a on a.task_id=c.task_id
+                    where c.run_id=:run and a.outcome='BEFORE_ACTION')
+                """).param("run",run).param("error",error).param("now",Instant.now()).update();
         jdbc.sql("update technical_step_execution set status='NEEDS_VERIFICATION',error=:error,finished_at=:now where run_id=:run and status='DISPATCHING'")
                 .param("run", run).param("error", "本轮中断或调用未返回明确结果；不得自动重复提交").param("now", Instant.now()).update();
     }

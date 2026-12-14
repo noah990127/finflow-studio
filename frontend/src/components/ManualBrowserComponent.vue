@@ -2,15 +2,19 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { api, type GuidedPrompt } from '../api/client'
 
-const props=defineProps<{taskId:string}>()
+const props=defineProps<{taskId:string;hasSavedFiles?:boolean}>()
 const emit=defineEmits<{finished:[]; resourcesChanged:[]}>()
 type Field={kind:'text'|'file';name:string;label:string;workflowField?:string}
 type State={pageAction?:string;pageDecision?:string;id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
-  program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean}}
+  program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean;submission?:string;completed?:number;actionStarted?:boolean;attachmentUncertain?:boolean;attachmentSelected?:boolean;error?:string}}
 const origin=import.meta.env.VITE_MANUAL_RECORDER_ORIGIN||'http://127.0.0.1:5186'
 const frame=ref<HTMLIFrameElement>(), prompt=shallowRef<GuidedPrompt>(), state=shallowRef<State>()
 const downloaded=ref<Record<string,{id:string;name:string}>>({})
-const failedDownload=ref('')
+const failedDownload=ref(''), savingName=ref('')
+const expectsDownload=computed(()=>{
+  const steps=prompt.value?.saved?.program.steps
+  return Array.isArray(steps) && steps.some(step=>step?.download)
+})
 const nonce=crypto.randomUUID()
 const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
 const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
@@ -70,7 +74,7 @@ async function receive(e:MessageEvent){
   }
   const item=e.data.value.downloaded
   if(item){
-    busy.value=true
+    savingName.value=item.file.name;busy.value=true
     try{
       const form=new FormData()
       form.append('file',item.file)
@@ -85,12 +89,17 @@ async function receive(e:MessageEvent){
       error.value=(e as Error).message;failedDownload.value=item.id
       if(!closed)send('status')
     }
-    finally{busy.value=false}
+    finally{savingName.value='';busy.value=false}
     return
   }
   state.value=e.data.value
   if(failedDownload.value)return
-  if(demo.value && state.value?.pageAction==='start' && state.value.preparationReady){await startDemo();return}
+  const attempt=state.value?.last
+  if(!demo.value && attempt?.id===props.taskId && ['FAILED','CANCELLED_BEFORE_ACTION','STOPPED'].includes(attempt.status)){
+    await finish(false)
+    return
+  }
+  if(demo.value && state.value?.pageAction==='start'  && state.value.preparationReady){await startDemo();return}
   if(demo.value && ['accept','reject'].includes(state.value?.pageAction||'')){act('stop');return}
   if(demo.value && state.value?.pageDecision==='reject'){await finish(false);return}
   if(demo.value && code.value==='DRAFT' && state.value?.pageDecision){
@@ -164,7 +173,13 @@ async function finish(accepted:boolean){
     if(accepted&&!demo.value&&(r.last?.id!==props.taskId||!r.last?.accepted||r.last.programHash!==prompt.value?.saved?.version.programHash))
       throw Error('本轮执行记录与已保存操作不一致，请核对。')
     if(accepted&&demo.value&&(!r.program||!r.python||r.status!=='DRAFT'))throw Error('操作还没有完整保存。')
-    await api.guidedDecision(props.taskId,{accepted,feedback:feedback.value,
+    const a=r.last
+    const attempt=!demo.value && a?.id===props.taskId && !accepted ? {
+      id:a.id,programHash:a.programHash,status:a.status,submission:a.submission,
+      actionStarted:a.actionStarted,attachmentSelected:a.attachmentSelected,attachmentUncertain:a.attachmentUncertain,
+      completed:a.completed,error:a.error||r.error
+    }:undefined
+    await api.guidedDecision(props.taskId,{accepted,feedback:feedback.value,attempt,
       recording:demo.value&&accepted?{recordId:r.id,program:r.program,script:r.python,verified:false}:null,
       replayHash:demo.value?null:r.last?.programHash})
     done.value=true;emit('finished')
@@ -176,15 +191,14 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
 </script>
 
 <template>
-  <section class="web-assist" aria-label="网页办理" aria-live="polite">
+  <section class="web-assist ux-surface" aria-label="网页办理" aria-live="polite">
     <iframe hidden ref="frame" :src="src" title="网页连接" />
-    <div v-if="Object.keys(downloaded).length" class="files">已保存到项目资料
-      <a v-for="f in downloaded" :key="f.id" :href="'/api/files/'+encodeURIComponent(f.id)+'/download?version=1'" :download="f.name">{{ f.name }}</a>
-    </div>
+    <p v-if="savingName" role="status">已从网页下载，正在保存到项目资料：{{ savingName }}</p>
+    <p v-else-if="!failedDownload && !hasSavedFiles && !Object.keys(downloaded).length && expectsDownload && (code==='REPLAYING' || reviewing)" role="status">{{ reviewing ? '本次尚无文件保存到项目资料，请核对下载结果。' : '正在等待网页下载文件…' }}</p>
     <button v-if="failedDownload" :disabled="busy" @click="failedDownload='';act('status')">重新保存文件</button>
     <p v-if="done">已收到确认，正在更新工作进度…</p>
     <template v-else-if="prompt && state">
-      <strong>{{ prompt.title }}</strong>
+      <h3 class="ux-section-title">{{ prompt.title }}</h3>
       <details><summary>查看办理要求</summary><p>{{ prompt.goal }}</p></details>
       <div v-if="prompt.files.length" class="files">本轮资料
         <a v-for="f in prompt.files" :key="f.resourceId" :href="download(f)" :download="f.name">{{ f.name }}</a>
@@ -248,10 +262,41 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
 </template>
 
 <style scoped>
-.web-assist{padding:16px 20px;margin:12px 0;background:#f4f8ff;border:1px solid #dce8f9;border-radius:10px;line-height:1.6;overflow-wrap:anywhere}
-.web-assist summary{cursor:pointer;color:#416186;font-size:13px;margin-top:4px}.web-assist p,.files{margin:6px 0 10px;font-size:14px;color:#475f7b}.files a{margin-left:12px;color:#205eb9}
-.web-assist button{border:0;border-radius:7px;padding:9px 16px;background:#2468ce;color:white;cursor:pointer;margin:4px 10px 0 0}
-.web-assist button:disabled{opacity:.55;cursor:wait}.web-assist .secondary{background:white;color:#28558b;border:1px solid #c5d5e9}
-.web-assist label{display:block;margin:8px 0;font-size:14px}.web-assist input,.web-assist textarea{display:block;width:100%;padding:8px;border:1px solid #c5d5e9;border-radius:6px;font:inherit;background:white;box-sizing:border-box}
-.web-assist [role=alert]{color:#a04422}
+.web-assist {
+  min-width: 0;
+  padding: 16px;
+  margin: 12px 0;
+  background: var(--blue-050);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.web-assist details { margin-top: 8px; }
+.web-assist summary { cursor: pointer; color: var(--blue-700); }
+.web-assist p, .files { margin: 8px 0; }
+.files a { margin-inline-start: 12px; color: var(--blue-700); }
+.web-assist button {
+  max-width: 100%;
+  min-height: 36px;
+  margin: 4px 8px 0 0;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--blue-600);
+  color: white;
+  cursor: pointer;
+}
+.web-assist button:disabled { opacity: .55; cursor: wait; }
+.web-assist .secondary { background: var(--surface); color: var(--blue-700); border-color: var(--line); }
+.web-assist label { display: block; margin: 8px 0; }
+.web-assist input, .web-assist textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.web-assist [role=alert] { color: #a04422; }
 </style>

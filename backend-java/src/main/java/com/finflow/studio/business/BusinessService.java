@@ -59,6 +59,37 @@ public class BusinessService {
         int v=version==null?meta.version():version;if(v<0||v>meta.version())throw new IllegalArgumentException("对象版本不存在");if(v==0)return new Snapshot(id,key,meta.title(),meta.schema(),0,List.of(),List.of(),"","",meta.updatedAt());
         return jdbc.sql("select * from business_object_version where object_id=:id and version=:v").param("id",id).param("v",v).query((r,n)->new Snapshot(id,key,meta.title(),meta.schema(),v,json.readValue(r.getString("rows_json"),List.class),json.readValue(r.getString("evidence_json"),List.class),r.getString("actor_id"),r.getString("run_id"),r.getTimestamp("created_at").toInstant())).single();
     }
+    /** Check content identity under the project lock, before creating a source revision. */
+    @Transactional public Snapshot mergeFile(String project,String key,int expected,String file,int version,
+            String name,String content,List<Change> changes,String run) {
+        lock(project);
+        var current=read(project,key,null);
+        if(processed(project,key,content)) return current;
+        if(current.version()!=expected)throw new IllegalStateException("任务表已更新，请读取最新版本后合并");
+        String collection="files_"+current.id();
+        if(collections(project).stream().noneMatch(c->c.key().equals(collection)))
+            createCollection(project,collection,"原始记录 · "+current.title().replace(" · 任务台账",""));
+        var previous=new HashMap<String,Map<String,Object>>();
+        current.rows().forEach(row->previous.put(row.get("id").toString(),row));
+        var updates=new ArrayList<Change>();
+        for(var change:changes) {
+            var values=new LinkedHashMap<>(change.values());
+            var old=previous.get(change.id());
+            if(old!=null) {
+                values.put("title",old.get("title"));
+                if("待确认".equals(values.get("owner"))) values.put("owner",old.get("owner"));
+            }
+            updates.add(new Change(change.id(),values));
+        }
+        var stamp=jdbc.sql("select v.created_at from file_version v join file_resource f on f.id=v.resource_id where f.project_id=:p and f.id=:f and v.version_number=:v")
+                .param("p",project).param("f",file).param("v",version).query((r,i)->r.getTimestamp(1).toInstant()).single();
+        var revision=append(project,collection,new Append(file,String.valueOf(version),name,content,"",stamp));
+        return commit(project,key,new Commit(expected,"file-"+hash(content),"documents",updates,List.of(revision.id())),run);
+    }
+    public boolean processed(String project,String key,String content){
+        return jdbc.sql("select count(*) from business_object_version where object_id=:o and operation_key=:k")
+            .param("o",id(project,key)).param("k","file-"+hash(content)).query(Integer.class).single()>0;
+    }
     @Transactional public Snapshot commit(String project,String key,Commit request,String run){
         lock(project);var current=read(project,key,null);text(request.operationKey(),"操作编号",200);key(request.consumerKey());
         if(request.changes()==null||request.changes().size()>5000||request.sourceRevisions()==null||request.sourceRevisions().size()>500||new HashSet<>(request.sourceRevisions()).size()!=request.sourceRevisions().size())throw new IllegalArgumentException("变更或来源列表无效");

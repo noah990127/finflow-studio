@@ -139,3 +139,12 @@ test('unfinished generation shows its committed files rather than old fixed run 
   assert.equal(result[0].versions[0].ref.resourceId,'saved-report')
   assert.equal(result[0].versions[0].status,'PARTIAL')
 })
+
+test('successful retries of the same immutable file do not duplicate the version picker', () => {
+  const retry = run('retry','SUCCEEDED',2)
+  const earlier = run('earlier','SUCCEEDED',2)
+  retry.stages[0].output = earlier.stages[0].output
+  const other = run('different-file','SUCCEEDED',2)
+  const results = workResults(work, { definition, runs: [retry, earlier, other] })
+  assert.deepEqual(results[0].versions.map(v => v.runId), ['retry','different-file'])
+})

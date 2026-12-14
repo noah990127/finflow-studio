@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { ElDropdownItem } from 'element-plus'
 import { AlertTriangle, BookOpen, Braces, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardPaste, Database, Download, ExternalLink, Eye, EyeOff, FilePenLine, FileText, Globe2, LoaderCircle, Pencil, Play, Plus, RefreshCw, Save, Search, Server, ShieldAlert, Trash2, X } from 'lucide-vue-next'
 import { api, deliverableContentUrl, downloadFile, inlineContentUrl, renderedOfficePreviewUrl, type CitationSource, type ConnectionPreview, type CsvPreview, type DataConnection, type DatabaseCatalog, type DatabaseTable, type DocumentPreview, type SpreadsheetCsvConversion, type SpreadsheetPreview, type WebEmbedStatus, type WebPreview, type WorkspaceResource } from '../api/client'
 import { buildDatabaseJdbcUrl, defaultDatabasePort, parseDatabaseConnection, type DatabaseSourceType } from '../domain/databaseConnection'
@@ -514,7 +515,18 @@ async function previewData() {
       <div class="inline-csv"><table><thead><tr><th class="row-number">#</th><th v-for="(column, index) in csv.columns" :key="`${column}-${index}`">{{ column || `第 ${index + 1} 列` }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in csv.rows" :key="rowIndex"><td class="row-number">{{ csv.rowOffset + rowIndex + 1 }}</td><td v-for="(_, columnIndex) in csv.columns" :key="columnIndex" :title="row[columnIndex]">{{ row[columnIndex] }}</td></tr></tbody></table></div>
       <footer><span>每页最多 100 行，仅加载当前页</span><div><button class="icon-button" type="button" title="上一页" :disabled="csvPage === 0 || loading" @click="previousCsvPage"><ChevronLeft :size="18"/></button><span>第 {{ csvPage + 1 }} / {{ Math.max(1, Math.ceil((conversionResult?.parts.find(part => part.sequenceNumber === convertedPart)?.rowCount ?? csv.rows.length) / 100)) }} 页</span><button class="icon-button" type="button" title="下一页" :disabled="!csv.hasMore || loading" @click="nextCsvPage"><ChevronRight :size="18"/></button></div></footer>
     </section>
-    <NativeDocument :share-id="shareId" v-else-if="isNative" :key="resource.id" :resource-id="resource.id" :project-id="resource.projectId" :kind="resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files'" @saved="emit('resourcesChanged')" @state="emit('documentState', $event)" @open-reference="openDocumentReference"><template v-if="compact && !shareId" #actions><button title="用于当前工作" aria-label="用于当前工作" @click="emit('useAsInput', resource)"><Plus :size="16"/></button><button title="删除文件及历史版本" aria-label="删除文件及历史版本" @click="emit('deleteResource', resource)"><Trash2 :size="16"/></button></template></NativeDocument>
+    <NativeDocument
+      v-else-if="isNative" :key="`${resource.id}:${requestedVersion ?? 'latest'}`"
+      :share-id="shareId" :requested-version="requestedVersion"
+      :resource-id="resource.id" :project-id="resource.projectId"
+      :kind="resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files'"
+      @saved="emit('resourcesChanged')" @state="emit('documentState', $event)" @open-reference="openDocumentReference"
+    >
+      <template v-if="compact && !shareId && !requestedVersion" #actions>
+        <ElDropdownItem :icon="Plus" @click="emit('useAsInput', resource)">用于当前工作</ElDropdownItem>
+        <ElDropdownItem divided class="native-delete" :icon="Trash2" @click="emit('deleteResource', resource)">删除文件及历史版本</ElDropdownItem>
+      </template>
+    </NativeDocument>
     <section v-else-if="isPaginatedSpreadsheet && !editing && spreadsheet" class="spreadsheet-pager">
       <header><div><strong>{{ spreadsheetAccess === 'CONVERT' ? '大型表格预览' : '数据预览' }}</strong><span v-if="spreadsheet.rows.length">第 {{ spreadsheet.rowOffset + 1 }} - {{ spreadsheet.rowOffset + spreadsheet.rows.length }} 行 · 共 {{ spreadsheet.totalRows.toLocaleString() }} 行</span><span v-else>暂无数据</span><small v-if="spreadsheetAccess === 'CONVERT'">当前仅分页预览；需要加工时可使用转换后的数据副本</small></div><div class="spreadsheet-header-actions"><label><span>工作表</span><select v-model="spreadsheetSheet" @change="changeSpreadsheetSheet"><option v-for="sheet in spreadsheet.sheets" :key="sheet" :value="sheet">{{ sheet }}</option></select></label><button v-if="conversionResult?.status === 'SUCCEEDED'" class="secondary-button" type="button" @click="openConvertedData">查看转换数据</button></div></header>
       <div class="inline-csv"><table><thead><tr><th class="row-number">#</th><th v-for="column in displayedColumns" :key="column.index">{{ column.name || `第 ${column.index + 1} 列` }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in spreadsheet.rows" :key="rowIndex"><td class="row-number">{{ spreadsheet.rowOffset + rowIndex + 1 }}</td><td v-for="column in displayedColumns" :key="column.index" :title="row[column.index]">{{ row[column.index] }}</td></tr></tbody></table></div>
