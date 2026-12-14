@@ -4,11 +4,15 @@ Creates 10 departments, each with a manager and individual contributors. Uses
 the public invitation, membership, task and inbox endpoints; no database access.
 Distinct user sessions, at most 12 concurrent requests, not a peak-load test.
 """
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import os
+from pathlib import Path
+import runpy
 import secrets
+import tempfile
 from time import perf_counter
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -17,10 +21,28 @@ import httpx
 
 
 def main():
-    origin = os.environ.get("TEAMOPS_URL", "http://127.0.0.1:5174").rstrip("/")
+    helpers = runpy.run_path(str(Path(__file__).with_name("verify-teamops-enterprise.py")))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--isolated", action="store_true", help="Start the packaged JAR with a temporary database")
+    parser.add_argument("--members", choices=(100, 1000), type=int, default=int(os.getenv("TEAMOPS_TEST_MEMBERS", "100")))
+    parser.add_argument("--java", default="java")
+    parser.add_argument("--jar", type=Path, default=helpers["DEFAULT_JAR"])
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run without -O, assertions are required")
+    if args.isolated:
+        password = secrets.token_urlsafe(32)
+        with tempfile.TemporaryDirectory(prefix="teamops-hierarchy-") as tmp:
+            with helpers["backend"](args.java, args.jar.resolve(), Path(tmp), password) as port:
+                verify(f"http://127.0.0.1:{port}", args.members, "organizer", password)
+    else:
+        verify(os.environ.get("TEAMOPS_URL", "http://127.0.0.1:5174").rstrip("/"), args.members,
+               os.environ["FINFLOW_TEST_USERNAME"], os.environ["FINFLOW_TEST_PASSWORD"])
+
+
+def verify(origin, count, username, password):
     if urlparse(origin).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise SystemExit("Use an isolated local instance.")
-    count = int(os.environ.get("TEAMOPS_TEST_MEMBERS", "100"))
     if count not in (100, 1000):
         raise SystemExit("Choose 100 or 1000 test accounts.")
     names = [f"check-{uuid4().hex[:16]}" for _ in range(count)]
@@ -37,8 +59,7 @@ def main():
             return stack.enter_context(httpx.Client(base_url=origin + "/api/", trust_env=False, timeout=60,
                 limits=httpx.Limits(max_keepalive_connections=2, keepalive_expiry=2)))
         admin = client()
-        admin.post("auth/login", json={"username": os.environ["FINFLOW_TEST_USERNAME"],
-                                      "password": os.environ["FINFLOW_TEST_PASSWORD"]}).raise_for_status()
+        admin.post("auth/login", json={"username": username, "password": password}).raise_for_status()
         people = [client() for _ in names]
 
         def post(session, route, **data):

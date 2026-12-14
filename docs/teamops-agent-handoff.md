@@ -28,7 +28,7 @@
 
 ## 在隔离环境复验仓库
 
-要求 Java 21、Maven、Node 与锁文件兼容、Python 3.11+。浏览器验收需要 Playwright 和 Chromium，加密分享还需 cryptography。只读 MCP 测试还需 mcp 2.1.1、httpx、uvicorn 和 openssl。PostgreSQL 验收以普通用户在 PATH 中提供 initdb 和 pg_ctl。
+要求 Java 21、Maven、Node 与锁文件兼容、Python 3.11+。浏览器验收需要 Playwright 和 Chromium，加密分享还需 cryptography。只读 MCP 测试还需 `mcp==2.1.1`、httpx、uvicorn 和 openssl。请使用独立的 Python 环境，避免影响现有 Worker。若导入 `mcp.server.MCPServer` 失败，先检查当前解释器的 SDK 版本。本次验证中 1.29.0 缺少该接口。PostgreSQL 验收以普通用户在 PATH 中提供 initdb 和 pg_ctl。
 
 ```sh
 (cd backend-java && mvn -Dtest='Enterprise*Test,Team*Test' package)
@@ -38,9 +38,17 @@ python3 -B -m unittest discover -s scripts/tests -v
 python3 -B scripts/verify-teamops-postgres.py
 python3 -B scripts/verify-teamops-enterprise.py
 python3 -B scripts/verify-teamops-handoff.py --chat
+python3 -B scripts/verify-teamops-native.py
+python3 -B scripts/verify-teamops-decisions.py
+python3 -B scripts/verify-teamops-decisions.py --unavailable-model
+python3 -B scripts/verify-teamops-hierarchy.py --isolated --members 1000
 ```
 
-最后两项使用本机回环地址、隔离数据库和合成输入，不调用实际企业服务。使用已有浏览器可追加 `--chromium /path/to/chromium`。
+企业接口及工作台脚本使用本机回环地址、隔离数据库和合成输入，不调用实际企业服务。使用已有浏览器可追加 `--chromium /path/to/chromium`。
+
+## 实施前核对
+
+参考[今日重点与验收手册](teamops-today.md)核对新增表、内网模型和决策审批边界。决策草案单独配置 `FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL`，默认不启用。使用已批准的 HTTPS 推理端点，实际处理问题、标题和验收标准前请验证脱敏效果和模型服务的日志、留存及出网策略。 `--unavailable-model` 只验证不可用时能否继续手动操作。
 
 ## 内网实测通过条件
 
