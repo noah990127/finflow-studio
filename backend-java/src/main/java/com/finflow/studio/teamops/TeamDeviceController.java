@@ -1,0 +1,120 @@
+package com.finflow.studio.teamops;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.web.bind.annotation.*;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.annotation.JsonDeserialize;
+
+import java.io.IOException;
+import java.util.Map;
+
+import static com.finflow.studio.teamops.TeamDevices.*;
+
+/** Web actions are cookie-authenticated by AuthenticationFilter. Device transport never accepts a web cookie. */
+@RestController
+@RequestMapping("/api/teamops/{tenant}/devices")
+class TeamDeviceController {
+    record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint) {}
+    private final TeamDevices devices;
+    private final TeamDeviceQueue jobs;
+
+    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs) {
+        this.devices=devices;
+        this.jobs=jobs;
+    }
+    @ModelAttribute
+    void protect(HttpServletRequest request,HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
+        if ("cross-site".equalsIgnoreCase(request.getHeader("Sec-Fetch-Site"))) throw TeamDirectory.denied();
+    }
+    @GetMapping
+    TeamDeviceQueue.Panel list(@PathVariable String tenant) { return jobs.panel(tenant); }
+
+    @PostMapping(value="/pairing",consumes="application/json")
+    Pairing code(@PathVariable String tenant,@RequestBody Approval body) {
+        confirmed(body.confirmed());
+        return devices.pairing(tenant);
+    }
+    @PostMapping(value="/{id}/approve",consumes="application/json")
+    Map<String,Boolean> approve(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
+        confirmed(body.confirmed());
+        devices.approve(tenant,id,body.fingerprint());
+        return Map.of("ok",true);
+    }
+    @PostMapping(value="/{id}/revoke",consumes="application/json")
+    Map<String,Boolean> revoke(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
+        confirmed(body.confirmed());
+        devices.revoke(tenant,id);
+        return Map.of("ok",true);
+    }
+    @PostMapping(value="/{id}/jobs",consumes="application/json")
+    Map<String,String> submit(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceQueue.Command command) {
+        return Map.of("id",jobs.submit(tenant,id,command));
+    }
+    @PostMapping(value="/jobs/{id}/cancel",consumes="application/json")
+    Map<String,Boolean> cancel(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
+        confirmed(body.confirmed());
+        jobs.cancel(tenant,id);
+        return Map.of("ok",true);
+    }
+}
+
+@RestController
+@RequestMapping(value="/device/teamops",consumes="application/json")
+class TeamDeviceTransport {
+    private final TeamDevices devices;
+    private final TeamDeviceQueue jobs;
+    private final TeamDeviceResults results;
+    private final ObjectMapper json;
+    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json) {
+        this.devices=devices;
+        this.jobs=jobs;
+        this.results=results;
+        this.json=json;
+    }
+
+    @ModelAttribute
+    void protect(HttpServletRequest request,HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
+        if (request.getHeader("Origin")!=null || request.getHeader("Cookie")!=null
+                || request.getQueryString()!=null || request.getHeader("Content-Encoding")!=null) throw invalid();
+    }
+    private String bearer(HttpServletRequest request) {
+        var headers=request.getHeaders("Authorization");
+        if (!headers.hasMoreElements()) throw invalid();
+        String header=headers.nextElement();
+        if (headers.hasMoreElements() || header.length()>160) throw invalid();
+        return header;
+    }
+    private <T> T read(HttpServletRequest request,Class<T> type,int limit) {
+        try {
+            if (request.getContentLengthLong()>limit) throw new IllegalArgumentException();
+            var data=request.getInputStream().readNBytes(limit+1);
+            if (data.length<=limit) {
+                var result=json.readValue(data,type);
+                if (result!=null) return result;
+            }
+        } catch(IOException | RuntimeException ignored) {
+            // Never reflect invalid fragments, user names, codes or secrets to the peer or logs.
+        }
+        throw new IllegalArgumentException("设备请求过大或格式不正确");
+    }
+    @PostMapping("/pair")
+    Paired pair(HttpServletRequest request) {
+        return devices.pair(read(request,Enrol.class,4096));
+    }
+    @PostMapping("/claim")
+    TeamDeviceQueue.Claim claim(HttpServletRequest request) {
+        var auth=bearer(request);
+        check(read(request,Map.class,1024).isEmpty(),"无需指定操作范围");
+        return jobs.claim(auth);
+    }
+    @PostMapping("/receipt")
+    Map<String,Boolean> receipt(HttpServletRequest request) {
+        var auth=bearer(request);
+        devices.authenticate(auth,false);
+        results.submit(auth,read(request,TeamDeviceResults.Receipt.class,512*1024));
+        return Map.of("accepted",true);
+    }
+}

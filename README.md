@@ -12,6 +12,7 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 - 管理员从「团队工作台」进入 `#/team`，创建组织、部门、团队和项目，指定分层负责人。个人账号可加入多个组织。
 - 领导写一句安排或上传会议记录，核对行动建议再派发。管理概览优先展示待决策事项和风险，点开可以查任务、责任人和依据。
 - 成员从个人页「团队待办」认领、反馈、提交，也可让个人 Agent 准备工作。团队只收到本人确认的任务更新和成果副本。验收通过后，任务从个人待办移出。
+- WeLink 只允许在个人电脑上运行时，按[桌面助手部署说明](docs/teamops-devices.md)启用「WeLink 助手」。每位员工配对自己的电脑，服务器不启动 WeLink 或接收其登录凭据。[首次配对](docs/teamops-device-install.md)及[内网 CLI 协议](local-agent/CONNECTOR.md)。
 - 企业协作可将周期会、临时会和经授权的 WeLink 群关联到项目。请阅读[企业接入与隐私边界](docs/teamops-enterprise.md)和[内网 Agent 实施任务](docs/teamops-agent-handoff.md)。外部连接默认关闭。
 - 运维与开发请先读[审计与复用清单](docs/teamops-audit.md)、[协作设计、接口及验收记录](docs/teamops.md)、[会议与录音](docs/teamops-meetings.md)和[通知与督办](docs/teamops-notifications.md)。升级前备份，特别检查历史共享表及 hosted 模式下的数据源凭据。
 

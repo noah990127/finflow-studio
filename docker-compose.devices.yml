@@ -1,0 +1,14 @@
+# Apply after building, approving and checksumming the desktop archives.
+# The API serves verified ZIP bytes only. No CLI or desktop login on the server.
+services:
+  java-api:
+    environment:
+      FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH: /opt/databuddy/desktop-packages
+      FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256: ${FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256:?Set trusted SHA256SUMS digest}
+    volumes:
+      - type: bind
+        source: ${FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH:?Set absolute path to approved workstation archives}
+        target: /opt/databuddy/desktop-packages
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,91 @@
+import type { Directory } from './types'
+
+export const operationNames = { LIST: '获取会议列表', IMPORT: '导入转写', SEND: '发送消息' }
+export const stateNames = {
+  QUEUED: '排队中', RUNNING: '处理中', SUCCEEDED: '已完成', FAILED: '失败',
+  UNCERTAIN: '结果待核对', CANCELLED: '已取消', EXPIRED: '已过期',
+}
+type Operation = keyof typeof operationNames
+export type DesktopDevice = {
+  id: string; name: string; fingerprint: string; state: 'PENDING' | 'ACTIVE' | 'REVOKED'
+  capabilities: Operation[]; targets: string[]; online: boolean; lastSeenAt: string | null; createdAt: string; expiresAt: string
+}
+export type MeetingSource = { id: string; title: string; heldAt: string }
+export type DesktopJob = {
+  id: string; deviceId: string; kind: Operation; state: keyof typeof stateNames
+  createdAt: string; expiresAt: string; date: string; projectId: string; meetingId: string
+  title: string; target: string; meetings: MeetingSource[]; receipt: string
+}
+export type DesktopState = { devices: DesktopDevice[]; jobs: DesktopJob[] }
+export type Pairing = { code: string; expiresAt: string }
+export type MessagePreview = { deviceId: string; fingerprint: string; target: string; text: string }
+
+const packageLabels = {
+  'windows-amd64': 'Windows x64', 'windows-arm64': 'Windows ARM64',
+  'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64',
+  'darwin-amd64': 'macOS Intel', 'darwin-arm64': 'macOS Apple 芯片',
+}
+export type AgentPackage = { target: string; sha256: string }
+
+export function packageLinks(tenant: string, items: AgentPackage[]) {
+  return Object.entries(packageLabels).flatMap(([target, label]) => {
+    const item = items.find(i => i.target === target && /^[0-9a-f]{64}$/i.test(i.sha256))
+    if (!item) return []
+    const href = '/api/teamops/' + encodeURIComponent(tenant) + '/devices/packages/' + target
+    return [{ label, href, sha256: item.sha256 }]
+  })
+}
+
+// Only the initial view with exactly one grant has an implicit selection.
+// A disconnected device remains selected, a lost grant leaves no target.
+export function selectedDesktop(active: DesktopDevice[], previous: string, first: boolean) {
+  if (previous) return active.some(d => d.id === previous) ? previous : ''
+  return first && active.length === 1 ? active[0].id : ''
+}
+
+export function canUse(device: DesktopDevice, kind: Operation) {
+  return device.state === 'ACTIVE' && device.capabilities.includes(kind)
+    && (kind !== 'SEND' || device.targets.length > 0)
+}
+
+export function pairingApproval(device: DesktopDevice, checkedFingerprint: string) {
+  if (device.state !== 'PENDING' || !checkedFingerprint || checkedFingerprint !== device.fingerprint) {
+    throw new Error('请重新核对桌面助手显示的设备指纹。')
+  }
+  return { confirmed: true, fingerprint: checkedFingerprint }
+}
+
+export function pending(job: DesktopJob) {
+  return job.state === 'QUEUED' || job.state === 'RUNNING'
+}
+
+export function usableList(job: DesktopJob, device: DesktopDevice, now: number) {
+  return canUse(device, 'LIST') && job.deviceId === device.id && job.kind === 'LIST'
+    && job.state === 'SUCCEEDED' && Date.parse(job.expiresAt) > now
+}
+
+export function importProjects(directory: Directory) {
+  return directory.projects.filter(p => p.status === 'ACTIVE' && directory.managedProjects.includes(p.id))
+}
+
+export function importCommand(device: DesktopDevice, jobs: DesktopJob[], directory: Directory,
+  listJobId: string, meetingId: string, projectId: string, consent: boolean, allowModel: boolean) {
+  const list = jobs.find(job => job.id === listJobId)
+  if (!canUse(device, 'IMPORT') || !list || !usableList(list, device, Date.now())
+    || !list.meetings.some(source => source.id === meetingId)) {
+    throw new Error('会议列表已失效，请重新获取后选择会议。')
+  }
+  const project = importProjects(directory).find(project => project.id === projectId)
+  if (!project) throw new Error('请选择你管理的启用中项目。')
+  if (!consent) throw new Error('请先确认导入授权。')
+  return { kind: 'IMPORT', listJobId, meetingId, projectId, unitId: project.unitId, consent, allowModel, confirmed: true }
+}
+
+// The review belongs to one specific desktop. Never substitute an alias or a newly selected device.
+export function sendCommand(device: DesktopDevice, preview: MessagePreview) {
+  const { target, text } = preview
+  if (!canUse(device, 'SEND') || device.id !== preview.deviceId || device.fingerprint !== preview.fingerprint
+    || !target || !device.targets.includes(target)) throw new Error('设备或接收对象已变更，请重新核对。')
+  if (!text.trim() || text.length > 2000 || text.includes('\0')) throw new Error('请填写 1 至 2000 字的消息。')
+  return { kind: 'SEND', target, text, confirmed: true }
+}

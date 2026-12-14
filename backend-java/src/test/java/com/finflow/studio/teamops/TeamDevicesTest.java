@@ -1,0 +1,274 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.*;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import static com.finflow.studio.teamops.TeamDeviceQueue.*;
+import static com.finflow.studio.teamops.TeamDevices.*;
+import static com.finflow.studio.teamops.TeamOrgService.*;
+import static org.assertj.core.api.Assertions.*;
+
+@SpringBootTest(properties={
+        "spring.datasource.url=jdbc:h2:mem:devices;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "finflow.auth.enabled=true","finflow.teamops.scan-start-ms=3600000",
+        "finflow.teamops.devices-enabled=true","finflow.storage.root=./target/desktop-grants"
+})
+class TeamDevicesTest extends TeamDatabaseTest {
+    @Autowired TeamDevices devices;
+    @Autowired TeamDeviceQueue queue;
+    @Autowired TeamDeviceResults results;
+    @Autowired TeamMeetings meetings;
+    @Autowired FixedAccountService accounts;
+    @Autowired TeamOrgService org;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate db;
+    ActorContext.Scope current;
+    String tenant, project, other;
+    record Client(String id,String auth) {}
+
+    @BeforeEach void start() {
+        current=ActorContext.bind("default");
+        tenant=org.create(new CreateTenant("研发",uuid(),true)).id();
+        other=accounts.accept(accounts.invite("u"+uuid(),false).token(),uuid());
+        org.member(tenant,new EditMember(other,"员工","MEMBER","","技术",List.of(),"",true,List.of(),0,uuid(),true));
+        project=org.project(tenant,new EditProject("","季度复盘","","default","汇总","ACTIVE",List.of(other),
+                null,null,List.of(),0,0,uuid(),true)).id();
+    }
+    @AfterEach void close() { current.close(); }
+
+    Enrol enrol(String code) {
+        byte[] bytes=new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        return new Enrol(code,"工作电脑",Base64.getUrlEncoder().withoutPadding().encodeToString(bytes),
+                List.of("LIST","IMPORT","SEND"),List.of("core"));
+    }
+    Client pair() {
+        var req=enrol(devices.pairing(tenant).code());
+        var res=devices.pair(req);
+        assertThat(res.actor()).isEqualTo(ActorContext.current());
+        assertThat(res.tenantName()).isEqualTo("研发");
+        devices.approve(tenant,res.deviceId(),res.fingerprint());
+        return new Client(res.deviceId(),"Bearer "+res.deviceId()+"."+req.secret());
+    }
+    Command date() {
+        return new Command(uuid(),true,"LIST","2026-03-20",null,null,null,null,false,false,null,null);
+    }
+    Command extract(String list,String id,boolean consent) {
+        return new Command(uuid(),true,"IMPORT",null,list,id,project,"",consent,false,null,null);
+    }
+    Command send(String target) {
+        return new Command(uuid(),true,"SEND",null,null,null,null,null,null,null,target,"仅限内部资料");
+    }
+    TeamDeviceResults.Receipt response(Lease lease,Object result) {
+        return new TeamDeviceResults.Receipt(lease.id(),lease.lease(),"SUCCESS",json.valueToTree(result));
+    }
+    String list(Client c) {
+        String id=queue.submit(tenant,c.id(),date());
+        var lease=queue.claim(c.auth()).job();
+        var result=response(lease,Map.of("meetings",List.of(Map.of("id","mtg-1","title","季度复盘",
+                "heldAt","2026-03-20T10:00:00+08:00"))));
+        results.submit(c.auth(),result);
+        results.submit(c.auth(),result);
+        return id;
+    }
+    Job job(String id) {
+        return queue.panel(tenant).jobs().stream().filter(j->j.id().equals(id)).findFirst().orElseThrow();
+    }
+    void loseLease(String job) {
+        db.update("update team_device_job set lease_until=? where id=?",time(Instant.now().minusSeconds(1)),job);
+    }
+
+    @Test void singleUsePairingCannotDispatchBeforeFingerprintApproval() {
+        var old=enrol(devices.pairing(tenant).code());
+        var req=enrol(devices.pairing(tenant).code());
+        assertThatThrownBy(()->devices.pair(old)).isInstanceOf(SecurityException.class);
+        var pair=devices.pair(req);
+        String auth="Bearer "+pair.deviceId()+"."+req.secret();
+        assertThatThrownBy(()->devices.pair(req)).isInstanceOf(SecurityException.class);
+        assertThatThrownBy(()->devices.approve(tenant,pair.deviceId(),"incorrect")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(queue.claim(auth)).isEqualTo(new Claim("PENDING",null));
+        assertThatThrownBy(()->queue.submit(tenant,pair.deviceId(),date())).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->queue.claim(auth+"x")).isInstanceOf(SecurityException.class);
+        assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain(req.secret(),req.code());
+        db.update("update team_device set expires_at=? where id=?",time(Instant.now().minusSeconds(1)),pair.deviceId());
+        devices.expire();
+        assertThatThrownBy(()->queue.claim(auth)).isInstanceOf(SecurityException.class);
+    }
+
+    @Test void concurrentAccountsAndTwoPersonalDevicesNeverSubstituteOrShareResults() throws Exception {
+        var alice=pair();
+        var spare=pair();
+        String job=queue.submit(tenant,alice.id(),date());
+        Client bob;
+        String bjob;
+        try (var ignored=ActorContext.bind(other)) {
+            bob=pair();
+            assertThat(queue.panel(tenant).jobs()).isEmpty();
+            assertThatThrownBy(()->queue.cancel(tenant,job)).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->devices.revoke(tenant,alice.id())).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->queue.submit(tenant,alice.id(),date())).isInstanceOf(AccessDeniedException.class);
+            bjob=queue.submit(tenant,bob.id(),date());
+        }
+        try (var pool=Executors.newFixedThreadPool(3)) {
+            var b=pool.submit(()->queue.claim(bob.auth()));
+            var a=pool.submit(()->queue.claim(alice.auth()));
+            assertThat(pool.submit(()->queue.claim(spare.auth())).get().job()).isNull();
+            assertThat(b.get().job().id()).isEqualTo(bjob);
+            var incoming=a.get().job();
+            assertThat(incoming.id()).isEqualTo(job);
+            var done=response(incoming,Map.of("meetings",List.of()));
+            assertThatThrownBy(()->results.submit(bob.auth(),done)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(()->results.submit(spare.auth(),done)).isInstanceOf(IllegalStateException.class);
+            results.submit(alice.auth(),done);
+        }
+        assertThat(queue.panel(tenant).jobs()).extracting(Job::id).containsExactly(job);
+        var second=org.create(new CreateTenant("其他租户",uuid(),true)).id();
+        assertThat(queue.panel(second).devices()).isEmpty();
+        assertThatThrownBy(()->queue.submit(second,alice.id(),date())).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void importIsAConsentBoundPrivateDraftExactlyOnceAcrossMachines() {
+        var first=pair();
+        var second=pair();
+        String list=list(first);
+        assertThatThrownBy(()->queue.submit(tenant,second.id(),extract(list,"mtg-1",true))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->queue.submit(tenant,first.id(),extract(list,"mtg-1",false))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->queue.submit(tenant,first.id(),extract(list,"outside",true))).isInstanceOf(IllegalArgumentException.class);
+        var command=extract(list,"mtg-1",true);
+        var id=queue.submit(tenant,first.id(),command);
+        assertThat(queue.submit(tenant,first.id(),command)).isEqualTo(id);
+        var lease=queue.claim(first.auth()).job();
+        assertThat(lease.input()).containsExactly(entry("meetingId","mtg-1"));
+        var receipt=response(lease,Map.of("text","请员工明天交付需求方案。"));
+        results.submit(first.auth(),receipt);
+        results.submit(first.auth(),receipt);
+        assertThatThrownBy(()->results.submit(first.auth(),response(lease,Map.of("text","篡改会议"))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(job(id).state()).isEqualTo("SUCCEEDED");
+        var meeting=meetings.detail(tenant,job(id).meetingId());
+        assertThat(meeting.status).isEqualTo("DRAFT");
+        assertThat(meeting.host).isEqualTo("default");
+        assertThat(meeting.projectId).isEqualTo(project);
+        assertThat(meeting.linkedTasks).isEmpty();
+        assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain("请员工");
+        var another=list(second);
+        assertThatThrownBy(()->queue.submit(tenant,second.id(),extract(another,"mtg-1",true)))
+                .isInstanceOf(IllegalStateException.class);
+        try (var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->meetings.detail(tenant,meeting.id)).isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
+    @Test void staleReadLeaseCanBeRecoveredAndLateReplyRejected() {
+        var c=pair();
+        var id=queue.submit(tenant,c.id(),date());
+        var first=queue.claim(c.auth()).job();
+        assertThat(queue.claim(c.auth()).job()).isNull();
+        loseLease(id);
+        var retry=queue.claim(c.auth()).job();
+        assertThat(retry.id()).isEqualTo(id);
+        assertThat(retry.lease()).isNotEqualTo(first.lease());
+        assertThatThrownBy(()->results.submit(c.auth(),response(first,Map.of("meetings",List.of()))))
+                .isInstanceOf(IllegalStateException.class);
+        results.submit(c.auth(),response(retry,Map.of("meetings",List.of())));
+        assertThat(job(id).state()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test void ambiguousSendIsNeverReplayedAndAliasIsLocalOnly() {
+        var c=pair();
+        assertThatThrownBy(()->queue.submit(tenant,c.id(),send("unknown"))).isInstanceOf(AccessDeniedException.class);
+        var cmd=send("core");
+        String id=queue.submit(tenant,c.id(),cmd);
+        assertThat(queue.submit(tenant,c.id(),cmd)).isEqualTo(id);
+        assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain("仅限内部资料");
+        var send=queue.claim(c.auth()).job();
+        assertThat(send.input()).containsEntry("target","core").containsEntry("text","仅限内部资料");
+        assertThat(db.queryForObject("select payload from team_device_job where id=?",String.class,id)).isEqualTo("{}");
+        loseLease(id);
+        assertThat(queue.claim(c.auth()).job()).isNull();
+        assertThat(job(id).state()).isEqualTo("UNCERTAIN");
+        assertThatThrownBy(()->queue.submit(tenant,c.id(),send("core"))).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void sendOutcomeAndAuditContainNoMessageAndRevokeCutsOffWork() {
+        var c=pair();
+        String id=queue.submit(tenant,c.id(),send("core"));
+        var lease=queue.claim(c.auth()).job();
+        var result=response(lease,Map.of("receipt","ref-012"));
+        results.submit(c.auth(),result);
+        results.submit(c.auth(),result);
+        assertThat(job(id).receipt()).isEqualTo("ref-012");
+        assertThat(db.queryForList("select details from team_event where tenant_id=?",String.class,tenant)
+                .toString()).doesNotContain("仅限内部资料",c.auth());
+        String pending=queue.submit(tenant,c.id(),date());
+        devices.revoke(tenant,c.id());
+        assertThat(job(pending).state()).isEqualTo("CANCELLED");
+        assertThatThrownBy(()->queue.claim(c.auth())).isInstanceOf(SecurityException.class);
+    }
+
+    @Test void staleProjectVersionOrDisabledAccountCannotDeliverAnImport() {
+        var c=pair();
+        var id=queue.submit(tenant,c.id(),extract(list(c),"mtg-1",true));
+        var lease=queue.claim(c.auth()).job();
+        db.update("update team_project set version=version+1 where tenant_id=? and id=?",tenant,project);
+        results.submit(c.auth(),response(lease,Map.of("text","不应导入")));
+        assertThat(job(id).state()).isEqualTo("CANCELLED");
+        assertThat(db.queryForObject("select count(*) from team_meeting where tenant_id=?",Long.class,tenant)).isZero();
+        try (var ignored=ActorContext.bind(other)) {
+            var b=pair();
+            db.update("update user_account set session_version=session_version+1 where username=?",other);
+            assertThatThrownBy(()->queue.claim(b.auth())).isInstanceOf(SecurityException.class);
+            devices.expire();
+            assertThatThrownBy(()->devices.socketId(b.auth())).isInstanceOf(SecurityException.class);
+        }
+    }
+
+    @Test void unrelatedPrivateDraftDoesNotBlockSecondOwner() {
+        var first=pair();
+        var firstId=queue.submit(tenant,first.id(),extract(list(first),"mtg-1",true));
+        // Promote a separate owner of the same project. The meeting content is still private.
+        org.member(tenant,new EditMember(other,"主管","LEADER","","管理",List.of(),"",true,List.of(),1,uuid(),true));
+        try (var ignored=ActorContext.bind(other)) {
+            var second=pair();
+            var id=queue.submit(tenant,second.id(),extract(list(second),"mtg-1",true));
+            assertThat(id).isNotEqualTo(firstId);
+            assertThat(queue.panel(tenant).jobs()).extracting(Job::id).doesNotContain(firstId);
+        }
+    }
+
+    @Test void approvedPackageBytesArePinnedAndIndependentOfChangesOnDisk(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        var name="databuddy-local-agent-windows-amd64.zip";
+        var bundle=java.nio.file.Files.writeString(temp.resolve(name),"original");
+        var manifest=hash("original")+"  "+name+"\n";
+        java.nio.file.Files.writeString(temp.resolve("SHA256SUMS"),manifest);
+        var server=new TeamDevicePackages(devices,temp.toString(),hash(manifest));
+        java.nio.file.Files.writeString(bundle,"changed after startup");
+        assertThat(server.download(tenant,"windows-amd64").getBody())
+                .isEqualTo("original".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(server.download(tenant,"../../etc").getStatusCode().value()).isEqualTo(404);
+        assertThatThrownBy(()->server.packages("other")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(manifest)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash("unapproved")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void changedMemberAndMissingMeetingRoleAreEnforcedAtEveryStep() {
+        try (var ignored=ActorContext.bind(other)) {
+            var c=pair();
+            String list=list(c);
+            assertThatThrownBy(()->queue.submit(tenant,c.id(),extract(list,"mtg-1",true))).isInstanceOf(AccessDeniedException.class);
+            db.update("update team_member set version=version+1 where tenant_id=? and username=?",tenant,other);
+            assertThatThrownBy(()->queue.claim(c.auth())).isInstanceOf(SecurityException.class);
+            assertThat(queue.panel(tenant).jobs()).isEmpty();
+        }
+    }
+}

@@ -120,6 +120,16 @@ public class TeamMeetings {
     }
 
     private String prepare(String tenant, Request request, MultipartFile file, boolean meeting) {
+        return prepare(tenant,request,file,meeting,id -> {});
+    }
+
+    // The personal-device grant and lease must still be valid when the draft is written.
+    void fromDevice(String tenant, Request request, java.util.function.Consumer<String> complete) {
+        prepare(tenant,request,null,true,complete);
+    }
+
+    private String prepare(String tenant, Request request, MultipartFile file, boolean meeting,
+                           java.util.function.Consumer<String> complete) {
         var context = validate(tenant, request, meeting);
         var scope = context.scope();
         String actor = scope.actor();
@@ -139,7 +149,7 @@ public class TeamMeetings {
             var capture = files.capture(tenant, id, input, request.text(), file);
             boolean committed = false;
             try {
-                var result = save(tenant, request, meeting, id, input, context, capture, command, () -> {});
+                var result = save(tenant, request, meeting, id, input, context, capture, command, () -> complete.accept(id));
                 committed = id.equals(result);
                 return result;
             } finally {

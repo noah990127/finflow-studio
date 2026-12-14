@@ -1,0 +1,53 @@
+-- Only hashes of the one-use code and personal device secret are stored.
+create table if not exists team_device_code (
+    tenant_id varchar(64) not null,
+    username varchar(64) not null,
+    token_hash varchar(64) not null unique,
+    member_version integer not null,
+    session_version integer not null,
+    expires_at timestamp with time zone not null,
+    primary key(tenant_id,username),
+    foreign key(tenant_id,username) references team_member(tenant_id,username)
+);
+create table if not exists team_device (
+    id varchar(36) primary key,
+    tenant_id varchar(64) not null,
+    username varchar(64) not null,
+    member_version integer not null,
+    session_version integer not null,
+    device_name varchar(60) not null,
+    secret_hash varchar(64) not null,
+    capabilities text not null,
+    targets text not null,
+    state varchar(16) not null check(state in ('PENDING','ACTIVE','REVOKED')),
+    created_at timestamp with time zone not null,
+    last_seen timestamp with time zone,
+    expires_at timestamp with time zone not null,
+    foreign key(tenant_id,username) references team_member(tenant_id,username)
+);
+create index if not exists team_device_owner on team_device(tenant_id,username,state);
+create table if not exists team_device_job (
+    id varchar(36) primary key,
+    device_id varchar(36) not null references team_device(id),
+    kind varchar(12) not null check(kind in ('LIST','IMPORT','SEND')),
+    state varchar(16) not null check(state in ('QUEUED','RUNNING','CANCELLED','UNCERTAIN','SUCCEEDED','FAILED','EXPIRED')),
+    payload text not null,
+    source_hash varchar(64),
+    project_id varchar(64) not null,
+    unit_id varchar(64) not null,
+    project_version integer not null,
+    listing text not null default '[]',
+    send_target varchar(40) not null,
+    receipt varchar(128) not null default '',
+    result_hash varchar(64) not null default '',
+    meeting_id varchar(64) not null default '',
+    attempts integer not null default 0,
+    lease varchar(36) not null default '',
+    lease_until timestamp with time zone,
+    created_at timestamp with time zone not null,
+    expires_at timestamp with time zone not null
+);
+-- Pending and successful imports reserve a stable meeting occurrence across the same owner's paired devices.
+create unique index if not exists team_device_source on team_device_job(source_hash);
+create index if not exists team_device_queue on team_device_job(device_id,state,created_at);
+create index if not exists team_device_expiry on team_device_job(state,expires_at);

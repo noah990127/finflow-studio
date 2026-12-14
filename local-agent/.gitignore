@@ -1,0 +1,6 @@
+/local-agent
+/local-agent.exe
+/welink.json
+/welink-cli.json
+/device.dat*
+/device.lock

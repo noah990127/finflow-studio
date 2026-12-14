@@ -1,6 +1,10 @@
 # 给内网 Agent 的实施任务
 
-在企业内网从 `codex/manual-recording` 的已验收提交创建受控部署版本。复用现有 [TeamOps 工作台](teamops.md)、[企业接口](teamops-enterprise.md)和 [Python SDK](teamops-bridge.md)。在内网仓库实现厂商适配器、调度和监控。所有企业凭据和原始接口样本留在内网。仅用获准的测试组织、受控邮箱、测试群和试点项目联调。
+## 优先确认 WeLink 部署方式
+
+本机 WeLink CLI 需使用[个人设备通道](teamops-devices.md)。先按[安装指南](teamops-device-install.md)联通员工电脑，再依据[本机连接器协议](../local-agent/CONNECTOR.md)把公司的实际 CLI 参数和返回字段转换到约定格式。不要把 WeLink CLI 装进 Java、Worker 或远程浏览器容器。不要向员工电脑下发组织桥接令牌。以下企业级接入步骤仅适用于经授权的独立服务。两种来源的身份保证不同，同一次会议只选择一种路径。
+
+在企业内网从 `codex/teamops` 的已验收提交创建受控部署版本。复用现有 [TeamOps 工作台](teamops.md)、[企业接口](teamops-enterprise.md)和 [Python SDK](teamops-bridge.md)。在内网仓库实现厂商适配器、调度和监控。所有企业凭据和原始接口样本留在内网。仅用获准的测试组织、受控邮箱、测试群和试点项目联调。
 
 ## 先确定入口和可信身份
 

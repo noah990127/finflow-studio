@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"slices"
+	"time"
+
+	"databuddy/local-agent/internal/welink"
+)
+
+type worker struct {
+	s   store
+	d   *device
+	api *API
+	log io.Writer
+}
+
+func (w *worker) run(parent context.Context) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	wake := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := w.api.listen(ctx, wake, w.log); err != nil {
+			cancel(err)
+		}
+	}()
+	defer func() { cancel(nil); <-done }()
+	if w.d.Pending != nil {
+		if err := w.report(ctx, w.d.Pending, "SEND"); err != nil {
+			return err
+		}
+	}
+	c, err := welink.Load(w.d.ConfigPath)
+	if err != nil {
+		return err
+	}
+	if c.ConfigDigest() != w.d.ConfigDigest {
+		return errChanged
+	}
+	var retry backoff
+	last := ""
+	for ctx.Err() == nil {
+		var next claim
+		if err := w.api.post(ctx, "/claim", struct{}{}, &next); err != nil {
+			if err != errRetry {
+				return err
+			}
+			if retry.delay == 0 {
+				fmt.Fprintln(w.log, errRetry, "，稍后重试")
+			}
+			wait(ctx, retry.next(), nil)
+			continue
+		}
+		retry = backoff{}
+		if next.State != "ACTIVE" && (next.State != "PENDING" || next.Job != nil) {
+			return errProtocol
+		}
+		if next.State != last {
+			last = next.State
+			if last == "ACTIVE" {
+				fmt.Fprintln(w.log, "设备已授权，按网页请求执行")
+			} else {
+				fmt.Fprintln(w.log, "请在网页确认设备指纹后授权")
+			}
+		}
+		if next.Job == nil {
+			wait(ctx, 13*time.Second+rand.N(4*time.Second), wake)
+			continue
+		}
+		if err := w.process(ctx, c, next.Job); err != nil {
+			return err
+		}
+	}
+	return context.Cause(ctx)
+}
+
+type connector interface {
+	Capabilities() []string
+	Execute(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
+}
+
+func (w *worker) process(ctx context.Context, c connector, j *job) error {
+	if !uuid.MatchString(j.ID) || !uuid.MatchString(j.Lease) || !slices.Contains(c.Capabilities(), j.Kind) {
+		return errProtocol
+	}
+	// Use the original connector, and stop if the local grant was changed.
+	current, err := welink.Load(w.d.ConfigPath)
+	if err != nil || current.ConfigDigest() != w.d.ConfigDigest {
+		return errChanged
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	r := &receipt{ID: j.ID, Lease: j.Lease, Outcome: "FAILED", Result: json.RawMessage("{}")}
+	if j.Kind == "SEND" {
+		// Write the conservative outcome BEFORE crossing the side-effect boundary.
+		// If the process dies, restart reports this lease; it never executes it.
+		if j.ID == w.d.LastSend {
+			return errProtocol
+		}
+		r.Outcome = "UNCERTAIN"
+		w.d.LastSend = j.ID
+		w.d.Pending = r
+		if err := w.s.save(w.d); err != nil {
+			return err
+		}
+	}
+	result, err := c.Execute(ctx, j.ID, j.Kind, j.Input)
+	if err == nil {
+		r.Outcome = "SUCCESS"
+		r.Result = result
+	} else {
+		var local *welink.Error
+		if errors.As(err, &local) {
+			if !local.Ambiguous {
+				r.Outcome = "FAILED"
+			}
+			fmt.Fprintln(w.log, local.Message)
+		}
+	}
+	if j.Kind == "SEND" {
+		if err := w.s.save(w.d); err != nil {
+			return err
+		}
+	}
+	return w.report(ctx, r, j.Kind)
+}
+
+// A lost reply may mean the service already accepted the result. Retry only
+// the same receipt, blocking further claims until it settles or access ends.
+func (w *worker) report(ctx context.Context, r *receipt, kind string) error {
+	api := *w.api
+	if kind == "IMPORT" && r.Outcome == "SUCCESS" {
+		// Opt-in summarization may run synchronously on this endpoint.
+		client := *api.client
+		client.Timeout = 350 * time.Second
+		api.client = &client
+	}
+	var retry backoff
+	for ctx.Err() == nil {
+		var reply struct{ Accepted bool }
+		err := api.post(ctx, "/receipt", r, &reply)
+		switch err {
+		case errRetry:
+			if retry.delay == 0 {
+				fmt.Fprintln(w.log, "回执传输失败，将重试回执")
+			}
+			wait(ctx, retry.next(), nil)
+			continue
+		case errReceipt:
+			fmt.Fprintln(w.log, err)
+		case nil:
+			if !reply.Accepted {
+				return errProtocol
+			}
+		default:
+			return err
+		}
+		if w.d.Pending != nil {
+			w.d.Pending = nil
+			return w.s.save(w.d)
+		}
+		return nil
+	}
+	return context.Cause(ctx)
+}

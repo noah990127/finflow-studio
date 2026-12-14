@@ -1,0 +1,166 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.auth.AuthController;
+import com.finflow.studio.auth.SessionTokenService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.*;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.datasource.url=jdbc:h2:mem:device-socket;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "finflow.auth.enabled=true", "finflow.auth.default-username=default", "finflow.teamops.devices-enabled=true",
+        "finflow.storage.root=./target/device-socket-storage", "server.address=127.0.0.1", "server.ssl.enabled=true"
+})
+class TeamDeviceSocketTest extends TeamDatabaseTest {
+    private static Path store;
+    private HttpClient client;
+    @Value("${local.server.port}") int port;
+    @Autowired ObjectMapper json;
+    @Autowired SessionTokenService tokens;
+    @Autowired TeamDevices devices;
+    @Autowired TransactionTemplate transactions;
+
+    @DynamicPropertySource
+    static void tls(DynamicPropertyRegistry properties) throws Exception {
+        // Issue a fresh loopback certificate. The client trusts only this certificate and verifies the host.
+        store = Files.createTempDirectory("team-device-tls").resolve("server.p12");
+        store.getParent().toFile().deleteOnExit();
+        store.toFile().deleteOnExit();
+        var tool = Path.of(System.getProperty("java.home"), "bin", "keytool");
+        var process = new ProcessBuilder(tool.toString(), "-genkeypair", "-alias", "server", "-keyalg", "EC",
+                "-dname", "CN=localhost", "-ext", "SAN=IP:127.0.0.1", "-validity", "1", "-storetype", "PKCS12",
+                "-keystore", store.toString(), "-storepass", "changeit").inheritIO().start();
+        assertThat(process.waitFor(20, SECONDS)).isTrue();
+        assertThat(process.exitValue()).isZero();
+        properties.add("server.ssl.key-store", () -> store.toUri().toString());
+        properties.add("server.ssl.key-store-password", () -> "changeit");
+    }
+
+    @BeforeEach void connect() throws Exception {
+        var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(KeyStore.getInstance(store.toFile(), "changeit".toCharArray()));
+        var context = SSLContext.getInstance("TLS");
+        context.init(null, trust.getTrustManagers(), null);
+        client = HttpClient.newBuilder().sslContext(context).connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    @AfterEach void close() { client.close(); }
+
+    private JsonNode post(String path, Object body) throws Exception {
+        var origin = "https://127.0.0.1:" + port;
+        var request = HttpRequest.newBuilder(URI.create(origin + path)).timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        if (path.startsWith("/api/")) request.header("Origin", origin)
+                .header("Cookie", AuthController.COOKIE_NAME + "=" + tokens.issue("default"));
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(path).isEqualTo(200);
+        return json.readTree(response.body());
+    }
+
+    private URI wake() { return URI.create("wss://127.0.0.1:" + port + "/device/teamops/wake"); }
+
+    private void denied(WebSocket.Builder builder, URI uri, int status) {
+        var failure = assertThrows(ExecutionException.class,
+                () -> builder.buildAsync(uri, new Listener()).get(5, SECONDS));
+        assertThat(failure.getCause()).isInstanceOfSatisfying(WebSocketHandshakeException.class,
+                ex -> assertThat(ex.getResponse().statusCode()).isEqualTo(status));
+    }
+
+    private WebSocket open(String auth, Listener listener) throws Exception {
+        var socket = client.newWebSocketBuilder().header("Authorization", auth).buildAsync(wake(), listener).get(5, SECONDS);
+        socket.sendPing(ByteBuffer.wrap(new byte[]{1})).get(5, SECONDS);
+        listener.pong.get(5, SECONDS); // The server has installed the channel before we trigger a wake.
+        return socket;
+    }
+
+    @Test void onlyAuthenticatedDevicesReceiveCommittedWakeAndRevocationDisconnects() throws Exception {
+        var tenant = post("/api/teamops/tenants", new TeamOrgService.CreateTenant("测试", "socket", true)).get("id").asString();
+        var path = "/api/teamops/" + tenant + "/devices";
+        var code = post(path + "/pairing", Map.of("confirmed", true)).get("code").asString();
+        var secret = Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired = post("/device/teamops/pair", new TeamDevices.Enrol(code, "测试设备", secret,
+                List.of("LIST", "IMPORT"), List.of()));
+        var id = paired.get("deviceId").asString();
+        var fingerprint = paired.get("fingerprint").asString();
+        var auth = "Bearer " + id + "." + secret;
+        denied(client.newWebSocketBuilder().header("Cookie", AuthController.COOKIE_NAME + "=" + tokens.issue("default")), wake(), 401);
+        denied(client.newWebSocketBuilder().header("Authorization", "Bearer " + id + "." + "A".repeat(43)), wake(), 401);
+        denied(client.newWebSocketBuilder().header("Authorization", auth).header("Origin", "https://127.0.0.1:" + port), wake(), 403);
+        denied(client.newWebSocketBuilder().header("Authorization", auth), URI.create(wake() + "?token=ignored"), 403);
+
+        var listener = new Listener();
+        open(auth, listener);
+        try (var actor = ActorContext.bind("default")) {
+            transactions.executeWithoutResult(tx -> {
+                devices.approve(tenant, id, fingerprint);
+                tx.setRollbackOnly();
+            });
+        }
+        assertThat(listener.events.poll(250, TimeUnit.MILLISECONDS)).isNull();
+        post(path + "/" + id + "/approve", Map.of("confirmed", true, "fingerprint", fingerprint));
+        assertThat(listener.events.poll(5, SECONDS)).isEqualTo("wake");
+
+        var replacement = new Listener();
+        var second = open(auth, replacement);
+        assertThat(listener.events.poll(5, SECONDS)).isEqualTo(1008);
+        post(path + "/" + id + "/jobs", Map.of("requestId", "socket-list", "confirmed", true,
+                "kind", "LIST", "date", "2026-12-14"));
+        assertThat(replacement.events.poll(5, SECONDS)).isEqualTo("wake");
+        second.sendText("wake", true).get(5, SECONDS);
+        assertThat(replacement.events.poll(5, SECONDS)).isEqualTo(1008);
+        var binary = new Listener();
+        open(auth, binary).sendBinary(ByteBuffer.wrap(new byte[]{1}), true).get(5, SECONDS);
+        assertThat(binary.events.poll(5, SECONDS)).isEqualTo(1008);
+        var active = new Listener();
+        open(auth, active);
+        post(path + "/" + id + "/revoke", Map.of("confirmed", true));
+        assertThat(active.events.poll(5, SECONDS)).isEqualTo(1008);
+        denied(client.newWebSocketBuilder().header("Authorization", auth), wake(), 401);
+    }
+
+    private static class Listener implements WebSocket.Listener {
+        final BlockingQueue<Object> events = new LinkedBlockingQueue<>();
+        final CompletableFuture<Void> pong = new CompletableFuture<>();
+        @Override public void onOpen(WebSocket socket) { socket.request(Long.MAX_VALUE); }
+        @Override public CompletionStage<?> onPong(WebSocket socket, ByteBuffer data) {
+            pong.complete(null);
+            return null;
+        }
+        @Override public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+            events.add(data.toString());
+            return null;
+        }
+        @Override public CompletionStage<?> onClose(WebSocket socket, int status, String reason) {
+            events.add(status);
+            return null;
+        }
+    }
+}

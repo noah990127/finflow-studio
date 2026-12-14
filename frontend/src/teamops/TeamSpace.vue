@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, ListChecks, Mic2, Network, Plus, RefreshCw } from 'lucide-vue-next'
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw } from 'lucide-vue-next'
 import { get } from './api'
 import { roleLabels } from './labels'
 import type { Directory, Group, Task, TaskPage, TaskScope, Tenant } from './types'
@@ -17,6 +17,7 @@ import TodayPanel from './TodayPanel.vue'
 import ExecutionPlan from './ExecutionPlan.vue'
 const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue'))
 const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
+const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue'))
 
 const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
@@ -47,6 +48,7 @@ const captureId = ref(props.captureTask)
 const taskFilter = ref('')
 const taskId = ref(props.initialTask)
 const meetingId = ref(props.initialMeeting)
+const assistant = ref(false)
 const scope = ref<TaskScope>({})
 const compose = ref<(TaskScope & { parent?: Task; seed?: string; playbook?: PlaybookTask }) | null>(null)
 const issue = ref('')
@@ -101,6 +103,7 @@ async function refresh(force = true) {
   } catch (e) {
     const code = (e as {status?: number}).status
     if (code === 403 || code === 404) {
+      assistant.value = false
       directory.value = undefined
       objectiveProject.value = projectId.value = ''
       decisionId.value = decisionTaskId.value = captureId.value = taskId.value = meetingId.value = ''
@@ -174,6 +177,14 @@ function meeting(id: string) {
   tab.value = 'meetings'
   meetingId.value = id
 }
+async function openDraft(id: string) {
+  assistant.value = false
+  navigate('meetings')
+  // A user can select a different record in the list, then reopen the same import.
+  await nextTick()
+  meeting(id)
+  void refresh()
+}
 function saved(id: string) {
   if (compose.value?.seed) explorer.value?.dispatched(compose.value.seed)
   compose.value = null
@@ -222,6 +233,10 @@ function subtask(parent: Task) {
             <RefreshCw :size="14"/><span>{{ issue ? '同步中断' : asOf + ' 同步' }}</span>
           </button>
           <ExecutionPlan v-if="manager && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
+          <button v-if="['overview','mine','tasks','meetings'].includes(tab)" type="button" class="team-btn assistant"
+            aria-haspopup="dialog" @click="assistant = true">
+            <Laptop :size="16"/>{{ tab === 'meetings' ? '从 WeLink 导入' : 'WeLink 助手' }}
+          </button>
           <button v-if="manager && ['overview','mine','tasks'].includes(tab)" type="button" class="team-btn primary" @click="explorer?.create()">
             <Plus :size="16"/>新建任务
           </button>
@@ -247,6 +262,7 @@ function subtask(parent: Task) {
       <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
+    <WeLinkAssistant v-if="assistant" :directory="directory" :actor="account" @close="assistant = false" @meeting="openDraft"/>
     <el-dialog v-if="captureId" :model-value="true" title="整理为项目方法" width="min(720px, 96vw)"
       :close-on-click-modal="false" @close="captureId = ''">
       <PlaybookLibrary :task-id="captureId" :directory="directory" :actor="account" :revision="snapshot"
@@ -274,7 +290,8 @@ nav button:focus-visible { outline-offset: -2px; }
 .title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
 .heading { gap: 14px; }
 .heading span { padding-left: 14px; border-left: 1px solid #d1dae5; line-height: 1.1; }
-.actions { gap: 18px; }
+.actions { gap: 18px; flex-wrap: wrap; justify-content: flex-end; }
+.assistant { line-height: 1.5; }
 .sync { font-size: 12px; padding: 8px 0; gap: 7px; color: #637589; background: transparent; border: none; font-variant-numeric: tabular-nums; }
 .sync:hover { color: #215fc8; }
 @media (max-width: 950px) {
@@ -284,10 +301,14 @@ nav button:focus-visible { outline-offset: -2px; }
   nav { gap: 15px; }
   nav button { height: 46px; }
 }
-@media (max-width: 485px) {
+@media (max-width: 550px) {
   .title { flex-wrap: wrap; gap: 8px; }
+  .heading { flex: none; }
   .actions { gap: 5px; margin-left: auto }
   .actions :deep(.team-btn) { padding-inline: 8px }
+  .assistant svg { display: none; }
+}
+@media (max-width: 485px) {
   .suffix { display: none; }
   nav { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 4px; }
   nav button { justify-content: center; height: 38px; }

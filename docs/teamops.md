@@ -1,10 +1,12 @@
 # Databuddy TeamOps 协作设计与验收
 
-基于 `codex/manual-recording` 的 `5fe5996`。先阅读[现状审计、复用清单及实施顺序](teamops-audit.md)。[本轮复盘](teamops-review.md)按原始验收场景区分已测与待办。数据来自当前登录人的授权范围。应用启动不会添加团队、样例任务或伪造的运行结果。
+当前团队工作台使用 `codex/teamops`。初始审计基于 `codex/manual-recording` 的 `5fe5996`。先阅读[现状审计、复用清单及实施顺序](teamops-audit.md)。[本轮复盘](teamops-review.md)按原始验收场景区分已测与待办。数据来自当前登录人的授权范围。应用启动不会添加团队、样例任务或伪造的运行结果。
 
 企业集成前请核对 [WeLink、Outlook 与 WeTask 接入条件](teamops-enterprise.md)。其中包含会议及群关联、授权自动派单、工作台进度口径和 WeTask MCP 只读检查。部署方可直接使用[内网 Agent 实施任务](teamops-agent-handoff.md)。
 
 ## 工作入口
+
+[个人设备与 WeLink CLI](teamops-devices.md)由员工自己的电脑执行，适合只有桌面登录态的企业。
 
 [目标分工、执行跟踪与复盘](teamops-execution.md)串联计划、派发、个人执行、独立验收和方法复用。配套操作包括[授权与审计](teamops-governance.md)、[草稿与项目计划](teamops-planning.md)、[忙闲和转派](teamops-staffing.md)、[综合简报](teamops-publications.md)、[会议跟进](teamops-meeting-quality.md)及[转写恢复](teamops-transcription-recovery.md)。
 

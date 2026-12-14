@@ -1,0 +1,232 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.RateLimitException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+
+import static com.finflow.studio.teamops.TeamDirectory.blank;
+
+/** A personal device acts only on jobs queued by the signed-in owner of this exact grant. */
+@Service
+public class TeamDevices {
+    public record Pairing(String code, Instant expiresAt) {}
+    public record Enrol(String code, String name, String secret, List<String> capabilities, List<String> targets) {}
+    public record Paired(String deviceId, String fingerprint, String actor, String tenantName) {}
+    record Summary(String id, String name, String state, String fingerprint, List<String> capabilities,
+                   List<String> targets, boolean online, Instant lastSeenAt, Instant createdAt, Instant expiresAt) {}
+    record Owner(String tenant, String actor, int member, int session) {}
+    record Device(String id, Owner owner, String state, String digest, List<String> capabilities,
+                  List<String> targets, Instant expiresAt) {
+        String fingerprint() { return digest.substring(0, Math.min(12,digest.length())).toUpperCase(Locale.ROOT); }
+        boolean fresh() { return expiresAt.isAfter(Instant.now()) && !"REVOKED".equals(state); }
+        boolean active() { return fresh() && "ACTIVE".equals(state); }
+    }
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final TeamDirectory directory;
+    private final TeamDeviceSocket socket;
+    private final TeamEvents events;
+    private final boolean enabled;
+
+    public TeamDevices(JdbcTemplate db, ObjectMapper json, TeamDirectory directory, TeamDeviceSocket socket,
+                       TeamEvents events, @Value("${finflow.teamops.devices-enabled:true}") boolean enabled) {
+        this.db=db;
+        this.json=json;
+        this.directory=directory;
+        this.socket=socket;
+        this.events=events;
+        this.enabled=enabled;
+    }
+
+    static String hash(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+    static String uuid() { return UUID.randomUUID().toString(); }
+    static Timestamp time(Instant instant) { return Timestamp.from(instant); }
+    static void check(boolean ok, String message) { if (!ok) throw new IllegalArgumentException(message); }
+    static void confirmed(boolean ok) { check(ok,"请先确认此操作"); }
+    static SecurityException invalid() { return new SecurityException("设备凭据无效或授权已失效，请重新配对"); }
+    private Owner principal(ResultSet row) throws SQLException {
+        return new Owner(row.getString("tenant_id"),row.getString("username"),
+                row.getInt("member_version"),row.getInt("session_version"));
+    }
+    private Device device(ResultSet row) throws SQLException {
+        return new Device(row.getString("id"),principal(row),row.getString("state"),row.getString("secret_hash"),
+                List.of(json.readValue(row.getString("capabilities"),String[].class)),
+                List.of(json.readValue(row.getString("targets"),String[].class)),row.getTimestamp("expires_at").toInstant());
+    }
+    private Optional<Owner> identity(String tenant, String actor) {
+        return db.query("""
+                select m.tenant_id,m.username,m.version member_version,u.session_version
+                from team_member m join user_account u on u.username=m.username
+                where m.tenant_id=? and m.username=? and m.enabled=true and u.enabled=true
+                """,(r,i)->principal(r),tenant,actor).stream().findFirst();
+    }
+    Owner owner(String tenant) {
+        if (!enabled) throw new AccessDeniedException("本部署已暂停本地助手");
+        return identity(tenant,directory.actor()).orElseThrow(TeamDirectory::denied);
+    }
+    private boolean valid(Owner owner) {
+        return enabled && identity(owner.tenant(),owner.actor()).filter(owner::equals).isPresent();
+    }
+    private void lock(String tenant) {
+        if (db.queryForList("select id from team_tenant where id=? for update",tenant).isEmpty()) throw invalid();
+    }
+    @Transactional
+    public Pairing pairing(String tenant) {
+        lock(tenant);
+        var user=owner(tenant);
+        var code=new StringBuilder();
+        for (int i=0;i<20;i++) code.append(ALPHABET.charAt(RANDOM.nextInt(32)));
+        var until=Instant.now().plusSeconds(300);
+        db.update("delete from team_device_code where tenant_id=? and username=?",tenant,user.actor());
+        db.update("""
+                insert into team_device_code(tenant_id,username,member_version,session_version,token_hash,expires_at)
+                values (?,?,?,?,?,?)
+                """,tenant,user.actor(),user.member(),user.session(),hash(code.toString()),time(until));
+        return new Pairing(code.toString(),until);
+    }
+    @Transactional
+    public Paired pair(Enrol request) {
+        String code=blank(request.code()), name=blank(request.name());
+        if (!enabled || !code.matches("[A-Z2-7]{20}")) throw invalid();
+        var caps=request.capabilities();
+        var targets=request.targets()==null ? List.<String>of() : request.targets();
+        check(!name.isEmpty() && name.length()<=60 && name.chars().noneMatch(Character::isISOControl),"请填写设备名");
+        check(request.secret()!=null && request.secret().matches("[A-Za-z0-9_-]{43}"),"设备密钥格式无效");
+        check(caps!=null && caps.size()<=3 && caps.containsAll(List.of("LIST","IMPORT"))
+                && caps.stream().allMatch(s->s!=null && Set.of("LIST","IMPORT","SEND").contains(s))
+                && new HashSet<>(caps).size()==caps.size(),"不支持该设备能力");
+        check(targets.size()<=20 && targets.stream().allMatch(s->s!=null && s.matches("[A-Za-z0-9_-]{1,40}"))
+                && new HashSet<>(targets).size()==targets.size() && caps.contains("SEND")==!targets.isEmpty(),"请核对发送目标");
+        var digest=hash(code);
+        var user=db.query("select * from team_device_code where token_hash=?",(r,i)->principal(r),digest)
+                .stream().findFirst().orElseThrow(TeamDevices::invalid);
+        lock(user.tenant());
+        var now=Instant.now();
+        if (!valid(user) || db.update("delete from team_device_code where token_hash=? and expires_at>?",digest,time(now))!=1)
+            throw invalid();
+        if (db.queryForObject("""
+                select count(*) from team_device where tenant_id=? and username=? and state<>'REVOKED' and expires_at>?
+                and member_version=? and session_version=?
+                """,Long.class,user.tenant(),user.actor(),time(now),user.member(),user.session())>=5)
+            throw new RateLimitException("已有五台设备，请先解除旧设备");
+        String id=uuid(), secret=hash(request.secret());
+        db.update("""
+                insert into team_device(id,tenant_id,username,member_version,session_version,device_name,secret_hash,
+                  capabilities,targets,state,created_at,expires_at) values(?,?,?,?,?,?,?,?,?,'PENDING',?,?)
+                """,id,user.tenant(),user.actor(),user.member(),user.session(),name,secret,
+                json.writeValueAsString(caps),json.writeValueAsString(targets),time(now),time(now.plusSeconds(300)));
+        return new Paired(id,secret.substring(0,12).toUpperCase(Locale.ROOT),user.actor(),
+                db.queryForObject("select name from team_tenant where id=?",String.class,user.tenant()));
+    }
+    List<Summary> list(Owner owner) {
+        return db.query("""
+                select * from team_device where tenant_id=? and username=? order by created_at desc limit 20
+                """,(r,i)->{
+            var d=device(r);
+            String state=d.fresh() && d.owner().equals(owner) ? d.state() : "REVOKED";
+            var seen=r.getTimestamp("last_seen");
+            boolean removed="REVOKED".equals(state);
+            return new Summary(d.id(),r.getString("device_name"),state,removed ? "" : d.fingerprint(),
+                    removed ? List.of() : d.capabilities(), removed ? List.of() : d.targets(),
+                    !removed && seen!=null && seen.toInstant().isAfter(Instant.now().minusSeconds(60)),
+                    seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt());
+        },owner.tenant(),owner.actor());
+    }
+    private Device lookup(String id, boolean lock) {
+        return db.query("select * from team_device where id=?"+(lock?" for update":""),(r,i)->device(r),id)
+                .stream().findFirst().orElse(null);
+    }
+    Device owned(Owner owner, String id) {
+        var d=lookup(id,true);
+        if (d==null || !d.owner().equals(owner) || !d.fresh()) throw TeamDirectory.denied();
+        return d;
+    }
+    Device authenticate(String header,boolean lock) {
+        if (!enabled || header==null || !header.matches("Bearer [a-f0-9-]{36}\\.[A-Za-z0-9_-]{43}")) throw invalid();
+        var d=lookup(header.substring(7,43),false);
+        if (d==null || !d.fresh() || !MessageDigest.isEqual(d.digest().getBytes(StandardCharsets.US_ASCII),
+                hash(header.substring(44)).getBytes(StandardCharsets.US_ASCII))) throw invalid();
+        if (lock) d=lookup(d.id(),true);
+        if (d==null || !d.fresh() || !valid(d.owner())) throw invalid();
+        return d;
+    }
+    public String socketId(String header) { return authenticate(header,false).id(); }
+    void signal(String id, boolean close) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                if (close) socket.closeDevice(id); else socket.wake(id);
+            }
+        });
+    }
+    private void audit(String tenant,String id,String action) {
+        var key=uuid();
+        var detail=Map.of("device",id,"action",action);
+        events.begin(tenant,key,detail);
+        events.emit(tenant,key,"device",id,action,detail,List.of());
+    }
+    @Transactional
+    public void approve(String tenant,String id,String fingerprint) {
+        lock(tenant);
+        var d=owned(owner(tenant),id);
+        check("PENDING".equals(d.state()) && d.fingerprint().equals(fingerprint),"请核对本机配对指纹和有效期");
+        db.update("update team_device set state='ACTIVE',expires_at=? where id=?",time(Instant.now().plusSeconds(90L*86400)),id);
+        audit(tenant,id,"DEVICE_APPROVED");
+        signal(id,false);
+    }
+    @Transactional
+    public void revoke(String tenant,String id) {
+        lock(tenant);
+        owned(owner(tenant),id);
+        invalidate(id);
+        audit(tenant,id,"DEVICE_REVOKED");
+        signal(id,true);
+    }
+    private void invalidate(String id) {
+        db.update("update team_device set state='REVOKED',secret_hash='',targets='[]' where id=?",id);
+        db.update("""
+                update team_device_job set state=case when kind='SEND' and state='RUNNING' then 'UNCERTAIN'
+                  when state in ('RUNNING','QUEUED') then 'CANCELLED' else state end,
+                  source_hash=case when state='SUCCEEDED' then source_hash else null end,
+                  payload='{}',listing='[]',send_target='',receipt=''
+                where device_id=?
+                """,id);
+    }
+    @Scheduled(fixedDelay=60000)
+    @Transactional
+    public void expire() {
+        var now=time(Instant.now());
+        db.update("delete from team_device_code where expires_at<=?",now);
+        var stale=db.queryForList("""
+                select id from team_device d where d.state<>'REVOKED' and (d.expires_at<=? or not exists
+                    (select 1 from team_member m join user_account a on m.username=a.username
+                    where m.username=d.username and m.tenant_id=d.tenant_id and m.version=d.member_version
+                    and a.session_version=d.session_version and m.enabled=true and a.enabled=true))
+                order by d.id limit 100 for update
+                """,String.class,now);
+        for (var id:stale) { invalidate(id); signal(id,true); }
+    }
+}
