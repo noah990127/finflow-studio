@@ -7,7 +7,7 @@
 - [TaskCliConnector.java](../backend-java/src/main/java/com/finflow/studio/business/TaskCliConnector.java) 负责启动固定程序、传递 JSON 和校验回复。只允许服务端配置的项目、目标空间和写字段。
 - [BusinessConnections.java](../backend-java/src/main/java/com/finflow/studio/business/BusinessConnections.java) 复用项目权限、操作记录、版本检查与写后回读。原有 HTTP 连接继续可用。
 - 工作流可以通过 `external.read` 读单条，通过 `source.pull` 把分页资料存进已建的项目资料系列，通过 `external.verify` 核验历史操作。先读取项目连接目录，使用返回的连接 key，不能用别名猜测 key。
-- 个人周会工作流的 `object.merge_file` 仍然只更新项目内台账。连接的存在不代表同意同步。团队工作台的派发、验收和权限继续由 TeamOps 管理。
+- 个人周会工作流的 `object.merge_file` 仍然只更新项目内台账。连接的存在不代表同意同步。
 - 更新入口是项目的连接 API。当前组件规划器仍排除 `external.update`，没有自动将周报中的变更写回企业系统。需要自动写回时，先做逐项差异预览和授权，绑定本轮目标 ID、版本、变更及操作编号，复用现有操作记录。没有提供任意命令、创建或删除入口。
 
 ## 部署时先只读
