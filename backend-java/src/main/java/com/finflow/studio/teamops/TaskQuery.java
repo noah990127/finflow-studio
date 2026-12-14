@@ -109,6 +109,21 @@ class TaskQuery {
         }
         f.put("STALE","(t.status in ('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION') and (" + stale + "))");
         f.put("RISK", RISKS.stream().map(f::get).collect(Collectors.joining(" or ","(",")")));
+        // Only instructions after the current blocking event count. A re-opened blocker needs fresh help.
+        String guided = """
+                exists(select 1 from team_activity g where g.tenant_id=t.tenant_id and g.task_id=t.id
+                  and g.action='GUIDANCE' and g.owner=t.owner and g.version > (
+                    select max(b.version) from team_activity b where b.tenant_id=t.tenant_id
+                    and b.task_id=t.id and b.action in ('BLOCK','ASSIGN')))
+                """;
+        String support = "(" + sel.manage + " and t.status='BLOCKED' and t.owner<>:actor";
+        f.put("NEEDS_HELP",support + " and not " + guided + ")");
+        f.put("WAITING_REPLY",support + " and " + guided + ")");
+        f.put("MY_REVIEW","(t.reviewer=:actor and t.status='SUBMITTED')");
+        f.put("MY_APPROVAL","(" + sel.manage + " and t.status='EXTENSION_REQUESTED' and t.owner<>:actor)");
+        f.put("REASSIGN","(" + sel.manage + " and t.status in ('UNASSIGNED','REJECTED_CLAIM'))");
+        f.put("PRIORITY", "(" + String.join(" or ", f.get("NEEDS_HELP"), f.get("MY_APPROVAL"),
+                f.get("MY_REVIEW"), f.get("REASSIGN")) + ")");
         f.put("DECISION","((t.reviewer=:actor and t.status='SUBMITTED') or (" + sel.manage +
                 " and (t.status in ('BLOCKED','REJECTED_CLAIM','EXTENSION_REQUESTED','UNASSIGNED') or " + OVERDUE + ")))");
         return f;
@@ -242,8 +257,13 @@ class TaskQuery {
             for (var k : f.keySet()) counts.put(k,rs.getLong(i++));
         });
         var groups = new LinkedHashMap<String,Group>();
+        // Carry the unrounded sum through every rollup. Submission completes execution,
+        // but never changes the last reported percentage or counts as acceptance.
         db.query("select t.unit_id,t.project_id,t.owner,count(*),count(case when t.status='ACCEPTED' then 1 end),"
-                + "count(case when " + f.get("RISK") + " then 1 end), count(case when " + OPEN + " or t.status='ACCEPTED' then 1 end) from team_task t" + where + " group by t.unit_id,t.project_id,t.owner",
+                + "count(case when " + f.get("RISK") + " then 1 end),"
+                + "count(case when " + OPEN + " or t.status='ACCEPTED' then 1 end),"
+                + "sum(case when t.status in ('SUBMITTED','ACCEPTED') then 100 when " + OPEN + " then t.progress else 0 end)"
+                + " from team_task t" + where + " group by t.unit_id,t.project_id,t.owner",
                 args, rs -> {
             String unit = rs.getString(1);
             if (unit.isEmpty()) merge(groups,"unit","",rs);
@@ -253,8 +273,8 @@ class TaskQuery {
         });
         args.put("size",size);
         args.put("offset",(page - 1L) * size);
-        var tasks = read(scope,where + " and (" + f.get(filter) + ") order by case when " + f.get("DECISION")
-                + " then 0 when " + OPEN + " then 1 else 2 end, t.priority,t.due_at nulls last,t.updated_at desc,t.id limit :size offset :offset",args,f);
+        var tasks = read(scope,where + " and (" + f.get(filter) + ") order by case when " + f.get("PRIORITY")
+                + " then 0 when " + f.get("DECISION") + " then 1 when " + OPEN + " then 2 else 3 end, t.priority,t.due_at nulls last,t.updated_at desc,t.id limit :size offset :offset",args,f);
         return new Page(tasks,counts.get(filter),counts,now,List.copyOf(groups.values()));
     }
 
@@ -263,7 +283,8 @@ class TaskQuery {
         Group old = groups.get(id);
         groups.put(id,new Group(dimension,dimension.equals("unit") ? key : "",dimension.equals("project") ? key : "",
                 dimension.equals("owner") ? key : "",rs.getLong(4) + (old == null ? 0 : old.total()),
-                rs.getLong(5) + (old == null ? 0 : old.accepted()),rs.getLong(6) + (old == null ? 0 : old.risk()),rs.getLong(7) + (old == null ? 0 : old.formal())));
+                rs.getLong(5) + (old == null ? 0 : old.accepted()),rs.getLong(6) + (old == null ? 0 : old.risk()),
+                rs.getLong(7) + (old == null ? 0 : old.formal()),rs.getLong(8) + (old == null ? 0 : old.progressSum())));
     }
 
     Map<String,Long> loads(TeamDirectory.Scope scope) {

@@ -319,14 +319,20 @@ public class TeamMeetings {
                 .params(tenant, id).query((rs,n) -> json.readValue(rs.getString(1), Draft.class)).single();
     }
 
-    @Transactional(readOnly = true)
-    public Meeting detail(String tenant, String id) {
+    // Reuse the same authorization and published version, without loading the private transcript.
+    Meeting minutesForDelivery(String tenant, String id) {
         var meeting = authorized(tenant, id);
         meeting.participants = participants(tenant, id);
         meeting.minutes = jdbc.sql("""
                 select minutes_json from team_meeting_minutes where tenant_id=? and meeting_id=? and version=?
                 """).params(tenant, id, meeting.version)
                 .query((rs,n) -> json.readValue(rs.getString(1), Minutes.class)).single();
+        return meeting;
+    }
+
+    @Transactional(readOnly = true)
+    public Meeting detail(String tenant, String id) {
+        var meeting = minutesForDelivery(tenant, id);
         meeting.segments = jdbc.sql("""
                 select id,speaker,at_label,transcript from team_meeting_segment
                 where tenant_id=? and meeting_id=? order by ordinal_no

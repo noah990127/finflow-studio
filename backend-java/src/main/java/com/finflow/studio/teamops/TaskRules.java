@@ -10,6 +10,11 @@ final class TaskRules {
     private static final Set<String> EXECUTING = Set.of("IN_PROGRESS", "RETURNED_FOR_REVISION");
     private static final Set<String> DIRECT = Set.of("CLAIM", "PROGRESS", "BLOCK", "RESUME", "REMIND");
 
+    // Keep the owner's blocker and escalation clock intact when a manager replies.
+    static boolean ownerMessage(String action) {
+        return "REMIND".equals(action) || "GUIDANCE".equals(action);
+    }
+
     static String clean(String value) { return value == null ? "" : value.strip(); }
 
     static String text(String value, int limit, String field) {
@@ -41,6 +46,7 @@ final class TaskRules {
             if (draft) actions.add("CONFIRM");
             else {
                 actions.add("HANDOVER");
+                if (!owner && !t.owner.isEmpty() && t.status.equals("BLOCKED")) actions.add("GUIDANCE");
                 if (!Set.of("SUBMITTED","EXTENSION_REQUESTED").contains(t.status)) actions.add("ASSIGN");
                 if (!owner && t.status.equals("EXTENSION_REQUESTED")) actions.addAll(List.of("APPROVE_EXTENSION","DENY_EXTENSION"));
                 if (!t.owner.isEmpty() && !t.status.equals("REJECTED_CLAIM")) actions.add("REMIND");
@@ -94,6 +100,11 @@ final class TaskRules {
         validateDelivery(c);
         switch (action) {
             case "CONFIRM", "REMIND" -> { } // Validated and handled by TaskService.
+            case "GUIDANCE" -> {
+                required(c.note(),2000,"协调意见");
+                if (!clean(c.evidenceUrl()).isEmpty() || !clean(c.noEvidenceReason()).isEmpty())
+                    throw new IllegalArgumentException("协调意见不能附带交付物");
+            }
             case "HANDOVER" -> {
                 required(c.reason(),2000,"交接原因");
                 if (c.collaborators() == null) throw new IllegalArgumentException("请确认交接后的协作人列表");
@@ -139,7 +150,7 @@ final class TaskRules {
             }
             default -> throw new IllegalArgumentException("未知任务操作");
         }
-        if (!"REMIND".equals(action)) {
+        if (!ownerMessage(action)) {
             var message = clean(c.note()).isEmpty() ? clean(c.reason()) : clean(c.note());
             if (!message.isEmpty()) task.lastNote = message;
         }

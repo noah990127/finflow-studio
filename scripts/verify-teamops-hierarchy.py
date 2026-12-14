@@ -93,13 +93,20 @@ def main():
 
         submitted = dict(zip(staff, pool.map(work, staff)))
         log("all contributors saw exactly their own task, claimed, updated and submitted")
-        assert read(admin, route + "tasks?filter=SUBMITTED&size=1")["total"] == len(staff)
+        progress = read(admin, route + "tasks?filter=SUBMITTED&size=1")
+        assert progress["total"] == len(staff)
+        buckets = [g for g in progress["groups"] if g["dimension"] == "project"]
+        assert sum(g["formal"] for g in buckets) == len(staff)
+        assert sum(g["progressSum"] for g in buckets) == len(staff) * 100
+        assert sum(g["accepted"] for g in buckets) == 0
+        assert progress["counts"]["MY_REVIEW"] == 0
         for lead in managers:
             review = read(people[lead], "inbox?filter=REVIEW&size=100")
             assert review["total"] == team_size - 1
             assert {t["id"] for t in review["items"]} == {
                 submitted[i]["id"] for i in range(lead + 1, lead + team_size)}
-            assert read(people[lead], route + "tasks?size=1")["total"] == team_size - 1
+            dashboard = read(people[lead], route + "tasks?filter=PRIORITY&size=1")
+            assert dashboard["total"] == dashboard["counts"]["MY_REVIEW"] == team_size - 1
             other = submitted[(lead + team_size) % count + 1]
             assert people[lead].get("teamops/" + route + "tasks/" + other["id"]).status_code == 403
 

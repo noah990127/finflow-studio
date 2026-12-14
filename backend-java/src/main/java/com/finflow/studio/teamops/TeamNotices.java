@@ -77,8 +77,10 @@ public class TeamNotices {
     /** Called by the delivery worker with the original receipt's recipient bound. */
     boolean canDeliver(String tenant, String noticeId) {
         try {
-            scan(directory.scope(tenant), noticeId, true, items -> {});
-            return true;
+            var visible = new ArrayList<Item>(1);
+            scan(directory.scope(tenant), noticeId, true, visible::addAll);
+            // Coordination replies are for the in-app inbox only.
+            return visible.size() == 1 && !"GUIDANCE".equals(visible.getFirst().action());
         } catch (AccessDeniedException denied) {
             return false;
         }
@@ -139,6 +141,7 @@ public class TeamNotices {
                 case "REJECT" -> "负责人拒绝认领";
                 case "PROGRESS" -> "任务有新进展";
                 case "BLOCK" -> "任务受阻";
+                case "GUIDANCE" -> "收到阻塞协调意见";
                 case "RESUME" -> "任务恢复执行";
                 case "EXTEND" -> "申请延期";
                 case "APPROVE_EXTENSION" -> "已批准延期";

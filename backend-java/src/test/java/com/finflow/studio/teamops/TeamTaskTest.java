@@ -79,6 +79,56 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void executionRollsUpVisibleFormalTasksIndependentlyOfAcceptanceAndPagination() {
+        var tracked = tasks.create(tenant,input(true,key())).task();
+        var standalone = tasks.create(tenant,new Input("项目外核对","",child,"",null,List.of(),staff,manager,
+                List.of(),"P2",due,"提交核对记录",null,null,key(),true)).task();
+        var obsolete = tasks.create(tenant,input(true,key())).task();
+        tasks.create(tenant,input(false,key()));
+        tasks.create(tenant,new Input("待确认","",child,project,null,List.of(),staff,manager,
+                List.of(),"P2",null,"",null,null,key(),false));
+        Task working, cancelled;
+        try (var ignored = ActorContext.bind(staff)) {
+            act(act(tracked,"CLAIM",Map.of()),"PROGRESS",Map.of("progress",30,"note","梳理字段"));
+            working = act(act(standalone,"CLAIM",Map.of()),"PROGRESS",Map.of("progress",50,"note","核对中"));
+            cancelled = act(act(obsolete,"CLAIM",Map.of()),"PROGRESS",Map.of("progress",90,"note","待确认"));
+        }
+        act(cancelled,"CANCEL",Map.of("reason","重复工作"));
+        assertThat(list("ALL").groups()).filteredOn(g -> g.unitId().equals(dept)).singleElement()
+                .satisfies(g -> assertThat(g.progressSum()).isEqualTo(80));
+        Task submitted;
+        try (var ignored = ActorContext.bind(staff)) {
+            submitted = act(working,"SUBMIT",Map.of("note","已核对","noEvidenceReason","现场查看"));
+        }
+        var page = tasks.list(tenant,dept,"","","OPEN","",false,1,1);
+        assertThat(page.items()).hasSize(1);
+        assertThat(page.groups()).filteredOn(g -> !g.dimension().equals("project")).hasSize(3).allSatisfy(g -> {
+            assertThat(g.formal()).isEqualTo(2);
+            assertThat(g.progressSum()).isEqualTo(130);
+            assertThat(g.accepted()).isZero();
+        });
+        assertThat(page.groups()).filteredOn(g -> g.dimension().equals("project"))
+                .extracting(Group::projectId,Group::formal,Group::progressSum)
+                .containsExactlyInAnyOrder(tuple(project,1L,30L),tuple("",1L,100L));
+        try (var ignored = ActorContext.bind(other)) {
+            assertThat(list("ALL").groups()).isEmpty();
+        }
+        Task returned;
+        try (var ignored = ActorContext.bind(manager)) {
+            returned = act(submitted,"RETURN",Map.of("reason","请复核"));
+            assertThat(list("ALL").groups()).anyMatch(g -> g.unitId().equals(child) && g.progressSum()==80);
+        }
+        Task retry;
+        try (var ignored = ActorContext.bind(staff)) {
+            retry = act(returned,"SUBMIT",Map.of("note","复核完毕","noEvidenceReason","现场查看"));
+        }
+        try (var ignored = ActorContext.bind(manager)) {
+            assertThat(act(retry,"ACCEPT",Map.of()).progress).isEqualTo(50);
+        }
+        assertThat(list("OPEN").groups()).anyMatch(g -> g.unitId().equals(dept) && g.formal()==2
+                && g.progressSum()==130 && g.accepted()==1);
+    }
+
     @Test void fullLifecycleRejectsInvalidTransitionsAndCountsOnlyReviewedWork() {
         var in = input(false,key());
         var draft = tasks.create(tenant,in).task();
@@ -221,5 +271,78 @@ class TeamTaskTest extends TeamDatabaseTest {
         mvc.perform(get("/api/teamops/"+tenant+"/tasks")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/teamops/"+tenant+"/tasks?size=101").cookie(cookie)).andExpect(status().isBadRequest());
         assertThat(db.queryForObject("select count(*) from team_tool_call where tenant_id=?",Integer.class,tenant)).isEqualTo(4);
+    }
+
+    @Test void managerGuidanceNotifiesOnlyOwnerAndKeepsBlockerUntilOwnerResumes(@Autowired TeamNotices notices) {
+        var pending = tasks.create(tenant,input(true,key())).task();
+        String note = "请联系数据组核对字段，下午三点前反馈结果";
+        var guidance = Map.<String,Object>of("note",note);
+        assertThatThrownBy(() -> act(pending,"GUIDANCE",guidance)).isInstanceOf(AccessDeniedException.class);
+        Task blocked;
+        try (var ignored = ActorContext.bind(staff)) {
+            var claimed = act(pending,"CLAIM",Map.of());
+            var started = act(claimed,"PROGRESS",Map.of("progress",40,"note","已导入部分数据"));
+            blocked = act(started,"BLOCK",Map.of("reason","缺少字段映射"));
+            assertThat(blocked.actions).contains("RESUME").doesNotContain("GUIDANCE");
+            assertThat(TaskRules.actions(blocked,staff,true)).doesNotContain("GUIDANCE");
+            assertThatThrownBy(() -> act(blocked,"GUIDANCE",guidance)).isInstanceOf(AccessDeniedException.class);
+        }
+        try (var ignored = ActorContext.bind(other)) {
+            assertThatThrownBy(() -> act(blocked,"GUIDANCE",guidance)).isInstanceOf(AccessDeniedException.class);
+        }
+        Task guided;
+        try (var ignored = ActorContext.bind(manager)) {
+            assertThat(tasks.detail(tenant,blocked.id).task().actions).contains("GUIDANCE").doesNotContain("RESUME");
+            for (var bad : List.<Map<String,Object>>of(Map.of("reason","缺少正文"), Map.of("note","  "),
+                    Map.of("note","甲".repeat(2001)), Map.of("note",note,"confirmed",false),
+                    Map.of("note",note,"evidenceUrl","https://example.test"))) {
+                assertThatThrownBy(() -> act(blocked,"GUIDANCE",bad)).isInstanceOf(IllegalArgumentException.class);
+            }
+            assertThat(list("NEEDS_HELP").total()).isOne();
+            assertThat(list("PRIORITY").total()).isOne();
+            assertThat(list("WAITING_REPLY").total()).isZero();
+            var request = command(blocked,"GUIDANCE",guidance);
+            var result = tasks.act(tenant,blocked.id,request);
+            guided = result.task();
+            assertThat(guided.version).isEqualTo(blocked.version + 1);
+            assertThat(tasks.act(tenant,blocked.id,request).task().version).isEqualTo(guided.version);
+            assertThatThrownBy(() -> act(blocked,"GUIDANCE",guidance)).isInstanceOf(IllegalStateException.class);
+            assertThat(list("NEEDS_HELP").total()).isZero();
+            assertThat(list("WAITING_REPLY").total()).isOne();
+            assertThat(list("PRIORITY").total()).isZero();
+            assertThat(guided.status).isEqualTo("BLOCKED");
+            assertThat(guided.lastNote).isEqualTo("缺少字段映射");
+            assertThat(guided.updatedAt).isEqualTo(blocked.updatedAt);
+            assertThat(guided.progress).isEqualTo(40);
+            assertThat(guided.owner).isEqualTo(staff);
+            assertThat(guided.reviewer).isEqualTo(manager);
+            assertThat(result.history()).filteredOn(h -> h.action().equals("GUIDANCE")).singleElement().satisfies(h -> {
+                assertThat(h.actor()).isEqualTo(manager);
+                assertThat(h.note()).isEqualTo(note);
+                assertThat(h.fromStatus()).isEqualTo("BLOCKED");
+                assertThat(h.toStatus()).isEqualTo("BLOCKED");
+            });
+            assertThatThrownBy(() -> act(guided,"RESUME",Map.of())).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThat(db.queryForList("""
+                select n.recipient from team_notice n join team_event e on n.tenant_id=e.tenant_id and n.event_id=e.id
+                where e.tenant_id=? and e.aggregate_id=? and e.action='GUIDANCE'
+                """,String.class,tenant,guided.id)).containsExactly(staff);
+        try (var ignored = ActorContext.bind(staff)) {
+            assertThat(notices.inbox(tenant,1,50,true).items()).filteredOn(n -> n.action().equals("GUIDANCE"))
+                    .singleElement().satisfies(n -> {
+                        assertThat(n.title()).contains("协调意见",guided.title);
+                        assertThat(n.aggregateId()).isEqualTo(guided.id);
+                        assertThat(notices.canDeliver(tenant,n.id())).isFalse();
+                    });
+            assertThat(tasks.detail(tenant,guided.id).history().getFirst().note()).isEqualTo(note);
+            var resumed = act(guided,"RESUME",Map.of());
+            assertThat(resumed.status).isEqualTo("IN_PROGRESS");
+            act(resumed,"BLOCK",Map.of("reason","再次缺少字段映射"));
+        }
+        try (var ignored = ActorContext.bind(manager)) {
+            assertThat(list("NEEDS_HELP").total()).isOne();
+            assertThat(list("WAITING_REPLY").total()).isZero();
+        }
     }
 }

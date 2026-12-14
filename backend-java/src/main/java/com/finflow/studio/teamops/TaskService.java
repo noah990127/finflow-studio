@@ -93,6 +93,19 @@ public class TaskService {
     private record Creation(Input input, boolean agent) {}
 
     private Detail create(String tenant, Input input, boolean agent) {
+        return create(tenant, input, agent, null);
+    }
+
+    // Only the in-process, authorized WeLink import can supply a verified directive.
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    Detail assignDirective(String tenant, Input input, EnterpriseAutoAssign.Directive directive) {
+        if (!input.confirmed() || directive == null || !directive.segment().id().equals(input.segmentId())
+                || !directory.actor().equals(input.reviewer()) || !input.owner().equals(directive.owner()))
+            throw TeamDirectory.denied();
+        return create(tenant, input, false, directive);
+    }
+
+    private Detail create(String tenant, Input input, boolean agent, EnterpriseAutoAssign.Directive directive) {
         directory.scope(tenant);
         String replay = events.begin(tenant,input.requestId(),new Creation(input,agent));
         if (replay != null) return detail(tenant,replay);
@@ -106,7 +119,8 @@ public class TaskService {
         populate(scope,t,input);
         Map<String,Object> source = Map.of();
         if (!t.meetingId.isEmpty()) {
-            source = meetings.source(tenant,t.meetingId,t.segmentId,t.unitId,t.projectId);
+            source = directive == null ? meetings.source(tenant,t.meetingId,t.segmentId,t.unitId,t.projectId)
+                    : directive.evidence(t.meetingId);
             if (db.queryForObject("select count(*) from team_task where tenant_id=? and meeting_id=? and segment_id=?",
                     Integer.class,tenant,t.meetingId,t.segmentId) > 0)
                 throw new IllegalStateException("该会议片段已关联任务，请打开原任务");
@@ -116,7 +130,7 @@ public class TaskService {
                   description,creator,owner,reviewer,priority,due_at,criteria,status,progress,last_note,version,created_at,updated_at)
                 values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'',0,?,?)
                 """,t.id,tenant,t.unitId,t.projectId,nullable(t.parentId),nullable(t.meetingId),nullable(t.segmentId),
-                json.writeValueAsString(source),agent ? "agent" : t.meetingId.isEmpty() ? "manual" : "meeting",t.title,t.description,t.creator,t.owner,t.reviewer,t.priority,stamp(t.dueAt),
+                json.writeValueAsString(source),directive != null ? "welink_auto" : agent ? "agent" : t.meetingId.isEmpty() ? "manual" : "meeting",t.title,t.description,t.creator,t.owner,t.reviewer,t.priority,stamp(t.dueAt),
                 t.criteria,t.status,stamp(t.createdAt),stamp(t.updatedAt));
         links(tenant,t);
         record(scope,t,"","DRAFT",null);
@@ -238,7 +252,7 @@ public class TaskService {
         if (t.version != c.version()) throw new IllegalStateException("任务已更新，请核对最新进展后重试");
         String previous = t.status;
         TaskRules.apply(t,c);
-        if (!c.action().equals("REMIND")) t.updatedAt = Instant.now();
+        if (!ownerMessage(c.action())) t.updatedAt = Instant.now();
         if (c.action().equals("CONFIRM")) {
             if (c.draft() != null) {
                 if (!clean(c.draft().meetingId()).equals(t.meetingId) || !clean(c.draft().segmentId()).equals(t.segmentId)
@@ -308,7 +322,7 @@ public class TaskService {
                 """,Integer.class,scope.tenant(),t.id) == 0;
         if (!"DRAFT".equals(action) && !closedDraft) {
             recipients.add(t.owner);
-            if (!action.equals("REMIND")) {
+            if (!ownerMessage(action)) {
                 recipients.add(t.reviewer);
                 recipients.add(t.creator);
                 recipients.addAll(t.collaborators);

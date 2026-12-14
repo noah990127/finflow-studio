@@ -41,6 +41,11 @@ record TeamMeetingTranscript(String raw, List<Segment> segments) {
     }
 
     static TeamMeetingTranscript parse(String text, boolean subtitles) {
+        return parse(text, subtitles, null);
+    }
+
+    // Preserve provenance across timestamps, blank lines and multiple segments within one utterance.
+    static TeamMeetingTranscript parse(String text, boolean subtitles, List<Integer> lineNumbers) {
         if (text == null || text.length() > TEXT_MAX) throw new IllegalArgumentException("请输入不超过十万字的文本");
         var out = new ArrayList<Segment>();
         var lines = text.replaceFirst("^\ufeff", "").split("\\R");
@@ -67,7 +72,10 @@ record TeamMeetingTranscript(String raw, List<Segment> segments) {
                 speaker = person.group(1).strip();
                 line = person.group(2);
             }
+            int before = out.size();
             append(out, speaker, at, line);
+            if (lineNumbers != null)
+                for (int n = before; n < out.size(); n++) lineNumbers.add(i + 1);
         }
         return new TeamMeetingTranscript(text, out);
     }

@@ -55,6 +55,11 @@ public class TeamAnalysis {
     private static final List<Intent> INTENTS = List.of(
             new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|一周进展"),
             new Intent("DAILY","今天更新","日报|今天进展|今日更新|今日进展"),
+            new Intent("NEEDS_HELP","等我协调","需要我协调|待协调|等我协调"),
+            new Intent("MY_REVIEW","等我验收","等我验收|需要我验收|待我验收"),
+            new Intent("MY_APPROVAL","等我审批","等我审批|需要我审批"),
+            new Intent("WAITING_REPLY","已协调，待反馈","待反馈|等反馈|已协调"),
+            new Intent("PRIORITY","需要我处理","需要我处理|等我处理|我先处理|优先处理|我来处理"),
             new Intent("OVERDUE","逾期","逾期|超期|过期|超时"),
             new Intent("DUE","临近截止","临期|即将到期|快到期|快截止"),
             new Intent("STALE","长期未更新","没更新|未更新|没有更新|停滞|没动静"),

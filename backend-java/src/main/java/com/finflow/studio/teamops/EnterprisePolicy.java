@@ -1,0 +1,177 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** Deployment-owned connector credentials and mappings. Callers must also check live TeamDirectory access. */
+@Service
+public class EnterprisePolicy {
+    private static final Set<String> PROVIDERS = Set.of("welink", "wetask", "outlook");
+    private static final Pattern TOKEN = Pattern.compile("[a-zA-Z0-9._~+/-]{32,512}=*");
+    private static final Pattern ADDRESS = Pattern.compile("(?=.{1,64}@)[A-Za-z0-9_%+-]+(?:\\.[A-Za-z0-9_%+-]+)*@"
+            + "(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}");
+    private static final byte[] DISABLED = new byte[32];
+
+    private record Tenant(Map<String, byte[]> digests, Map<String, String> usernames,
+                          Map<String, String> employees, Map<String, String> emails, Map<String, String> projects, boolean chatEnabled) {}
+    private final Map<String, Tenant> tenants;
+
+    public EnterprisePolicy(@Value("${finflow.teamops.connectors:}") String path, ObjectMapper json) {
+        if (path == null || path.isBlank()) {
+            tenants = Map.of();
+            return;
+        }
+        try (var input = Files.newInputStream(Path.of(path))) {
+            var root = json.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+                    DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(input);
+            checkFields(root, Set.of("tenants"));
+            var configured = new HashMap<String, Tenant>();
+            var tokens = new HashSet<String>();
+            for (var entry : root.required("tenants").asObject().properties()) {
+                configured.put(identifier(entry.getKey(), 64), readTenant(entry.getValue(), tokens));
+            }
+            tenants = Map.copyOf(configured);
+        } catch (Exception invalid) {
+            // Jackson and filesystem diagnostics can contain credentials, addresses or secret paths.
+            throw new IllegalStateException("TeamOps 企业连接配置无效，请检查文件权限、令牌和人员项目映射");
+        }
+    }
+
+    private static Tenant readTenant(JsonNode node, Set<String> tokens) {
+        checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects", "chatEnabled"));
+        var digests = new HashMap<String, byte[]>();
+        for (String provider : PROVIDERS) {
+            var field = node.get(provider + "Token");
+            if (field == null) continue;
+            String token = field.stringValue();
+            if (token == null || token.length() > 512 || !TOKEN.matcher(token).matches() || !tokens.add(token)) {
+                throw new IllegalArgumentException();
+            }
+            digests.put(provider, digest(token));
+        }
+
+        var usernames = new HashMap<String, String>();
+        var employees = new HashMap<String, String>();
+        var emails = new HashMap<String, String>();
+        var addresses = new HashSet<String>();
+        if (node.has("people")) {
+            for (var entry : node.get("people").asObject().properties()) {
+                String user = identifier(entry.getKey(), 64);
+                var person = entry.getValue();
+                checkFields(person, Set.of("employeeId", "email"));
+                String employee = identifier(person.required("employeeId").stringValue(), 256);
+                if (usernames.putIfAbsent(employee, user) != null) throw new IllegalArgumentException();
+                employees.put(user, employee);
+                if (person.has("email") || digests.containsKey("outlook")) {
+                    String address = person.required("email").stringValue();
+                    if (address == null || address.length() > 254 || !ADDRESS.matcher(address).matches()
+                            || !addresses.add(address.toLowerCase(Locale.ROOT))) throw new IllegalArgumentException();
+                    emails.put(user, address);
+                }
+            }
+        }
+
+        var projects = new HashMap<String, String>();
+        var keys = new HashSet<String>();
+        if (node.has("projects")) {
+            for (var entry : node.get("projects").asObject().properties()) {
+                String key = identifier(entry.getValue().stringValue(), 256);
+                if (!keys.add(key)) throw new IllegalArgumentException();
+                projects.put(identifier(entry.getKey(), 64), key);
+            }
+        }
+        if (node.has("chatEnabled") && !node.get("chatEnabled").isBoolean()) throw new IllegalArgumentException();
+        boolean chat = node.has("chatEnabled") && node.get("chatEnabled").booleanValue();
+        if (chat && !digests.containsKey("welink")) throw new IllegalArgumentException();
+        return new Tenant(Map.copyOf(digests), Map.copyOf(usernames), Map.copyOf(employees),
+                Map.copyOf(emails), Map.copyOf(projects), chat);
+    }
+
+    private static void checkFields(JsonNode node, Set<String> fields) {
+        if (!node.isObject() || !fields.containsAll(node.propertyNames())) throw new IllegalArgumentException();
+    }
+
+    private static String identifier(String value, int maxLength) {
+        if (value == null || value.isEmpty() || value.length() > maxLength || value.codePoints().anyMatch(c ->
+                Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c))) {
+            throw new IllegalArgumentException();
+        }
+        return value;
+    }
+
+    private static byte[] digest(String token) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private byte[] expectedDigest(String tenant, String provider) {
+        var policy = tenant == null ? null : tenants.get(tenant);
+        return policy == null || provider == null ? DISABLED : policy.digests.getOrDefault(provider, DISABLED);
+    }
+
+    public boolean enabled(String tenant, String provider) {
+        return expectedDigest(tenant, provider) != DISABLED;
+    }
+
+    public boolean chatEnabled(String tenant) {
+        return enabled(tenant,"welink") && tenants.get(tenant).chatEnabled();
+    }
+
+    public void authorize(String tenant, String provider, String authorizationHeader) {
+        byte[] expected = expectedDigest(tenant, provider);
+        String token = authorizationHeader != null && authorizationHeader.regionMatches(true, 0, "Bearer ", 0, 7)
+                ? authorizationHeader.substring(7) : "";
+        if (!MessageDigest.isEqual(expected, digest(token)) || expected == DISABLED) throw denied();
+    }
+
+    public String username(String tenant, String employeeId) {
+        return lookup(requireTenant(tenant).usernames, employeeId);
+    }
+
+    public String employeeId(String tenant, String username) {
+        return lookup(requireTenant(tenant).employees, username);
+    }
+
+    public String email(String tenant, String username) {
+        return lookup(requireTenant(tenant).emails, username);
+    }
+
+    public String projectKey(String tenant, String projectId) {
+        return lookup(requireTenant(tenant).projects, projectId);
+    }
+
+    private Tenant requireTenant(String tenant) {
+        Tenant policy = tenant == null ? null : tenants.get(tenant);
+        if (policy == null) throw denied();
+        return policy;
+    }
+
+    private static String lookup(Map<String, String> approved, String key) {
+        String value = key == null ? null : approved.get(key);
+        if (value == null) throw denied();
+        return value;
+    }
+
+    private static AccessDeniedException denied() {
+        return new AccessDeniedException("企业连接未获授权");
+    }
+}

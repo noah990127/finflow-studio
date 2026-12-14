@@ -49,7 +49,7 @@ public final class TaskModels {
     public record Detail(Task task, List<Activity> history, Map<String,Object> source, Related parent,
                          List<Related> dependencies, List<Related> children) {}
     public record Group(String dimension, String unitId, String projectId, String owner,
-                        long total, long accepted, long risk, long formal) {}
+                        long total, long accepted, long risk, long formal, long progressSum) {}
     public record Page(List<Task> items, long total, Map<String,Long> counts, Instant asOf, List<Group> groups) {}
     public record Suggestion(String username, String reason, long load) {}
     public record Brief(String answer, Instant asOf, String filter, List<Task> sources, String method,

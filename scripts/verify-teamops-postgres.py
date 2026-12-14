@@ -39,9 +39,9 @@ def main():
         try:
             env = dict(os.environ, TEAMOPS_TEST_PG_PORT=port, TEAMOPS_TEST_PG_PASSWORD=password,
                        FINFLOW_STORAGE_PROVIDER="local", FINFLOW_RELEASE_MODE="local",
-                       FINFLOW_TEAMOPS_MAIL_POLICY="", FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false")
+                       FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="", FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false")
             tests = ("TeamEvidenceTest,TeamInboxTest,TeamMeetingTest,TeamNoticeIntegrationTest,"
-                     "TeamOrgTest,TeamTaskTest,TeamNoticePolicyTest")
+                     "TeamOrgTest,TeamTaskTest,TeamNoticePolicyTest,Enterprise*Test")
             run("mvn", "-Dtest=" + tests, "test", env=env,
                 cwd=Path(__file__).resolve().parents[1] / "backend-java")
         finally:
