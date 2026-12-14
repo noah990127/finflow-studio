@@ -13,7 +13,6 @@ from .fixed_text_api import TransientInferenceError, complete_api_text
 class FixedModelRequest(BaseModel):
     configuration: AgentModelConfig | None = None
     jsonOutput: bool = False
-    includeUsage: bool = False
     snapshot: dict = Field(default_factory=dict)
     prompt: str = Field(default="", max_length=50000)
     inputs: dict[str, str] = Field(default_factory=dict)
@@ -114,31 +113,14 @@ async def execute_model(request: FixedModelRequest, on_progress=lambda event: No
     if sum(len(v) for v in request.inputs.values()) > 500000:
         raise ValueError("输入文本超过固定模型工序上限，不会自动截断")
     user = json.dumps({"inputs": request.inputs}, ensure_ascii=False)
-    receipts = []
-
-    def progress(event):
-        if request.includeUsage and event.get("type") == "usage":
-            # Never forward call IDs, provider payloads, or generated text as usage.
-            from .model_usage import count
-            receipts.append({key: count(event.get(key)) for key in
-                             ("inputTokens", "outputTokens", "cachedInputTokens")})
-        on_progress(event)
-
     on_progress({"type": "progress", "phase": "starting", "attempt": 1, "elapsedSeconds": 0})
     try:
         # Also bound providers that do not use the CLI transport.
         async with asyncio.timeout(execution_budget()[2] + 5):
-            text = await complete_fixed_text(request.prompt, user, progress, request.configuration,thinking=request.snapshot.get("thinking"),
+            text = await complete_fixed_text(request.prompt, user, on_progress, request.configuration,thinking=request.snapshot.get("thinking"),
                                              json_output=request.jsonOutput)
     except TimeoutError as exc:
         raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行", kind="total") from exc
     if not isinstance(text, str) or not text.strip():
         raise ValueError("模型未返回文本，不生成空产物")
-    result = {"content": text, "modelSnapshot": request.snapshot}
-    if request.includeUsage:
-        # Preserve unknowns on missing receipts or partial counts across retries.
-        result["usage"] = {
-            key: sum(row[key] for row in receipts) if receipts and all(row[key] is not None for row in receipts) else None
-            for key in ("inputTokens", "outputTokens", "cachedInputTokens")
-        }
-    return result
+    return {"content": text, "modelSnapshot": request.snapshot}

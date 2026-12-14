@@ -66,7 +66,6 @@ public class DataConnectionService {
         projects.get(request.projectId());
         validateUrl(request.sourceType(), request.jdbcUrl());
         var secretRef = protectSecret(request.secretRef());
-        secrets.checkReference(secretRef);
         var id = UUID.randomUUID().toString();
         var now = Instant.now();
         jdbc.sql("""
@@ -104,7 +103,6 @@ public class DataConnectionService {
         var suppliedSecret = request.secretRef() == null ? "" : request.secretRef();
         var secretRef = suppliedSecret.isBlank() || suppliedSecret.equals("已配置")
                 ? current.secretRef() : protectSecret(suppliedSecret);
-        secrets.checkReference(secretRef);
         var options = new LinkedHashMap<String, String>();
         if (request.options() != null) options.putAll(request.options());
         options.replaceAll((key, value) -> isSensitiveOption(key) && "已配置".equals(value)

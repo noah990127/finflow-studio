@@ -24,16 +24,10 @@ public class LocalBlobStore implements BlobStore {
     }
 
     @Override
-    public String locationForKey(String key) {
-        var target = root.resolve(key).normalize();
-        if (!target.startsWith(root)) throw new IllegalArgumentException("对象位置不合法");
-        return target.toString();
-    }
-
-    @Override
     public StoredObject put(String key, InputStream source, long maxBytes) {
         try {
-            var target = Path.of(locationForKey(key));
+            var target = root.resolve(key).normalize();
+            if (!target.startsWith(root)) throw new IllegalArgumentException("对象位置不合法");
             Files.createDirectories(target.getParent());
             var temp = Files.createTempFile(target.getParent(), ".upload-", ".part");
             var digest = MessageDigest.getInstance("SHA-256");
@@ -48,15 +42,11 @@ public class LocalBlobStore implements BlobStore {
                     digest.update(buffer, 0, read);
                     output.write(buffer, 0, read);
                 }
-            } catch (Exception exception) {
+            } catch (RuntimeException exception) {
                 Files.deleteIfExists(temp);
                 throw exception;
             }
-            try {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
             return new StoredObject(target.toString(), size, "sha256:" + HexFormat.of().formatHex(digest.digest()));
         } catch (Exception exception) {
             if (exception instanceof IllegalArgumentException illegal) throw illegal;

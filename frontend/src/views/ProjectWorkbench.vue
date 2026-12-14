@@ -1,12 +1,5 @@
 <script setup lang="ts">
 import AccountSettings from '../components/AccountSettings.vue'
-import PersonalInbox from '../teamops/PersonalInbox.vue'
-import { get as teamGet, write as teamWrite } from '../teamops/api'
-import { linkedTask, linkSession, personalPrompt, suggestedMethod, withStages, withMethod, type TaskRef } from '../teamops/personal'
-import { canAssist } from '../teamops/personalEvidence'
-import type { Playbook } from '../teamops/playbooks'
-import type { StagePlan } from '../teamops/stages'
-import type { Task, TaskDetail } from '../teamops/types'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
@@ -61,13 +54,6 @@ const sharedResources = computed(() => {
 })
 const sharedSource = computed(() => sharedState.value?.resources.find(r => r.id === sharedSourceId.value))
 let sharedRouteGeneration = 0, sharedTimer: ReturnType<typeof setTimeout> | undefined
-function openTeam(destination: string = '/team') {
-  if (assistant.canInterrupt) {
-    notice.value = '请先完成或中止当前任务，再切换工作台'
-    return
-  }
-  window.location.hash = destination
-}
 function openSharedFlow(id: string) {
   if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再切换工作'; return }
   projectManagerOpen.value = false
@@ -214,97 +200,6 @@ function openConnections(){ openTab({id:'connections',title:'外部连接',kind:
 function addConnection(kind: 'database' | 'api') { openAdd('DATA'); chooseAdd(kind) }
 async function refreshLibrary(){await loadWorkspace();await libraryRef.value?.refresh()}
 const internalFiles = computed(() => internalResourceIds(workspace.value?.internalResourceIds, works.value))
-const inbox = ref<InstanceType<typeof PersonalInbox>>()
-const inboxCount = ref<number | null>(0)
-const inboxLabel = computed(() => inboxCount.value == null ? '待办重试' : '团队待办')
-const personalOutputs = computed(() => (workspace.value?.resources ?? []).filter(resource =>
-  resource.projectId === props.project?.id && resource.group === 'OUTPUT' && !internalFiles.value.has(resource.id)))
-const activeLink = ref<{ sessionId: string; projectId: string; target: TaskRef }>()
-const related = computed(() => {
-  if (assistant.sessionProjectId !== props.project?.id || sharedActive.value) return
-  const link = activeLink.value
-  if (link?.sessionId === assistant.sessionId && link.projectId === assistant.sessionProjectId) return link.target
-  return linkedTask(props.account, assistant.sessionProjectId, assistant.sessionId)
-})
-const handoff = ref<{ target: TaskRef; version: number; prompt: string; projectId: string
-  plan?: StagePlan; method?: Playbook; includePlan?: boolean; includeMethod?: boolean; issue?: string }>()
-const handoffError = ref('')
-let disposed = false
-function suggestWork(target: TaskRef, task: Task) {
-  handoffError.value = ''
-  handoff.value = { target, version: task.version, prompt: personalPrompt(task), projectId: props.project?.id || '' }
-  const draft = handoff.value
-  const unavailable = () => { draft.issue = '部分项目参考资料不可用。仍可使用任务和验收标准。' }
-  void teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages').then(plan => {
-    if (plan.taskVersion === draft.version && plan.stages.length) draft.plan = plan
-  }).catch(unavailable)
-  if (task.projectId) void teamGet<{ items: Playbook[] }>(target.tenantId, '/playbooks',
-    { projectId: task.projectId, view: 'LIBRARY', page: 1 }).then(result => {
-      draft.method = suggestedMethod(task, result.items)
-    }).catch(unavailable)
-}
-function addReference(kind: 'plan' | 'method') {
-  const draft = handoff.value
-  if (!draft || startingAgentWork.value) return
-  try {
-    const extra = kind === 'plan' ? withStages(draft.plan!) : withMethod(draft.method!)
-    const next = draft.prompt + '\n' + extra
-    if (next.length > 12000) throw new Error('加入后超过 12000 字，请精简草稿。')
-    draft.prompt = next
-    if (kind === 'plan') draft.includePlan = true
-    else draft.includeMethod = true
-    handoffError.value = ''
-  } catch (e) { handoffError.value = (e as Error).message }
-}
-async function prepareWork() {
-  const draft = handoff.value
-  if (!draft || startingAgentWork.value) return
-  startingAgentWork.value = true
-  handoffError.value = ''
-  try {
-    const { target } = draft
-    const { task } = await teamGet<TaskDetail>(target.tenantId, '/tasks/' + encodeURIComponent(target.id))
-    if (disposed || handoff.value !== draft) return
-    if (task.version !== draft.version || !canAssist(task, props.account)) throw new Error('团队任务已变化，请关闭草稿并重新查看任务。')
-    if (sharedActive.value || assistant.canInterrupt || props.loading || (props.project?.id || '') !== draft.projectId) {
-      throw new Error('请先完成当前工作，确认个人项目后再试。')
-    }
-    if (draft.includePlan && draft.plan) {
-      const plan = await teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages')
-      if (plan.taskVersion !== draft.version || plan.version !== draft.plan.version)
-        throw new Error('阶段已更新，请重新核对后再准备草稿。')
-    }
-    if (draft.includeMethod && draft.method) {
-      const current = await teamWrite<Playbook>(target.tenantId, '/playbooks/' + encodeURIComponent(draft.method.id) + '/actions',
-        { action: 'AGENT', version: draft.method.version, reason: '', confirmed: true })
-      if (current.state !== 'PUBLISHED' || current.version !== draft.method.version || current.projectId !== task.projectId)
-        throw new Error('项目方法已下架或已更新，请重新核对。')
-    }
-    if (disposed || handoff.value !== draft || sharedActive.value || assistant.canInterrupt
-      || (props.project?.id || '') !== draft.projectId) return
-    // An account with no projects can start here directly. The dialog names the new project.
-    const project = props.project ?? await projectStore.create('我的团队工作')
-    await nextTick()
-    if (disposed || props.project?.id !== project.id || sharedActive.value) return
-    const id = draft.projectId ? await assistant.createNewSession(project.id)
-      : await assistant.ensureSession(project.id).then(() => assistant.sessionId)
-    if (disposed) return
-    if (!id || assistant.sessionId !== id || assistant.sessionProjectId !== project.id || assistant.canInterrupt ||
-        props.project?.id !== project.id || assistant.input || sharedActive.value) throw new Error('无法打开空白对话，原内容已保留。请重试。')
-    activeLink.value = { sessionId: id, projectId: project.id, target }
-    linkSession(props.account, project.id, id, target)
-    selectedWorkId.value = id
-    activeTabId.value = 'home'
-    assistant.setWorkbenchContext('project-home', project.name)
-    assistant.openWithSuggestion(draft.prompt.trim())
-    focusMode.value = projectManagerOpen.value = navigationOpen.value = false
-    handoff.value = undefined
-    inbox.value?.close()
-    await nextTick()
-    window.dispatchEvent(new Event('finflow:focus-agent-input'))
-  } catch (e) { handoffError.value = e instanceof Error ? e.message : '个人草稿创建失败' }
-  finally { startingAgentWork.value = false }
-}
 watch(() => props.project?.id, () => { showInternalFiles.value = false })
 watch(showInternalFiles, () => { selectedResources.value = [] })
 const projectManagerOpen = ref(false), projectFormOpen = ref(false), editingProjectId = ref(''), projectName = ref(''), projectDescription = ref(''), savingProject = ref(false)
@@ -866,7 +761,6 @@ onMounted(() => {
   window.addEventListener('finflow:assistant-action', handleAssistantAction)
 })
 onBeforeUnmount(() => {
-  disposed = true
   window.removeEventListener('hashchange', syncSharedRoute)
   clearTimeout(sharedTimer)
   sharedRouteGeneration++
@@ -913,31 +807,6 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 </script>
 
 <template>
-  <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" ref="inbox" :account="account" :project-id="project?.id ?? ''"
-    :outputs="personalOutputs" @count="inboxCount = $event" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
-  <el-dialog v-if="handoff" :model-value="true" title="交给个人 Agent" width="min(500px, 94vw)" append-to-body
-    :close-on-click-modal="false" :close-on-press-escape="!startingAgentWork" :show-close="!startingAgentWork" @close="handoff = undefined">
-    <div class="personal-draft">
-      <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
-      <div v-if="handoff.plan || handoff.method" class="draft-sources">
-        <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork || handoff.includePlan" @click="addReference('plan')">
-          {{ handoff.includePlan ? '已添加' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
-        </button>
-        <button v-if="handoff.method" class="team-link" :disabled="startingAgentWork || handoff.includeMethod" @click="addReference('method')">
-          {{ handoff.includeMethod ? '已添加方法' : '加入相似项目方法' }} · {{ handoff.method.content.title }}
-        </button>
-      </div>
-      <p v-if="handoff.issue" class="ux-caption">{{ handoff.issue }}</p>
-      <textarea v-model="handoff.prompt" class="team-input" aria-label="个人草稿内容" rows="10" maxlength="12000" :disabled="startingAgentWork"/>
-      <p v-if="assistant.canInterrupt">当前 Agent 正在工作，完成后可创建新草稿。</p>
-      <p v-if="handoffError" role="alert" class="team-alert">{{ handoffError }}</p>
-    </div>
-    <template #footer>
-      <button type="button" class="team-btn" :disabled="startingAgentWork" @click="handoff = undefined">取消</button>
-      <button type="button" class="team-btn primary" :disabled="!handoff.prompt.trim() || startingAgentWork || assistant.canInterrupt || loading"
-        @click="prepareWork">创建个人草稿</button>
-    </template>
-  </el-dialog>
   <AccountSettings v-if="accountSettingsOpen" :username="account" :admin="admin" @close="accountSettingsOpen = false"/>
   <div class="project-shell" :class="{ 'assistant-open': assistant.open, 'sidebar-resizing': resizingSidebar, 'focus-mode': focusMode, 'navigation-open': navigationOpen, 'shared-selection': sharedActive }" :style="{ '--resource-sidebar-width': `${sidebarWidth}px` }">
     <aside class="resource-sidebar">
@@ -984,13 +853,9 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
-        <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
-      <nav v-if="!sharedActive" class="work-tabs">
-        <button v-if="inboxCount !== 0 && !projectManagerOpen" class="inbox-entry" :aria-label="inboxLabel" @click="inbox?.show()"><ListChecks :size="15"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b></button>
-        <button v-if="related" class="inbox-entry" @click="inbox?.inspect(related)">回到团队任务</button>
-        <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
+      <nav v-if="!sharedActive" class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
       <section class="project-stage">
         <template v-if="sharedState">
@@ -1010,16 +875,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
-      <template #team-actions>
-        <div v-if="!projectManagerOpen && (inboxCount !== 0 || related)" class="mobile-inbox">
-          <button v-if="inboxCount !== 0" :aria-label="inboxLabel" :title="inboxLabel" @click="inbox?.show()">
-            <ListChecks :size="16"/><span v-if="inboxCount == null">重试</span><template v-else><span v-if="!related">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount }}</template>
-          </button>
-          <button v-if="related" aria-label="回到团队任务" @click="inbox?.inspect(related)">回到任务</button>
-        </div>
-      </template>
-    </AssistantPanel>
+    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'" />
     <div v-if="addPanelOpen" class="project-form-backdrop" @click.self="addPanelOpen = false"><section class="project-form-panel add-content-panel" :class="{ 'paste-content-panel': addPanelMode === 'paste' }"><header><div><strong>{{ addPanelMode === 'choose' ? '添加来源' : addPanelMode === 'url' ? '添加网站地址' : addPanelMode === 'paste' ? '粘贴外部结果' : connectionForm.sourceType === 'HTTP_API' ? '接入数据服务' : '连接数据库' }}</strong><small v-if="addPanelMode === 'choose'">文件、数据库、API、网页和外部助手结果都可以作为来源</small><small v-else-if="addPanelMode === 'paste'">先识别结构并核对，再加入项目</small></div><button class="icon-button" type="button" title="关闭" @click="addPanelOpen = false"><X :size="17"/></button></header>
       <div v-if="addPanelMode === 'choose'" class="add-source-list"><p>新增资料将保存到项目。需要用于某项工作时，请选择文件并交给该工作的助手。</p>
         <button type="button" @click="chooseAdd('upload-data')"><FileSpreadsheet :size="19"/><span><strong>上传数据文件</strong><small>CSV、Excel、Parquet 等结构化数据</small></span><ChevronRight :size="15"/></button>
@@ -1057,7 +913,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="projectManagerOpen = false">
       <section class="project-manager-panel">
         <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header>
-        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button v-if="inboxCount !== 0 && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel" @click="inbox?.show()"><ListChecks :size="16"/>{{ inboxLabel }} {{ inboxCount }}</button><button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
+        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
         <div class="project-groups">
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
@@ -1148,47 +1004,4 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .project-groups{min-height:0;overflow:auto;padding:16px 18px 20px}.project-groups>section+section{margin-top:22px}.project-groups h3{display:flex;align-items:center;gap:7px;margin:0 0 10px;color:#5d7086;font-size:12px;font-weight:500}.project-groups h3>span{color:#8b9bad;font-size:11px}.project-groups .project-list{padding:0;overflow:visible}.project-group-empty{margin:0;padding:8px 0;color:#8b9bad;font-size:12px}.project-list .shared-project-card{grid-template-columns:minmax(0,1fr)}.project-card-icon.shared{background:#edf5f2;color:#408474}.shared-origin{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;color:#548477}.shared-origin>svg,.shared-work-label>svg{flex-shrink:0}.shared-origin>span,.shared-work-label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-switcher .shared-origin{margin-top:6px}.shared-work-label{display:flex;align-items:center;gap:4px;max-width:42%;min-width:0;color:#548477}.project-groups .project-card-main strong{white-space:normal;overflow-wrap:anywhere;line-height:1.5}@media(max-width:600px){.project-groups .project-list{grid-template-columns:minmax(0,1fr)}}
 
 .library-file-manager-mask{position:fixed;inset:0;z-index:2900;background:#172b4d44;display:grid;place-items:center;padding:20px}.library-file-manager{background:white;border-radius:10px;padding:22px;width:680px;max-width:100%;box-sizing:border-box;color:#415974}.library-file-manager header,.library-file-manager footer{display:flex;align-items:center;justify-content:space-between;gap:15px}.library-file-manager p{font-size:12px;color:#7a8da5}.library-file-manager>div{max-height:55vh;overflow:auto;margin:14px 0}.library-file-manager label{display:flex;gap:10px;padding:10px 0;font-size:13px;overflow-wrap:anywhere}.library-file-manager small{display:block;color:#8b9bae;margin-top:5px}.library-file-manager button{border:1px solid #dce4ed;background:white;padding:6px 10px;border-radius:5px;cursor:pointer}.library-file-manager footer button{color:#ae4848}.library-file-manager button:disabled{opacity:.5}
-</style>
-
-<style scoped>
-.team-entry {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 10px 0 auto;
-  padding: 7px 10px;
-  background: #eef5ff;
-  border: 0;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--blue-700);
-}
-.work-tabs .inbox-entry { flex: 0 0 auto; gap: 6px; color: #1f56a6; font-size: 13px; white-space: nowrap; }
-.inbox-entry b { font-size: 11px; border-radius: 10px; padding: 2px 6px; color: white; background: #255bba; }
-.personal-draft { display: grid; gap: 12px; line-height: 1.6; }
-.personal-draft p { margin: 0; }
-.draft-sources { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
-.draft-sources button { min-height: 36px; text-align: left; overflow-wrap: anywhere; line-height: 1.5; }
-.personal-draft textarea { font-size: 14px; line-height: 1.6; }
-.team-btn + .team-btn { margin-left: 8px; }
-.mobile-inbox { display: none; }
-@media (max-width: 980px) {
-  .project-shell.assistant-open .work-tabs .inbox-entry { display: none; }
-  .mobile-inbox { display: inline-flex; align-items: center; flex: none; gap: 4px; }
-  .mobile-inbox button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; min-height: 32px; border: 0; border-radius: 6px; color: #2052a3; background: #eef5ff; white-space: nowrap; font-size: 12px; }
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox)) { gap: 5px; }
-}
-@media (max-width: 420px) {
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger) { width: 32px; justify-content: center; }
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger span) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger svg) { flex: none; width: 16px; height: 16px; }
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher) { grid-template-columns: minmax(0, 1fr) 32px; }
-  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher > svg) { display: none; }
-}
-.team-entry:hover { background: #e1edfe; }
-.project-topbar > div { min-width: 0; }
-.project-topbar > div :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-manager-toolbar { gap: 6px; flex-wrap: wrap; }
 </style>

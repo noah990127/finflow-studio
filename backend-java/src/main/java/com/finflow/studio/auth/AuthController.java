@@ -32,11 +32,11 @@ public class AuthController {
     @PostMapping("/login")
     UserResponse login(@Valid @RequestBody LoginRequest request, HttpServletResponse response, jakarta.servlet.http.HttpServletRequest http) {
         var username = request.username().trim();
-        var attempt = throttle.check(http.getRemoteAddr(),username);
+        throttle.check(http.getRemoteAddr(),username);
         if (!accounts.authenticate(username, request.password())) {
             throw new SecurityException("账号或密码不正确");
         }
-        attempt.success();
+        throttle.success(username);
         response.addHeader(HttpHeaders.SET_COOKIE, cookie(tokens.issue(username), -1).toString());
         return new UserResponse(username, accounts.admin(username));
     }
@@ -57,9 +57,9 @@ public class AuthController {
     record EnableRequest(String username, boolean enabled) { }
     @PostMapping("/accept-invite")
     UserResponse accept(@RequestBody AcceptRequest request, HttpServletResponse response, jakarta.servlet.http.HttpServletRequest http) {
-        var attempt = throttle.check(http.getRemoteAddr(),"invite");
+        throttle.check(http.getRemoteAddr(),"invite");
         var username=accounts.accept(request.token(),request.password());
-        attempt.success();
+        throttle.success("invite");
         response.addHeader(HttpHeaders.SET_COOKIE,cookie(tokens.issue(username),-1).toString());
         return new UserResponse(username,accounts.admin(username));
     }

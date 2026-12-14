@@ -47,5 +47,5 @@ class AccountLifecycleTest {
    assertThatThrownBy(()->accounts.accept(current.token(),"long-private-password")).hasMessageContaining("过期");
   }
  }
- @Test void throttleBoundsRepeatedGuesses() { var throttle=new LoginThrottle();var first=throttle.check("client","user");for(int i=1;i<10;i++)throttle.check("client","user");assertThatThrownBy(()->throttle.check("client","user")).isInstanceOf(RateLimitException.class);first.success();throttle.check("client","user"); }
+ @Test void throttleBoundsRepeatedGuesses() { var throttle=new LoginThrottle();for(int i=0;i<10;i++)throttle.check("client","user");assertThatThrownBy(()->throttle.check("client","user")).isInstanceOf(RateLimitException.class);throttle.success("user");throttle.check("client","user"); }
 }
