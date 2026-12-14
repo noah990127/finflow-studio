@@ -1,3 +1,4 @@
+import type { DecisionSummary } from './decisions'
 import type { StagePlan } from './stages'
 import { playbookTask, type Playbook } from './playbooks.ts'
 import type { Task } from './types'
@@ -20,7 +21,9 @@ export interface InboxItem extends TaskRef {
   progress: number
   dueAt?: string
 }
+export type PersonalDecision = DecisionSummary & { tenantId: string; tenantName: string }
 export interface InboxPage {
+  decisions?: { total: number; items: PersonalDecision[] }
   items: InboxItem[]
   total: number
   counts: Record<Filter, number>

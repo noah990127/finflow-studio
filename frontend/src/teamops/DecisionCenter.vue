@@ -6,7 +6,7 @@ import { get } from './api'
 import { message } from './formSupport'
 import { dateTime, namesOf } from './labels'
 import type { Directory } from './types'
-import { decisionFilters, decisionStatus, type DecisionDetail, type DecisionFilter, type DecisionPage } from './decisions'
+import { decisionFilters, decisionLabel, type DecisionDetail, type DecisionFilter, type DecisionPage } from './decisions'
 import TeamPager from './TeamPager.vue'
 import DecisionComposer from './DecisionComposer.vue'
 import DecisionRecord from './DecisionRecord.vue'
@@ -114,7 +114,7 @@ function saved(result: DecisionDetail) {
   active.value = result.decision.id
   detail.value = result
   detailIssue.value = ''
-  ElMessage.success('决策已更新 · ' + decisionStatus[result.decision.status])
+  ElMessage.success('决策已更新 · ' + decisionLabel(result.decision))
   emit('changed')
 }
 </script>
@@ -148,7 +148,7 @@ function saved(result: DecisionDetail) {
         <button v-for="d in listing?.items" :key="d.id" class="entry" :aria-current="d.id === active" @click="active = d.id">
           <span class="tf-row tf-between">
             <span class="tf-chip" :class="{warn:d.needsHandover, done:d.status === 'CLOSED'}">
-              {{ d.needsHandover ? '待交接' : decisionStatus[d.status] }}
+              {{ decisionLabel(d) }}
             </span>
             <time class="ux-caption">{{ dateTime(d.updatedAt) }}</time>
           </span>

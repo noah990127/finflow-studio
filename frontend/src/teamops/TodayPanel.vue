@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowUpRight, CalendarClock, ChevronDown, CircleCheck, History, SunMedium } from 'lucide-vue-next'
 import { get, write } from './api'
 import { dateTime, filterLabels, namesOf, statusLabels } from './labels'
-import { decisionStatus, type Decision } from './decisions'
+import { decisionLabel, type DecisionSummary } from './decisions'
 import { actionLabels, message } from './formSupport'
 import { remaining, states, type Objective } from './objectives'
 import type { Directory, Task } from './types'
@@ -14,7 +14,7 @@ type Changes = { items: { id: string; title: string; action: string; actor: stri
 type Digest = {
   revision: number; lastReview?: string; since: number; changes: Changes; asOf: string
   queue: { total: number; assigned: number; risks: number; items: Focus[] }
-  decisions: Pick<Decision, 'id' | 'question' | 'dueAt' | 'needsHandover' | 'status'>[]; decisionCount: number
+  decisions: DecisionSummary[]; decisionCount: number
   objectives: { items: (Pick<Objective,'id'|'projectId'|'name'|'state'|'unit'|'baseline'|'target'|'gap'> & { projectName: string })[]
     activeCount: number; metCount: number; behindCount: number; overdueCount: number }
 }
@@ -115,7 +115,7 @@ async function mark() {
     <div class="headline">
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <button class="lead" v-if="pending" @click="emit('decision',pending.id)">
-        <b>{{ pending.needsHandover ? '待交接' : decisionStatus[pending.status] }}</b><span>{{ pending.question }}</span><ArrowUpRight :size="15"/>
+        <b>{{ decisionLabel(pending) }}</b><span>{{ pending.question }}</span><ArrowUpRight :size="15"/>
       </button>
       <button class="lead" v-else-if="risk" @click="emit('project',risk.projectId)">
         <b>{{ states[risk.state] }}</b><span>{{ risk.projectName }} · {{ risk.name }} · {{ remaining(risk) }}</span><ArrowUpRight :size="15"/>
@@ -125,6 +125,8 @@ async function mark() {
       </button>
       <button class="lead" v-else-if="drafts.length" @click="emit('meeting',drafts[0]!.meetingId)">待确认纪要 · {{ drafts[0]!.title }}</button>
       <button class="lead" v-else-if="next" @click="emit('meetings')">下一场 · {{ next.title }}</button>
+      <button v-else-if="agendaIssue" class="team-link" @click="retry++">日程未同步，重试</button>
+      <span v-else-if="!agenda" class="lead" role="status">正在读取日程…</span>
       <span v-else class="lead"><CircleCheck :size="16"/>当前没有优先事项</span>
       <button class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
@@ -150,7 +152,7 @@ async function mark() {
       <div>
         <h3 class="ux-section-title">决策与目标</h3>
         <button v-for="d in digest.decisions" :key="d.id" class="row" @click="emit('decision',d.id)">
-          <span>{{ d.needsHandover ? '待交接' : decisionStatus[d.status] }} · {{ d.question }}</span>
+          <span>{{ decisionLabel(d) }} · {{ d.question }}</span>
           <small class="ux-caption">决策期限 {{ dateTime(d.dueAt) }}</small>
         </button>
         <button v-if="digest.decisionCount > digest.decisions.length" class="team-link" @click="emit('decision','')">查看全部待处理决策</button>

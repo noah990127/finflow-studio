@@ -3,6 +3,14 @@ import { dateTime } from './labels.ts'
 
 export type BriefMode = 'auto' | 'query' | 'draft'
 
+// Route an explicit personal question to the existing, permission-checked queue.
+// Do not silently discard project, department or date constraints.
+export function asksForMyDecisions(input: string) {
+  const text = input.trim().replace(/[\s？?。！!]/g, '')
+  return /^(?:请|请问)?(?:帮我|给我)?(?:查看|看看|查一下|列出|打开|显示)?(?:有哪些|有什么|哪些|什么|还有哪些|还有什么|有多少)?(?:事情|事项|问题|事|决策)?(?:等我|待我|需要我|要我|由我|我需要|我要|我来|该我|我该)(?:来)?(?:处理的决策|决策|拍板|做决定|作决定|作出决策)(?:的)?(?:事情|事项|问题|事|决策|哪些事|什么事|有哪些|有多少|吗|呢)?$/.test(text)
+    || /^(?:查看|打开|有哪些|我的)?(?:待决策|待处理决策|待处理的决策|决策待办)$/.test(text)
+}
+
 // Route only explicit instructions to the draft editor. Neither detection nor
 // choosing a scope creates a task or assigns responsibility.
 export function isDraftRequest(input: string, mode: BriefMode, canCreate: boolean) {

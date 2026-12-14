@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  availableActions, decisionCommand, decisionPeople, decisionResponse, eligibleTask,
+  decisionLabel, availableActions, decisionCommand, decisionPeople, decisionResponse, eligibleTask,
 } from '../src/teamops/decisions.ts'
 import { toLocal } from '../src/teamops/formSupport.ts'
 
@@ -84,4 +84,12 @@ test('handover needs two different currently eligible people', () => {
   const submit = fields => decisionResponse(current, current, 'HANDOVER', { ...reply, ...fields }, candidates)
   assert.deepEqual(submit({}), { action: 'HANDOVER', version: 3, confirmed: true, note: '核实本期账务。', requester: 'lee', decider: 'boss' })
   for (const change of [{ requester: 'boss' }, { requester: 'other' }, { decider: 'other' }]) assert.throws(() => submit(change))
+})
+
+test('cancelled tasks require withdrawal rather than approval and keep historical labels', () => {
+  for (const status of ['PENDING', 'NEEDS_INFO', 'DECIDED', 'IN_REVIEW'])
+    assert.equal(decisionLabel({ status, taskStatus: 'CANCELLED' }), '待撤销')
+  assert.equal(decisionLabel({ status: 'CANCELLED', taskStatus: 'CANCELLED' }), '已撤销')
+  assert.equal(decisionLabel({ status: 'CLOSED', taskStatus: 'CANCELLED' }), '已结束')
+  assert.equal(decisionLabel({ status: 'DECIDED', needsHandover: true }), '待交接')
 })

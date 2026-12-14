@@ -28,6 +28,12 @@ class TaskQuery {
 
     private static final String OPEN = "t.status not in ('DRAFT','PENDING_CONFIRMATION','ACCEPTED','CANCELLED')";
     private static final String OVERDUE = "(" + OPEN + " and t.due_at<:now)";
+    // Completion dates come from the reviewer's action, independently of deadlines and updates.
+    private static final String ACCEPTED_DURING = """
+            (t.status='ACCEPTED' and exists(select 1 from team_activity a
+              where a.tenant_id=t.tenant_id and a.task_id=t.id and a.action='ACCEPT'
+                and a.created_at<=:now and %s))
+            """;
     private static final String DEPENDENCY = """
             exists(select 1 from team_dependency d join team_task prior_task
                on prior_task.tenant_id=d.tenant_id and prior_task.id=d.depends_on
@@ -91,6 +97,8 @@ class TaskQuery {
         var today = now.atZone(policy.zone()).toLocalDate().atStartOfDay(policy.zone());
         args.put("now", Timestamp.from(now));
         args.put("startDay", Timestamp.from(today.toInstant()));
+        args.put("yesterday", Timestamp.from(today.minusDays(1).toInstant()));
+        args.put("monday", Timestamp.from(today.with(java.time.DayOfWeek.MONDAY).toInstant()));
         args.put("endDay", Timestamp.from(today.plusDays(1).toInstant()));
         args.put("startWeek", Timestamp.from(today.minusDays(6).toInstant()));
         args.put("dueLimit", Timestamp.from(today.plusDays(1L + policy.dueDays()).toInstant()));
@@ -102,6 +110,9 @@ class TaskQuery {
             f.put(status,"t.status='" + status + "'");
         f.put("DRAFT","t.status in ('DRAFT','PENDING_CONFIRMATION')");
         f.put("TODAY","(" + OPEN + " and t.due_at>=:startDay and t.due_at<:endDay)");
+        f.put("ACCEPTED_TODAY",ACCEPTED_DURING.formatted("a.created_at>=:startDay"));
+        f.put("ACCEPTED_YESTERDAY",ACCEPTED_DURING.formatted("a.created_at>=:yesterday and a.created_at<:startDay"));
+        f.put("ACCEPTED_THIS_WEEK",ACCEPTED_DURING.formatted("a.created_at>=:monday"));
         f.put("DAILY","(t.updated_at>=:startDay and (" + OPEN + " or t.status='ACCEPTED'))");
         f.put("WEEK","(t.updated_at>=:startWeek and (" + OPEN + " or t.status='ACCEPTED'))");
         f.put("DUE","(" + OPEN + " and t.due_at>=:now and t.due_at<:dueLimit)");
@@ -137,6 +148,8 @@ class TaskQuery {
                 f.get("MY_REVIEW"), f.get("REASSIGN"), STAGE_REVIEW) + ")");
         f.put("DECISION","((t.reviewer=:actor and t.status='SUBMITTED') or (" + sel.manage +
                 " and (t.status in ('BLOCKED','REJECTED_CLAIM','EXTENSION_REQUESTED','UNASSIGNED') or " + OVERDUE + ")))");
+        f.put("DECISION_ELIGIBLE","(t.owner<>'' and (t.owner=:actor or " + sel.manage + ") and t.status in "
+                + "('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION','EXTENSION_REQUESTED','SUBMITTED'))");
         return f;
     }
 
@@ -303,9 +316,13 @@ class TaskQuery {
         var f = filters(sel,asOf);
         var ranked = new StringBuilder("case ");
         var order = List.of("NEEDS_HELP","MY_APPROVAL","MY_REVIEW","STAGE_REVIEW","REASSIGN",
-                "MY_RESPONSE","MY_NEXT","WAITING_REPLY","DELEGATED_RISK");
-        for (int i = 0; i < order.size(); i++)
-            ranked.append("when ").append(f.get(order.get(i))).append(" then ").append(i).append(" ");
+                "MY_RESPONSE","MY_NEXT","WAITING_REPLY","DELEGATED_RISK","OVERDUE");
+        for (int i = 0; i < order.size(); i++) {
+            String reason = order.get(i);
+            ranked.append("when ");
+            if (reason.equals("OVERDUE")) ranked.append(f.get("DECISION")).append(" and ");
+            ranked.append(f.get(reason)).append(" then ").append(i).append(" ");
+        }
         ranked.append("else 99 end");
         var counts = new HashMap<String,Long>();
         var items = db.query("""

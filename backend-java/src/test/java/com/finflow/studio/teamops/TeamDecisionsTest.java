@@ -30,6 +30,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TeamDecisionsTest extends TeamDatabaseTest {
     @Autowired TeamDecisions decisions;
+    @Autowired TeamInbox inbox;
+    @Autowired TeamToday today;
     @Autowired TeamNotices notices;
     @Autowired TeamNoticeScanner scanner;
     @Autowired TeamOrgService org;
@@ -99,6 +101,58 @@ class TeamDecisionsTest extends TeamDatabaseTest {
     private Item act(String id, String actor, int version, String action, String note) {
         try (var ignored = ActorContext.bind(actor)) {
             return decisions.act(tenant, id, command(version, action, note)).decision();
+        }
+    }
+
+    private List<String> personalIds(String actor) {
+        try (var ignored = ActorContext.bind(actor)) {
+            var count = inbox.list("ALL",1,1).decisions();
+            assertThat(count.items()).isEmpty();
+            var ids = new ArrayList<String>();
+            for (int page=1;page<=(count.total()+4)/5;page++) {
+                var visible = inbox.list("ALL",1,1,page).decisions();
+                assertThat(visible.total()).isEqualTo(count.total());
+                assertThat(visible.items()).hasSizeLessThanOrEqualTo(5);
+                for (var item : visible.items()) {
+                    assertThat(item.tenantName()).isEqualTo("交付中心");
+                    assertThat(item.question()).isEqualTo("确定上线节奏");
+                    ids.add(item.id());
+                }
+            }
+            assertThat(ids).hasSize((int)count.total()).doesNotHaveDuplicates();
+            return ids;
+        }
+    }
+
+    @Test void personalInboxFollowsOnlyCurrentResponsibilitiesAcrossTaskFilters() {
+        var id = open().id();
+        assertThat(personalIds("manager")).contains(id);
+        for (var actor : List.of("admin","owner","outside","peer"))
+            assertThat(personalIds(actor)).doesNotContain(id);
+        act(id,"manager",1,"REQUEST_INFO","核实影响");
+        assertThat(personalIds("manager")).doesNotContain(id);
+        assertThat(personalIds("owner")).contains(id);
+        act(id,"owner",2,"SUPPLEMENT","十个部门");
+        act(id,"manager",3,"DECIDE","同意试点");
+        assertThat(personalIds("owner")).contains(id);
+        act(id,"owner",4,"REPORT","已执行");
+        assertThat(personalIds("manager")).contains(id);
+        member("manager","MEMBER",dept,1);
+        assertThat(personalIds("manager")).doesNotContain(id);
+        assertThat(personalIds("owner")).doesNotContain(id);
+        assertThat(list("TODO").items().getFirst().needsHandover()).isTrue();
+        assertThatThrownBy(() -> inbox.list("ALL",1,1,-1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void decisionPagesNeverDisplaceTasksOrExposeDecisionNotes() {
+        var ids = new ArrayList<String>();
+        for (int i=0; i<6; i++) ids.add(open().id());
+        assertThat(personalIds("manager")).containsAll(ids);
+        try (var ignored = ActorContext.bind("manager")) {
+            var snapshot = inbox.list("ALL",1,1,1);
+            assertThat(snapshot.decisions().items()).hasSize(5);
+            assertThat(json.writeValueAsString(snapshot.decisions())).doesNotContain("一次上线","先试点验证容量");
+            assertThat(snapshot.total()).isEqualTo(inbox.list("ALL",1,1,2).total());
         }
     }
 
@@ -265,6 +319,8 @@ class TeamDecisionsTest extends TeamDatabaseTest {
                 "confirmed", true, "requestId", key(), "reason", "项目停止"), TaskModels.Command.class);
         tasks.act(tenant, task.id, cancel);
         assertThat(list("TODO").items().getFirst().actions()).containsExactly("CANCEL");
+        assertThat(today.today(tenant).decisions().getFirst().taskStatus()).isEqualTo("CANCELLED");
+        assertThat(personalIds("owner")).contains(id);
         assertThatThrownBy(() -> act(id, "owner", 2, "REPORT", "已完成")).isInstanceOf(AccessDeniedException.class);
         assertThat(act(id, "admin", 2, "CANCEL", "原任务已取消").status()).isEqualTo("CANCELLED");
         assertThat(list("HISTORY").total()).isOne();

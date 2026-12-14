@@ -83,6 +83,78 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void briefSeparatesAcceptanceDatesFromDeadlinesAndOpenWork(@Autowired TeamNoticePolicy policy) {
+        var midnight = LocalDate.now(policy.zone()).atStartOfDay(policy.zone());
+        var open = tasks.create(tenant,input(true,key())).task();
+        var dueToday = tasks.create(tenant,input(true,key())).task();
+        db.update("update team_task set due_at=? where id=?",java.sql.Timestamp.from(midnight.toInstant()),dueToday.id);
+        var accepted = new ArrayList<String>();
+        for (var at : List.of(midnight,midnight.minusSeconds(1),midnight.minusDays(7))) {
+            var task = tasks.create(tenant,input(true,key())).task();
+            try (var ignored = ActorContext.bind(staff)) {
+                task = act(act(task,"CLAIM",Map.of()),"SUBMIT",Map.of("note","核对完毕","noEvidenceReason","现场核对"));
+            }
+            try (var ignored = ActorContext.bind(manager)) {
+                act(task,"ACCEPT",Map.of());
+            }
+            // Leave all updated_at values at today, varying only the acceptance event.
+            db.update("update team_activity set created_at=? where task_id=? and action='ACCEPT'",java.sql.Timestamp.from(at.toInstant()),task.id);
+            accepted.add(task.id);
+        }
+        try (var ignored = ActorContext.bind(staff)) {
+            var done = analytics.brief(tenant,"今天有哪些已完成任务？","","","",true);
+            assertThat(done.sources()).extracting(t -> t.id).containsExactly(accepted.getFirst());
+            assertThat(list(done.filter()).items()).extracting(t -> t.id).containsExactly(accepted.getFirst());
+            assertThat(analytics.brief(tenant,"数据迁移昨天完成了哪些？","","","",true).sources())
+                    .extracting(t -> t.id).containsExactly(accepted.get(1));
+            var week = analytics.brief(tenant,"小林本周已验收的任务","","","",true);
+            int expected = midnight.getDayOfWeek() == DayOfWeek.MONDAY ? 1 : 2;
+            assertThat(week.sources()).extracting(t -> t.id).containsExactlyInAnyOrderElementsOf(accepted.subList(0,expected));
+            assertThat(analytics.brief(tenant,"今天有哪些待办？","","","",true).sources())
+                    .extracting(t -> t.id).containsExactlyInAnyOrder(open.id,dueToday.id);
+            assertThat(analytics.brief(tenant,"今天有哪些待办到期？","","","",true).sources())
+                    .extracting(t -> t.id).containsExactly(dueToday.id);
+            assertThat(analytics.brief(tenant,"今天未完成的任务","","","",true).filter()).isEqualTo("OPEN");
+            assertThat(analytics.brief(tenant,"今天需要完成哪些任务？","","","",true).filter()).isEqualTo("TODAY");
+            assertThat(analytics.brief(tenant,"即将到期的任务","","","",true).filter()).isEqualTo("DUE");
+            assertThat(analytics.brief(tenant,"生成日报","","","",true).filter()).isEqualTo("DAILY");
+            assertThat(list("DECISION_ELIGIBLE").total()).isEqualTo(2);
+            assertThatThrownBy(() -> analytics.brief(tenant,"今天截止且已完成的任务？","","","",true))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("分别查询");
+            assertThatThrownBy(() -> analytics.brief(tenant,"昨天有哪些待办？","","","",true))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("昨天已完成");
+        }
+        try (var ignored = ActorContext.bind(other)) {
+            assertThat(analytics.brief(tenant,"今日已完成任务","","","",false).sources()).isEmpty();
+            assertThat(list("ACCEPTED_THIS_WEEK").total()).isZero();
+        }
+    }
+
+    @Test void overdueFocusIncludesManagedWorkWithoutCountingItAsDelegated() {
+        var helper = enroll("协作人",child,"MEMBER");
+        var t = tasks.create(tenant,new Input("核对进度","",child,"",null,List.of(),staff,manager,
+                List.of(helper),"P1",due,"核对完成",null,null,key(),true)).task();
+        try (var ignored = ActorContext.bind(staff)) {
+            act(t,"CLAIM",Map.of());
+            assertThat(list("DECISION_ELIGIBLE").total()).isOne();
+        }
+        db.update("update team_task set due_at=? where id=?",java.sql.Timestamp.from(Instant.now().minusSeconds(60)),t.id);
+        try (var ignored = ActorContext.bind(manager)) {
+            assertThat(list("DECISION").total()).isOne();
+            assertThat(list("DECISION_ELIGIBLE").total()).isOne();
+            var queue = today.today(tenant).queue();
+            assertThat(queue.items()).extracting(TeamToday.Focus::reason).containsExactly("OVERDUE");
+            assertThat(queue.assigned()).isZero();
+            assertThat(queue.risks()).isZero();
+        }
+        try (var ignored = ActorContext.bind(helper)) {
+            assertThat(list("OVERDUE").total()).isOne();
+            assertThat(list("DECISION_ELIGIBLE").total()).isZero();
+            assertThat(today.today(tenant).queue().total()).isZero();
+        }
+        assertThat(today.today(tenant).queue().items()).extracting(TeamToday.Focus::reason).containsExactly("DELEGATED_RISK");
+    }
+
     @Test void inferenceIsOffByDefaultAndOnlyAllowsMinimalInputsAndDraftFields() {
         var t = tasks.create(tenant,input(true,key())).task();
         assertThat(decisionBrief.config(tenant)).containsEntry("enabled",false);

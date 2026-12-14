@@ -42,7 +42,7 @@ test('restricted directories do not attribute work to a different person when a 
   assert.equal(names.group({dimension:'unit', unitId:''}),'Ops')
 })
 
-import { briefText, draftScope, isDraftRequest } from '../src/teamops/brief.ts'
+import { asksForMyDecisions, briefText, draftScope, isDraftRequest } from '../src/teamops/brief.ts'
 
 test('only explicit assignments enter the draft flow, questions and non-managers remain read-only', () => {
   for (const order of [
@@ -94,4 +94,11 @@ test('brief clipboard text contains the snapshot and scoped links without carryi
   assert.match(text, /周报草稿[\s\S]*按可见任务统计[\s\S]*统计时间 2026/)
   assert.ok(text.includes('账期 · https://studio.example/app/#/team?tenant=a%26b&task=a%2Fb'))
   assert.doesNotMatch(text, /private/)
+})
+
+test('explicit personal decision questions route to the pending decision list only', () => {
+  for (const input of ['哪些事需要我拍板？','有哪些需要我处理的决策', '我需要做决定的事项', '我的待处理决策', '等我决策', '需要我做决定吗'])
+    assert.equal(asksForMyDecisions(input), true, input)
+  for (const input of ['今天需要我拍板哪些事','A 项目待决策','谁需要做决定', '明天的会，等我决策', '请张林提交决策建议', '待验收','我交办的风险'])
+    assert.equal(asksForMyDecisions(input), false, input)
 })

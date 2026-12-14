@@ -6,6 +6,7 @@ import { message, timeZone } from './formSupport'
 import { dateTime, namesOf, statusLabels } from './labels'
 import type { Directory, Task, TaskDetail, TaskPage } from './types'
 import { decisionCommand, decisionPeople, eligibleTask, type DecisionCandidates, type DecisionDetail, type DecisionDraft } from './decisions'
+import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ directory: Directory; actor: string; taskId?: string }>()
 const emit = defineEmits<{ close: []; created: [detail: DecisionDetail] }>()
@@ -16,7 +17,9 @@ const draft = ref<DecisionDraft>({
   taskId: props.taskId || '', decider: '', dueAt: '', question: '', recommendation: '', options: [option(), option()],
 })
 const query = ref('')
-const results = shallowRef<Task[]>([])
+const page = ref(1)
+const size = 20
+const results = shallowRef<TaskPage>()
 const searching = ref(false)
 const task = shallowRef<Task>()
 const candidates = shallowRef<DecisionCandidates>()
@@ -26,6 +29,7 @@ const failure = ref('')
 const taskIssue = ref('')
 const candidateIssue = ref('')
 const retry = ref(0)
+const listRetry = ref(0)
 const switched = ref(false)
 const hasOptions = computed(() => !!draft.value.recommendation.trim() || draft.value.options.some(o => o.title.trim() || o.impact.trim()))
 let mounted = true
@@ -52,6 +56,13 @@ function discardBrief() {
 }
 watch([task, () => draft.value.question], discardBrief)
 
+function refreshRequired(error: unknown) {
+  discardBrief()
+  task.value = candidates.value = undefined
+  candidateIssue.value = message(error)
+  listRetry.value++
+}
+
 async function generate() {
   const source = task.value
   const question = draft.value.question.trim()
@@ -76,11 +87,8 @@ async function generate() {
       } catch { refresh = true }
       if (!mounted || marker !== generation) return
     }
-    if (refresh) {
-      discardBrief()
-      candidateIssue.value = message(e)
-      candidates.value = task.value = undefined
-    } else briefIssue.value = message(e)
+    if (refresh) refreshRequired(e)
+    else briefIssue.value = message(e)
   } finally { if (marker === generation) generating.value = false }
 }
 
@@ -91,23 +99,50 @@ function applyBrief() {
   discardBrief()
 }
 
-watch([query, retry], async ([q], _, invalidate) => {
+function search(text: string) {
+  if (query.value === text.trim()) return
+  query.value = text.trim()
+  page.value = 1
+}
+
+function changePage(next: number) {
+  if (searching.value || !results.value || next < 1 || next > Math.ceil(results.value.total / size)) return
+  page.value = next
+}
+
+// The select keeps keyboard focus on the input while its footer is teleported.
+function pageKey(event: KeyboardEvent) {
+  if (!(event.target instanceof HTMLInputElement) || event.target.getAttribute('aria-expanded') !== 'true'
+    || !results.value || results.value.total <= size || !['PageDown', 'PageUp'].includes(event.key)) return
+  event.stopPropagation()
+  event.preventDefault()
+  changePage(page.value + (event.key === 'PageDown' ? 1 : -1))
+}
+
+watch([query, page, retry, listRetry, () => props.directory], async ([q, current], _, invalidate) => {
   if (props.taskId) return
   let active = true
   invalidate(() => { active = false })
   searching.value = true
+  results.value = undefined
   taskIssue.value = ''
   try {
-    const page = await get<TaskPage>(tenant, '/tasks', { filter: 'OPEN', q: q.trim(), size: 50 })
-    if (active) results.value = page.items.filter(t => eligibleTask(t, props.directory, props.actor))
+    const data = await get<TaskPage>(tenant, '/tasks', { filter: 'DECISION_ELIGIBLE', q, page: current, size })
+    if (!active) return
+    if (current > 1 && !data.items.length) {
+      page.value = Math.max(1, Math.ceil(data.total / size))
+      return
+    }
+    results.value = data
   } catch (e) {
-    if (active) { taskIssue.value = message(e); results.value = [] }
+    if (active) taskIssue.value = message(e)
   } finally { if (active) searching.value = false }
 }, { immediate: true })
 
-watch([() => draft.value.taskId, retry], async ([taskId], [previous], invalidate) => {
+watch([() => draft.value.taskId, retry, () => props.directory], async ([taskId], [previous], invalidate) => {
   let active = true
   invalidate(() => { active = false })
+  const decider = previous === taskId ? draft.value.decider : ''
   if (previous && previous !== taskId) switched.value = !!draft.value.question.trim() || hasOptions.value
   task.value = candidates.value = undefined
   candidateIssue.value = failure.value = draft.value.decider = ''
@@ -120,9 +155,12 @@ watch([() => draft.value.taskId, retry], async ([taskId], [previous], invalidate
     if (!active) return
     task.value = detail.task
     candidates.value = permissions
-    if (people.value.length === 1) draft.value.decider = people.value[0].value
+    if (people.value.some(p => p.value === decider)) draft.value.decider = decider
+    else if (!decider && people.value.length === 1) draft.value.decider = people.value[0].value
   } catch (e) {
-    if (active) candidateIssue.value = message(e)
+    if (!active) return
+    if ([401, 403, 404].includes((e as {status?: number}).status || 0)) refreshRequired(e)
+    else candidateIssue.value = message(e)
   }
 }, { immediate: true })
 
@@ -136,10 +174,7 @@ async function create() {
     if (mounted) emit('created', detail)
   } catch (e) {
     failure.value = message(e)
-    if ([403, 409].includes((e as {status?: number}).status || 0)) {
-      candidates.value = undefined
-      candidateIssue.value = failure.value
-    }
+    if ([401, 403, 404, 409].includes((e as {status?: number}).status || 0)) refreshRequired(e)
   } finally { busy.value = false }
 }
 </script>
@@ -148,13 +183,23 @@ async function create() {
   <el-drawer :model-value="true" append-to-body class="tf-drawer" title="发起决策" size="min(650px, 100vw)"
     :show-close="!busy" :close-on-press-escape="!busy" :close-on-click-modal="false" :before-close="() => emit('close')">
     <div class="tf-form ux-surface tf-stack" :inert="busy">
-      <div v-if="!taskId" class="tf-field">
+      <div v-if="!taskId" class="tf-field" @keydown.capture="pageKey">
         <span>关联任务</span>
-        <el-select v-model="draft.taskId" aria-label="关联任务" filterable remote fit-input-width :remote-method="(text: string) => query = text"
-          :loading="searching" loading-text="正在查找任务…" placeholder="搜索你负责或管理的未完成任务"
-          no-data-text="没有匹配的任务，请输入其他关键词" no-match-text="未找到任务">
-          <el-option v-for="row in results" :key="row.id" class="decision-task-option" :value="row.id"
+        <el-select v-model="draft.taskId" aria-label="关联任务" filterable remote fit-input-width :remote-method="search"
+          :loading="searching" placeholder="搜索你负责或管理的未完成任务">
+          <template #label>
+            <span>{{ task ? task.title + ' · ' + names.person(task.owner) : candidateIssue ? '请重新选择任务' : '正在核对任务…' }}</span>
+          </template>
+          <template #empty>
+            <span role="status">{{ searching ? '正在查找任务…' : taskIssue ? '任务读取失败' : query ? '未找到任务，请尝试其他关键词' : '暂无可关联的任务' }}</span>
+          </template>
+          <el-option v-for="row in results?.items" :key="row.id" class="decision-task-option" :value="row.id"
             :label="row.title + ' · ' + names.person(row.owner)" />
+          <template #footer v-if="results && results.total > size">
+            <div class="task-pages ux-surface" aria-live="polite" title="按 Page Up 或 Page Down 翻页" @mousedown.prevent>
+              <TeamPager :total="results.total" :page="page" :size="size" @change="changePage" />
+            </div>
+          </template>
         </el-select>
       </div>
       <div v-if="taskIssue || candidateIssue" class="tf-error tf-row" role="alert">
@@ -252,6 +297,8 @@ async function create() {
 <style scoped>
 .options .tf-stack { gap: 8px; background: var(--surface-subtle); }
 .decision-task-option { white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 36px; padding-block: 8px; line-height: 1.5; }
+.task-pages :deep(.team-pagination) { padding: 0; flex-wrap: wrap; font-size: var(--font-body); }
+.task-pages :deep(.team-btn) { min-width: 36px; min-height: 36px; }
 .brief { gap: 10px; }
 .brief blockquote { font-size: var(--font-body); }
 </style>

@@ -23,14 +23,18 @@ public class TeamInbox {
     public record Item(String tenantId, String tenantName, String id, String title, String status, String priority,
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
                        String projectId, String projectName, String owner, String role) {}
-    public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision) {}
+    public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
+                       TeamDecisions.PersonalPage decisions) {}
     private record Membership(String tenant, String role, String unit, int version, long revision) {}
 
     private final TeamDirectory directory;
     private final NamedParameterJdbcTemplate db;
     private final TeamNoticePolicy policy;
 
-    public TeamInbox(TeamDirectory directory, NamedParameterJdbcTemplate db, TeamNoticePolicy policy) {
+    private final TeamDecisions decisions;
+
+    public TeamInbox(TeamDirectory directory, NamedParameterJdbcTemplate db, TeamNoticePolicy policy, TeamDecisions decisions) {
+        this.decisions = decisions;
         this.directory = directory;
         this.db = db;
         this.policy = policy;
@@ -171,6 +175,10 @@ public class TeamInbox {
     }
 
     public Page list(String filter, int page, int size) {
+        return list(filter, page, size, 0);
+    }
+
+    public Page list(String filter, int page, int size, int decisionPage) {
         if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("每页应为 1 至 100 条，页码从 1 开始");
         Filter selected;
         try { selected = Filter.valueOf(blank(filter)); }
@@ -181,11 +189,13 @@ public class TeamInbox {
         var revision = revision(actor, memberships, now);
         var counts = new LinkedHashMap<String,Long>();
         for (var f : Filter.values()) counts.put(f.name(), 0L);
-        if (memberships.isEmpty()) return new Page(List.of(), 0, counts, now, revision);
+        var tenants = memberships.stream().map(Membership::tenant).toList();
+        var pending = decisions.personal(actor, tenants, decisionPage);
+        if (memberships.isEmpty()) return new Page(List.of(), 0, counts, now, revision, pending);
 
         var args = new HashMap<String,Object>();
         args.put("actor", actor);
-        args.put("tenants", memberships.stream().map(Membership::tenant).toList());
+        args.put("tenants", tenants);
         args.put("now", Timestamp.from(now));
         var today = now.atZone(policy.zone()).toLocalDate();
         args.put("startToday", Timestamp.from(today.atStartOfDay(policy.zone()).toInstant()));
@@ -201,7 +211,7 @@ public class TeamInbox {
         });
         long total = counts.get(selected.name());
         long offset = (page - 1L) * size;
-        if (offset >= total) return new Page(List.of(), total, counts, now, revision);
+        if (offset >= total) return new Page(List.of(), total, counts, now, revision, pending);
         args.put("size", size);
         args.put("offset", offset);
         var rows = db.query("""
@@ -212,6 +222,6 @@ public class TeamInbox {
                         rs.getString(5), rs.getString(6), instant(rs,"due_at"), instant(rs,"updated_at"),
                         rs.getInt(9), rs.getString(10), blank(rs.getString(11)), rs.getString(12),
                         blank(rs.getString(13)), rs.getString(14), rs.getString(15)));
-        return new Page(rows, total, counts, now, revision);
+        return new Page(rows, total, counts, now, revision, pending);
     }
 }

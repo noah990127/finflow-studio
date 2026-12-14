@@ -18,8 +18,9 @@ public class TeamInboxController {
     @GetMapping
     ResponseEntity<TeamInbox.Page> list(@RequestParam(defaultValue="ALL") String filter,
                                         @RequestParam(defaultValue="1") int page,
-                                        @RequestParam(defaultValue="20") int size) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(inbox.list(filter, page, size));
+                                        @RequestParam(defaultValue="20") int size,
+                                        @RequestParam(defaultValue="0") int decisionPage) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(inbox.list(filter, page, size, decisionPage));
     }
 
     @GetMapping("/revision")

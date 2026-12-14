@@ -140,7 +140,9 @@ watch([tab, snapshot], async ([view], _, invalidate) => {
   }
 })
 
+const addingMember = ref(false)
 function navigate(next: Tab, filter: TaskScope = {}, status = '') {
+  addingMember.value = false
   objectiveProject.value = ''
   pendingOnly.value = false
   taskFilter.value = status
@@ -168,6 +170,7 @@ function meeting(id: string) {
   meetingId.value = id
 }
 function saved(id: string) {
+  if (compose.value?.seed) explorer.value?.dispatched(compose.value.seed)
   compose.value = null
   taskId.value = id
   void refresh()
@@ -221,7 +224,7 @@ function subtask(parent: Task) {
       <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
         :revision="snapshot" @open="inspect" @decision="decide" @drill="navigate('tasks', {}, $event)"
         @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
-      <TeamOrganization v-if="tab === 'org'" :directory="directory" :account="account" :admin="admin"
+      <TeamOrganization v-if="tab === 'org'" :start-adding="addingMember" :directory="directory" :account="account" :admin="admin"
         @changed="refresh()" @accounts="emit('accounts')" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       <template v-else-if="tab === 'projects'">
         <p v-if="projectError" class="team-alert" role="alert">任务统计暂时不可用。{{ projectError }}</p>
@@ -236,7 +239,7 @@ function subtask(parent: Task) {
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
       <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
-        @open="inspect" @create="compose = $event" @org="navigate('org')" @project="navigate('projects')" @meetings="navigate('meetings')"/>
+        @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
     <el-dialog v-if="captureId" :model-value="true" title="整理为项目方法" width="min(720px, 96vw)"
       :close-on-click-modal="false" @close="captureId = ''">

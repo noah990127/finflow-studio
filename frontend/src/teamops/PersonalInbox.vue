@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallo
 import { ChevronRight, CircleAlert, RefreshCw } from 'lucide-vue-next'
 import type { WorkspaceResource } from '../api/client'
 import { get, clearWrites } from './api'
+import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
 import { filters, personalDestination, type Filter, type InboxPage, type TaskRef } from './personal'
 import type { Directory, Task } from './types'
@@ -10,11 +11,12 @@ import TeamPager from './TeamPager.vue'
 import './team.css'
 import './forms.css'
 
+const InboxDecision = defineAsyncComponent(() => import('./InboxDecision.vue'))
 const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue'))
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[] }>()
 const emit = defineEmits<{
-  count: [value: number]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  count: [value: number | null]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -26,7 +28,11 @@ const detailIssue = ref(''), revision = ref(0)
 let timer: ReturnType<typeof setTimeout>
 let generation = 0, selection = 0, failures = 0
 let disposed = false
-const pending = computed(() => result.value?.counts.ALL ?? 0)
+const decision = shallowRef<TaskRef>()
+const decisionPage = ref(1)
+const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
+const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
+const pending = computed(() => taskTotal.value + decisionTotal.value)
 
 async function refresh(force = false) {
   clearTimeout(timer)
@@ -42,12 +48,16 @@ async function refresh(force = false) {
     }
     // Closed drawers need only a count. Fetch full pages on demand.
     const data = await get<InboxPage>('', '/inbox', open.value
-      ? { page: page.value, size, filter: filter.value } : { size: 1 })
+      ? { page: page.value, size, filter: filter.value, decisionPage: decisionPage.value } : { size: 1 })
     if (round !== generation) return
     result.value = data
     emit('count', pending.value)
     failures = 0
     issue.value = ''
+    if (open.value && decisionPage.value > 1 && !data.decisions?.items.length) {
+      changeDecisions(Math.max(1, Math.ceil(decisionTotal.value / 5)))
+      return
+    }
     if (open.value && page.value > 1 && !data.items.length) {
       changePage(Math.max(1, Math.ceil(data.total / size)))
       return
@@ -60,9 +70,10 @@ async function refresh(force = false) {
     if (round !== generation) return
     failures++
     issue.value = (e as Error).message
+    emit('count', null)
     if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
       result.value = undefined
-      emit('count', 0)
+      decision.value = undefined
       dismiss()
     }
   } finally {
@@ -77,7 +88,12 @@ function changePage(value: number) {
   page.value = value
   void refresh(true)
 }
+function changeDecisions(value: number) {
+  decisionPage.value = value
+  void refresh(true)
+}
 function show() {
+  decisionPage.value = 1
   open.value = true
   filter.value = 'ALL'
   result.value = undefined
@@ -105,6 +121,7 @@ async function loadDirectory(item: TaskRef) {
 }
 function inspect(item: TaskRef) {
   dismiss()
+  decision.value = undefined
   target.value = { id: item.id, tenantId: item.tenantId }
   emit('opened')
   void loadDirectory(target.value)
@@ -147,17 +164,26 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
+defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>
   <el-drawer v-model="open" class="tf-drawer" append-to-body title="团队待办" size="min(550px, 100vw)">
-    <div class="inbox">
+    <div class="inbox ux-surface">
       <header>
-        <span>来自各组织 · 共 {{ pending }} 项</span>
+        <span>{{ issue ? '待办同步中断' : result ? '各组织任务 ' + taskTotal + ' · 待处理决策 ' + decisionTotal : '团队待办' }}</span>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
-      <div class="filters" aria-label="筛选待办">
+      <section v-if="decisionTotal && !issue" aria-label="待处理决策" class="decision-list">
+        <button v-for="d in result?.decisions?.items" :key="d.tenantId + '/' + d.id" class="inbox-task decision-row"
+          @click="decision = { tenantId: d.tenantId, id: d.id }">
+          <small>{{ d.tenantName }} · {{ dateTime(d.dueAt) }} 决策期限</small>
+          <strong><b>{{ decisionLabel(d) }}</b>　{{ d.question }}</strong>
+          <ChevronRight :size="17"/>
+        </button>
+        <TeamPager :page="decisionPage" :size="5" :total="decisionTotal" @change="changeDecisions"/>
+      </section>
+      <div v-if="!issue && (taskTotal || filter !== 'ALL')" class="filters" aria-label="筛选待办">
         <template v-for="(name, key) in filters" :key="key">
         <button v-if="key === 'ALL' || filter === key || result?.counts[key]" type="button" :aria-pressed="filter === key"
           @click="filter = key; changePage(1)">{{ name }} <span>{{ result?.counts[key] ?? '·' }}</span></button>
@@ -165,7 +191,7 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
       </div>
       <p v-if="issue" role="alert" class="team-alert"><CircleAlert :size="16"/>{{ issue }}</p>
       <p v-else-if="!result" role="status" class="team-empty">正在读取待办…</p>
-      <p v-else-if="!result.items.length" class="team-empty">{{ pending ? '当前筛选下没有任务' : '暂时没有待办。新分派的任务会自动出现在这里。' }}</p>
+      <p v-else-if="!result.items.length && (taskTotal || !decisionTotal)" class="team-empty">{{ taskTotal ? '当前筛选下没有任务' : '暂时没有待办。新分派的任务会自动出现在这里。' }}</p>
       <template v-else>
         <button v-for="item in result.items" :key="item.tenantId + '/' + item.id" type="button" class="inbox-task" @click="inspect(item)">
           <small>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
@@ -181,9 +207,12 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
         </button>
         <TeamPager :page="page" :size="size" :total="result.total" @change="changePage"/>
       </template>
-      <p class="team-muted">进展、提交和验收会更新原任务。个人项目及对话不会随任务公开。选定成果并确认后，有权查看任务的人可下载该版本。</p>
+      <p v-if="taskTotal" class="team-muted">进展、提交和验收会更新原任务。个人项目及对话不会随任务公开。选定成果并确认后，有权查看任务的人可下载该版本。</p>
     </div>
   </el-drawer>
+  <InboxDecision v-if="decision" :key="decision.tenantId + '/' + decision.id" :selected="decision"
+    :actor="account" :revision="result?.revision" @task="inspect" @close="decision = undefined"
+    @changed="decision = undefined; refresh(true)"/>
   <template v-if="target">
     <el-drawer v-if="!directory" :model-value="true" append-to-body title="团队任务" class="tf-drawer" size="min(520px, 100vw)" @close="dismiss">
       <p v-if="detailIssue" class="team-alert" role="alert">{{ detailIssue }}
@@ -213,6 +242,8 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
 .inbox-task strong { font-size: 15px; color: #192b46; line-height: 1.5; }
 .inbox-task svg { position: absolute; right: 6px; top: 46%; color: #8494aa; }
 .inbox-task small, .inbox-task > span { font-size: 12px; color: #60738d; }
+.decision-list { margin-bottom: 16px; }
+.decision-row strong { font-size: var(--font-body, 14px); font-weight: 500; overflow-wrap: anywhere; }
 .inbox-task b { color: #215fc8; font-weight: 550; }
 .inbox-task time { margin-left: auto; }
 .late { color: #b53a30; }

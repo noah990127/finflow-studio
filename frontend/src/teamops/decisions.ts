@@ -31,6 +31,13 @@ export type DecisionEntry = {
 export type DecisionDetail = { decision: Decision; history: DecisionEntry[] }
 export type DecisionPage = { items: Decision[]; total: number; counts: Record<DecisionFilter, number> }
 
+export type DecisionSummary = Pick<Decision, 'id' | 'question' | 'dueAt' | 'status' | 'taskStatus' | 'needsHandover'>
+export function decisionLabel(item: Pick<Decision, 'status' | 'taskStatus' | 'needsHandover'>) {
+  if (item.status === 'CLOSED' || item.status === 'CANCELLED') return decisionStatus[item.status]
+  if (item.taskStatus === 'CANCELLED') return '待撤销'
+  return item.needsHandover ? '待交接' : decisionStatus[item.status]
+}
+
 export function availableActions(item: Decision) {
   return (Object.keys(decisionActions) as DecisionAction[]).filter(action => item.actions.includes(action))
 }

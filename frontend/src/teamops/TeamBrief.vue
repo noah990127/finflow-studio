@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
-import { briefText, draftScope, isDraftRequest, type BriefMode } from './brief'
+import { asksForMyDecisions, briefText, draftScope, isDraftRequest, type BriefMode } from './brief'
 import { post } from './api'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
 const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; revision: number }>()
-const emit = defineEmits<{ create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
+const emit = defineEmits<{ decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
 const prompt = ref('')
 const mode = ref<BriefMode>('auto')
 const draft = computed(() => isDraftRequest(prompt.value, mode.value, props.canCreate))
@@ -27,6 +27,14 @@ function clear() {
   issue.value = ''
   answer.value = undefined
 }
+defineExpose({
+  dispatched(seed: string) {
+    if (prompt.value.trim() === seed) {
+      prompt.value = ''
+      clear()
+    }
+  },
+})
 watch(() => props.scope, clear, { deep: true })
 watch(() => props.revision, () => {
   if (answer.value && !asking.value) void run(question.value, true, true)
@@ -60,6 +68,15 @@ async function run(input: string, query = !draft.value, refresh = false) {
     emit('create', text, inferred.value)
     return
   }
+  if (!refresh && asksForMyDecisions(text)) {
+    if (props.scope.unitId || props.scope.projectId || props.scope.owner) {
+      clear()
+      issue.value = '决策待办按本人汇总。请清除任务筛选，或从「决策中心」查看。'
+      return
+    }
+    emit('decisions')
+    return
+  }
   if (!refresh) clear()
   const version = sequence
   asking.value = true
@@ -90,7 +107,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
       </select>
       <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '查进展，或直接输入负责人、交付内容和期限' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
+        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问进展，或直接交办' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
       <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
         <X :size="15"/>
       </button>
@@ -103,9 +120,9 @@ async function run(input: string, query = !draft.value, refresh = false) {
       可能调用组织配置的模型，核对后才能派发。
     </div>
     <div v-else class="suggest">
-      <span>{{ scope.mine ? '与我相关' : '授权范围内' }}</span>
-      <button v-for="example in ['生成日报','生成周报','逾期任务','长期未更新']" :key="example"
+      <button v-for="example in ['生成日报','生成周报']" :key="example"
         type="button" :disabled="asking" @click="run(example, true)">{{ example }}<ArrowUpRight :size="12"/></button>
+      <slot />
     </div>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>
     <div v-if="asking && !answer" class="team-box team-empty" role="status">正在汇总已授权的任务数据…</div>
@@ -126,6 +143,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <button v-if="['WEEK', 'DAILY'].includes(answer.filter)" type="button" class="team-link" @click="copyReport">
           <Copy :size="15"/>复制简报
         </button>
+        <button v-if="answer.filter === 'DECISION'" type="button" class="team-link" @click="emit('decisions')">查看我的待处理决策</button>
         <button v-if="filterLabels[answer.filter]" class="team-link" @click="emit('drill', answer.filter, answer)">
           查看{{ filterLabels[answer.filter] }}明细<ArrowRight :size="15"/>
         </button>
@@ -145,8 +163,8 @@ input { flex: 1; min-width: 0; padding: 5px 8px; outline: 0; font: inherit; bord
 input::placeholder { color: #728198; }
 .send { background: #215fc8; color: white; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; }
 .send:disabled { background: #e6eefb; color: #6485b8; }
-.suggest { flex-wrap: wrap; gap: 4px 18px; padding: 9px 3px 0; color: #6e809b; font-size: 12px; }
-.suggest button { gap: 2px; padding: 1px 0; border: 0; background: transparent; font-size: 12px; color: #526b90; }
+.suggest { flex-wrap: wrap; gap: 4px 18px; padding: 4px 3px 0; color: #6e809b; font-size: 12px; }
+.suggest button { gap: 2px; padding: 1px 0; border: 0; background: transparent; font-size: var(--font-body, 14px); min-height: 36px; color: #526b90; }
 .suggest button:hover { color: #215fc8; }
 .response { margin-top: 12px; padding: 18px 22px; overflow-wrap: anywhere; }
 header, footer { justify-content: space-between; gap: 12px; }

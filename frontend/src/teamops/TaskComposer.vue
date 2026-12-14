@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, ClipboardPenLine, Send, Sparkles } from 'lucide-vue-next'
 import { get, requestId, write } from './api'
 import { memberOptions } from './directory'
-import { defaultScope, inScope, message, person, reviewersInScope, timeZone, toInstant, toLocal } from './formSupport'
+import { defaultScope, inScope, message, person, reviewersInScope, timeZone, toInstant } from './formSupport'
+import { deadlineOptions, dispatchMissing, taskForm } from './taskComposer'
 import { dateTime } from './labels'
 import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
 import type { PlaybookTask } from './playbooks'
@@ -53,16 +54,7 @@ const advanced = ref(!!props.playbook)
 const current = ref(0)
 const lastSaved = ref('')
 
-function prepare(item?: Suggestion | Task) {
-  const task = props.draft
-  return {
-    title: item?.title || '', description: item?.description || '', criteria: item?.criteria || '',
-    owner: item?.owner || '', reviewer: task?.reviewer || props.actor, priority: item?.priority || 'P2',
-    due: toLocal(item?.dueAt), collaborators: [...(task?.collaborators || [])],
-    dependencyIds: [...(task?.dependencyIds || [])],
-    reason: item && 'reason' in item ? item.reason : '',
-  }
-}
+const prepare = (item?: Suggestion | Task) => taskForm(props.actor, item)
 const cards = ref<ReturnType<typeof prepare>[]>([])
 if (props.draft || props.meeting) {
   const item = prepare(props.draft || props.meeting?.suggestion)
@@ -73,6 +65,12 @@ if (props.draft || props.meeting) {
   cards.value = [{ ...prepare(), title, description, criteria }]
 }
 const form = computed(() => cards.value[current.value])
+const missing = computed(() => form.value ? dispatchMissing(form.value) : [])
+const deadlines = computed(() => form.value && !form.value.due ? deadlineOptions() : [])
+// Detach the review while editing the source so scope changes cannot erase its fields.
+const previous = shallowRef<{ cards: typeof cards.value; index: number; source: string }>()
+const source = computed(() => JSON.stringify([text.value, unitId.value, projectId.value, groupProject.value, allowModel.value]))
+const canResume = computed(() => previous.value?.source === source.value)
 const title = computed(() => props.draft ? '确认任务草稿' : props.meeting ? '从会议创建任务' : props.parent ? '拆分子任务' : '安排任务')
 const people = computed(() => inScope(props.directory, unitId.value, projectId.value))
 const collaborators = computed(() => memberOptions(people.value.filter(m => m.username !== form.value?.owner && m.username !== form.value?.reviewer)))
@@ -104,8 +102,10 @@ watch([unitId, projectId], () => {
   if (advanced.value) void findDependencies()
 })
 
-function manual() {
+function manual(fallback = false) {
   error.value = ''
+  if (!fallback) mode.value = warning.value = ''
+  previous.value = undefined
   const card = prepare()
   card.title = text.value.trim().split('\n')[0].slice(0, 240)
   if (text.value.trim() !== card.title) card.description = text.value.trim().slice(0, 8000)
@@ -113,7 +113,15 @@ function manual() {
 }
 
 async function analyze() {
-  if (busy.value || !text.value.trim()) return
+  if (busy.value) return
+  if (canResume.value && previous.value) {
+    cards.value = previous.value.cards
+    current.value = previous.value.index
+    previous.value = undefined
+    error.value = ''
+    return
+  }
+  if (!text.value.trim()) return
   busy.value = true
   error.value = ''
   try {
@@ -123,9 +131,10 @@ async function analyze() {
     mode.value = data.mode === 'MODEL' ? 'AI 建议' : '规则提取'
     warning.value = data.warning
     cards.value = data.items.map(prepare)
+    previous.value = undefined
     if (!cards.value.length) {
       warning.value ||= '未识别到明确的行动项，请核对原文并补充。'
-      manual()
+      manual(true)
     }
   } catch (e) { error.value = message(e) } finally { busy.value = false }
 }
@@ -135,7 +144,7 @@ function input(confirmed: boolean): TaskInput {
   if (!f.title.trim()) throw new Error('请填写任务名称')
   if (f.owner && !people.value.some(m => m.username === f.owner)) throw new Error('请在当前组织或项目范围内选择负责人')
   if (f.owner && f.reviewer === f.owner) throw new Error('负责人不能验收自己的任务，请另选验收人')
-  if (confirmed && (!f.criteria.trim() || !f.due)) throw new Error('派发前请补齐截止时间和验收标准，也可以先保存草稿')
+  if (confirmed && missing.value.length) throw new Error('请补齐' + missing.value.join('和'))
   if (f.title.length > 240 || f.description.length > 8000 || f.criteria.length > 2000) throw new Error('名称、说明或验收标准过长，请精简后重试')
   return {
     title: f.title.trim(), description: f.description.trim(), criteria: f.criteria.trim(), priority: f.priority,
@@ -156,7 +165,13 @@ async function save(confirmed: boolean) {
     if (confirmed) {
       const who = body.owner ? '通知 ' + person(props.directory, body.owner) + '（' + body.owner + '）认领' : '登记为待分派任务'
       const accepted = await ElMessageBox.confirm(
-        `「${body.title}」将${who}，截止于 ${dateTime(body.dueAt)}，由 ${person(props.directory, body.reviewer)}（${body.reviewer}）验收。`,
+        h('div', { class: 'ux-surface tf-form tf-stack', style: { maxHeight: '50dvh', overflow: 'auto' } }, [
+          h('strong', body.title),
+          h('p', who),
+          h('p', `截止时间　${dateTime(body.dueAt)}（${timeZone}）`),
+          h('p', `验收人　${person(props.directory, body.reviewer)}（${body.reviewer}）`),
+          h('p', { class: 'tf-pre' }, '验收标准　' + body.criteria),
+        ]),
         '核对任务安排', { confirmButtonText: body.owner ? '确认派发' : '确认创建', cancelButtonText: '继续修改', closeOnClickModal: false },
       ).then(() => true, () => false)
       if (!accepted || !mounted) return
@@ -178,8 +193,9 @@ function close() {
   if (!busy.value) lastSaved.value ? emit('saved', lastSaved.value) : emit('close')
 }
 function restart() {
+  previous.value = { cards: cards.value, index: current.value, source: source.value }
   cards.value = []
-  mode.value = warning.value = error.value = ''
+  error.value = ''
   current.value = 0
 }
 onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void analyze() })
@@ -188,22 +204,24 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
 <template>
   <el-drawer :model-value="true" append-to-body class="tf-drawer" :title="title" size="min(610px, 100vw)"
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" :before-close="close">
-    <div class="tf-stack tf-form" :inert="busy && !!form">
+    <div class="ux-surface tf-stack tf-form" :inert="busy && !!form">
       <div v-if="parent" class="tf-hint">父任务 · {{ parent.title }}</div>
       <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory"
         :fixed="!!fixed || !!meeting || !!groupProject || !!playbook" :disabled="busy || cards.length > 1" />
       <template v-if="!form">
         <label class="tf-field">
-          <span>把安排说清楚，剩下的交给助手</span>
-          <textarea v-model="text" rows="6" maxlength="10000" :disabled="busy" autofocus
-            placeholder="谁来负责、做什么、何时交付？可以一次粘贴多条安排。"
+          <span>一句话安排任务，多项请分行</span>
+          <textarea v-model="text" rows="4" maxlength="10000" :disabled="busy" autofocus
+            placeholder="例如，请夏林明天下午3点前交付报表，验收标准：数据已复核。"
             @keydown.ctrl.enter.prevent="analyze" @keydown.meta.enter.prevent="analyze" />
         </label>
         <PrivateSnippet :tenant="tenant" :chat="connectors?.chat" :disabled="busy" :current="text"
           :max="10000" :project-id="projectId" :targets="targets" :composing="!fixed && !meeting" @insert="insertSnippet" />
         <p v-if="groupProject" class="tf-meta">已按群关联固定项目。清空安排后可切换项目。</p>
         <label class="tf-check"><input v-model="allowModel" type="checkbox" :disabled="busy" />允许使用组织配置的模型提取任务</label>
-        <p class="tf-meta" role="status">{{ busy ? '正在整理任务、匹配负责人和时间…' : '整理后先展示草稿，由你确认再派发。' }}</p>
+        <p v-if="busy" class="tf-meta" role="status">正在整理任务、匹配负责人和时间…</p>
+        <p v-else-if="previous" class="tf-meta" role="status">{{ canResume ? '继续核对可保留刚才的修改。' : '重新整理将替换上次核对的内容。' }}</p>
+        <p v-else class="tf-meta">先核对负责人、截止时间和验收标准。暂时没定的可以留空存草稿。</p>
       </template>
       <template v-else>
         <div v-if="meeting" class="tf-stack">
@@ -221,12 +239,24 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
             :title="card.title" :disabled="busy" @click="current = i; error = ''">{{ i + 1 }}</button>
         </div>
         <label class="tf-field"><span>任务名称</span><textarea v-model="form.title" class="title-text" rows="2" maxlength="240" placeholder="需要完成什么？" /></label>
-        <AssigneeField v-model="form.owner" :tenant="tenant" :directory="directory" :unit-id="unitId" :project-id="projectId"
-          :query="form.title" :disabled="busy" />
         <div class="tf-grid">
-          <label class="tf-field"><span>截止时间</span>
-            <input v-model="form.due" type="datetime-local" :title="timeZone" />
-          </label>
+          <AssigneeField v-model="form.owner" :tenant="tenant" :directory="directory" :unit-id="unitId" :project-id="projectId"
+            :query="form.title" :disabled="busy" />
+          <div class="tf-field"><span>验收人</span>
+            <el-select-v2 v-model="form.reviewer" filterable :options="reviewers" aria-label="验收人" no-match-text="未找到成员" />
+            <small v-if="form.reviewer === form.owner" class="tf-error">请指定其他成员验收</small>
+          </div>
+        </div>
+        <div class="tf-grid">
+          <div class="tf-field">
+            <label class="tf-field"><span>截止时间</span>
+              <input v-model="form.due" type="datetime-local" :title="timeZone" />
+            </label>
+            <div v-if="deadlines.length" class="tf-row">
+              <button v-for="option in deadlines" :key="option.value" type="button" class="tf-link"
+                @click="form.due = option.value">{{ option.label }}</button>
+            </div>
+          </div>
           <label class="tf-field"><span>优先级</span>
             <select v-model="form.priority">
               <option value="P0">P0 · 紧急</option><option value="P1">P1 · 高</option>
@@ -235,12 +265,8 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
           </label>
         </div>
         <label class="tf-field"><span>验收标准</span>
-          <textarea v-model="form.criteria" maxlength="2000" rows="2" placeholder="交付什么，达到哪些要求？" />
+          <textarea v-model="form.criteria" maxlength="2000" rows="2" placeholder="例如，报表金额与明细逐项一致，并附复核记录。" />
         </label>
-        <div class="tf-field"><span>验收人</span>
-          <el-select-v2 v-model="form.reviewer" filterable :options="reviewers" aria-label="验收人" no-match-text="未找到成员" />
-          <small v-if="form.reviewer === form.owner" class="tf-error">请指定其他成员验收</small>
-        </div>
         <details class="tf-section" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open; if (advanced) findDependencies()">
           <summary>任务说明、协作人和前置任务{{ form.description || form.collaborators.length || form.dependencyIds.length ? ' · 已填写' : '' }}</summary>
           <div class="tf-stack">
@@ -259,12 +285,14 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
       </template>
     </div>
     <template #footer>
-      <div class="tf-form tf-stack">
+      <div class="ux-surface tf-form tf-stack">
         <p v-if="error" class="tf-error" role="alert">{{ error }}</p>
+        <p v-else-if="form && !form.title.trim()" class="tf-meta" role="status">请先填写任务名称。</p>
+        <p v-else-if="form && missing.length" class="tf-meta" role="status">请补齐{{ missing.join('、') }}{{ draft ? '后确认' : '，也可以先存草稿' }}。</p>
         <div class="tf-row tf-between">
           <template v-if="!form">
-            <button class="tf-link" :disabled="busy" @click="manual"><ClipboardPenLine :size="15" />手动填写</button>
-            <button class="tf-btn primary" :disabled="busy || !text.trim()" @click="analyze"><Sparkles :size="16" />{{ busy ? '整理中…' : '整理为任务' }}</button>
+            <button class="tf-link" :disabled="busy" @click="manual()"><ClipboardPenLine :size="15" />{{ previous ? '改为手动重填' : '手动填写' }}</button>
+            <button class="tf-btn primary" :disabled="busy || (!text.trim() && !canResume)" @click="analyze"><Sparkles v-if="!canResume" :size="16" />{{ busy ? '整理中…' : canResume ? '继续核对' : previous ? '重新整理' : '整理为任务' }}</button>
           </template>
           <template v-else>
             <button v-if="!draft && !meeting && !playbook && !lastSaved" class="tf-link" :disabled="busy" @click="restart"><ArrowLeft :size="15" />返回输入</button>

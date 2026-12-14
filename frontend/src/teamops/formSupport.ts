@@ -70,7 +70,7 @@ export function newAction(progress: number) {
 }
 
 // Keep confirmation tied to the reviewed version. Never resubmit a changed task silently.
-export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'>, fields: ReturnType<typeof newAction>, output?: OutputChoice) {
+export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'> & { status?: string }, fields: ReturnType<typeof newAction>, output?: OutputChoice) {
   if (!Object.hasOwn(actionLabels, action) || ['CONFIRM', 'CREATE', 'DRAFT'].includes(action)) throw new Error('请选择可用操作')
   const { reason, note, nextStep, eta, progress, owner, dueAt, noEvidenceReason } = fields
   const input: Record<string, unknown> = { action, version: task.version, confirmed: true }
@@ -83,7 +83,7 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
   if (needsReason(action, task.owner) && !reason.trim()) throw new Error('请填写原因')
   if (reason.trim()) input.reason = reason.trim()
   if (action === 'ASSIGN') {
-    if (!owner || owner === task.owner) throw new Error('请选择新的负责人')
+    if (!owner || (owner === task.owner && task.status !== 'REJECTED_CLAIM')) throw new Error('请选择新的负责人')
     if (owner === task.reviewer) throw new Error('负责人和验收人需要由不同成员担任')
     input.owner = owner
   }

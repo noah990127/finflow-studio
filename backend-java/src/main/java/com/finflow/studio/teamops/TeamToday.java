@@ -19,7 +19,7 @@ public class TeamToday {
     public record Queue(List<Focus> items, long total, long assigned, long risks) {}
     public record Change(String id, String title, String status, String actor, String action, Instant at) {}
     public record Changes(List<Change> items, long total) {}
-    public record Decision(String id, String question, Instant dueAt, String status, boolean needsHandover) {}
+    public record Decision(String id, String question, Instant dueAt, String status, String taskStatus, boolean needsHandover) {}
     public record Digest(Instant asOf, long revision, Instant lastReview, long since, Changes changes,
                          Queue queue, long decisionCount, List<Decision> decisions, TeamObjectives.Summary objectives) {}
     public record Mark(long revision, String requestId, boolean confirmed) {}
@@ -62,7 +62,7 @@ public class TeamToday {
         var updates = point.marked == null ? new Changes(List.of(),0) : tasks.changes(scope,point.revision,current,1);
         var pending = decisions.pending(scope);
         var actions = pending.items().stream().map(d -> new Decision(d.id(),d.question(),d.dueAt(),
-                d.status(),d.needsHandover())).toList();
+                d.status(),d.taskStatus(),d.needsHandover())).toList();
         return new Digest(now,current,point.marked,point.revision,updates,tasks.focus(scope,now),
                 pending.total(),actions,objectives.risks(tenant));
     }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   Building2, ChevronDown, ChevronLeft, ChevronRight, Network, Pencil, Plus, UserPlus, Users,
 } from 'lucide-vue-next'
@@ -11,7 +11,7 @@ import { indexUnits, memberOptions, parseRoster, splitSkills } from './directory
 import DirectoryEditor from './DirectoryEditor.vue'
 import AccountInvitations from './AccountInvitations.vue'
 
-const props = defineProps<{ directory: Directory, account: string, admin?: boolean }>()
+const props = defineProps<{ directory: Directory, account: string, admin?: boolean, startAdding?: boolean }>()
 const emit = defineEmits<{ changed: [], drill: [scope: TaskScope], accounts: [] }>()
 const tenant = computed(() => props.directory.tenant)
 const canManage = computed(() => tenant.value.role === 'ADMIN')
@@ -97,6 +97,9 @@ async function openMember(member?: Member, batch = false) {
     }
   }
 }
+onMounted(() => {
+  if (props.startAdding && canManage.value) void openMember()
+})
 function close() {
   mode.value = undefined
   employee.value = undefined

@@ -51,7 +51,14 @@ public class TeamAnalysis {
                 .limit(3).map(Ranked::suggestion).toList();
     }
 
-    private record Intent(String filter, String label, String words) {}
+    private record Intent(String filter, String label, String words) {
+        Intent(String filter, String label) { this(filter,label,""); }
+
+        boolean matches(String question) {
+            return Arrays.stream(words.split("\\|")).anyMatch(question::contains);
+        }
+    }
+    private static final Intent COMPLETED = new Intent("ACCEPTED","已验收","完成|已验收|验收通过|办结|交付");
     private static final List<Intent> INTENTS = List.of(
             new Intent("DELEGATED_RISK","我交办且有风险","交办的风险|交办有风险|交办的有哪些风险|交办的哪些有风险"),
             new Intent("DELEGATED","我交办的未结任务","我交办|我安排下去|我派出|我分派"),
@@ -59,7 +66,7 @@ public class TeamAnalysis {
             new Intent("MY_RESPONSE","收到协调意见，待我确认","收到协调意见|待我解除|等我解除"),
             new Intent("MY_NEXT","可认领或可推进","我接下来|我现在能做|我可以做|可推进"),
             new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|一周进展"),
-            new Intent("DAILY","今天更新","日报|今天进展|今日更新|今日进展"),
+            new Intent("DAILY","今天更新","日报|今天进展|今天更新|今日更新|今日进展"),
             new Intent("NEEDS_HELP","等我协调","需要我协调|待协调|等我协调"),
             new Intent("MY_REVIEW","等我验收","等我验收|需要我验收|待我验收"),
             new Intent("MY_APPROVAL","等我审批","等我审批|需要我审批"),
@@ -74,11 +81,42 @@ public class TeamAnalysis {
             new Intent("DECISION","待跟进任务","待跟进|需跟进|决策|协调|拍板|需处理|审批"),
             new Intent("PENDING_CLAIM","待认领","认领|接单|未接"),
             new Intent("SUBMITTED","待验收","待验收|需要验收|等我验收|已提交|等验收"),
-            new Intent("TODAY","今天截止","今天|今日"),
-            new Intent("OPEN","未结","未完成|没完成|未结|待办|待处理|还有多少"),
-            new Intent("ACCEPTED","已验收","完成|已验收|办结|交付"),
+            new Intent("OPEN","未结","未完成|没完成|没有完成|待完成|未验收|未结|待办|待处理|待交付|未交付|未办结"),
+            COMPLETED,
             new Intent("IN_PROGRESS","进行中","进行中|执行中|在做"),
+            new Intent("OPEN","未结","还有多少"),
             new Intent("ALL","全部任务","进度|进展|概况|概览|情况|多少|汇报|任务|工作|报告|总结|汇总|负荷|负载"));
+
+    private static Intent intent(String q) {
+        boolean today = q.contains("今天") || q.contains("今日");
+        boolean yesterday = q.contains("昨天") || q.contains("昨日");
+        boolean thisWeek = q.contains("本周") || q.contains("这周");
+        boolean due = q.contains("截止") || q.contains("到期");
+        boolean required = q.contains("要完成") || q.contains("需完成") || q.contains("必须完成");
+        var match = INTENTS.stream().filter(i -> i.matches(q)).findFirst().orElse(null);
+        String filter = match == null ? "" : match.filter;
+        if ((today ? 1 : 0) + (yesterday ? 1 : 0) + (thisWeek ? 1 : 0) > 1
+                || q.matches(".*(前天|明天|明日|后天|上周|下周|上个月|本月|上月|近\\s*\\d+\\s*天).*"))
+            throw new IllegalArgumentException("暂不支持这个时间范围，请改问“今天截止”“昨天完成”或“本周完成”。");
+        if (today && (due || required)) {
+            if (Set.of("","OPEN","ALL","DUE").contains(filter) || (required && match == COMPLETED))
+                return new Intent("TODAY","今天截止的未结任务");
+            throw new IllegalArgumentException("暂不能同时筛选截止日期和任务状态，请分别查询“今天截止的待办”和“今天已完成的任务”。");
+        }
+        if (match == COMPLETED && !due && !required) {
+            if (today) return new Intent("ACCEPTED_TODAY","今天验收通过");
+            if (yesterday) return new Intent("ACCEPTED_YESTERDAY","昨天验收通过");
+            if (thisWeek) return new Intent("ACCEPTED_THIS_WEEK","本周验收通过（周一至今）");
+        }
+        if (yesterday || (thisWeek && !filter.equals("WEEK")) || required || (due && !filter.equals("DUE"))
+                || (today && (filter.isEmpty() || filter.equals("ALL")))
+                || (match != COMPLETED && (q.contains("已完成") || q.contains("已验收") || q.contains("完成了"))))
+            throw new IllegalArgumentException("暂不支持这个组合，请改问“今天截止的待办”“昨天已完成的任务”或“本周进展”。");
+        if (match == null)
+            throw new IllegalArgumentException("请指定想看的任务范围，例如“本周进展”“谁有逾期任务”或“需要我拍板的事”");
+        if (today && filter.equals("OPEN")) return new Intent("OPEN","当前未结任务（含其他截止日）");
+        return match;
+    }
 
     private static <T> String resolve(String question, List<T> rows, Function<T,String> name, Function<T,String> id,
                                       String fallback) {
@@ -100,8 +138,7 @@ public class TeamAnalysis {
         var unit = resolve(q,data.units(),TeamDirectory.Unit::name,TeamDirectory.Unit::id,unitId);
         var project = resolve(q,data.projects(),TeamDirectory.Project::name,TeamDirectory.Project::id,projectId);
         var user = resolve(q,data.members(),TeamDirectory.Member::displayName,TeamDirectory.Member::username,owner);
-        var intent = INTENTS.stream().filter(i -> Arrays.stream(i.words.split("\\|")).anyMatch(q::contains))
-                .findFirst().orElseThrow(() -> new IllegalArgumentException("请指定想看的任务范围，例如“本周进展”“谁有逾期任务”或“需要我拍板的事”"));
+        var intent = intent(q);
         var page = query.list(scope,unit,project,user,intent.filter,"",mine,1,8);
         var counts = page.counts();
         long formal = counts.get("OPEN") + counts.get("ACCEPTED");
@@ -152,7 +189,8 @@ public class TeamAnalysis {
             if (!busy.isEmpty()) summary.append("\n未结较多  ").append(busy);
         }
         var method = "按当前账号可见范围统计，正式任务排除草稿和取消，仅验收通过计完成。"
-                + "日报、周报按最后更新时间筛选正式任务，含今天。各类事件按任务去重，其余为当前快照。时区 " + policy.zone() + "。来源最多列出 8 项。";
+                + (period.isEmpty() ? "完成日期按验收通过时间统计。" : "日报、周报按最后更新时间筛选正式任务，含今天。各类事件按任务去重。")
+                + "其余为当前快照。时区 " + policy.zone() + "。来源最多列出 8 项。";
         return new Brief(summary.toString(),page.asOf(),intent.filter,page.items(),method,unit,project,user);
     }
 }

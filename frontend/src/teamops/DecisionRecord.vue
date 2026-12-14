@@ -4,7 +4,7 @@ import { ArrowUpRight, Check, History } from 'lucide-vue-next'
 import { dateTime, namesOf, statusLabels } from './labels'
 import { unitPath } from './formSupport'
 import type { Directory } from './types'
-import { availableActions, decisionActions, decisionStatus, type DecisionAction, type DecisionDetail } from './decisions'
+import { availableActions, decisionActions, decisionLabel, type DecisionAction, type DecisionDetail } from './decisions'
 import DecisionActionDialog from './DecisionActionDialog.vue'
 
 const props = defineProps<{ directory: Directory; detail: DecisionDetail; actor: string }>()
@@ -26,14 +26,14 @@ const action = ref<DecisionAction>()
 const person = (id: string) => id === props.actor ? '我' : names.value.person(id)
 const finished = computed(() => ['CLOSED','CANCELLED'].includes(item.value.status))
 const next = computed(() => ['NEEDS_INFO', 'DECIDED'].includes(item.value.status) ? item.value.requester : item.value.decider)
-const attention = computed(() => !finished.value && ['PENDING','NEEDS_INFO'].includes(item.value.status) && Date.parse(item.value.dueAt) < Date.now())
+const attention = computed(() => !finished.value && item.value.taskStatus !== 'CANCELLED' && ['PENDING','NEEDS_INFO'].includes(item.value.status) && Date.parse(item.value.dueAt) < Date.now())
 </script>
 
 <template>
   <article class="tf-form ux-surface tf-stack record">
     <div class="tf-row tf-between">
       <span class="tf-chip" :class="{done: item.status === 'CLOSED', warn: item.needsHandover || attention}">
-        {{ item.needsHandover ? '待交接' : decisionStatus[item.status] }}
+        {{ decisionLabel(item) }}
       </span>
       <span class="ux-caption" :class="{late: attention}">决策期限 {{ dateTime(item.dueAt) }}{{ attention ? ' · 已逾期' : '' }}</span>
     </div>

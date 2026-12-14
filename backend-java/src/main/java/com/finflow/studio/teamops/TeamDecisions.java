@@ -222,6 +222,48 @@ public class TeamDecisions {
         return new Page(items(scope.tenant(),actionable.stream().limit(5).toList()),Map.of(),actionable.size());
     }
 
+    public record PersonalItem(String tenantId, String tenantName, String id, String question, Instant dueAt,
+                               String status, String taskStatus, boolean needsHandover) {}
+    public record PersonalPage(long total, List<PersonalItem> items) {}
+    private record Route(String tenant, String tenantName, Instant due, Ref ref) {}
+
+    // Direct responsibilities only. A manager's wider intervention queue stays in the team view.
+    // The closed drawer requests a count. Load question text only for the visible five rows.
+    PersonalPage personal(String actor, List<String> tenants, int page) {
+        if (page < 0) throw new IllegalArgumentException("决策页码无效");
+        if (tenants.isEmpty()) return new PersonalPage(0,List.of());
+        var rows = db.sql("""
+                select d.tenant_id,o.name,d.due_at,d.id,d.requester,d.decider,d.status,
+                       t.owner,t.status,t.unit_id,t.project_id
+                from team_decision d join team_tenant o on o.id=d.tenant_id
+                join team_task t on t.tenant_id=d.tenant_id and t.id=d.task_id
+                where d.tenant_id in (:tenants) and (d.decider=:actor or d.requester=:actor)
+                  and d.status not in ('CLOSED','CANCELLED')
+                order by d.due_at,d.updated_at desc,d.tenant_id,d.id
+                """).param("actor",actor).param("tenants",tenants)
+                .query((r,i) -> new Route(r.getString(1),r.getString(2),r.getTimestamp(3).toInstant(),
+                        new Ref(r.getString(4),r.getString(5),r.getString(6),r.getString(7),
+                                r.getString(8),r.getString(9),new Area(r.getString(10),r.getString(11))))).list();
+        var scopes = new HashMap<String,TeamDirectory.Scope>();
+        var audiences = new HashMap<String,Map<Area,Audience>>();
+        long total = 0, offset = (page - 1L) * 5;
+        var result = new ArrayList<PersonalItem>();
+        for (var row : rows) {
+            var scope = scopes.computeIfAbsent(row.tenant,directory::scope);
+            var people = audiences.computeIfAbsent(row.tenant,k -> new HashMap<>())
+                    .computeIfAbsent(row.ref.area,a -> audience(row.tenant,a));
+            var grant = access(scope,row.ref,people);
+            if (grant == null || !grant.todo) continue;
+            total++;
+            if (page == 0 || total <= offset || result.size() == 5) continue;
+            var question = db.sql("select question from team_decision where tenant_id=? and id=?")
+                    .params(row.tenant,row.ref.id).query(String.class).single();
+            result.add(new PersonalItem(row.tenant,row.tenantName,row.ref.id,question,row.due,
+                    row.ref.status,row.ref.taskStatus,grant.handover));
+        }
+        return new PersonalPage(total,List.copyOf(result));
+    }
+
     boolean canRemind(String tenant, String id, String recipient, int version, String action) {
         try (var ignored = com.finflow.studio.auth.ActorContext.bind(recipient)) {
             var current = find(tenant,id);

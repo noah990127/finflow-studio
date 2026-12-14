@@ -215,7 +215,8 @@ function addConnection(kind: 'database' | 'api') { openAdd('DATA'); chooseAdd(ki
 async function refreshLibrary(){await loadWorkspace();await libraryRef.value?.refresh()}
 const internalFiles = computed(() => internalResourceIds(workspace.value?.internalResourceIds, works.value))
 const inbox = ref<InstanceType<typeof PersonalInbox>>()
-const inboxCount = ref(0)
+const inboxCount = ref<number | null>(0)
+const inboxLabel = computed(() => inboxCount.value == null ? '待办重试' : '团队待办')
 const personalOutputs = computed(() => (workspace.value?.resources ?? []).filter(resource =>
   resource.projectId === props.project?.id && resource.group === 'OUTPUT' && !internalFiles.value.has(resource.id)))
 const activeLink = ref<{ sessionId: string; projectId: string; target: TaskRef }>()
@@ -987,7 +988,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
       <nav v-if="!sharedActive" class="work-tabs">
-        <button v-if="inboxCount && !projectManagerOpen" class="inbox-entry" aria-label="团队待办" @click="inbox?.show()"><ListChecks :size="15"/>团队待办<b>{{ inboxCount }}</b></button>
+        <button v-if="inboxCount !== 0 && !projectManagerOpen" class="inbox-entry" :aria-label="inboxLabel" @click="inbox?.show()"><ListChecks :size="15"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b></button>
         <button v-if="related" class="inbox-entry" @click="inbox?.inspect(related)">回到团队任务</button>
         <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
@@ -1011,9 +1012,9 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
     <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
       <template #team-actions>
-        <div v-if="!projectManagerOpen && (inboxCount || related)" class="mobile-inbox">
-          <button v-if="inboxCount" aria-label="团队待办" title="团队待办" @click="inbox?.show()">
-            <ListChecks :size="16"/><span v-if="!related">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount }}
+        <div v-if="!projectManagerOpen && (inboxCount !== 0 || related)" class="mobile-inbox">
+          <button v-if="inboxCount !== 0" :aria-label="inboxLabel" :title="inboxLabel" @click="inbox?.show()">
+            <ListChecks :size="16"/><span v-if="inboxCount == null">重试</span><template v-else><span v-if="!related">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount }}</template>
           </button>
           <button v-if="related" aria-label="回到团队任务" @click="inbox?.inspect(related)">回到任务</button>
         </div>
@@ -1056,7 +1057,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="projectManagerOpen = false">
       <section class="project-manager-panel">
         <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header>
-        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button v-if="inboxCount && !sharedActive" class="team-entry inbox-entry" aria-label="团队待办" @click="inbox?.show()"><ListChecks :size="16"/>团队待办 {{ inboxCount }}</button><button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
+        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button v-if="inboxCount !== 0 && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel" @click="inbox?.show()"><ListChecks :size="16"/>{{ inboxLabel }} {{ inboxCount }}</button><button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
         <div class="project-groups">
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>

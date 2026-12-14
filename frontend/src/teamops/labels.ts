@@ -15,6 +15,7 @@ export const filterLabels: Record<string, string> = {
   MY_RESPONSE: '已收到协调意见', DELEGATED: '我交办的未结任务', DELEGATED_RISK: '我交办的风险任务', STAGE_REVIEW: '待我核验阶段', MY_NEXT: '可认领或推进',
   WAITING_REPLY: '已协调待反馈', REASSIGN: '待定负责人',
   ALL: '全部任务', MINE: '与我相关', OPEN: '未完成', TODAY: '今日到期',
+  ACCEPTED_TODAY: '今日验收通过', ACCEPTED_YESTERDAY: '昨日验收通过', ACCEPTED_THIS_WEEK: '本周验收通过',
   WEEK: '近 7 天更新', DAILY: '今日更新', DECISION: '待跟进', RISK: '有风险', ...riskLabels, ...statusLabels,
 }
 export const roleLabels = { ADMIN: '组织管理员', LEADER: '企业负责人', MANAGER: '部门负责人', MEMBER: '成员' }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { AlarmClock, CalendarCheck2, CheckCheck, CircleAlert, CircleDashed, ClipboardCheck, Flag, Hand, Info, LayoutDashboard, List, ListTodo, RotateCcw, Search, Workflow } from 'lucide-vue-next'
+import { AlarmClock, CalendarCheck2, CheckCheck, CircleAlert, CircleDashed, ClipboardCheck, Flag, Hand, Info, LayoutDashboard, List, ListTodo, RotateCcw, Search, SlidersHorizontal, Workflow } from 'lucide-vue-next'
 import { get } from './api'
 import { indexUnits, memberOptions } from './directory'
 import { taskQuery } from './explorer'
@@ -12,7 +12,7 @@ import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string }>()
-const emit = defineEmits<{ open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
+const emit = defineEmits<{ decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
 const manager = computed(() => !!(props.directory.managedUnits.length || props.directory.managedProjects.length))
 const dashboard = props.mode === 'overview'
 const mine = props.mode === 'mine'
@@ -36,6 +36,11 @@ const people = computed(() => [
   ...memberOptions(props.directory.members).map(({ value, label }) => ({ value, label })),
 ])
 const filtered = computed(() => !!(search.value || scope.value.unitId || scope.value.owner || scope.value.projectId))
+const assistant = ref<InstanceType<typeof TeamBrief>>()
+const empty = computed(() => !!result.value && !result.value.counts.ALL && !filtered.value)
+const firstMember = computed(() => props.directory.tenant.role === 'ADMIN' &&
+  props.directory.members.filter(m => m.enabled && m.accountEnabled !== false).length < 2)
+const filterPanel = ref(false)
 const cards = mine ? [
   { key: 'OPEN', icon: ListTodo }, { key: 'PENDING_CLAIM', icon: Hand }, { key: 'TODAY', icon: CalendarCheck2 },
   { key: 'BLOCKED', icon: CircleAlert }, { key: 'SUBMITTED', icon: ClipboardCheck },
@@ -93,6 +98,7 @@ function fromBrief(status: string, change: TaskScope) {
 function reset() {
   search.value = query.value = ''
   scope.value = {}
+  filterPanel.value = false
   show('ALL')
 }
 function create(seed = '', inferred: TaskScope = {}) {
@@ -100,14 +106,19 @@ function create(seed = '', inferred: TaskScope = {}) {
   const projectId = scope.value.projectId === '~' ? '' : scope.value.projectId || inferred.projectId
   emit('create', {unitId, projectId, seed})
 }
-defineExpose({ create })
+defineExpose({ create, dispatched: (seed: string) => assistant.value?.dispatched(seed) })
 </script>
 
 <template>
   <div class="explorer ux-surface">
-    <TeamBrief v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
-      @open="emit('open', $event)" @create="create" @drill="fromBrief"/>
-    <div class="filters">
+    <TeamBrief ref="assistant" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
+      @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')">
+      <button v-if="!filtered" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel"
+        @click="filterPanel = !filterPanel">
+        <SlidersHorizontal :size="15"/>{{ filterPanel ? '收起筛选' : '搜索与筛选' }}
+      </button>
+    </TeamBrief>
+    <div v-if="mode === 'tasks' || filterPanel || filtered" class="filters">
       <el-select v-model="scope.unitId" clearable filterable aria-label="筛选部门" placeholder="全部部门" @change="show('ALL')">
         <el-option label="组织直属" value="~"/>
         <el-option v-for="unit in units" :key="unit.id" :label="unit.path" :value="unit.id"/>
@@ -125,7 +136,7 @@ defineExpose({ create })
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
     <template v-if="result">
-      <div v-if="mode !== 'tasks'" class="cards team-box" aria-label="任务指标">
+      <div v-if="mode !== 'tasks' && !empty" class="cards team-box" aria-label="任务指标">
         <div v-if="dashboard" class="overall" aria-live="polite" aria-atomic="true">
           <b>总进展 {{ busy ? '…' : progress == null ? '—' : progress + '%' }}</b>
           <div class="track" aria-hidden="true"><i :style="{ width: (busy ? 0 : progress ?? 0) + '%' }" /></div>
@@ -137,9 +148,9 @@ defineExpose({ create })
           <strong>{{ busy ? '…' : counts[card.key] }}</strong>
         </button>
       </div>
-      <div :class="['body', {dashboard}]">
+      <div class="body" :class="{ dashboard: dashboard && !empty }">
         <div class="team-box listing" :aria-busy="busy">
-          <header>
+          <header v-if="!empty">
             <div class="list-title">
               <select aria-label="按任务状态筛选" :value="filter" @change="show(($event.target as HTMLSelectElement).value)">
                 <option v-for="key in filters" :key="key" :value="key">{{ filterLabels[key] }} · {{ counts[key] }}</option>
@@ -180,13 +191,15 @@ defineExpose({ create })
             <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @open="emit('open', $event)"/>
             <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
           </template>
-          <div v-else-if="!counts.ALL && !filtered" class="team-empty">
+          <div v-else-if="empty" class="team-empty">
             <ClipboardCheck :size="30"/>
             <h3>{{ mine ? '暂无与你相关的任务' : '还没有任务' }}</h3>
             <template v-if="manager && !mine">
-              <p>从会议行动项或工作安排开始，明确负责人、期限与验收标准。</p>
+              <p v-if="firstMember">先添加一位成员，再交办第一项工作。没有账号可在「组织」中邀请。</p>
+              <p v-else-if="dashboard">在上方输入谁在何时交付什么，核对后派发。也可以从会议中提取任务。</p>
+              <p v-else>点击「新建任务」输入一句安排，或从会议中提取任务。</p>
               <div class="empty-actions">
-                <button v-if="directory.tenant.role === 'ADMIN'" class="team-link" @click="emit('org')">添加成员</button>
+                <button v-if="directory.tenant.role === 'ADMIN'" :class="firstMember ? 'team-btn primary' : 'team-link'" @click="emit('org')">添加成员</button>
                 <button class="team-link" @click="emit('project')">管理项目</button>
                 <button class="team-link" @click="emit('meetings')">记录会议</button>
               </div>
@@ -198,14 +211,15 @@ defineExpose({ create })
             <button type="button" class="team-link" @click="reset">查看全部任务</button>
           </div>
         </div>
-        <TaskBreakdown v-if="dashboard" :groups="result.groups" :unit-id="scope.unitId" :directory="directory" @drill="drill"/>
+        <TaskBreakdown v-if="dashboard && !empty" :groups="result.groups" :unit-id="scope.unitId" :directory="directory" @drill="drill"/>
       </div>
     </template>
   </div>
 </template>
 
 <style scoped>
-.explorer { display: grid; gap: 20px; grid-template-columns: minmax(0,1fr); }
+.toggle-filters { margin-left: auto; min-height: 36px; }
+.explorer { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
 .filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(160px,1.6fr) auto; gap: 10px; align-items: center; }
 .filters :deep(.el-select__wrapper), .search { min-height: 37px; border-radius: 8px; background: white; box-shadow: 0 0 0 1px #dbe2ed inset; }
 .filters :deep(.el-select__wrapper.is-focused), .search:focus-within { box-shadow: 0 0 0 1px #6699ed inset, var(--focus-ring); }
