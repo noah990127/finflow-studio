@@ -13,6 +13,7 @@ import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
 import ConnectorAction from './ConnectorAction.vue'
+import StagePanel from './StagePanel.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
 import './forms.css'
@@ -22,7 +23,7 @@ const props = defineProps<{
   personalProjectId?: string; personalOutputs?: WorkspaceResource[]
 }>()
 const emit = defineEmits<{
-  assist: [task: Task]; close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
+  decide: [id: string]; capture: [id: string]; assist: [task: Task]; close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
 }>()
 const names = computed(() => namesOf(props.directory))
 const { connectors, connectorError, retryConnectors } = useConnectors(() => props.directory)
@@ -295,6 +296,15 @@ function historyLabel(entry: Activity) {
             </template>
           </el-dropdown>
         </div>
+        <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION','CANCELLED'].includes(task.status)">
+          <div class="tf-row" v-if="task.owner === actor || directory.managedProjects.includes(task.projectId)
+            || directory.managedUnits.includes(task.unitId) || ['ADMIN','LEADER'].includes(directory.tenant.role)">
+            <button class="tf-link" @click="emit('decide', task.id)">{{ task.status === 'ACCEPTED' ? '关联决策' : '发起或查看决策' }}</button>
+            <button class="tf-link" v-if="task.status === 'ACCEPTED' && task.projectId
+              && (task.owner === actor || directory.managedProjects.includes(task.projectId))" @click="emit('capture', task.id)">整理为项目方法</button>
+          </div>
+          <StagePanel :task="task" :directory="directory" :actor="actor" :revision="revision" @changed="emit('saved', task.id)"/>
+        </template>
         <TaskComposer v-if="action === 'CONFIRM'" :actor="actor" :draft="task" :directory="directory" :tenant="tenant"
           @close="stopEditing" @saved="confirmed" />
         <div v-else-if="action" class="tf-card tf-stack">

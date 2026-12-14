@@ -7,6 +7,7 @@ import { memberOptions } from './directory'
 import { defaultScope, inScope, message, person, reviewersInScope, timeZone, toInstant, toLocal } from './formSupport'
 import { dateTime } from './labels'
 import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
+import type { PlaybookTask } from './playbooks'
 import type { Directory, Task, TaskDetail, TaskInput, TaskPage } from './types'
 import AssigneeField from './AssigneeField.vue'
 import ScopeFields from './ScopeFields.vue'
@@ -16,7 +17,7 @@ import './forms.css'
 
 const props = defineProps<{
   tenant: string; directory: Directory; actor: string; unitId?: string; projectId?: string; seed?: string
-  parent?: Task; draft?: Task; meeting?: MeetingLink
+  parent?: Task; draft?: Task; meeting?: MeetingLink; playbook?: PlaybookTask
 }>()
 const emit = defineEmits<{ close: []; saved: [id: string] }>()
 let mounted = true
@@ -26,7 +27,7 @@ const defaults = defaultScope(props.directory, props.actor, props.unitId, props.
 const unitId = ref(fixed?.unitId ?? defaults.unitId)
 const projectId = ref(fixed?.projectId ?? defaults.projectId)
 const text = ref(props.seed || '')
-const allowModel = ref(true)
+const allowModel = ref(!props.playbook)
 const groupProject = ref('')
 const targets = computed(() => props.directory.projects.filter(p => props.directory.managedProjects.includes(p.id)))
 function insertSnippet(value: string, bound: string) {
@@ -48,7 +49,7 @@ const busy = ref(false)
 const error = ref('')
 const mode = ref('')
 const warning = ref('')
-const advanced = ref(false)
+const advanced = ref(!!props.playbook)
 const current = ref(0)
 const lastSaved = ref('')
 
@@ -67,6 +68,9 @@ if (props.draft || props.meeting) {
   const item = prepare(props.draft || props.meeting?.suggestion)
   if (!item.title && props.meeting) item.title = props.meeting.segment.text.slice(0, 240)
   cards.value = [item]
+} else if (props.playbook) {
+  const { title, description, criteria } = props.playbook
+  cards.value = [{ ...prepare(), title, description, criteria }]
 }
 const form = computed(() => cards.value[current.value])
 const title = computed(() => props.draft ? '确认任务草稿' : props.meeting ? '从会议创建任务' : props.parent ? '拆分子任务' : '安排任务')
@@ -178,7 +182,7 @@ function restart() {
   mode.value = warning.value = error.value = ''
   current.value = 0
 }
-onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
+onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void analyze() })
 </script>
 
 <template>
@@ -187,7 +191,7 @@ onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
     <div class="tf-stack tf-form" :inert="busy && !!form">
       <div v-if="parent" class="tf-hint">父任务 · {{ parent.title }}</div>
       <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory"
-        :fixed="!!fixed || !!meeting || !!groupProject" :disabled="busy || cards.length > 1" />
+        :fixed="!!fixed || !!meeting || !!groupProject || !!playbook" :disabled="busy || cards.length > 1" />
       <template v-if="!form">
         <label class="tf-field">
           <span>把安排说清楚，剩下的交给助手</span>
@@ -263,7 +267,7 @@ onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
             <button class="tf-btn primary" :disabled="busy || !text.trim()" @click="analyze"><Sparkles :size="16" />{{ busy ? '整理中…' : '整理为任务' }}</button>
           </template>
           <template v-else>
-            <button v-if="!draft && !meeting && !lastSaved" class="tf-link" :disabled="busy" @click="restart"><ArrowLeft :size="15" />返回输入</button>
+            <button v-if="!draft && !meeting && !playbook && !lastSaved" class="tf-link" :disabled="busy" @click="restart"><ArrowLeft :size="15" />返回输入</button>
             <span v-else />
             <div class="tf-buttons">
               <button v-if="!draft" class="tf-btn" :disabled="busy" @click="save(false)">保存草稿</button>

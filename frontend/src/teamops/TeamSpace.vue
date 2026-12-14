@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChartNoAxesCombined, ClipboardList, Folders, ListChecks, Mic2, Network, Plus, RefreshCw } from 'lucide-vue-next'
+import { defineAsyncComponent, computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, ListChecks, Mic2, Network, Plus, RefreshCw } from 'lucide-vue-next'
 import { get } from './api'
 import { roleLabels } from './labels'
 import type { Directory, Group, Task, TaskPage, TaskScope, Tenant } from './types'
+import type { PlaybookTask } from './playbooks'
 import TaskExplorer from './TaskExplorer.vue'
 import TeamNotices from './TeamNotices.vue'
 import TeamOrganization from './TeamOrganization.vue'
@@ -11,15 +12,21 @@ import TeamProjects from './TeamProjects.vue'
 import MeetingsPanel from './MeetingsPanel.vue'
 import TaskComposer from './TaskComposer.vue'
 import TaskDetailPanel from './TaskDetailPanel.vue'
+import TodayPanel from './TodayPanel.vue'
 
-const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialTask: string; initialMeeting: string }>()
+const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue'))
+const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
+
+const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
 const tabs = {
   overview: { label: '管理概览', icon: ChartNoAxesCombined },
   mine: { label: '我的任务', icon: ListChecks },
   tasks: { label: '任务中心', icon: ClipboardList },
+  decisions: { label: '决策中心', icon: Scale },
   meetings: { label: '会议', icon: Mic2 },
   projects: { label: '项目', icon: Folders },
+  library: { label: '方法库', icon: BookOpen },
   org: { label: '组织', icon: Network },
 }
 type Tab = keyof typeof tabs
@@ -30,11 +37,17 @@ const tab = ref<Tab>('mine')
 const groups = shallowRef<Group[]>()
 const projectError = ref('')
 const snapshot = ref(0)
+const objectiveProject = ref('')
 const projectId = ref('')
+const pendingOnly = ref(false)
+const decisionId = ref(props.initialDecision)
+const decisionTaskId = ref(props.decisionTask)
+const captureId = ref(props.captureTask)
+const taskFilter = ref('')
 const taskId = ref(props.initialTask)
 const meetingId = ref(props.initialMeeting)
 const scope = ref<TaskScope>({})
-const compose = ref<(TaskScope & { parent?: Task; seed?: string }) | null>(null)
+const compose = ref<(TaskScope & { parent?: Task; seed?: string; playbook?: PlaybookTask }) | null>(null)
 const issue = ref('')
 const syncing = ref(false)
 const asOf = ref('')
@@ -67,7 +80,8 @@ async function refresh(force = true) {
       if (closed) return
       const first = !directory.value
       if (JSON.stringify(current) !== JSON.stringify(directory.value)) directory.value = current
-      if (first) tab.value = meetingId.value ? 'meetings' : manager.value ? 'overview' : 'mine'
+      if (first) tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
+        : captureId.value ? 'library' : meetingId.value ? 'meetings' : manager.value ? 'overview' : 'mine'
       if (!manager.value && tab.value === 'overview') tab.value = 'mine'
       directoryRevision = directoryVersion
       nextRefresh = Date.now() + 60000
@@ -83,7 +97,8 @@ async function refresh(force = true) {
     const code = (e as {status?: number}).status
     if (code === 403 || code === 404) {
       directory.value = undefined
-      taskId.value = meetingId.value = ''
+      objectiveProject.value = projectId.value = ''
+      decisionId.value = decisionTaskId.value = captureId.value = taskId.value = meetingId.value = ''
       compose.value = null
       revision = directoryRevision = -1
     }
@@ -125,12 +140,27 @@ watch([tab, snapshot], async ([view], _, invalidate) => {
   }
 })
 
-function navigate(next: Tab, filter: TaskScope = {}) {
+function navigate(next: Tab, filter: TaskScope = {}, status = '') {
+  objectiveProject.value = ''
+  pendingOnly.value = false
+  taskFilter.value = status
+  decisionId.value = decisionTaskId.value = captureId.value = ''
   meetingId.value = ''
   projectId.value = ''
   tab.value = next
   scope.value = filter
   window.scrollTo({ top: 0 })
+}
+function decide(id = '', fromTask = '') {
+  taskId.value = ''
+  navigate('decisions')
+  pendingOnly.value = !id && !fromTask
+  decisionId.value = id
+  decisionTaskId.value = fromTask
+}
+function capture(id: string) {
+  taskId.value = ''
+  captureId.value = id
 }
 function meeting(id: string) {
   taskId.value = ''
@@ -169,13 +199,13 @@ function subtask(parent: Task) {
           </template>
         </nav>
         <TeamNotices :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
-          @meeting="meeting" @org="navigate('org')" @project="navigate('projects'); projectId = $event"/>
+          @meeting="meeting" @decision="decide" @org="navigate('org')" @project="navigate('projects'); projectId = $event"/>
       </div>
     </div>
     <main class="frame">
       <header class="title">
         <div class="heading">
-          <h1>{{ tabs[tab].label }}</h1>
+          <h1 class="ux-page-title">{{ tabs[tab].label }}</h1>
           <span class="team-muted">{{ roleLabels[directory.tenant.role] }}</span>
         </div>
         <div class="actions">
@@ -188,22 +218,35 @@ function subtask(parent: Task) {
           </button>
         </div>
       </header>
+      <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
+        :revision="snapshot" @open="inspect" @decision="decide" @drill="navigate('tasks', {}, $event)"
+        @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
       <TeamOrganization v-if="tab === 'org'" :directory="directory" :account="account" :admin="admin"
         @changed="refresh()" @accounts="emit('accounts')" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       <template v-else-if="tab === 'projects'">
         <p v-if="projectError" class="team-alert" role="alert">任务统计暂时不可用。{{ projectError }}</p>
-        <TeamProjects :directory="directory" :account="account" :groups="groups" :project-id="projectId" @clear="projectId = ''"
+        <TeamProjects :initial-objective="objectiveProject" :revision="snapshot" :directory="directory" :account="account" :groups="groups" :project-id="projectId" @clear="projectId = ''"
           @changed="refresh()" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       </template>
       <MeetingsPanel :key="tenant.id" v-else-if="tab === 'meetings'" :directory="directory" :tenant="tenant.id" :actor="account"
         :meeting-id="meetingId" :revision="snapshot" @changed="refresh()" @open="inspect" @saved="saved"/>
-      <TaskExplorer v-else ref="explorer" :key="tab" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <DecisionCenter v-else-if="tab === 'decisions'" :key="decisionId + '/' + decisionTaskId + '/' + pendingOnly" :pending-only="pendingOnly"
+        :initial-id="decisionId" :task-id="decisionTaskId" :directory="directory" :actor="account" :revision="snapshot"
+        @open="inspect" @changed="refresh()"/>
+      <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
+        @open="inspect" @changed="refresh()" @create="compose = $event"/>
+      <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @create="compose = $event" @org="navigate('org')" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
+    <el-dialog v-if="captureId" :model-value="true" title="整理为项目方法" width="min(720px, 96vw)"
+      :close-on-click-modal="false" @close="captureId = ''">
+      <PlaybookLibrary :task-id="captureId" :directory="directory" :actor="account" :revision="snapshot"
+        @open="captureId = ''; inspect($event)" @changed="captureId = ''; refresh()" @create="captureId = ''; compose = $event"/>
+    </el-dialog>
     <TaskComposer :key="'compose-' + tenant.id" v-if="compose" :tenant="tenant.id" :directory="directory" :actor="account"
       v-bind="compose" @close="compose = null" @saved="saved"/>
     <TaskDetailPanel v-if="taskId" :key="taskId" :tenant="tenant.id" :directory="directory" :actor="account"
-      :task-id="taskId" :revision="snapshot" @close="taskId = ''" @create="subtask" @open="inspect" @meeting="meeting" @saved="saved"/>
+      :task-id="taskId" :revision="snapshot" @close="taskId = ''" @create="subtask" @open="inspect" @decide="decide('', $event)" @capture="capture" @meeting="meeting" @saved="saved"/>
   </template>
 </template>
 
@@ -213,19 +256,19 @@ main.frame { padding-bottom: 60px; }
 .nav-wrap { background: #fff; border-bottom: 1px solid #dfe5ed; }
 .nav-bar, nav, nav button, .title, .heading, .actions, .sync { display: flex; align-items: center; }
 .nav-bar, .title { justify-content: space-between; gap: 12px; }
-nav { gap: clamp(12px, 2.6vw, 34px); overflow-x: auto; scrollbar-width: none; }
+nav { gap: clamp(10px, 1.8vw, 26px); overflow-x: auto; scrollbar-width: none; }
 nav button { color: #58697e; gap: 7px; padding: 0 2px; height: 52px; background: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; }
 nav button[aria-current], nav button:hover { color: #215fc8; }
 nav button[aria-current] { border-color: currentColor; font-weight: 650; }
 nav button:focus-visible { outline-offset: -2px; }
 .title { padding-block: clamp(18px, 2vw, 28px); }
-.title h1 { font-size: clamp(20px, 2vw, 25px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
+.title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
 .heading { gap: 14px; }
 .heading span { padding-left: 14px; border-left: 1px solid #d1dae5; line-height: 1.1; }
 .actions { gap: 18px; }
 .sync { font-size: 12px; padding: 8px 0; gap: 7px; color: #637589; background: transparent; border: none; font-variant-numeric: tabular-nums; }
 .sync:hover { color: #215fc8; }
-@media (max-width: 750px) {
+@media (max-width: 950px) {
   .heading span, .sync span, nav svg { display: none; }
   .actions { gap: 10px; }
   .sync { padding: 8px; }
@@ -234,8 +277,9 @@ nav button:focus-visible { outline-offset: -2px; }
 }
 @media (max-width: 485px) {
   .suffix { display: none; }
-  nav { flex: 1; justify-content: space-between; gap: 2px; }
+  nav { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 4px; }
+  nav button { justify-content: center; height: 38px; }
   .nav-bar { gap: 6px; }
-  nav button { font-size: 13px; }
+  nav button { font-size: var(--font-body, 14px); }
 }
 </style>

@@ -53,6 +53,11 @@ public class TeamAnalysis {
 
     private record Intent(String filter, String label, String words) {}
     private static final List<Intent> INTENTS = List.of(
+            new Intent("DELEGATED_RISK","我交办且有风险","交办的风险|交办有风险|交办的有哪些风险|交办的哪些有风险"),
+            new Intent("DELEGATED","我交办的未结任务","我交办|我安排下去|我派出|我分派"),
+            new Intent("STAGE_REVIEW","待我核验的阶段","我核验|阶段核验|核验证据"),
+            new Intent("MY_RESPONSE","收到协调意见，待我确认","收到协调意见|待我解除|等我解除"),
+            new Intent("MY_NEXT","可认领或可推进","我接下来|我现在能做|我可以做|可推进"),
             new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|一周进展"),
             new Intent("DAILY","今天更新","日报|今天进展|今日更新|今日进展"),
             new Intent("NEEDS_HELP","等我协调","需要我协调|待协调|等我协调"),

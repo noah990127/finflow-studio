@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CalendarClock, CheckCircle2, Circle, Flag, Kanban, List, Pencil, Plus, X } from 'lucide-vue-next'
+import { CalendarClock, CheckCircle2, Circle, Flag, Kanban, List, Pencil, Plus, Target, X } from 'lucide-vue-next'
+import ObjectivePanel from './ObjectivePanel.vue'
 import ProjectGroups from './ProjectGroups.vue'
 import { useConnectors } from './useConnectors'
 import DirectoryEditor from './DirectoryEditor.vue'
@@ -10,7 +11,7 @@ import { acceptance, indexUnits, projectChoices } from './directory'
 import { toInstant, toLocal } from './formSupport'
 import { executionProgress, type Directory, type Group, type Project, type TaskScope } from './types'
 
-const props = defineProps<{ directory: Directory, account: string, groups?: Group[] | null, projectId?: string }>()
+const props = defineProps<{ directory: Directory, account: string, groups?: Group[] | null, projectId?: string, initialObjective?: string, revision?: number }>()
 const emit = defineEmits<{ changed: [], clear: [], drill: [scope: TaskScope], create: [scope: TaskScope] }>()
 const statuses: Record<string,string> = {
   PLANNED: '筹备中', ACTIVE: '进行中', PAUSED: '已暂停', COMPLETED: '已完成', ARCHIVED: '已归档',
@@ -68,6 +69,10 @@ const timeline = computed(() => matches.value.flatMap(({project, milestones}) =>
 watch([mode, status, search], () => { limit.value = 24 })
 
 const edit = ref<Project>()
+const objectiveId = ref(props.initialObjective || '')
+watch(() => props.directory.projects, projects => {
+  if (objectiveId.value && !projects.some(p => p.id === objectiveId.value)) objectiveId.value = ''
+})
 const { connectors } = useConnectors(() => props.directory)
 const groupProject = ref<Project>()
 const canAssign = computed(() => !!edit.value && managedUnits.value.has(edit.value.unitId))
@@ -107,7 +112,8 @@ watch(managedProjects, projects => {
   if (edit.value?.id && !projects.has(edit.value.id)) edit.value = undefined
   if (edit.value && !edit.value.id && !managedUnits.value.size) edit.value = undefined
 })
-watch(() => props.directory.tenant.id, () => {
+watch([() => props.directory.tenant.id, () => props.account], () => {
+  objectiveId.value = ''
   edit.value = groupProject.value = undefined
   search.value = status.value = ''
 })
@@ -195,7 +201,11 @@ function saved() {
         <component :is="event.completed ? CheckCircle2 : Circle" :size="15" :class="{ done: event.completed }" />
         <div>
           <strong>{{ event.name }}{{ event.completed ? ' · 已完成' : '' }}</strong>
-          <button class="team-link" @click="emit('drill', { projectId: event.project.id })">{{ event.project.name }}</button>
+          <div class="event-project">
+            <button class="team-link" @click="emit('drill', { projectId: event.project.id })">{{ event.project.name }}</button>
+            <button class="team-icon" :aria-label="'量化目标 · ' + event.project.name" title="量化目标"
+              @click="objectiveId = event.project.id"><Target :size="16" /></button>
+          </div>
         </div>
       </div>
       <button v-if="timeline.length > limit" class="team-link more" @click="limit += 24">更多时间节点</button>
@@ -209,6 +219,9 @@ function saved() {
               <div class="heading">
                 <button class="project-name" @click="emit('drill', { projectId: p.id })">{{ p.name }}</button>
                 <small v-if="!column.label" class="status" :class="p.status">{{ statuses[p.status] }}</small>
+                <button class="team-link objective-link" :aria-label="'量化目标 · ' + p.name" @click="objectiveId = p.id">
+                  <Target :size="15" />量化目标
+                </button>
               </div>
               <span>{{ names.unit(p.unitId) }} · {{ names.person(p.owner) }}负责 · {{ p.memberIds.length }} 人</span>
               <p v-if="p.goal">{{ p.goal }}</p>
@@ -252,6 +265,8 @@ function saved() {
       </section>
     </div>
 
+    <ObjectivePanel v-if="objectiveId" :key="objectiveId" :directory="directory" :actor="account"
+      :revision="revision ?? 0" :project-id="objectiveId" @close="objectiveId = ''" @changed="emit('changed')" />
     <ProjectGroups v-if="groupProject && connectors?.chat" :key="groupProject.id" :tenant="directory.tenant.id"
       :project="groupProject" @close="groupProject = undefined" />
     <DirectoryEditor v-if="edit" :title="edit.id ? '编辑项目' : '新建项目'" :submit-label="edit.id ? '保存' : '创建项目'"
@@ -348,7 +363,9 @@ summary { color: #52677f; cursor: pointer; }
 .event { display: grid; align-items: center; grid-template-columns: 136px 16px minmax(0,1fr); gap: 16px; padding: 13px 0; }
 .event + .event { border-top: 1px solid #edf1f6; }
 time { color: var(--text-muted); font-size: 13px; }
-.event button { display: block; margin-top: 4px; text-align: left; }
+.event-project { display: flex; align-items: center; gap: 8px; }
+.event-project .team-icon { flex: none; }
+.event-project .team-link, .objective-link { min-height: 36px; text-align: left; overflow-wrap: anywhere; }
 .more { margin: 14px auto 0; display: block; }
 .empty { padding: 64px 20px; text-align: center; display: grid; justify-items: center; gap: 10px; color: var(--text-muted); }
 .empty strong { color: var(--text-strong); font-size: 16px; }

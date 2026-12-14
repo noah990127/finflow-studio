@@ -18,8 +18,20 @@ public class TeamTools {
     private final TaskService tasks;
     private final TeamAnalysis analysis;
     private final JdbcTemplate db;
+    private final TeamToday today;
+    private final TeamStages stages;
+    private final TeamDecisions decisions;
+    private final TeamPlaybooks playbooks;
+    private final TeamObjectives objectives;
 
-    public TeamTools(TeamDirectory directory, TaskService tasks, TeamAnalysis analysis, JdbcTemplate db) {
+    public TeamTools(TeamDirectory directory, TaskService tasks, TeamAnalysis analysis, JdbcTemplate db,
+                     TeamToday today, TeamStages stages, TeamDecisions decisions, TeamPlaybooks playbooks,
+                     TeamObjectives objectives) {
+        this.today = today;
+        this.stages = stages;
+        this.decisions = decisions;
+        this.playbooks = playbooks;
+        this.objectives = objectives;
         this.directory = directory;
         this.tasks = tasks;
         this.analysis = analysis;
@@ -40,6 +52,11 @@ public class TeamTools {
     }
 
     public static final List<Tool> TOOLS = List.of(
+            tool("team.get_today","按当前身份读取优先事项、变化、待决策和目标偏差",List.of()),
+            tool("task.get_stages","读取可见任务的核验计划与证据索引",List.of("id"),"id"),
+            tool("decision.search","查询决策，filter 为 TODO、MINE、HISTORY 或 ALL，id 为关联任务",List.of(),"id","projectId","filter","q","page","size"),
+            tool("project.get_objective_risks","读取可见项目的结果指标偏差",List.of()),
+            tool("playbook.search","查询已发布的项目方法",List.of(),"projectId","q","page"),
             tool("team.get_overview","按授权范围查看团队进展",List.of(),"unitId","projectId","owner","mine","q"),
             tool("team.get_weekly_report","生成可溯源的七日任务简报",List.of(),"unitId","projectId","owner","mine"),
             tool("task.get","读取可见任务及历史",List.of("id"),"id"),
@@ -63,6 +80,12 @@ public class TeamTools {
             var mine = Boolean.TRUE.equals(args.get("mine"));
             var q = (String) args.getOrDefault("q","");
             Object data = switch (name) {
+                case "team.get_today" -> today.today(tenant);
+                case "task.get_stages" -> stages.read(tenant,(String) args.get("id"));
+                case "decision.search" -> decisions.list(tenant,(String) args.getOrDefault("filter","TODO"),q,
+                        (String) args.getOrDefault("id",""),project,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
+                case "project.get_objective_risks" -> objectives.risks(tenant);
+                case "playbook.search" -> playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
                 case "task.get" -> tasks.detail(tenant,(String) args.get("id"));
                 case "task.search" -> tasks.list(tenant,unit,project,owner,(String) args.getOrDefault("filter","ALL"),
                         q,mine,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));

@@ -12,6 +12,7 @@ export const riskLabels: Record<string, string> = {
 }
 export const filterLabels: Record<string, string> = {
   PRIORITY: '需要我处理', MY_APPROVAL: '等我审批', MY_REVIEW: '等我验收', NEEDS_HELP: '等我协调',
+  MY_RESPONSE: '已收到协调意见', DELEGATED: '我交办的未结任务', DELEGATED_RISK: '我交办的风险任务', STAGE_REVIEW: '待我核验阶段', MY_NEXT: '可认领或推进',
   WAITING_REPLY: '已协调待反馈', REASSIGN: '待定负责人',
   ALL: '全部任务', MINE: '与我相关', OPEN: '未完成', TODAY: '今日到期',
   WEEK: '近 7 天更新', DAILY: '今日更新', DECISION: '待决策', RISK: '有风险', ...riskLabels, ...statusLabels,

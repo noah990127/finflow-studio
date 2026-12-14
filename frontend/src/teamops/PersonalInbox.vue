@@ -116,6 +116,9 @@ function saved(id: string) {
   revision.value++
   void refresh(true)
 }
+function teamRoute(key: string, id: string) {
+  if (target.value) emit('meeting', '/team?' + new URLSearchParams({ tenant: target.value.tenantId, [key]: id }))
+}
 function meeting(id: string) {
   if (target.value) emit('meeting', '/team?' + new URLSearchParams({ tenant: target.value.tenantId, meeting: id }))
 }
@@ -168,7 +171,7 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
           <small>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
           <strong>{{ item.title }}</strong>
           <span>
-            <b>{{ statusLabels[item.status] || item.status }}</b>
+            <b>{{ item.role === 'REVIEWER' && item.status !== 'SUBMITTED' ? '阶段待核验' : statusLabels[item.status] || item.status }}</b>
             <span>{{ roles[item.role] }} · {{ item.progress }}%</span>
             <time v-if="item.dueAt" :class="{ late: Date.parse(item.dueAt) < Date.parse(result.asOf) }">
               {{ dateTime(item.dueAt) }} 截止
@@ -192,7 +195,7 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
       :parent="parent" @close="parent = undefined" @saved="saved"/>
     <TaskDetailPanel v-else :key="target.tenantId + '/' + target.id" :tenant="target.tenantId" :task-id="target.id"
       :actor="account" :directory="directory" :revision="revision" :personal-project-id="projectId" :personal-outputs="outputs"
-      @close="dismiss" @saved="saved" @meeting="meeting" @open="inspect({ tenantId: target.tenantId, id: $event })"
+      @close="dismiss" @saved="saved" @meeting="meeting" @decide="teamRoute('decisionTask', $event)" @capture="teamRoute('capture', $event)" @open="inspect({ tenantId: target.tenantId, id: $event })"
       @create="parent = $event" @assist="emit('assist', target, $event)"/>
   </template>
 </template>

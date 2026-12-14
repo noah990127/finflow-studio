@@ -7,7 +7,7 @@ import type { Directory, Notice, NoticePage } from './types'
 import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ tenant: string; directory: Directory; revision: number }>()
-const emit = defineEmits<{ task: [id: string]; meeting: [id: string]; org: []; project: [id: string] }>()
+const emit = defineEmits<{ task: [id: string]; meeting: [id: string]; decision: [id: string]; org: []; project: [id: string] }>()
 const inbox = shallowRef<NoticePage>()
 const page = ref(1)
 const size = 20
@@ -46,6 +46,7 @@ async function read(item?: Notice) {
     if (!item || !open.value) return
     open.value = false
     if (item.kind === 'task') emit('task', item.aggregateId)
+    else if (item.kind === 'decision') emit('decision', item.aggregateId)
     else if (item.kind === 'meeting') emit('meeting', item.aggregateId)
     else if (item.kind === 'project') emit('project', item.aggregateId)
     else emit('org')

@@ -333,6 +333,8 @@ public class TaskService {
         events.emit(scope.tenant(),request,"task",t.id,action,
                 Map.of("version",t.version,"status",t.status,"reviewer",t.reviewer,
                         "owner",t.owner,"collaborators",t.collaborators),recipients);
+        if ("ACCEPT".equals(action)) events.dependenciesReady(scope.tenant(), t.id,
+                () -> directory.eligibleMembers(scope.tenant(),t.unitId,t.projectId));
         return detail(scope.tenant(),t.id);
     }
 }

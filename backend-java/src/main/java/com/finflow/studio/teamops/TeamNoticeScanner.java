@@ -29,10 +29,12 @@ public class TeamNoticeScanner {
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final TaskService tasks;
+    private final TeamDecisions decisions;
     private final AtomicBoolean running = new AtomicBoolean();
 
     public TeamNoticeScanner(JdbcClient db, TransactionTemplate tx, TeamNoticePolicy policy,
-                             TeamDirectory directory, TeamEvents events, TaskService tasks) {
+                             TeamDirectory directory, TeamEvents events, TaskService tasks, TeamDecisions decisions) {
+        this.decisions = decisions;
         this.db = db;
         this.tx = tx;
         this.policy = policy;
@@ -103,6 +105,7 @@ public class TeamNoticeScanner {
             cursor = rows.getLast().id();
         }
         milestones(tenant, now);
+        decisionDeadlines(tenant, now);
     }
 
     private <T> void pending(String tenant, Map<String,T> candidates, BiConsumer<String,T> work) {
@@ -118,6 +121,42 @@ public class TeamNoticeScanner {
                         failure.getClass().getSimpleName());
             }
         });
+    }
+
+    private record Deadline(String id, String recipient, String requiredAction, int version) {}
+
+    // The deadline governs the choice, not execution or review. At most one nudge per
+    // person and responsibility. A handoff never notifies the previous decision maker.
+    private void decisionDeadlines(String tenant, Instant now) {
+        String cursor = "";
+        for (;;) {
+            var rows = db.sql("""
+                    select id,status,requester,decider,version from team_decision
+                    where tenant_id=? and id>? and status in ('PENDING','NEEDS_INFO')
+                      and due_at<? order by id limit ?
+                    """).params(tenant,cursor,Timestamp.from(now),BATCH).query((rs,i) -> {
+                boolean pending = rs.getString(2).equals("PENDING");
+                return new Deadline(rs.getString(1),rs.getString(pending ? 4 : 3),
+                        pending ? "DECIDE" : "SUPPLEMENT",rs.getInt(5));
+            }).list();
+            var candidates = new LinkedHashMap<String,Deadline>();
+            for (var row : rows) {
+                String token = "decision-late/" + row.id() + "/" + row.requiredAction() + "/" + row.recipient();
+                candidates.put(UUID.nameUUIDFromBytes(token.getBytes(StandardCharsets.UTF_8)).toString(),row);
+            }
+            pending(tenant,candidates,(key,row) -> tx.executeWithoutResult(status -> {
+                var metadata = Map.of("decision",row.id(),"action",row.requiredAction());
+                if (events.begin(tenant,key,metadata)!=null) return;
+                if (!decisions.canRemind(tenant,row.id(),row.recipient(),row.version(),row.requiredAction())) {
+                    status.setRollbackOnly();
+                    return;
+                }
+                events.emit(tenant,key,"decision",row.id(),row.requiredAction().equals("DECIDE")
+                        ? "DECISION_LATE" : "MATERIAL_LATE",metadata,List.of(row.recipient()));
+            }));
+            if (rows.size()<BATCH) break;
+            cursor = rows.getLast().id();
+        }
     }
 
     private record LateMilestone(String project, String owner, long version, Instant earliest) {}

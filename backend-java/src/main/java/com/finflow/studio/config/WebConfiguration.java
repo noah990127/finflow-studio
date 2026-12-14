@@ -38,6 +38,8 @@ public class WebConfiguration {
                 response.setHeader("Referrer-Policy", "same-origin");
                 response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
                 var uri = request.getRequestURI();
+                if (uri.startsWith("/api/teamops/") || uri.startsWith("/internal/teamops/") ||
+                        uri.startsWith("/api/mcp/")) response.setHeader("Cache-Control", "private, no-store");
                 var embeddablePreview = uri.endsWith("/rendered-preview")
                         || (uri.endsWith("/content") && (uri.startsWith("/api/files/")
                         || uri.startsWith("/api/deliverables/")));

@@ -18,14 +18,16 @@ public class TeamNotices {
     private final TeamEvents events;
     private final TaskService tasks;
     private final TeamMeetings meetings;
+    private final TeamDecisions decisions;
     private final JdbcClient db;
 
     public TeamNotices(TeamDirectory directory, TeamEvents events, TaskService tasks,
-                       TeamMeetings meetings, JdbcClient db) {
+                       TeamMeetings meetings, TeamDecisions decisions, JdbcClient db) {
         this.directory = directory;
         this.events = events;
         this.tasks = tasks;
         this.meetings = meetings;
+        this.decisions = decisions;
         this.db = db;
     }
 
@@ -79,8 +81,9 @@ public class TeamNotices {
         try {
             var visible = new ArrayList<Item>(1);
             scan(directory.scope(tenant), noticeId, true, visible::addAll);
-            // Coordination replies are for the in-app inbox only.
-            return visible.size() == 1 && !"GUIDANCE".equals(visible.getFirst().action());
+            // Decisions and coordination replies are for the in-app inbox only.
+            return visible.size() == 1 && !"decision".equals(visible.getFirst().kind())
+                    && !"GUIDANCE".equals(visible.getFirst().action());
         } catch (AccessDeniedException denied) {
             return false;
         }
@@ -93,12 +96,13 @@ public class TeamNotices {
         for (;;) {
             var sql = """
                     select n.id,n.created_at,n.read_at,e.actor,e.kind,e.aggregate_id,e.action,
-                           coalesce(t.title,m.title,p.name,'') as resource_title
+                           coalesce(t.title,m.title,p.name,d.question,'') as resource_title
                     from team_notice n
                     join team_event e on e.tenant_id=n.tenant_id and e.id=n.event_id
                     left join team_task t on e.kind='task' and e.tenant_id=t.tenant_id and e.aggregate_id=t.id
                     left join team_meeting m on e.kind='meeting' and e.tenant_id=m.tenant_id and e.aggregate_id=m.id
                     left join team_project p on e.kind='project' and e.tenant_id=p.tenant_id and e.aggregate_id=p.id
+                    left join team_decision d on e.kind='decision' and e.tenant_id=d.tenant_id and e.aggregate_id=d.id
                     where n.tenant_id=:tenant and n.recipient=:actor
                     """ + (id != null ? " and n.id=:id" : "") + (unreadOnly ? " and n.read_at is null" : "")
                     + (last == null ? "" : " and (n.created_at<:time or (n.created_at=:time and n.id<:last))")
@@ -116,9 +120,13 @@ public class TeamNotices {
             var meetingIds = rows.stream().filter(row -> row.kind().equals("meeting"))
                     .map(Item::aggregateId).collect(Collectors.toSet());
             var meetingAccess = meetingIds.isEmpty() ? Set.<String>of() : meetings.visibleIds(scope.tenant(), meetingIds);
+            var decisionIds = rows.stream().filter(row -> row.kind().equals("decision"))
+                    .map(Item::aggregateId).collect(Collectors.toSet());
+            var decisionAccess = decisionIds.isEmpty() ? Set.<String>of() : decisions.visibleIds(scope.tenant(), decisionIds);
             var visible = rows.stream().filter(row -> switch (row.kind()) {
                 case "task" -> allowed.contains(row.aggregateId());
                 case "meeting" -> meetingAccess.contains(row.aggregateId());
+                case "decision" -> decisionAccess.contains(row.aggregateId());
                 case "project" -> scope.inProject(row.aggregateId());
                 case "member" -> scope.actor().equals(row.aggregateId());
                 default -> false;
@@ -135,6 +143,20 @@ public class TeamNotices {
             case "project" -> action.equals("MILESTONE_OVERDUE") ? "项目里程碑已逾期" : "项目成员或计划已更新";
             case "member" -> "你的组织信息已更新";
             case "meeting" -> action.equals("CORRECT") ? "会议纪要已更正" : "会议纪要已发布";
+            case "decision" -> switch (action) {
+                case "CREATE" -> "收到决策请求";
+                case "DECISION_LATE" -> "已过决策期限，请决策或要求补充";
+                case "MATERIAL_LATE" -> "已过决策期限，请补充材料";
+                case "REQUEST_INFO" -> "请补充决策材料";
+                case "SUPPLEMENT" -> "决策材料已补充";
+                case "DECIDE" -> "决策已作出，请反馈执行结果";
+                case "REPORT" -> "执行结果待复核";
+                case "RETURN" -> "请补充执行结果";
+                case "CLOSE" -> "决策已复核完成";
+                case "CANCEL" -> "决策请求已撤销";
+                case "HANDOVER" -> "决策请求已交接";
+                default -> "决策有更新";
+            };
             default -> switch (action) {
                 case "CREATE", "ASSIGN", "CONFIRM" -> "收到任务安排";
                 case "CLAIM" -> "任务已认领";
@@ -142,6 +164,10 @@ public class TeamNotices {
                 case "PROGRESS" -> "任务有新进展";
                 case "BLOCK" -> "任务受阻";
                 case "GUIDANCE" -> "收到阻塞协调意见";
+                case "STAGE_PLAN" -> "执行计划已确认";
+                case "STAGE_SUBMIT" -> "阶段待核验";
+                case "STAGE_VERIFY" -> "阶段已核验";
+                case "STAGE_RETURN" -> "阶段已退回";
                 case "RESUME" -> "任务恢复执行";
                 case "EXTEND" -> "申请延期";
                 case "APPROVE_EXTENSION" -> "已批准延期";
@@ -161,6 +187,7 @@ public class TeamNotices {
                 case "REVIEW_DUE" -> "请及时验收";
                 case "BLOCKED_ESCALATION" -> "阻塞待协调";
                 case "DEPENDENCY_BLOCKED" -> "前置任务受阻或逾期";
+                case "DEPENDENCY_READY" -> "依赖已全部通过验收";
                 default -> action.startsWith("DUE_") ? "任务即将到期" : "任务已更新";
             };
         };

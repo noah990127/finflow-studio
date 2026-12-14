@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import AccountSettings from '../components/AccountSettings.vue'
 import PersonalInbox from '../teamops/PersonalInbox.vue'
-import { get as teamGet } from '../teamops/api'
-import { linkedTask, linkSession, personalPrompt, type TaskRef } from '../teamops/personal'
+import { get as teamGet, write as teamWrite } from '../teamops/api'
+import { linkedTask, linkSession, personalPrompt, suggestedMethod, withStages, withMethod, type TaskRef } from '../teamops/personal'
 import { canAssist } from '../teamops/personalEvidence'
+import type { Playbook } from '../teamops/playbooks'
+import type { StagePlan } from '../teamops/stages'
 import type { Task, TaskDetail } from '../teamops/types'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
@@ -223,12 +225,35 @@ const related = computed(() => {
   if (link?.sessionId === assistant.sessionId && link.projectId === assistant.sessionProjectId) return link.target
   return linkedTask(props.account, assistant.sessionProjectId, assistant.sessionId)
 })
-const handoff = ref<{ target: TaskRef; version: number; prompt: string; projectId: string }>()
+const handoff = ref<{ target: TaskRef; version: number; prompt: string; projectId: string
+  plan?: StagePlan; method?: Playbook; includePlan?: boolean; includeMethod?: boolean; issue?: string }>()
 const handoffError = ref('')
 let disposed = false
 function suggestWork(target: TaskRef, task: Task) {
   handoffError.value = ''
   handoff.value = { target, version: task.version, prompt: personalPrompt(task), projectId: props.project?.id || '' }
+  const draft = handoff.value
+  const unavailable = () => { draft.issue = '部分项目参考资料不可用。仍可使用任务和验收标准。' }
+  void teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages').then(plan => {
+    if (plan.taskVersion === draft.version && plan.stages.length) draft.plan = plan
+  }).catch(unavailable)
+  if (task.projectId) void teamGet<{ items: Playbook[] }>(target.tenantId, '/playbooks',
+    { projectId: task.projectId, view: 'LIBRARY', page: 1 }).then(result => {
+      draft.method = suggestedMethod(task, result.items)
+    }).catch(unavailable)
+}
+function addReference(kind: 'plan' | 'method') {
+  const draft = handoff.value
+  if (!draft || startingAgentWork.value) return
+  try {
+    const extra = kind === 'plan' ? withStages(draft.plan!) : withMethod(draft.method!)
+    const next = draft.prompt + '\n' + extra
+    if (next.length > 12000) throw new Error('加入后超过 12000 字，请精简草稿。')
+    draft.prompt = next
+    if (kind === 'plan') draft.includePlan = true
+    else draft.includeMethod = true
+    handoffError.value = ''
+  } catch (e) { handoffError.value = (e as Error).message }
 }
 async function prepareWork() {
   const draft = handoff.value
@@ -243,6 +268,19 @@ async function prepareWork() {
     if (sharedActive.value || assistant.canInterrupt || props.loading || (props.project?.id || '') !== draft.projectId) {
       throw new Error('请先完成当前工作，确认个人项目后再试。')
     }
+    if (draft.includePlan && draft.plan) {
+      const plan = await teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages')
+      if (plan.taskVersion !== draft.version || plan.version !== draft.plan.version)
+        throw new Error('阶段已更新，请重新核对后再准备草稿。')
+    }
+    if (draft.includeMethod && draft.method) {
+      const current = await teamWrite<Playbook>(target.tenantId, '/playbooks/' + encodeURIComponent(draft.method.id) + '/actions',
+        { action: 'AGENT', version: draft.method.version, reason: '', confirmed: true })
+      if (current.state !== 'PUBLISHED' || current.version !== draft.method.version || current.projectId !== task.projectId)
+        throw new Error('项目方法已下架或已更新，请重新核对。')
+    }
+    if (disposed || handoff.value !== draft || sharedActive.value || assistant.canInterrupt
+      || (props.project?.id || '') !== draft.projectId) return
     // An account with no projects can start here directly. The dialog names the new project.
     const project = props.project ?? await projectStore.create('我的团队工作')
     await nextTick()
@@ -880,6 +918,15 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     :close-on-click-modal="false" :close-on-press-escape="!startingAgentWork" :show-close="!startingAgentWork" @close="handoff = undefined">
     <div class="personal-draft">
       <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
+      <div v-if="handoff.plan || handoff.method" class="draft-sources">
+        <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork || handoff.includePlan" @click="addReference('plan')">
+          {{ handoff.includePlan ? '已添加' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
+        </button>
+        <button v-if="handoff.method" class="team-link" :disabled="startingAgentWork || handoff.includeMethod" @click="addReference('method')">
+          {{ handoff.includeMethod ? '已添加方法' : '加入相似项目方法' }} · {{ handoff.method.content.title }}
+        </button>
+      </div>
+      <p v-if="handoff.issue" class="ux-caption">{{ handoff.issue }}</p>
       <textarea v-model="handoff.prompt" class="team-input" aria-label="个人草稿内容" rows="10" maxlength="12000" :disabled="startingAgentWork"/>
       <p v-if="assistant.canInterrupt">当前 Agent 正在工作，完成后可创建新草稿。</p>
       <p v-if="handoffError" role="alert" class="team-alert">{{ handoffError }}</p>
@@ -1121,6 +1168,8 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .inbox-entry b { font-size: 11px; border-radius: 10px; padding: 2px 6px; color: white; background: #255bba; }
 .personal-draft { display: grid; gap: 12px; line-height: 1.6; }
 .personal-draft p { margin: 0; }
+.draft-sources { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.draft-sources button { min-height: 36px; text-align: left; overflow-wrap: anywhere; line-height: 1.5; }
 .personal-draft textarea { font-size: 14px; line-height: 1.6; }
 .team-btn + .team-btn { margin-left: 8px; }
 .mobile-inbox { display: none; }

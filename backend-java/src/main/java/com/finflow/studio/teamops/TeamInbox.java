@@ -88,8 +88,11 @@ public class TeamInbox {
                 select tenant_id,id,'OWNER' as relation from team_task
                 where tenant_id in (:tenants) and owner=:actor
                 union all
-                select tenant_id,id,'REVIEWER' from team_task
-                where tenant_id in (:tenants) and reviewer=:actor and status='SUBMITTED'
+                select v.tenant_id,v.id,'REVIEWER' from team_task v
+                where v.tenant_id in (:tenants) and v.reviewer=:actor and
+                  (v.status='SUBMITTED' or (v.status in ('IN_PROGRESS','RETURNED_FOR_REVISION','BLOCKED','EXTENSION_REQUESTED')
+                    and exists(select 1 from team_stage s where s.tenant_id=v.tenant_id and s.task_id=v.id
+                    and s.submitted_by=v.owner and s.status='SUBMITTED')))
                 union all
                 select tenant_id,task_id,'COLLABORATOR' from team_collaborator
                 where tenant_id in (:tenants) and username=:actor

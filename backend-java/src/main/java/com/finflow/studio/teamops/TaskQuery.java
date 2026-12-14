@@ -37,7 +37,12 @@ class TaskQuery {
             exists(select 1 from team_collaborator c
                     where c.tenant_id=t.tenant_id and c.task_id=t.id and c.username=:actor)
             """;
-    private static final String MINE = "(t.owner=:actor or " + COLLAB + " or (t.reviewer=:actor and t.status='SUBMITTED'))";
+    private static final String STAGE_REVIEW = """
+            (t.reviewer=:actor and t.status in ('IN_PROGRESS','RETURNED_FOR_REVISION','BLOCKED','EXTENSION_REQUESTED','SUBMITTED')
+              and exists(select 1 from team_stage s where s.tenant_id=t.tenant_id and s.task_id=t.id
+                   and s.status='SUBMITTED' and s.submitted_by=t.owner))
+            """;
+    private static final String MINE = "(t.owner=:actor or " + COLLAB + " or (t.reviewer=:actor and t.status='SUBMITTED') or " + STAGE_REVIEW + ")";
     private static final List<String> RISKS = List.of("BLOCKED","OVERDUE","DUE","STALE","DEPENDENCY",
             "EXTENSION_REQUESTED","REJECTED_CLAIM");
 
@@ -119,11 +124,17 @@ class TaskQuery {
         String support = "(" + sel.manage + " and t.status='BLOCKED' and t.owner<>:actor";
         f.put("NEEDS_HELP",support + " and not " + guided + ")");
         f.put("WAITING_REPLY",support + " and " + guided + ")");
+        f.put("MY_RESPONSE","(t.owner=:actor and t.status='BLOCKED' and " + guided + ")");
         f.put("MY_REVIEW","(t.reviewer=:actor and t.status='SUBMITTED')");
         f.put("MY_APPROVAL","(" + sel.manage + " and t.status='EXTENSION_REQUESTED' and t.owner<>:actor)");
         f.put("REASSIGN","(" + sel.manage + " and t.status in ('UNASSIGNED','REJECTED_CLAIM'))");
+        f.put("STAGE_REVIEW", STAGE_REVIEW);
+        f.put("DELEGATED", "(" + OPEN + " and t.creator=:actor and t.owner<>'' and t.owner<>:actor)");
+        f.put("DELEGATED_RISK","(" + f.get("DELEGATED") + " and " + f.get("RISK") + ")");
+        f.put("MY_NEXT","(t.owner=:actor and (t.status='PENDING_CLAIM' or (t.status in ('IN_PROGRESS','RETURNED_FOR_REVISION') and not "
+                + DEPENDENCY + ")))");
         f.put("PRIORITY", "(" + String.join(" or ", f.get("NEEDS_HELP"), f.get("MY_APPROVAL"),
-                f.get("MY_REVIEW"), f.get("REASSIGN")) + ")");
+                f.get("MY_REVIEW"), f.get("REASSIGN"), STAGE_REVIEW) + ")");
         f.put("DECISION","((t.reviewer=:actor and t.status='SUBMITTED') or (" + sel.manage +
                 " and (t.status in ('BLOCKED','REJECTED_CLAIM','EXTENSION_REQUESTED','UNASSIGNED') or " + OVERDUE + ")))");
         return f;
@@ -285,6 +296,65 @@ class TaskQuery {
                 dimension.equals("owner") ? key : "",rs.getLong(4) + (old == null ? 0 : old.total()),
                 rs.getLong(5) + (old == null ? 0 : old.accepted()),rs.getLong(6) + (old == null ? 0 : old.risk()),
                 rs.getLong(7) + (old == null ? 0 : old.formal()),rs.getLong(8) + (old == null ? 0 : old.progressSum())));
+    }
+
+    TeamToday.Queue focus(TeamDirectory.Scope scope, Instant asOf) {
+        var sel = authorized(scope);
+        var f = filters(sel,asOf);
+        var ranked = new StringBuilder("case ");
+        var order = List.of("NEEDS_HELP","MY_APPROVAL","MY_REVIEW","STAGE_REVIEW","REASSIGN",
+                "MY_RESPONSE","MY_NEXT","WAITING_REPLY","DELEGATED_RISK");
+        for (int i = 0; i < order.size(); i++)
+            ranked.append("when ").append(f.get(order.get(i))).append(" then ").append(i).append(" ");
+        ranked.append("else 99 end");
+        var counts = new HashMap<String,Long>();
+        var items = db.query("""
+                select ranked.*,sum(case when category<99 then 1 else 0 end) over() as total,
+                    sum(delegated) over() as assigned,sum(at_risk) over() as risks from (
+                select t.id,t.title,t.owner,t.priority,t.status,t.due_at,t.version,
+                """ + ranked + " as category,case when " + f.get("DELEGATED") + " then 1 else 0 end as delegated,"
+                + "case when " + f.get("DELEGATED_RISK") + " then 1 else 0 end as at_risk"
+                + " from team_task t" + sel.where + " and " + OPEN + """
+                ) ranked where category<99 or delegated=1
+                order by case when category<5 then 0 when category=99 then 2 else 1 end,
+                    priority,due_at nulls last,category,id limit 10
+                """,sel.args,(rs,i) -> {
+            if (i == 0) for (String key : List.of("total","assigned","risks")) counts.put(key,rs.getLong(key));
+            int rank = rs.getInt("category");
+            return new TeamToday.Focus(rs.getString("id"),rs.getString("title"),rs.getString("owner"),
+                    rs.getString("priority"),rs.getString("status"),instant(rs,"due_at"),
+                    rs.getLong("version"),rank == 99 ? "DELEGATED" : order.get(rank));
+        });
+        return new TeamToday.Queue(items.stream().filter(t -> !t.reason().equals("DELEGATED")).toList(),
+                counts.getOrDefault("total",0L),counts.getOrDefault("assigned",0L),
+                counts.getOrDefault("risks",0L));
+    }
+
+    // Only the latest meaningful change per currently readable task. No notes, quoted
+    // messages or people from private upstream tasks enter this projection.
+    TeamToday.Changes changes(TeamDirectory.Scope scope, long since, long until, int page) {
+        var sel = authorized(scope);
+        sel.args.put("since",since);
+        sel.args.put("until",until);
+        sel.args.put("offset",(page-1L)*20);
+        var total = new long[]{0};
+        var items = db.query("""
+                select newest.*,count(*) over() as total from (
+                  select t.id,t.title,t.status,e.actor,e.action,e.created_at,e.change_revision,
+                    row_number() over(partition by t.id order by e.change_revision desc,e.id) as rn
+                  from team_task t join team_event e on e.tenant_id=t.tenant_id and e.aggregate_id=t.id
+                """ + sel.where + """
+                  and e.kind='task' and e.change_revision>:since and e.change_revision<=:until and e.actor<>:actor
+                  and e.action in ('CONFIRM','ASSIGN','REJECT','CLAIM','PROGRESS','BLOCK','RESUME','EXTEND',
+                    'APPROVE_EXTENSION','DENY_EXTENSION','SUBMIT','ACCEPT','RETURN','CANCEL','HANDOVER',
+                    'GUIDANCE','STAGE_PLAN','STAGE_SUBMIT','STAGE_VERIFY','STAGE_RETURN','DEPENDENCY_READY')
+                ) newest where rn=1 order by change_revision desc,id limit 20 offset :offset
+                """,sel.args,(rs,i) -> {
+            total[0] = rs.getLong("total");
+            return new TeamToday.Change(rs.getString("id"),rs.getString("title"),rs.getString("status"),
+                    rs.getString("actor"),rs.getString("action"),instant(rs,"created_at"));
+        });
+        return new TeamToday.Changes(items,total[0]);
     }
 
     Map<String,Long> loads(TeamDirectory.Scope scope) {

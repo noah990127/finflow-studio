@@ -68,8 +68,11 @@ public class TeamEvents {
         String event = db.queryForObject("""
                 select id from team_event where tenant_id=? and actor=? and request_id=? and kind=''
                 """, String.class, tenant, actor, requestId);
-        db.update("update team_event set kind=?,aggregate_id=?,action=?,details=? where tenant_id=? and id=?",
-                kind, aggregateId, action, json.writeValueAsString(details), tenant, event);
+        db.update("""
+                update team_event set kind=?,aggregate_id=?,action=?,details=?,
+                change_revision=case when ?='task' then (select revision+1 from team_tenant where id=?) end
+                where tenant_id=? and id=?
+                """, kind, aggregateId, action, json.writeValueAsString(details), kind, tenant, tenant, event);
         Instant now = Instant.now();
         var receivers = recipients.stream().filter(s -> s != null && !s.isBlank() && !s.equals(actor)).distinct().toList();
         if (!receivers.isEmpty()) {
@@ -88,6 +91,46 @@ public class TeamEvents {
             int changed = Set.of("tenant","project","unit","member").contains(kind) ? 1 : 0;
             db.update("update team_tenant set revision=revision+1,directory_revision=directory_revision+? where id=?",changed,tenant);
         }
+    }
+
+    // Under the ACCEPT lock. One batch shares the acceptance revision. The event
+    // references only the downstream task, never its (possibly private) prerequisite.
+    void dependenciesReady(String tenant, String accepted, java.util.function.Supplier<Set<String>> eligible) {
+        record Receipt(String task, String owner, String event) {}
+        var receipts = db.query("""
+                select t.id,t.owner from team_dependency link join team_task t
+                  on t.tenant_id=link.tenant_id and t.id=link.task_id
+                where link.tenant_id=? and link.depends_on=? and t.owner<>''
+                  and t.status in ('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION','EXTENSION_REQUESTED')
+                  and not exists (select 1 from team_dependency dep join team_task p
+                      on p.tenant_id=dep.tenant_id and p.id=dep.depends_on
+                      where dep.tenant_id=t.tenant_id and dep.task_id=t.id and p.status<>'ACCEPTED')
+                """, (rs,i) -> new Receipt(rs.getString(1),rs.getString(2),UUID.randomUUID().toString()),tenant,accepted);
+        if (receipts.isEmpty()) return;
+        var members = eligible.get();
+        receipts.removeIf(r -> !members.contains(r.owner()));
+        if (receipts.isEmpty()) return;
+        var now = java.sql.Timestamp.from(Instant.now());
+        db.batchUpdate("""
+                insert into team_event(id,tenant_id,actor,kind,aggregate_id,action,details,request_id,request_hash,created_at,change_revision)
+                values(?,?,'@teamops','task',?,'DEPENDENCY_READY','{}',?,?,?,(select revision from team_tenant where id=?))
+                """, receipts,100,(ps,r) -> {
+            ps.setString(1,r.event());
+            ps.setString(2,tenant);
+            ps.setString(3,r.task());
+            ps.setString(4,"dependency-ready:"+r.task());
+            ps.setString(5,digest(r.task()));
+            ps.setTimestamp(6,now);
+            ps.setString(7,tenant);
+        });
+        db.batchUpdate("insert into team_notice(id,tenant_id,event_id,recipient,created_at) values(?,?,?,?,?)",
+                receipts,100,(ps,r) -> {
+            ps.setString(1,UUID.randomUUID().toString());
+            ps.setString(2,tenant);
+            ps.setString(3,r.event());
+            ps.setString(4,r.owner());
+            ps.setTimestamp(5,now);
+        });
     }
 
     private static String digest(String text) {

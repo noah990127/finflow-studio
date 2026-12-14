@@ -11,7 +11,7 @@ import TaskCollection from './TaskCollection.vue'
 import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope }>()
+const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string }>()
 const emit = defineEmits<{ open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
 const manager = computed(() => !!(props.directory.managedUnits.length || props.directory.managedProjects.length))
 const dashboard = props.mode === 'overview'
@@ -27,7 +27,7 @@ const busy = ref(true)
 const error = ref('')
 const scope = ref<TaskScope>({ ...props.scope })
 const params = computed(() => taskQuery(scope.value, mine))
-const filter = ref(props.mode === 'tasks' ? 'ALL' : 'OPEN')
+const filter = ref(props.initialFilter || (props.mode === 'tasks' ? 'ALL' : 'OPEN'))
 const search = ref('')
 const query = ref('')
 const units = computed(() => indexUnits(props.directory.units, []).rows)
@@ -47,7 +47,7 @@ const counts = computed(() => result.value?.counts ?? {})
 const totals = computed(() => progressTotals(result.value?.groups ?? []))
 const progress = computed(() => executionProgress(totals.value))
 const attention = computed(() => {
-  const focus = ['NEEDS_HELP', 'MY_APPROVAL', 'MY_REVIEW', 'REASSIGN'].filter(k => counts.value[k])
+  const focus = ['NEEDS_HELP', 'MY_APPROVAL', 'MY_REVIEW', 'STAGE_REVIEW', 'REASSIGN'].filter(k => counts.value[k])
   if (focus.length) return focus
   return ['WAITING_REPLY', 'OVERDUE', 'STALE', 'TODAY'].filter(k => counts.value[k])
 })

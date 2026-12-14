@@ -33,6 +33,10 @@ class TeamTaskTest extends TeamDatabaseTest {
     @Autowired TeamOrgService org;
     @Autowired TaskService tasks;
     @Autowired TeamAnalysis analytics;
+    @Autowired TeamToday today;
+    @Autowired TeamDecisionBrief decisionBrief;
+    @Autowired TeamNotices notices;
+    @Autowired TeamTools tools;
     @Autowired JdbcTemplate db;
     @Autowired JsonMapper json;
     String tenant, child, dept, staff, manager, other, project;
@@ -78,6 +82,101 @@ class TeamTaskTest extends TeamDatabaseTest {
     }
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
+
+    @Test void inferenceIsOffByDefaultAndOnlyAllowsMinimalInputsAndDraftFields() {
+        var t = tasks.create(tenant,input(true,key())).task();
+        assertThat(decisionBrief.config(tenant)).containsEntry("enabled",false);
+        assertThatThrownBy(() -> decisionBrief.draft(tenant,t.id,new TeamDecisionBrief.Request(key(),t.version,"选择哪个时点",true)))
+                .isInstanceOf(AccessDeniedException.class);
+        t.title = "给小林复核报表";
+        t.lastNote = "私人讨论";
+        var inputs = TeamDecisionBrief.input("咨询 alice@example.org 或 https://internal.org",t,Map.of(staff,"小林"));
+        assertThat(inputs).containsOnlyKeys("title","question","criteria");
+        assertThat(inputs.toString()).doesNotContain("小林","internal.org","example.org","私人讨论","任务说明",staff);
+        var content = """
+                {"options":[{"title":"分批","impact":"先验证口径"},{"title":"一次完成","impact":"需冻结数据"}],
+                 "recommendation":"建议分批，先核对源表"}
+                """;
+        assertThat(decisionBrief.validate(content,"a").options()).hasSize(2);
+        for (var bad : List.of(content.replace("分批","一次完成"),content.replace("先验证口径","https://invalid.org"),
+                content.replace("\"options\"","\"choice\":0,\"options\""),content.replace("\"需冻结数据\"","true")))
+            assertThatThrownBy(() -> decisionBrief.validate(bad,"a")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void reviewDoesNotSwallowConcurrentUpdatesExposeUnrelatedTasksOrMoveBack() {
+        var mark = new TeamToday.Mark(today.today(tenant).revision(),key(),true);
+        today.mark(tenant,mark);
+        var t = tasks.create(tenant,input(true,key())).task();
+        assertThat(today.today(tenant).queue().assigned()).isOne();
+        assertThat(analytics.brief(tenant,"我交办的","","","",false).sources()).hasSize(1);
+        TeamToday.Digest before;
+        try (var ignored = ActorContext.bind(staff)) {
+            var view = today.today(tenant);
+            assertThat(view.queue().items().getFirst().reason()).isEqualTo("MY_NEXT");
+            assertThat(view.lastReview()).isNull();
+            today.mark(tenant,new TeamToday.Mark(view.revision(),key(),true));
+            t = act(t,"CLAIM",Map.of());
+        }
+        before = today.today(tenant);
+        assertThat(before.changes().items().getFirst().action()).isEqualTo("CLAIM");
+        try (var ignored = ActorContext.bind(staff)) {
+            t = act(t,"BLOCK",Map.of("reason","请确认缺口"));
+        }
+        today.mark(tenant,new TeamToday.Mark(before.revision(),key(),true));
+        today.mark(tenant,mark);
+        today.mark(tenant,new TeamToday.Mark(mark.revision(),key(),true));
+        var after = today.today(tenant);
+        assertThat(after.changes().items()).singleElement().satisfies(c -> assertThat(c.action()).isEqualTo("BLOCK"));
+        assertThat(after.queue().items().getFirst().reason()).isEqualTo("NEEDS_HELP");
+        assertThat(after.queue().risks()).isOne();
+        assertThat(today.changes(tenant,after.since(),after.revision(),1)).isEqualTo(after.changes());
+        assertThatThrownBy(() -> today.mark(tenant,new TeamToday.Mark(after.revision()+1,key(),true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> today.changes(tenant,0,after.revision(),1)).isInstanceOf(IllegalStateException.class);
+        for (var tool : List.of("team.get_today","project.get_objective_risks","playbook.search","decision.search","task.get_stages"))
+            assertThat(tools.invoke(tenant,tool,tool.equals("task.get_stages") ? Map.of("id",t.id) : Map.of(),""))
+                    .containsEntry("success",true);
+        try (var ignored = ActorContext.bind(other)) {
+            assertThat(today.today(tenant).queue().total()).isZero();
+            assertThatThrownBy(() -> tools.invoke(tenant,"task.get_stages",Map.of("id",after.queue().items().getFirst().id()),""))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
+    @Test void lastAcceptanceNotifiesDownstreamOwnerOnceWithoutExposingPrerequisites() {
+        var upstream = new ArrayList<Task>();
+        for (int i=0;i<2;i++) {
+            var source = tasks.create(tenant,new Input("仅上游可见","",child,"",null,List.of(),manager,"default",
+                    List.of(),"P1",due,"核验记录",null,null,key(),true)).task();
+            try (var ignored = ActorContext.bind(manager)) {
+                upstream.add(act(act(source,"CLAIM",Map.of()),"SUBMIT",Map.of("note","完成","noEvidenceReason","现场查看")));
+            }
+        }
+        var t = tasks.create(tenant,new Input("整理结论","",child,"",null,upstream.stream().map(p -> p.id).toList(),
+                staff,manager,List.of(),"P2",due,"提交记录",null,null,key(),true)).task();
+        act(upstream.getFirst(),"ACCEPT",Map.of());
+        try (var ignored = ActorContext.bind(staff)) {
+            assertThat(tasks.detail(tenant,t.id).dependencies()).isEmpty();
+            assertThat(notices.inbox(tenant,1,50,true).items()).noneMatch(n -> n.action().equals("DEPENDENCY_READY"));
+            act(t,"CLAIM",Map.of());
+            assertThat(list("MY_NEXT").total()).isZero();
+            today.mark(tenant,new TeamToday.Mark(today.today(tenant).revision(),key(),true));
+        }
+        var accept = command(upstream.getLast(),"ACCEPT",Map.of());
+        for (int i=0;i<2;i++) tasks.act(tenant,upstream.getLast().id,accept);
+        try (var ignored = ActorContext.bind(staff)) {
+            assertThat(list("MY_NEXT").total()).isOne();
+            assertThat(today.today(tenant).changes().items()).singleElement().satisfies(change -> {
+                assertThat(change.id()).isEqualTo(t.id);
+                assertThat(change.action()).isEqualTo("DEPENDENCY_READY");
+            });
+            assertThat(notices.inbox(tenant,1,50,true).items()).filteredOn(n -> n.action().equals("DEPENDENCY_READY"))
+                    .singleElement().satisfies(n -> {
+                        assertThat(n.aggregateId()).isEqualTo(t.id);
+                        assertThat(n.title()).doesNotContain("仅上游可见");
+                    });
+        }
+    }
 
     @Test void executionRollsUpVisibleFormalTasksIndependentlyOfAcceptanceAndPagination() {
         var tracked = tasks.create(tenant,input(true,key())).task();
@@ -336,9 +435,11 @@ class TeamTaskTest extends TeamDatabaseTest {
                         assertThat(notices.canDeliver(tenant,n.id())).isFalse();
                     });
             assertThat(tasks.detail(tenant,guided.id).history().getFirst().note()).isEqualTo(note);
+            assertThat(today.today(tenant).queue().items().getFirst().reason()).isEqualTo("MY_RESPONSE");
             var resumed = act(guided,"RESUME",Map.of());
             assertThat(resumed.status).isEqualTo("IN_PROGRESS");
             act(resumed,"BLOCK",Map.of("reason","再次缺少字段映射"));
+            assertThat(list("MY_RESPONSE").total()).isZero();
         }
         try (var ignored = ActorContext.bind(manager)) {
             assertThat(list("NEEDS_HELP").total()).isOne();
