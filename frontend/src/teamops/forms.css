@@ -58,3 +58,8 @@
 }
 .tf-form textarea.title-text { field-sizing: content; max-height: 166px; }
 .tf-form .el-select__placeholder { pointer-events: none; }
+
+.ux-surface.tf-form { line-height: 1.5; }
+.ux-surface.tf-form :is(.tf-field, .tf-meta, .tf-check, .tf-error, .tf-alert, .tf-hint) { font-size: var(--font-body); }
+.ux-surface.tf-form :is(.tf-link, .tf-btn) { font-size: var(--font-control); min-height: 36px; line-height: 1.5; white-space: normal; }
+.ux-surface.tf-form .ux-caption { font-size: var(--font-caption); }

@@ -14,7 +14,13 @@ const sections = computed(() => {
   return [{ name: '', items: props.tasks }]
 })
 
+function submitted(task: Task) {
+  return task.status === 'SUBMITTED' || task.status === 'ACCEPTED'
+}
+
 function nextAction(task: Task) {
+  if (task.actions.includes('GUIDANCE')) return '给出协调意见'
+  if (task.actions.includes('ASSIGN') && ['UNASSIGNED','REJECTED_CLAIM'].includes(task.status)) return '安排负责人'
   if (task.actions.includes('CLAIM')) return '去认领'
   if (task.actions.includes('ACCEPT')) return '去验收'
   if (task.actions.includes('RESUME')) return '处理阻塞'
@@ -48,11 +54,12 @@ function nextAction(task: Task) {
         </span>
         <span class="phase">
           <span :class="['badge', task.status]">{{ statusLabels[task.status] || task.status }}</span>
-          <span v-if="!['DRAFT','PENDING_CONFIRMATION','CANCELLED','UNASSIGNED'].includes(task.status)" class="meter" title="人工填报进度">
-            <span><i :style="{width: task.progress + '%'}"/></span>{{ task.progress }}%
+          <span v-if="!['DRAFT','PENDING_CONFIRMATION','CANCELLED','UNASSIGNED'].includes(task.status)" class="meter"
+            :title="submitted(task) ? '已提交，执行进展按 100% 计算。最近填报 ' + task.progress + '%' : '最近填报进度'">
+            <span><i :style="{width: (submitted(task) ? 100 : task.progress) + '%'}"/></span>{{ submitted(task) ? 100 : task.progress }}%
           </span>
         </span>
-        <span v-if="mine && nextAction(task)" class="next">{{ nextAction(task) }}</span>
+        <span v-if="nextAction(task) && (mine || ['BLOCKED','EXTENSION_REQUESTED','SUBMITTED','UNASSIGNED','REJECTED_CLAIM'].includes(task.status))" class="next">{{ nextAction(task) }}</span>
         <ChevronRight :size="15" color="#8497af"/>
       </button>
     </section>

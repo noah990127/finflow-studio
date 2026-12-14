@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
-import { acceptance, indexUnits } from './directory'
+import { indexUnits } from './directory'
 import { namesOf, scopeOf } from './labels'
-import type { Directory, Group, TaskScope } from './types'
+import { executionProgress, type Directory, type Group, type TaskScope } from './types'
 import TeamPager from './TeamPager.vue'
 const props = defineProps<{ directory: Directory; groups: Group[]; unitId?: string }>()
 defineEmits<{ drill: [scope: TaskScope, filter: string] }>()
@@ -21,7 +21,8 @@ const order = computed(() => props.groups
   .sort((a, b) => b.risk - a.risk || b.total - a.total || names.value.group(a).localeCompare(names.value.group(b), 'zh-CN')))
 const page = ref(1)
 const size = 8
-const visible = computed(() => order.value.slice((page.value - 1) * size, page.value * size))
+const visible = computed(() => order.value.slice((page.value - 1) * size, page.value * size)
+  .map(item => ({ item, progress: executionProgress(item) })))
 watch([dimension, () => props.unitId], () => { page.value = 1 })
 watch(order, rows => { if (rows.length <= (page.value - 1) * size) page.value = 1 })
 function name(group: Group) {
@@ -39,15 +40,16 @@ function name(group: Group) {
       </div>
     </header>
     <p class="team-muted">
-      已验收 / 正式任务，按风险数量排序。{{ dimension === 'unit' ? '上级包含下级，勿重复加总。' : '' }}
+      进展按正式任务等权平均，按风险数量排序。{{ dimension === 'unit' ? '上级已包含下级。' : '' }}
     </p>
     <div v-if="!visible.length" class="team-empty">当前范围暂无任务</div>
-    <article v-for="item in visible" :key="item.unitId + item.projectId + item.owner">
+    <article v-for="{item, progress} in visible" :key="item.unitId + item.projectId + item.owner">
       <button class="group" @click="$emit('drill', scopeOf(item), 'ALL')" :title="'查看' + name(item) + '的全部 ' + item.total + ' 项任务'">
         <span class="main"><strong>{{ name(item) }}</strong><ChevronRight :size="14"/></span>
         <span class="sub">
-          <span class="bar"><i :style="{width: (acceptance(item) ?? 0) + '%'}"/></span>
-          {{ item.accepted }} / {{ item.formal }}
+          <span class="bar"><i :style="{width: (progress ?? 0) + '%'}"/></span>
+          <b>{{ progress == null ? '—' : progress + '%' }}</b>
+          <span>已验收 {{ item.accepted }} / {{ item.formal }}</span>
         </span>
       </button>
       <button v-if="item.risk" class="risk" :aria-label="name(item) + '有 ' + item.risk + ' 项风险任务'" @click="$emit('drill', scopeOf(item), 'RISK')">
@@ -71,9 +73,10 @@ article { border-top: 1px solid #edf1f5; gap: 16px; }
 .main { gap: 5px; }
 .main strong { overflow: hidden; font-weight: 580; text-overflow: ellipsis; white-space: nowrap; }
 .main svg { color: #8a99ae; flex-shrink: 0; }
-.sub { font-size: 12px; gap: 12px; color: #677993; margin-top: 7px; font-variant-numeric: tabular-nums; }
-.bar { display: block; max-width: 150px; flex: 1; height: 5px; overflow: hidden; background: #e7edf5; border-radius: 8px; }
-.bar i { display: block; background: #318579; height: 100%; border-radius: 8px; }
-.risk { border: 0; color: #ad4929; background: #fff2eb; font-size: 12px; padding: 4px 7px; border-radius: 5px; }
+.sub { font-size: 12px; gap: 5px 8px; color: #5a6c86; margin-top: 7px; font-variant-numeric: tabular-nums; flex-wrap: wrap; overflow-wrap: anywhere; }
+.sub b { color: #215fc8; font-weight: 580; }
+.bar { display: block; max-width: 150px; flex: 1 0 32px; height: 5px; overflow: hidden; background: #e7edf5; border-radius: 8px; }
+.bar i { display: block; background: #3674d4; height: 100%; border-radius: 8px; }
+.risk { border: 0; color: #ad4929; background: #fff2eb; font-size: 12px; padding: 4px 7px; border-radius: 5px; max-width: 40%; overflow-wrap: anywhere; }
 .risk:hover { color: #923411; background: #ffe4d5; }
 </style>

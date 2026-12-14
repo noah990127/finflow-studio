@@ -12,6 +12,9 @@ import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
+import ConnectorAction from './ConnectorAction.vue'
+import PrivateSnippet from './PrivateSnippet.vue'
+import { useConnectors } from './useConnectors'
 import './forms.css'
 
 const props = defineProps<{
@@ -22,11 +25,17 @@ const emit = defineEmits<{
   assist: [task: Task]; close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
 }>()
 const names = computed(() => namesOf(props.directory))
+const { connectors, connectorError, retryConnectors } = useConnectors(() => props.directory)
 const detail = ref<TaskDetail>()
 const task = computed(() => detail.value?.task)
 const source = computed(() => detail.value?.source)
 const actions = computed(() => task.value ? nextActions(task.value) : [])
 const history = computed(() => [...(detail.value?.history || [])].sort((a, b) => b.version - a.version))
+const guidance = computed(() => {
+  if (task.value?.status !== 'BLOCKED') return
+  const latest = history.value.find(h => ['GUIDANCE', 'BLOCK', 'ASSIGN'].includes(h.action))
+  return latest?.action === 'GUIDANCE' ? latest : undefined
+})
 const pending = computed(() => history.value.find(h => h.action === 'SUBMIT'))
 const maySplit = computed(() => task.value?.actions.includes('CANCEL')
   && !['DRAFT', 'PENDING_CONFIRMATION', 'SUBMITTED'].includes(task.value.status))
@@ -61,7 +70,7 @@ watch(() => props.personalProjectId, () => {
 const comment = ref('')
 const activityLimit = ref(20)
 const dateChange = computed(() => ['APPROVE_EXTENSION', 'DENY_EXTENSION'].includes(action.value))
-const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION'].includes(action.value))
+const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION', 'GUIDANCE'].includes(action.value))
 const showEvidence = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN'].includes(action.value))
 const label = (id: string) => id === 'ASSIGN' && task.value?.owner ? '改派负责人' : actionLabels[id] || id
 const negative = ['DENY_EXTENSION', 'RETURN', 'CANCEL', 'REJECT']
@@ -168,7 +177,7 @@ async function execute() {
     const result = await write<TaskDetail>(props.tenant, path() + '/actions', body)
     detail.value = result
     stopEditing()
-    ElMessage.success(id === 'REMIND' ? '已提醒负责人跟进' : (statusLabels[result.task.status] || '任务已更新') + ' · 已同步')
+    ElMessage.success(id === 'GUIDANCE' ? '协调意见已通知负责人' : id === 'REMIND' ? '已提醒负责人跟进' : (statusLabels[result.task.status] || '任务已更新') + ' · 已同步')
     emit('saved', result.task.id)
   } catch (e) {
     comment.value = message(e)
@@ -237,10 +246,21 @@ function historyLabel(entry: Activity) {
         <details v-if="source?.text">
           <summary>会议依据 · {{ source.speaker || '发言人未标注' }} {{ source.at }}</summary>
           <blockquote>{{ source.text }}</blockquote>
-          <button class="tf-link" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
+          <p v-if="task.sourceType === 'welink_auto'" class="tf-meta">已根据主持人授权自动派发。此处仅展示相关发言。</p>
+          <button v-else class="tf-link" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
         </details>
         <div class="tf-stack task-progress">
-          <div class="tf-between tf-row"><span class="tf-meta">人工进度</span><strong>{{ task.progress }}%</strong></div>
+          <div class="tf-between tf-row">
+            <div class="tf-row">
+              <span class="tf-meta">人工进度</span>
+              <button v-if="connectorError" class="tf-link" @click="retryConnectors">重新读取任务服务</button>
+              <ConnectorAction v-if="connectors?.wetask && !action && task.projectId && task.owner"
+                :key="task.id" destination="wetask" :tenant="tenant" :id="task.id" :version="task.version"
+                :task="{ title: task.title, owner: accountLabel(task.owner), project: names.project(task.projectId) }"
+                :revision="revision" @refresh="load" />
+            </div>
+            <strong>{{ task.progress }}%</strong>
+          </div>
           <progress :value="task.progress" max="100" aria-label="人工进度" />
           <p v-if="task.requestedDueAt" class="tf-alert">申请延期至 {{ dateTime(task.requestedDueAt) }}</p>
           <div v-if="task.status === 'SUBMITTED' && pending" class="tf-card">
@@ -255,6 +275,11 @@ function historyLabel(entry: Activity) {
             <p v-else-if="pending.noEvidenceReason" class="tf-meta">无需交付物 · {{ pending.noEvidenceReason }}</p>
           </div>
           <p v-else-if="task.lastNote" class="tf-pre">{{ task.lastNote }}</p>
+          <div v-if="guidance" class="tf-hint">
+            <strong>{{ actorName(guidance.actor) }}的协调意见</strong>
+            <p class="tf-pre">{{ guidance.note }}</p>
+            <small>{{ task.owner === actor ? '问题解决后，请点「解除阻塞」并更新进展。' : '等待负责人确认恢复执行' }}</small>
+          </div>
         </div>
         <div v-if="!action && actions.length" class="tf-row">
           <button v-for="(name, i) in actions.slice(0, 2)" :key="name" class="tf-btn" :class="{ primary: !i && !negative.includes(name) }"
@@ -303,10 +328,12 @@ function historyLabel(entry: Activity) {
             <textarea v-model="form.reason" rows="2" maxlength="2000" />
           </label>
           <label v-if="showNote" class="tf-field">
-            <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : '处理意见（可选）' }}</span>
-            <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '写下已完成的工作，明确的百分比会自动填入下方' : ''"
+            <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : action === 'GUIDANCE' ? '协调意见' : '处理意见（可选）' }}</span>
+            <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '写下已完成的工作，明确的百分比会自动填入下方' : action === 'GUIDANCE' ? '写明决定、可用资源或下一步安排。负责人会收到通知。' : ''"
               rows="3" maxlength="2000" />
           </label>
+          <PrivateSnippet v-if="action === 'PROGRESS' || action === 'SUBMIT'" :tenant="tenant" :key="task.id + action"
+            :chat="connectors?.chat" :project-id="task.projectId" :targets="directory.projects" :disabled="busy || !!latest" :current="form.note" :max="2000" @insert="form.note = $event" />
           <template v-if="action === 'PROGRESS'">
             <div class="tf-grid">
               <label class="tf-field"><span>人工进度（%）</span>

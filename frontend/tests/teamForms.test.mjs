@@ -94,3 +94,17 @@ test('handover demands a reason, an independent reviewer and an explicit complet
     assert.throws(() => actionBody('HANDOVER', task, { ...fields, collaborators }))
   }
 })
+
+test('guidance appears only when authorized and submits the reviewed text and version', () => {
+  assert.deepEqual(nextActions({ actions: ['HANDOVER', 'CANCEL', 'REMIND', 'GUIDANCE'] }),
+    ['GUIDANCE', 'REMIND', 'HANDOVER', 'CANCEL'])
+  assert.deepEqual(nextActions({ actions: ['RESUME'] }), ['RESUME'])
+  const fields = { ...newAction(75), reason: '旧原因', evidenceUrl: 'https://example.org', owner: 'ray' }
+  for (const note of ['', '  ', '内\0容', '甲'.repeat(2001)]) {
+    assert.throws(() => actionBody('GUIDANCE', task, { ...fields, note }), /协调意见/)
+  }
+  for (const note of ['核', '请与数据组核对字段', '甲'.repeat(2000)]) {
+    assert.deepEqual(actionBody('GUIDANCE', task, { ...fields, note: ' ' + note + ' ' }),
+      { action: 'GUIDANCE', version: 8, confirmed: true, note })
+  }
+})

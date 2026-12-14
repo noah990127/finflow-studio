@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { CalendarClock, CheckCircle2, Circle, Flag, Kanban, List, Pencil, Plus, X } from 'lucide-vue-next'
+import ProjectGroups from './ProjectGroups.vue'
+import { useConnectors } from './useConnectors'
 import DirectoryEditor from './DirectoryEditor.vue'
 import { write } from './api'
 import { dateTime, namesOf } from './labels'
 import { acceptance, indexUnits, projectChoices } from './directory'
 import { toInstant, toLocal } from './formSupport'
-import type { Directory, Group, Project, TaskScope } from './types'
+import { executionProgress, type Directory, type Group, type Project, type TaskScope } from './types'
 
 const props = defineProps<{ directory: Directory, account: string, groups?: Group[] | null, projectId?: string }>()
 const emit = defineEmits<{ changed: [], clear: [], drill: [scope: TaskScope], create: [scope: TaskScope] }>()
@@ -46,7 +48,7 @@ const matches = computed(() => {
   }).map(project => {
     const group = stats.value.get(project.id)
     return {
-      project, group, accepted: acceptance(group),
+      project, group, accepted: acceptance(group), progress: executionProgress(group),
       milestones: [...project.milestones].sort((a,b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)),
     }
   })
@@ -66,6 +68,8 @@ const timeline = computed(() => matches.value.flatMap(({project, milestones}) =>
 watch([mode, status, search], () => { limit.value = 24 })
 
 const edit = ref<Project>()
+const { connectors } = useConnectors(() => props.directory)
+const groupProject = ref<Project>()
 const canAssign = computed(() => !!edit.value && managedUnits.value.has(edit.value.unitId))
 const choices = computed(() => projectChoices(props.directory, index.value, edit.value?.unitId || '', edit.value?.id || ''))
 const people = computed(() => choices.value.people.filter(m => m.value !== edit.value?.owner))
@@ -99,11 +103,12 @@ function open(project?: Project) {
   }
 }
 watch(managedProjects, projects => {
+  if (groupProject.value && !projects.has(groupProject.value.id)) groupProject.value = undefined
   if (edit.value?.id && !projects.has(edit.value.id)) edit.value = undefined
   if (edit.value && !edit.value.id && !managedUnits.value.size) edit.value = undefined
 })
 watch(() => props.directory.tenant.id, () => {
-  edit.value = undefined
+  edit.value = groupProject.value = undefined
   search.value = status.value = ''
 })
 function changeOwner(username: string) {
@@ -157,7 +162,7 @@ function saved() {
 </script>
 
 <template>
-  <section class="projects">
+  <section class="projects ux-surface">
     <header>
       <div class="modes" aria-label="项目视图">
         <button v-for="option in modes" :key="option.name" :aria-pressed="mode === option.name" @click="mode = option.name">
@@ -198,7 +203,7 @@ function saved() {
     <div v-else :class="{ board: mode === '看板' }">
       <section v-for="column in columns" :key="column.label" class="column">
         <h3 v-if="column.label">{{ column.label }} <small>{{ column.rows.length }}</small></h3>
-        <article v-for="{project:p, group, accepted, milestones} in column.rows.slice(0, limit)" :key="p.id" class="team-box">
+        <article v-for="{project:p, group, accepted, progress, milestones} in column.rows.slice(0, limit)" :key="p.id" class="team-box">
           <div class="top">
             <div class="summary">
               <div class="heading">
@@ -210,16 +215,17 @@ function saved() {
             </div>
             <div v-if="groups" class="progress">
               <div>
-                <b>已验收 {{ group?.accepted || 0 }} / {{ group?.formal || 0 }}</b>
+                <b>执行进展 {{ progress == null ? '—' : progress + '%' }}</b>
+                <small>计划 {{ p.plannedProgress }}%</small>
                 <small v-if="group?.risk" class="risk">{{ group.risk }} 项风险</small>
               </div>
-              <div class="meter" title="已验收 / 可见正式任务（不计草稿和取消），竖线表示计划进度">
-                <span :style="{ width: (accepted || 0) + '%' }" />
+              <div class="meter" title="可见正式任务的平均进展。待验收与已验收按 100% 计算，竖线表示计划进度。">
+                <span :style="{ width: (progress ?? 0) + '%' }" />
                 <i :style="{ left: p.plannedProgress + '%' }" />
               </div>
-              <small>验收率 {{ accepted == null ? '—' : accepted + '%' }} · 计划 {{ p.plannedProgress }}%</small>
+              <small>已验收 {{ group?.accepted || 0 }} / {{ group?.formal || 0 }} · 验收率 {{ accepted == null ? '—' : accepted + '%' }}</small>
             </div>
-            <small v-else>计划 {{ p.plannedProgress }}% · 验收统计待同步</small>
+            <small v-else>计划 {{ p.plannedProgress }}% · 任务统计待同步</small>
           </div>
           <footer>
             <details>
@@ -236,6 +242,7 @@ function saved() {
               <button class="team-link" @click="emit('drill', { projectId: p.id })">查看任务</button>
               <template v-if="managedProjects.has(p.id)">
                 <button v-if="!['ARCHIVED','COMPLETED'].includes(p.status)" class="team-link" @click="emit('create', { projectId:p.id, unitId:p.unitId })">安排任务</button>
+                <button v-if="connectors?.chat" class="team-link" @click="groupProject = p">关联 WeLink 群</button>
                 <button class="team-link" :title="'编辑项目 ' + p.name" @click="open(p)"><Pencil :size="14" />编辑</button>
               </template>
             </div>
@@ -245,6 +252,8 @@ function saved() {
       </section>
     </div>
 
+    <ProjectGroups v-if="groupProject && connectors?.chat" :key="groupProject.id" :tenant="directory.tenant.id"
+      :project="groupProject" @close="groupProject = undefined" />
     <DirectoryEditor v-if="edit" :title="edit.id ? '编辑项目' : '新建项目'" :submit-label="edit.id ? '保存' : '创建项目'"
       :review="review" :save="save" @close="edit = undefined" @saved="saved">
       <label class="full">项目名称<input v-model.trim="edit.name" class="team-input" maxlength="150" required autofocus /></label>
@@ -322,9 +331,10 @@ small { font-size: 12px; color: var(--text-muted); }
 .status.COMPLETED, .done { color: #087958; }
 .status.PAUSED, .risk { color: #a85a16; }
 .progress { width: clamp(220px, 28%, 310px); flex: none; }
-.progress > div { justify-content: space-between; }
+.progress > div { justify-content: space-between; flex-wrap: wrap; gap: 5px 10px; font-variant-numeric: tabular-nums; }
+.progress b { color: #184d9e; }
 .meter { position: relative; height: 6px; background: #e8eef8; border-radius: 4px; margin: 12px 0 8px; }
-.meter span { height: 100%; background: #258b75; border-radius: inherit; }
+.meter span { height: 100%; background: #3674d4; border-radius: inherit; }
 .meter i { position: absolute; height: 12px; width: 2px; background: #536985; transform: translateX(-1px); }
 footer { margin-top: 14px; padding-top: 14px; border-top: 1px solid #edf1f6; }
 details[open] { width: 100%; }

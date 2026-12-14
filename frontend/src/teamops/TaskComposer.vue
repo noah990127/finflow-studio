@@ -10,6 +10,8 @@ import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
 import type { Directory, Task, TaskDetail, TaskInput, TaskPage } from './types'
 import AssigneeField from './AssigneeField.vue'
 import ScopeFields from './ScopeFields.vue'
+import PrivateSnippet from './PrivateSnippet.vue'
+import { useConnectors } from './useConnectors'
 import './forms.css'
 
 const props = defineProps<{
@@ -25,6 +27,23 @@ const unitId = ref(fixed?.unitId ?? defaults.unitId)
 const projectId = ref(fixed?.projectId ?? defaults.projectId)
 const text = ref(props.seed || '')
 const allowModel = ref(true)
+const groupProject = ref('')
+const targets = computed(() => props.directory.projects.filter(p => props.directory.managedProjects.includes(p.id)))
+function insertSnippet(value: string, bound: string) {
+  if (bound) {
+    const project = targets.value.find(p => p.id === bound)
+    if (!project || (projectId.value && projectId.value !== bound)) {
+      ElMessage.error('请确认当前项目权限')
+      return
+    }
+    unitId.value = project.unitId
+    projectId.value = groupProject.value = bound
+  }
+  text.value = value
+  allowModel.value = false
+}
+watch(text, value => { if (!value && !cards.value.length) groupProject.value = '' })
+const { connectors } = useConnectors(() => props.directory)
 const busy = ref(false)
 const error = ref('')
 const mode = ref('')
@@ -168,7 +187,7 @@ onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
     <div class="tf-stack tf-form" :inert="busy && !!form">
       <div v-if="parent" class="tf-hint">父任务 · {{ parent.title }}</div>
       <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory"
-        :fixed="!!fixed || !!meeting" :disabled="busy || cards.length > 1" />
+        :fixed="!!fixed || !!meeting || !!groupProject" :disabled="busy || cards.length > 1" />
       <template v-if="!form">
         <label class="tf-field">
           <span>把安排说清楚，剩下的交给助手</span>
@@ -176,6 +195,9 @@ onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
             placeholder="谁来负责、做什么、何时交付？可以一次粘贴多条安排。"
             @keydown.ctrl.enter.prevent="analyze" @keydown.meta.enter.prevent="analyze" />
         </label>
+        <PrivateSnippet :tenant="tenant" :chat="connectors?.chat" :disabled="busy" :current="text"
+          :max="10000" :project-id="projectId" :targets="targets" :composing="!fixed && !meeting" @insert="insertSnippet" />
+        <p v-if="groupProject" class="tf-meta">已按群关联固定项目。清空安排后可切换项目。</p>
         <label class="tf-check"><input v-model="allowModel" type="checkbox" :disabled="busy" />允许使用组织配置的模型提取任务</label>
         <p class="tf-meta" role="status">{{ busy ? '正在整理任务、匹配负责人和时间…' : '整理后先展示草稿，由你确认再派发。' }}</p>
       </template>

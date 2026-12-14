@@ -8,8 +8,9 @@ import { message, unitPath } from './formSupport'
 import type { Directory } from './types'
 import TaskComposer from './TaskComposer.vue'
 import MeetingDraftBatch from './MeetingDraftBatch.vue'
+import ConnectorAction from './ConnectorAction.vue'
 
-const props = defineProps<{ tenant: string; actor: string; directory: Directory; record: Meeting }>()
+const props = defineProps<{ tenant: string; actor: string; directory: Directory; record: Meeting; outlook?: boolean; revision: number }>()
 const emit = defineEmits<{ changed: [meeting: Meeting]; refresh: []; open: [id: string]; saved: [id: string] }>()
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
@@ -32,6 +33,7 @@ const visibleMinutes = computed(() => prior.value ? revision.value?.minutes : pr
 const confirmed = computed(() => props.record.status === 'CONFIRMED')
 const segments = computed(() => new Map(props.record.segments.map(s => [s.id, s])))
 const proposals = computed(() => new Map(props.record.items.map(item => [item.segmentId, item])))
+const assigned = computed(() => Object.keys(props.record.linkedTasks || {}).length)
 const transcript = ref<HTMLDetailsElement>()
 const player = ref<HTMLAudioElement>()
 const playError = ref('')
@@ -78,7 +80,8 @@ async function publish() {
     const audience = meeting.participants.length
       ? '原文及纪要将向 ' + meeting.participants.length + ' 位参会人开放，并向他们发送站内通知。'
       : '没有指定其他参会人，原文和纪要仅自己可见。'
-    const ok = await ElMessageBox.confirm((empty ? '当前没有结构化纪要，将仅发布原文。' : '') + audience + '行动项仍需单独确认派发。', confirmed.value ? '确认发布更正' : '发布会议纪要', {
+    const tasks = assigned.value ? '已关联的任务不会重复派发，其余行动项需单独确认。' : '行动项仍需单独确认派发。'
+    const ok = await ElMessageBox.confirm((empty ? '当前没有结构化纪要，将仅发布原文。' : '') + audience + tasks, confirmed.value ? '确认发布更正' : '发布会议纪要', {
       confirmButtonText: '确认发布', cancelButtonText: '继续核对', closeOnClickModal: false,
     }).then(() => true, () => false)
     if (!ok || !mounted) return
@@ -91,7 +94,7 @@ async function publish() {
 
 function create(id: string, suggestion?: Suggestion) {
   const segment = segments.value.get(id)
-  if (segment && confirmed.value && props.record.canEdit) {
+  if (segment && confirmed.value && props.record.canEdit && !openLink(id)) {
     composing.value = { meetingId: props.record.id, segment, suggestion }
   }
 }
@@ -153,6 +156,8 @@ function openLink(segmentId: string) {
         <h3>会议纪要</h3>
         <div v-if="record.canEdit && !prior" class="tf-buttons">
           <button class="tf-link" @click="editMinutes"><PencilLine :size="14" />{{ confirmed ? '更正纪要' : '编辑纪要' }}</button>
+          <ConnectorAction v-if="outlook && confirmed && record.host === actor" destination="outlook" :tenant="tenant"
+            :id="record.id" :version="record.version" :revision="props.revision" @refresh="emit('refresh')" />
           <button v-if="!confirmed" class="tf-btn primary" :disabled="busy" @click="publish"><Check :size="15" />确认并发布</button>
         </div>
       </div>
@@ -174,16 +179,22 @@ function openLink(segmentId: string) {
     </section>
     <section v-if="record.canEdit && !prior" class="tf-section tf-stack">
       <div class="tf-row tf-between">
-        <h3>行动项建议 · {{ record.items.length }}</h3>
+        <h3>{{ assigned ? '行动项' : '行动项建议' }} · {{ record.items.length }}</h3>
         <button v-if="confirmed && draftable.length > 1" class="tf-link" @click="batch = true">批量保存草稿</button>
+        <span v-else-if="assigned" class="tf-chip done">{{ confirmed ? '已关联' : '已派' }} {{ assigned }} 项</span>
         <span v-else class="tf-meta">{{ confirmed ? '核对后再派发' : '纪要发布后可转为任务' }}</span>
       </div>
+      <p v-if="!confirmed && assigned" class="tf-hint">任务和对应发言片段已进入负责人的个人待办，完整纪要仍仅自己可见。<template
+        v-if="draftable.length">还有 {{ draftable.length }} 项待核对，发布纪要后可转为任务。</template></p>
       <p v-if="!record.items.length" class="tf-meta">未提取到明确行动项，可从下方发言片段手动创建。</p>
       <div v-for="item in record.items" :key="item.segmentId" class="tf-card meeting-action">
         <div>
           <strong>{{ item.title }}</strong>
           <div class="tf-row tf-meta">
-            {{ item.owner ? names.person(item.owner) + '（' + item.owner + '）' : '负责人待确认' }} · {{ item.dueAt ? dateTime(item.dueAt) : '期限待确认' }}
+            <template v-if="!openLink(item.segmentId)">
+              {{ item.owner ? names.person(item.owner) + '（' + item.owner + '）' : '负责人待确认' }} · {{ item.dueAt ? dateTime(item.dueAt) : '期限待确认' }}
+            </template>
+            <span v-else class="tf-chip done">{{ confirmed ? '已关联任务' : '已自动派单' }}</span>
             <button class="tf-link" @click="locate(item.segmentId)"><FileText :size="14" />查看原文</button>
           </div>
         </div>
@@ -210,9 +221,9 @@ function openLink(segmentId: string) {
               <span v-else-if="segment.at">{{ segment.at }}</span>
               {{ segment.speaker || '发言人未标注' }}
             </div>
-            <template v-if="record.canEdit && confirmed && !prior">
+            <template v-if="record.canEdit && !prior">
               <button v-if="openLink(segment.id)" class="tf-link" @click="emit('open', openLink(segment.id)!)">查看任务</button>
-              <button v-else class="tf-link" @click="create(segment.id, proposals.get(segment.id))">从此段创建任务</button>
+              <button v-else-if="confirmed" class="tf-link" @click="create(segment.id, proposals.get(segment.id))">从此段创建任务</button>
             </template>
           </div>
           <p class="tf-pre">{{ segment.text }}</p>

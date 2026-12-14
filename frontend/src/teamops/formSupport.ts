@@ -55,7 +55,7 @@ export function reviewersInScope(directory: Directory, unitId: string, projectId
 
 export const actionLabels: Record<string, string> = {
   HANDOVER: '交接验收与协作', CREATE: '创建任务', DRAFT: '保存草稿', CONFIRM: '确认任务', ASSIGN: '指派负责人',
-  CLAIM: '认领任务', REJECT: '拒绝认领', PROGRESS: '更新进展', BLOCK: '上报阻塞',
+  CLAIM: '认领任务', REJECT: '拒绝认领', PROGRESS: '更新进展', BLOCK: '上报阻塞', GUIDANCE: '协调意见',
   RESUME: '解除阻塞', EXTEND: '申请延期', APPROVE_EXTENSION: '同意延期', DENY_EXTENSION: '拒绝延期',
   SUBMIT: '提交验收', RETURN: '退回修改', ACCEPT: '验收通过', CANCEL: '取消任务', REMIND: '提醒跟进',
 }
@@ -74,6 +74,12 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
   if (!Object.hasOwn(actionLabels, action) || ['CONFIRM', 'CREATE', 'DRAFT'].includes(action)) throw new Error('请选择可用操作')
   const { reason, note, nextStep, eta, progress, owner, dueAt, noEvidenceReason } = fields
   const input: Record<string, unknown> = { action, version: task.version, confirmed: true }
+  if (action === 'GUIDANCE') {
+    const guidance = note.trim()
+    if (!guidance || guidance.length > 2000 || guidance.includes('\0')) throw new Error('请填写 1 至 2000 字的协调意见')
+    input.note = guidance
+    return input
+  }
   if (needsReason(action, task.owner) && !reason.trim()) throw new Error('请填写原因')
   if (reason.trim()) input.reason = reason.trim()
   if (action === 'ASSIGN') {
@@ -132,7 +138,7 @@ export function progressHint(text: string) {
 }
 
 export function nextActions(task: Pick<Task, 'actions' | 'status' | 'owner'>) {
-  const ordering = ['CLAIM', 'CONFIRM', 'PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN', 'RESUME', 'APPROVE_EXTENSION',
+  const ordering = ['CLAIM', 'CONFIRM', 'PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN', 'RESUME', 'GUIDANCE', 'APPROVE_EXTENSION',
     'DENY_EXTENSION', 'REJECT', 'REMIND', 'ASSIGN', 'EXTEND', 'BLOCK', 'HANDOVER', 'CANCEL']
   return ordering.filter(action => task.actions.includes(action))
 }

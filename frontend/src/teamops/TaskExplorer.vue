@@ -5,7 +5,7 @@ import { get } from './api'
 import { indexUnits, memberOptions } from './directory'
 import { taskQuery } from './explorer'
 import { dateTime, filterLabels } from './labels'
-import type { Directory, TaskPage, TaskScope } from './types'
+import { executionProgress, progressTotals, type Directory, type TaskPage, type TaskScope } from './types'
 import TaskBreakdown from './TaskBreakdown.vue'
 import TaskCollection from './TaskCollection.vue'
 import TeamBrief from './TeamBrief.vue'
@@ -44,10 +44,12 @@ const cards = mine ? [
   { key: 'OVERDUE', icon: AlarmClock }, { key: 'ACCEPTED', icon: CheckCheck },
 ]
 const counts = computed(() => result.value?.counts ?? {})
+const totals = computed(() => progressTotals(result.value?.groups ?? []))
+const progress = computed(() => executionProgress(totals.value))
 const attention = computed(() => {
-  const urgent = ['BLOCKED', 'OVERDUE', 'EXTENSION_REQUESTED', 'SUBMITTED'].filter(key => counts.value[key])
-  if (urgent.length) return urgent
-  return ['UNASSIGNED','REJECTED_CLAIM','PENDING_CLAIM','DUE'].filter(key => counts.value[key])
+  const focus = ['NEEDS_HELP', 'MY_APPROVAL', 'MY_REVIEW', 'REASSIGN'].filter(k => counts.value[k])
+  if (focus.length) return focus
+  return ['WAITING_REPLY', 'OVERDUE', 'STALE', 'TODAY'].filter(k => counts.value[k])
 })
 const filters = computed(() => Object.keys(filterLabels).filter(k => k in counts.value && !(mine && k === 'MINE')))
 const fetching = computed(() => ({ ...params.value, page: page.value, size, filter: filter.value, q: query.value }))
@@ -102,7 +104,7 @@ defineExpose({ create })
 </script>
 
 <template>
-  <div class="explorer">
+  <div class="explorer ux-surface">
     <TeamBrief v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief"/>
     <div class="filters">
@@ -124,6 +126,11 @@ defineExpose({ create })
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
     <template v-if="result">
       <div v-if="mode !== 'tasks'" class="cards team-box" aria-label="任务指标">
+        <div v-if="dashboard" class="overall" aria-live="polite" aria-atomic="true">
+          <b>总进展 {{ busy ? '…' : progress == null ? '—' : progress + '%' }}</b>
+          <div class="track" aria-hidden="true"><i :style="{ width: (busy ? 0 : progress ?? 0) + '%' }" /></div>
+          <small>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</small>
+        </div>
         <button v-for="card in cards" :key="card.key" type="button" :class="card.key"
           :aria-pressed="filter === card.key" @click="show(filter === card.key ? 'ALL' : card.key)">
           <span><component :is="card.icon" :size="16"/>{{ filterLabels[card.key] }}</span>
@@ -143,8 +150,10 @@ defineExpose({ create })
                 </template>
                 <div class="definition">
                   <p v-if="mine">我的任务包含本人负责、协作或待我验收的事项。</p>
-                  <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，任务按待决策、优先级和期限排序。</p>
+                  <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，任务优先展示需要我处理和待决策的事项，再按优先级和期限排序。</p>
+                  <p v-if="dashboard">总进展是可见正式任务的平均执行进度，每项权重相同。待验收和已验收按 100% 计算，其他任务按最近填报值计算。草稿、待确认和已取消的任务不参与统计。</p>
                   <p>未完成指未验收的正式任务，排除草稿、待确认和已取消。风险包括阻塞、临期、逾期、待延期审批、长期未更新、拒领、依赖未完成，每项任务只计一次。</p>
+                  <p v-if="dashboard">需要我处理只列出你能直接协调、审批延期、验收和分派的工作。发出协调意见后归入「已协调待反馈」，由负责人确认何时恢复。</p>
                   <p>待决策包括待我验收，以及管理范围内待分派、逾期、阻塞、拒领和延期申请。</p>
                   <span>统计时间 {{ dateTime(result.asOf) }}</span>
                 </div>
@@ -157,8 +166,9 @@ defineExpose({ create })
               </button>
             </div>
           </header>
-          <p v-if="dashboard && !busy && attention.length" class="attention">
-            优先跟进
+          <p v-if="dashboard && !busy && totals.formal" class="attention">
+            <button v-if="counts.PRIORITY" class="team-link first-action" @click="show('PRIORITY')">{{ counts.PRIORITY }} 项需要我处理</button>
+            <strong v-else>{{ attention.length ? '接下来关注' : '暂时没有等你处理的事项' }}</strong>
             <template v-for="(status, index) in attention" :key="status">
               <span v-if="index">、</span>
               <button class="team-link" @click="show(status)">{{ counts[status] }} 项{{ filterLabels[status] }}</button>
@@ -203,6 +213,14 @@ defineExpose({ create })
 .search input { min-width: 0; flex: 1; background: none; border: 0; outline: 0; font: inherit; color: var(--text-strong); }
 .search input::placeholder { color: #8494aa; }
 .cards { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); padding: 12px; gap: 6px; }
+.overall {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 5px clamp(10px, 2vw, 25px) 14px; border-bottom: 1px solid #edf1f6; font-variant-numeric: tabular-nums;
+}
+.overall b { color: #184d9e; font-size: 17px; font-weight: 630; }
+.overall small { margin-left: auto; color: #536782; font-size: 13px; overflow-wrap: anywhere; }
+.track { flex: 1; height: 6px; border-radius: 6px; background: #e6eef9; }
+.track i { display: block; height: 100%; background: #3674d4; border-radius: inherit; }
 .cards button { position: relative; background: none; border: 1px solid transparent; border-radius: 8px; padding: 10px clamp(10px, 2vw, 25px); text-align: left; color: #536782; }
 .cards button:hover { background: #f6f9fd; }
 .cards button[aria-pressed=true] { background: #f2f7ff; border-color: #d6e6ff; color: #215fc8; }
@@ -222,6 +240,7 @@ header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14p
 .layouts { gap: 2px; }
 .layouts button[aria-pressed=true] { background: #eaf2ff; color: #215fc8; }
 .attention { margin: -2px 20px 15px; color: #52647b; font-size: 13px; line-height: 1.9; }
+.attention strong, .attention .first-action { font-weight: 620; margin-right: 9px; }
 .attention button { font-size: inherit; vertical-align: baseline; }
 .attention button:first-of-type { margin-left: 5px; }
 .layout-note { margin: 0 18px 14px; }
@@ -238,6 +257,10 @@ header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14p
 @media (max-width:680px) {
   .explorer { gap: 14px; }
   .cards { padding: 5px; gap: 1px; }
+  .overall { gap: 10px; padding: 9px 7px 13px; }
+  .overall b { font-size: 15px; }
+  .overall small { font-size: 12px; }
+  .track { order: 1; flex-basis: 100%; }
   .cards button { padding: 10px 0; text-align: center; }
   .cards span { font-size: 12px; justify-content: center; }
   .cards span svg { display: none; }

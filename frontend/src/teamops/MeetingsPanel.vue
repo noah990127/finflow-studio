@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Mic2, Plus } from 'lucide-vue-next'
+import { ArrowLeft, Mic2, Plus, Settings2 } from 'lucide-vue-next'
 import { message } from './formSupport'
 import { meetingApi, type Meeting, type MeetingSummary } from './meetingApi'
 import { dateTime, namesOf } from './labels'
@@ -8,12 +8,18 @@ import type { Directory } from './types'
 import TeamPager from './TeamPager.vue'
 import MeetingCapture from './MeetingCapture.vue'
 import MeetingRecord from './MeetingRecord.vue'
+import MeetingAgenda from './MeetingAgenda.vue'
+import MeetingRuleDialog from './MeetingRuleDialog.vue'
+import { useConnectors } from './useConnectors'
 import './forms.css'
 
 const props = defineProps<{ tenant: string; directory: Directory; actor: string; meetingId?: string; revision: number }>()
 const emit = defineEmits<{ changed: []; open: [id: string]; saved: [id: string] }>()
 const names = computed(() => namesOf(props.directory))
-const canCreate = computed(() => !!(props.directory.managedProjects.length || props.directory.managedUnits.length))
+const { connectors, connectorError, retryConnectors } = useConnectors(() => props.directory)
+const canCreate = computed(() => ['ADMIN', 'LEADER'].includes(props.directory.tenant.role)
+  || !!(props.directory.managedProjects.length || props.directory.managedUnits.length))
+const configure = ref(false)
 const page = ref(1)
 const records = shallowRef<MeetingSummary[]>([])
 const total = ref(0)
@@ -74,8 +80,15 @@ watch([active, () => props.revision], read, { immediate: true })
       <aside class="meeting-list team-box">
         <div class="tf-row tf-between">
           <strong>会议记录 · {{ total }}</strong>
-          <button v-if="canCreate" class="tf-btn primary" @click="capturing = true"><Plus :size="15" />整理会议</button>
+          <div v-if="canCreate" class="tf-buttons">
+            <button v-if="connectors?.welink" class="team-icon" title="会后自动派单" aria-label="会后自动派单"
+              @click="configure = true"><Settings2 :size="17" /></button>
+            <button class="tf-btn primary" @click="capturing = true"><Plus :size="15" />整理会议</button>
+          </div>
         </div>
+        <button v-if="connectorError" class="tf-link" @click="retryConnectors">重新读取会议服务</button>
+        <MeetingAgenda v-if="connectors?.welink || connectors?.outlook" :tenant="tenant" :directory="directory" :outlook="connectors.outlook"
+          :welink="connectors.welink" :active="active" :revision="revision" @open="active = $event" @task="emit('open', $event)" />
         <p v-if="loading" class="tf-meta" role="status">正在加载…</p>
         <p v-else-if="!records.length && !failure" class="tf-meta">{{ canCreate ? '可粘贴会议记录或上传录音，整理出议题、决策与行动项。' : '受邀参加的会议将在主持人发布后显示。' }}</p>
         <button v-for="m in records" :key="m.id" class="meeting-entry" :aria-current="m.id === active"
@@ -92,6 +105,7 @@ watch([active, () => props.revision], read, { immediate: true })
         <button v-if="active" class="tf-link return-list" @click="active = ''"><ArrowLeft :size="15" />会议列表</button>
         <p v-if="recordError" class="tf-error tf-row" role="alert">{{ recordError }} <button class="tf-link" @click="read">重试</button></p>
         <MeetingRecord v-else-if="record" :key="record.id" :tenant="tenant" :directory="directory" :actor="actor" :record="record"
+          :outlook="connectors?.outlook" :revision="revision"
           @changed="changed" @refresh="emit('changed')" @open="emit('open', $event)" @saved="emit('saved', $event)" />
         <p v-else-if="active" class="tf-meta" role="status">正在读取纪要…</p>
         <div v-else class="meeting-empty">
@@ -103,6 +117,8 @@ watch([active, () => props.revision], read, { immediate: true })
     </div>
     <MeetingCapture v-if="capturing" :tenant="tenant" :directory="directory" :actor="actor"
       @captured="changed" @close="capturing = false" />
+    <MeetingRuleDialog v-if="configure && connectors?.welink && canCreate" :directory="directory" :actor="actor"
+      :current="record" @close="configure = false" />
   </div>
 </template>
 

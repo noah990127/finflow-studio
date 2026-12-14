@@ -120,6 +120,7 @@ export interface TaskDetail {
 }
 export interface Group {
   formal: number
+  progressSum: number
   dimension: 'unit' | 'project' | 'owner'
   unitId: string
   projectId: string
@@ -127,6 +128,25 @@ export interface Group {
   total: number
   accepted: number
   risk: number
+}
+
+type ProgressTotals = Pick<Group, 'formal' | 'accepted' | 'progressSum'>
+
+export function executionProgress(group?: Pick<Group, 'formal' | 'progressSum'>) {
+  return group?.formal && Number.isFinite(group.progressSum) ? Math.round(group.progressSum / group.formal) : null
+}
+
+export function progressTotals(groups: Group[]): ProgressTotals {
+  const totals = { formal: 0, accepted: 0, progressSum: 0 }
+  // Every task belongs to exactly one project bucket, including the empty project.
+  // Department rows overlap because each already includes all descendants.
+  for (const group of groups) {
+    if (group.dimension !== 'project') continue
+    totals.formal += group.formal
+    totals.accepted += group.accepted
+    totals.progressSum += group.progressSum
+  }
+  return totals
 }
 export interface TaskPage {
   items: Task[]
