@@ -95,16 +95,26 @@ public class TeamIntake {
                 Duration.ofNanos(System.nanoTime() - start).toMillis());
     }
 
+    // Drop the entire inference attempt for likely credentials. A value may contain
+    // spaces, a second line, or span transcript segments, so token-by-token masking
+    // would leave pieces in the request. The meeting flow falls back to local rules.
+    private static final java.util.regex.Pattern CREDENTIAL = java.util.regex.Pattern.compile(
+            "(?i)(?:authorization|cookie|api[-_ ]?key|(?:access[-_ ]?|refresh[-_ ]?)?token|password|secret"
+            + "|密码|密钥|口令|验证码|令牌)[\"']?\\s*[:：=是为]"
+            + "|(?:bearer|basic)\\s+\\S+|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{10,}"
+            + "|-----BEGIN [A-Z0-9 ]{0,24}PRIVATE KEY-----");
+
     // Never send identity tables, speaker metadata, object paths, tenant or account ids to a model.
     static Map<String, String> minimize(List<Segment> segments, Map<String, String> people) {
         var names = Stream.concat(people.keySet().stream(), people.values().stream()).filter(s -> !s.isBlank())
                 .distinct().sorted(Comparator.comparingInt(String::length).reversed()).toList();
         var excerpts = new LinkedHashMap<String, String>();
         for (int i = 0; i < segments.size(); i++) {
+            if (CREDENTIAL.matcher(segments.get(i).text()).find())
+                throw new IllegalArgumentException("资料中疑似含有凭据，已停止向模型发送，请先清理敏感内容");
             var text = segments.get(i).text()
                     .replaceAll("(?i)[\\w.+-]+@[\\w.-]+\\.[a-z]{2,}", "[邮箱]")
                     .replaceAll("(?i)https?://[^\\s，。]+", "[链接]")
-                    .replaceAll("(?i)(密码|密钥|token|password|secret)\\s*[:：=]\\s*\\S+", "[凭据]")
                     .replaceAll("(?<!\\d)\\d{7,19}[xX]?(?!\\d)", "[号码]");
             for (var name : names) if (text.contains(name)) text = text.replace(name, "[成员]");
             excerpts.put(Integer.toString(i + 1), text);

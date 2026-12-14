@@ -131,9 +131,10 @@ public class TeamNoticeScanner {
         String cursor = "";
         for (;;) {
             var rows = db.sql("""
-                    select id,status,requester,decider,version from team_decision
-                    where tenant_id=? and id>? and status in ('PENDING','NEEDS_INFO')
-                      and due_at<? order by id limit ?
+                    select d.id,d.status,d.requester,d.decider,d.version from team_decision d
+                    join team_task t on t.tenant_id=d.tenant_id and t.id=d.task_id
+                    where d.tenant_id=? and d.id>? and d.status in ('PENDING','NEEDS_INFO')
+                      and t.status<>'CANCELLED' and d.due_at<? order by d.id limit ?
                     """).params(tenant,cursor,Timestamp.from(now),BATCH).query((rs,i) -> {
                 boolean pending = rs.getString(2).equals("PENDING");
                 return new Deadline(rs.getString(1),rs.getString(pending ? 4 : 3),

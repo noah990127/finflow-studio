@@ -93,6 +93,11 @@ class TeamTaskTest extends TeamDatabaseTest {
         var inputs = TeamDecisionBrief.input("咨询 alice@example.org 或 https://internal.org",t,Map.of(staff,"小林"));
         assertThat(inputs).containsOnlyKeys("title","question","criteria");
         assertThat(inputs.toString()).doesNotContain("小林","internal.org","example.org","私人讨论","任务说明",staff);
+        for (var unsafe : List.of("Authorization: Bearer private-value","api_key=private-value",
+                "Basic opaque","token: Bearer opaque","密码是保密内容","-----BEGIN PRIVATE KEY-----")) {
+            assertThatThrownBy(() -> TeamDecisionBrief.input(unsafe,t,Map.of()))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("停止");
+        }
         var content = """
                 {"options":[{"title":"分批","impact":"先验证口径"},{"title":"一次完成","impact":"需冻结数据"}],
                  "recommendation":"建议分批，先核对源表"}

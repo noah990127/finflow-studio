@@ -109,7 +109,10 @@ public class TeamDecisionBrief {
                 hash = required(Objects.toString(snapshot.get("hash"),""),128,"推理版本");
                 var model = required(Objects.toString(snapshot.get("model"),""),160,"模型名称");
                 var names = new HashMap<String,String>();
-                directory.directory(scope).members().forEach(m -> names.put(m.username(),m.displayName()));
+                // The UI directory excludes some managers and former members. Their names must
+                // still be masked. This tenant-local dictionary never leaves the service.
+                db.query("select username,display_name from team_member where tenant_id=?",
+                        rs -> { names.put(rs.getString(1),rs.getString(2)); },tenant);
                 var data = input(question,authorize(tenant,id,command.taskVersion),names);
                 Suggestion result;
                 try {
