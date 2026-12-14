@@ -1,0 +1,75 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.*;
+
+import static com.finflow.studio.teamops.TaskModels.*;
+
+@RestController
+@RequestMapping("/api/teamops/{tenant}")
+public class TeamTaskController {
+    private final TaskService tasks;
+    private final TeamAnalysis analysis;
+    private final JdbcTemplate db;
+    private final TeamDirectory directory;
+
+    public TeamTaskController(TaskService tasks, TeamAnalysis analysis, JdbcTemplate db, TeamDirectory directory) {
+        this.tasks = tasks;
+        this.analysis = analysis;
+        this.db = db;
+        this.directory = directory;
+    }
+
+    @GetMapping("/revision")
+    Map<String,Long> revision(@PathVariable String tenant) {
+        var revisions = db.query("""
+                select t.revision,t.directory_revision from team_tenant t join team_member m on m.tenant_id=t.id
+                where t.id=? and m.username=? and m.enabled=true
+                """, (rs,n) -> Map.of("revision",rs.getLong(1),"directoryRevision",rs.getLong(2)), tenant,directory.actor());
+        if (revisions.isEmpty()) throw new AccessDeniedException("当前账号未加入该组织");
+        return revisions.getFirst();
+    }
+
+    @GetMapping("/tasks")
+    Page list(@PathVariable String tenant, @RequestParam(defaultValue="") String unitId,
+              @RequestParam(defaultValue="") String projectId, @RequestParam(defaultValue="") String owner,
+              @RequestParam(defaultValue="ALL") String filter, @RequestParam(defaultValue="") String q,
+              @RequestParam(defaultValue="false") boolean mine, @RequestParam(defaultValue="1") int page,
+              @RequestParam(defaultValue="30") int size) {
+        return tasks.list(tenant,unitId,projectId,owner,filter,q,mine,page,size);
+    }
+
+    @GetMapping("/tasks/{id}")
+    Detail detail(@PathVariable String tenant, @PathVariable String id) { return tasks.detail(tenant,id); }
+
+    @PostMapping("/tasks")
+    Detail create(@PathVariable String tenant, @RequestBody Input request) { return tasks.create(tenant,request); }
+
+    @PostMapping("/tasks/{id}/actions")
+    Detail act(@PathVariable String tenant, @PathVariable String id, @RequestBody Command request) {
+        return tasks.act(tenant,id,request);
+    }
+
+    @GetMapping("/suggest")
+    List<Suggestion> suggest(@PathVariable String tenant, @RequestParam(defaultValue="") String unitId,
+                             @RequestParam(defaultValue="") String projectId, @RequestParam(defaultValue="") String q) {
+        return analysis.suggest(tenant,unitId,projectId,q);
+    }
+
+    public record Question(String q, String unitId, String projectId, String owner, Boolean mine) {}
+
+    @PostMapping("/brief")
+    Brief ask(@PathVariable String tenant, @RequestBody Question request) {
+        return analysis.brief(tenant,request.q(),request.unitId(),request.projectId(),request.owner(),Boolean.TRUE.equals(request.mine()));
+    }
+
+    @GetMapping("/brief")
+    Brief brief(@PathVariable String tenant, @RequestParam(defaultValue="工作进展") String q,
+                @RequestParam(defaultValue="") String unitId, @RequestParam(defaultValue="") String projectId,
+                @RequestParam(defaultValue="") String owner, @RequestParam(defaultValue="false") boolean mine) {
+        return analysis.brief(tenant,q,unitId,projectId,owner,mine);
+    }
+}

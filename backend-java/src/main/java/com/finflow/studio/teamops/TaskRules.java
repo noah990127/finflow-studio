@@ -1,0 +1,143 @@
+package com.finflow.studio.teamops;
+
+import java.net.URI;
+import java.util.*;
+
+import static com.finflow.studio.teamops.TaskModels.*;
+
+final class TaskRules {
+    private static final Set<String> TERMINAL = Set.of("ACCEPTED", "CANCELLED");
+    private static final Set<String> EXECUTING = Set.of("IN_PROGRESS", "RETURNED_FOR_REVISION");
+    private static final Set<String> DIRECT = Set.of("CLAIM", "PROGRESS", "BLOCK", "RESUME", "REMIND");
+
+    static String clean(String value) { return value == null ? "" : value.strip(); }
+
+    static String text(String value, int limit, String field) {
+        var result = clean(value);
+        if (result.length() > limit || result.indexOf(0) >= 0) {
+            throw new IllegalArgumentException(field + "格式不正确或超过 " + limit + " 字");
+        }
+        return result;
+    }
+
+    static String required(String value, int limit, String field) {
+        var result = text(value, limit, field);
+        if (result.isEmpty()) throw new IllegalArgumentException("请填写" + field);
+        return result;
+    }
+
+    static List<String> ids(List<String> values) {
+        if (values == null) return List.of();
+        if (values.size() > 30) throw new IllegalArgumentException("每组最多 30 项");
+        return values.stream().map(s -> required(s,64,"标识")).distinct().toList();
+    }
+
+    static List<String> actions(Task t, String actor, boolean manages) {
+        var actions = new ArrayList<String>();
+        if (TERMINAL.contains(t.status)) return actions;
+        boolean owner = actor.equals(t.owner);
+        boolean draft = t.status.equals("DRAFT") || t.status.equals("PENDING_CONFIRMATION");
+        if (manages) {
+            if (draft) actions.add("CONFIRM");
+            else {
+                actions.add("HANDOVER");
+                if (!Set.of("SUBMITTED","EXTENSION_REQUESTED").contains(t.status)) actions.add("ASSIGN");
+                if (!owner && t.status.equals("EXTENSION_REQUESTED")) actions.addAll(List.of("APPROVE_EXTENSION","DENY_EXTENSION"));
+                if (!t.owner.isEmpty() && !t.status.equals("REJECTED_CLAIM")) actions.add("REMIND");
+            }
+        }
+        if (owner) {
+            if (t.status.equals("PENDING_CLAIM")) actions.addAll(List.of("CLAIM","REJECT"));
+            if (EXECUTING.contains(t.status)) actions.addAll(List.of("PROGRESS","BLOCK","EXTEND","SUBMIT"));
+            if (t.status.equals("BLOCKED")) actions.add("RESUME");
+        } else if (actor.equals(t.reviewer) && t.status.equals("SUBMITTED")) {
+            actions.addAll(List.of("ACCEPT","RETURN"));
+        }
+        if (!owner && t.collaborators.contains(actor) && EXECUTING.contains(t.status)) actions.add("PROGRESS");
+        if (manages) actions.add("CANCEL");
+        return actions;
+    }
+
+    static void validateDelivery(Command c) {
+        var link = text(c.evidenceUrl(), 1800, "交付链接");
+        if (!link.isEmpty()) {
+            try {
+                var uri = URI.create(link);
+                if (uri.getHost() == null || uri.getUserInfo() != null ||
+                        !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme())))
+                    throw new IllegalArgumentException();
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("请填写完整的 HTTP 或 HTTPS 成果链接");
+            }
+        } else if ("SUBMIT".equals(c.action())) required(c.noEvidenceReason(), 2000, "无需交付物的原因");
+        text(c.noEvidenceReason(), 2000, "无需交付物的原因");
+    }
+
+    /** Called only after authorization and an optimistic version check under the tenant lock. */
+    static void apply(Task task, Command c) {
+        var action = c.action();
+        if (action == null || !task.actions.contains(action)) {
+            throw new com.finflow.studio.auth.AccessDeniedException("当前状态或身份不允许此操作，请刷新任务");
+        }
+        if (!DIRECT.contains(action) && !c.confirmed()) throw new IllegalArgumentException("请先确认本次操作");
+        if (Set.of("BLOCK","REJECT","RETURN","CANCEL","EXTEND","DENY_EXTENSION").contains(action)
+                || ("ASSIGN".equals(action) && !task.owner.isEmpty())) required(c.reason(),2000,"原因");
+        text(c.reason(),2000,"原因");
+        text(c.note(),2000,"说明");
+        text(c.nextStep(),2000,"下一步");
+        validateDelivery(c);
+        switch (action) {
+            case "CONFIRM", "REMIND" -> { } // Validated and handled by TaskService.
+            case "HANDOVER" -> {
+                required(c.reason(),2000,"交接原因");
+                if (c.collaborators() == null) throw new IllegalArgumentException("请确认交接后的协作人列表");
+                task.reviewer = required(c.reviewer(),64,"验收人");
+                task.collaborators = ids(c.collaborators());
+            }
+            case "ASSIGN" -> {
+                var person = required(c.owner(),64,"负责人");
+                if (person.equals(task.owner) && !task.status.equals("REJECTED_CLAIM"))
+                    throw new IllegalArgumentException("请更换负责人");
+                task.owner = person;
+                task.status = "PENDING_CLAIM";
+            }
+            case "CLAIM", "RESUME" -> task.status = "IN_PROGRESS";
+            case "REJECT" -> task.status = "REJECTED_CLAIM";
+            case "PROGRESS" -> {
+                required(c.note(),2000,"进展说明");
+                if (c.progress() == null || c.progress() < 0 || c.progress() > 100)
+                    throw new IllegalArgumentException("进度应在 0 到 100 之间");
+                task.progress = c.progress();
+            }
+            case "BLOCK" -> task.status = "BLOCKED";
+            case "EXTEND" -> {
+                if (c.dueAt() == null || !c.dueAt().isAfter(task.dueAt))
+                    throw new IllegalArgumentException("新期限须晚于原期限");
+                task.requestedDueAt = c.dueAt();
+                task.status = "EXTENSION_REQUESTED";
+            }
+            case "APPROVE_EXTENSION", "DENY_EXTENSION" -> {
+                if (action.equals("APPROVE_EXTENSION")) task.dueAt = task.requestedDueAt;
+                task.requestedDueAt = null;
+                task.status = "IN_PROGRESS";
+            }
+            case "SUBMIT" -> {
+                required(c.note(),2000,"提交说明");
+                task.status = "SUBMITTED";
+            }
+            case "RETURN" -> task.status = "RETURNED_FOR_REVISION";
+            case "ACCEPT" -> task.status = "ACCEPTED";
+            case "CANCEL" -> {
+                task.requestedDueAt = null;
+                task.status = "CANCELLED";
+            }
+            default -> throw new IllegalArgumentException("未知任务操作");
+        }
+        if (!"REMIND".equals(action)) {
+            var message = clean(c.note()).isEmpty() ? clean(c.reason()) : clean(c.note());
+            if (!message.isEmpty()) task.lastNote = message;
+        }
+    }
+
+    private TaskRules() {}
+}

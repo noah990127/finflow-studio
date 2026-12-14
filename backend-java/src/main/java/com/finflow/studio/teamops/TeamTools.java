@@ -1,0 +1,108 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+
+import static com.finflow.studio.teamops.TaskRules.*;
+
+/** Scoped extensions of the Studio MCP facade. No confirmation field grants elevated capabilities. */
+@Service
+public class TeamTools {
+    public record Tool(String name, String description, String risk, List<String> required, Map<String,Object> inputSchema) {}
+    private final TeamDirectory directory;
+    private final TaskService tasks;
+    private final TeamAnalysis analysis;
+    private final JdbcTemplate db;
+
+    public TeamTools(TeamDirectory directory, TaskService tasks, TeamAnalysis analysis, JdbcTemplate db) {
+        this.directory = directory;
+        this.tasks = tasks;
+        this.analysis = analysis;
+        this.db = db;
+    }
+
+    private static final Map<String,Integer> LIMITS = Map.of("unitId",64,"projectId",64,"owner",64,"filter",40,
+            "q",200,"id",64,"title",240,"description",8000,"criteria",2000);
+    private static Tool tool(String name, String label, List<String> required, String... fields) {
+        var props = new LinkedHashMap<String,Object>();
+        for (String key : fields) props.put(key, switch (key) {
+            case "page","size" -> Map.of("type","integer","minimum",1,"maximum",key.equals("page") ? 1000000 : 50);
+            case "mine" -> Map.of("type","boolean");
+            default -> Map.of("type","string","minLength", required.contains(key) ? 1 : 0,"maxLength",LIMITS.get(key));
+        });
+        return new Tool(name,label,name.equals("task.create_draft") ? "DRAFT_ONLY" : "READ_ONLY",required,
+                Map.of("type","object","properties",props,"additionalProperties",false,"required",required));
+    }
+
+    public static final List<Tool> TOOLS = List.of(
+            tool("team.get_overview","按授权范围查看团队进展",List.of(),"unitId","projectId","owner","mine","q"),
+            tool("team.get_weekly_report","生成可溯源的七日任务简报",List.of(),"unitId","projectId","owner","mine"),
+            tool("task.get","读取可见任务及历史",List.of("id"),"id"),
+            tool("task.search","分页查询可见任务",List.of(),"unitId","projectId","owner","mine","q","filter","page","size"),
+            tool("task.suggest_owners","依据技能和可见负荷推荐负责人",List.of("q"),"unitId","projectId","q"),
+            tool("task.create_draft","只保存草稿，须通过团队工作台确认",List.of("title"),"title","description","criteria","unitId","projectId")
+    );
+
+    public Map<String,Object> invoke(String tenant, String name, Map<String,Object> args, String key) {
+        if (clean(tenant).isEmpty()) throw new AccessDeniedException("请先选择组织");
+        var scope = directory.scope(tenant);
+        Tool tool = TOOLS.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow(TeamDirectory::denied);
+        String correlation = UUID.randomUUID().toString();
+        long start = System.nanoTime();
+        String outcome = "FAILED";
+        try {
+            validate(tool,args);
+            var unit = (String) args.getOrDefault("unitId","");
+            var project = (String) args.getOrDefault("projectId","");
+            var owner = (String) args.getOrDefault("owner","");
+            var mine = Boolean.TRUE.equals(args.get("mine"));
+            var q = (String) args.getOrDefault("q","");
+            Object data = switch (name) {
+                case "task.get" -> tasks.detail(tenant,(String) args.get("id"));
+                case "task.search" -> tasks.list(tenant,unit,project,owner,(String) args.getOrDefault("filter","ALL"),
+                        q,mine,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
+                case "task.suggest_owners" -> analysis.suggest(tenant,unit,project,q);
+                case "team.get_overview" -> analysis.brief(tenant,q.isBlank() ? "进展" : q,unit,project,owner,mine);
+                case "team.get_weekly_report" -> analysis.brief(tenant,"周报",unit,project,owner,mine);
+                case "task.create_draft" -> tasks.agentDraft(tenant,new TaskModels.Input((String) args.get("title"),
+                        (String) args.get("description"),unit,project,null,null,null,null,null,null,null,
+                        (String) args.get("criteria"),null,null,required(key,128,"幂等键"),false));
+                default -> throw TeamDirectory.denied();
+            };
+            outcome = "OK";
+            return Map.of("success",true,"correlation_id",correlation,"warnings",List.of(),"data",data);
+        } catch (AccessDeniedException e) {
+            outcome = "FORBIDDEN";
+            throw e;
+        } catch (IllegalArgumentException e) {
+            outcome = "INVALID_REQUEST";
+            throw e;
+        } finally {
+            db.update("""
+                    insert into team_tool_call(id,tenant_id,actor,tool_name,outcome,elapsed_ms,created_at)
+                    values(?,?,?,?,?,?,?)
+                    """, correlation,tenant,scope.actor(),name,outcome,(System.nanoTime()-start)/1_000_000,
+                    Timestamp.from(Instant.now()));
+        }
+    }
+
+    private static void validate(Tool tool, Map<String,Object> args) {
+        var fields = (Map<?,?>) tool.inputSchema().get("properties");
+        if (!fields.keySet().containsAll(args.keySet()) || !args.keySet().containsAll(tool.required()))
+            throw new IllegalArgumentException("工具参数与契约不符");
+        args.forEach((k,v) -> {
+            boolean valid = switch (k) {
+                case "size","page" -> v instanceof Integer i && i >= 1 && i <= ("size".equals(k) ? 50 : 1_000_000);
+                case "mine" -> v instanceof Boolean;
+                default -> v instanceof String s && s.length() <= LIMITS.get(k) && !s.contains("\0")
+                        && (!tool.required().contains(k) || !s.isBlank());
+            };
+            if (!valid) throw new IllegalArgumentException("工具参数不合法 " + k);
+        });
+    }
+}

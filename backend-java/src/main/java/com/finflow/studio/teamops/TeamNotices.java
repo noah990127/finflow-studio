@@ -1,0 +1,166 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+/** A receipt is a pointer, not a grant. Reapply the current resource policy on every read and delivery. */
+@Service
+public class TeamNotices {
+    private final TeamDirectory directory;
+    private final TeamEvents events;
+    private final TaskService tasks;
+    private final TeamMeetings meetings;
+    private final JdbcClient db;
+
+    public TeamNotices(TeamDirectory directory, TeamEvents events, TaskService tasks,
+                       TeamMeetings meetings, JdbcClient db) {
+        this.directory = directory;
+        this.events = events;
+        this.tasks = tasks;
+        this.meetings = meetings;
+        this.db = db;
+    }
+
+    public record Item(String id, String kind, String aggregateId, String action, String actor,
+                       Instant createdAt, boolean read, String title) {}
+    public record Inbox(List<Item> items, int unread, int total) {}
+    public record Read(String id, String requestId) {}
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Inbox inbox(String tenant, int page, int size, boolean unreadOnly) {
+        if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("请检查通知页码和每页数量");
+        var prefix = ((long)page - 1) * size;
+        class Result {
+            final List<Item> items = new ArrayList<>();
+            int unread = 0, total = 0;
+            void add(List<Item> batch) {
+                for (var item : batch) {
+                    if (!item.read()) unread++;
+                    if (total++ >= prefix && items.size() < size) items.add(item);
+                }
+            }
+        }
+        var result = new Result();
+        scan(directory.scope(tenant), null, unreadOnly, result::add);
+        return new Inbox(result.items, result.unread, result.total);
+    }
+
+    @Transactional
+    public void read(String tenant, Read request) {
+        if (request.id() != null && (request.id().isBlank() || request.id().length() > 64)) {
+            throw new IllegalArgumentException("通知编号无效");
+        }
+        directory.scope(tenant);
+        if (events.begin(tenant, request.requestId(), request) != null) return;
+        var scope = directory.scope(tenant);
+        var now = Instant.now();
+        scan(scope, request.id(), request.id() == null, items -> {
+            if (items.isEmpty()) return;
+            db.sql("""
+                    update team_notice set read_at=:now
+                    where tenant_id=:tenant and recipient=:recipient and id in (:ids) and read_at is null
+                    """).param("tenant", tenant).param("recipient", scope.actor()).param("now", now)
+                    .param("ids", items.stream().map(Item::id).toList()).update();
+        });
+        events.emit(tenant, request.requestId(), "notice", Objects.requireNonNullElse(request.id(), "all"),
+                "READ", Map.of(), List.of());
+    }
+
+    /** Called by the delivery worker with the original receipt's recipient bound. */
+    boolean canDeliver(String tenant, String noticeId) {
+        try {
+            scan(directory.scope(tenant), noticeId, true, items -> {});
+            return true;
+        } catch (AccessDeniedException denied) {
+            return false;
+        }
+    }
+
+    // Keyset pagination keeps memory bounded for full, ACL-correct unread counts and mark-all.
+    private void scan(TeamDirectory.Scope scope, String id, boolean unreadOnly, Consumer<List<Item>> consumer) {
+        final int chunk = 250;
+        Item last = null;
+        for (;;) {
+            var sql = """
+                    select n.id,n.created_at,n.read_at,e.actor,e.kind,e.aggregate_id,e.action,
+                           coalesce(t.title,m.title,p.name,'') as resource_title
+                    from team_notice n
+                    join team_event e on e.tenant_id=n.tenant_id and e.id=n.event_id
+                    left join team_task t on e.kind='task' and e.tenant_id=t.tenant_id and e.aggregate_id=t.id
+                    left join team_meeting m on e.kind='meeting' and e.tenant_id=m.tenant_id and e.aggregate_id=m.id
+                    left join team_project p on e.kind='project' and e.tenant_id=p.tenant_id and e.aggregate_id=p.id
+                    where n.tenant_id=:tenant and n.recipient=:actor
+                    """ + (id != null ? " and n.id=:id" : "") + (unreadOnly ? " and n.read_at is null" : "")
+                    + (last == null ? "" : " and (n.created_at<:time or (n.created_at=:time and n.id<:last))")
+                    + " order by n.created_at desc,n.id desc limit :chunk";
+            var query = db.sql(sql).param("tenant", scope.tenant()).param("actor", scope.actor()).param("chunk", chunk);
+            if (id != null) query.param("id", id);
+            if (last != null) query.param("time", last.createdAt()).param("last", last.id());
+            var rows = query.query((r, i) -> new Item(r.getString("id"), r.getString("kind"),
+                    r.getString("aggregate_id"), r.getString("action"), r.getString("actor"),
+                    r.getTimestamp("created_at").toInstant(), r.getTimestamp("read_at") != null,
+                    title(r.getString("kind"), r.getString("action"), r.getString("resource_title")))).list();
+            var taskIds = rows.stream().filter(row -> row.kind().equals("task"))
+                    .map(Item::aggregateId).collect(Collectors.toSet());
+            var allowed = taskIds.isEmpty() ? Set.<String>of() : tasks.visibleIds(scope.tenant(), taskIds);
+            var meetingIds = rows.stream().filter(row -> row.kind().equals("meeting"))
+                    .map(Item::aggregateId).collect(Collectors.toSet());
+            var meetingAccess = meetingIds.isEmpty() ? Set.<String>of() : meetings.visibleIds(scope.tenant(), meetingIds);
+            var visible = rows.stream().filter(row -> switch (row.kind()) {
+                case "task" -> allowed.contains(row.aggregateId());
+                case "meeting" -> meetingAccess.contains(row.aggregateId());
+                case "project" -> scope.inProject(row.aggregateId());
+                case "member" -> scope.actor().equals(row.aggregateId());
+                default -> false;
+            }).toList();
+            if (id != null && visible.isEmpty()) throw new AccessDeniedException("通知不可访问");
+            consumer.accept(visible);
+            if (rows.size() < chunk) break;
+            last = rows.getLast();
+        }
+    }
+
+    private static String title(String kind, String action, String resource) {
+        var label = switch (kind) {
+            case "project" -> action.equals("MILESTONE_OVERDUE") ? "项目里程碑已逾期" : "项目成员或计划已更新";
+            case "member" -> "你的组织信息已更新";
+            case "meeting" -> action.equals("CORRECT") ? "会议纪要已更正" : "会议纪要已发布";
+            default -> switch (action) {
+                case "CREATE", "ASSIGN", "CONFIRM" -> "收到任务安排";
+                case "CLAIM" -> "任务已认领";
+                case "REJECT" -> "负责人拒绝认领";
+                case "PROGRESS" -> "任务有新进展";
+                case "BLOCK" -> "任务受阻";
+                case "RESUME" -> "任务恢复执行";
+                case "EXTEND" -> "申请延期";
+                case "APPROVE_EXTENSION" -> "已批准延期";
+                case "DENY_EXTENSION" -> "延期申请未通过";
+                case "SUBMIT" -> "已提交验收";
+                case "RETURN" -> "请按验收意见修改";
+                case "ACCEPT" -> "已通过验收";
+                case "CANCEL" -> "任务已取消";
+                case "REMIND" -> "请更新任务进展";
+                case "DUE_TODAY" -> "任务今天到期";
+                case "DUE_1" -> "任务明天到期";
+                case "OVERDUE" -> "任务已逾期";
+                case "OVERDUE_PROJECT" -> "逾期需项目协调";
+                case "OVERDUE_DEPARTMENT" -> "逾期需部门协调";
+                case "OVERDUE_CRITICAL" -> "严重逾期，需重点跟进";
+                case "STALE" -> "任务较长时间没有更新";
+                case "REVIEW_DUE" -> "请及时验收";
+                case "BLOCKED_ESCALATION" -> "阻塞待协调";
+                case "DEPENDENCY_BLOCKED" -> "前置任务受阻或逾期";
+                default -> action.startsWith("DUE_") ? "任务即将到期" : "任务已更新";
+            };
+        };
+        return resource.isBlank() ? label : label + " · " + resource;
+    }
+}

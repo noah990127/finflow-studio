@@ -16,6 +16,7 @@ spring:
   sql:
     init:
       mode: always
+      schema-locations: classpath:schema.sql,classpath:team-org.sql,classpath:team-events.sql,classpath:team-meetings.sql,classpath:team-tasks.sql,classpath:team-notices.sql
   threads:
     virtual:
       enabled: true
@@ -27,6 +28,10 @@ management:
         include: health,info,metrics
 
 finflow:
+  teamops:
+    meeting-model-enabled: ${FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED:false}
+    recording-retention-days: ${FINFLOW_TEAMOPS_RECORDING_RETENTION_DAYS:30}
+    zone: ${FINFLOW_TEAMOPS_ZONE:Asia/Shanghai}
   release:
     mode: ${FINFLOW_RELEASE_MODE:local}
   limits:

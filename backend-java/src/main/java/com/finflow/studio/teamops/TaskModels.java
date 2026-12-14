@@ -1,0 +1,46 @@
+package com.finflow.studio.teamops;
+
+import java.time.Instant;
+import java.util.*;
+
+public final class TaskModels {
+    private TaskModels() {}
+
+    public record Input(String title, String description, String unitId, String projectId, String parentId,
+                        List<String> dependencyIds, String owner, String reviewer, List<String> collaborators,
+                        String priority, Instant dueAt, String criteria, String meetingId, String segmentId,
+                        String requestId, Boolean confirmed) {
+        public Input { confirmed = Boolean.TRUE.equals(confirmed); }
+    }
+
+    public record Command(String action, long version, String requestId, Boolean confirmed, String reason,
+                          Integer progress, String note, String nextStep, Instant eta, String evidenceUrl,
+                          String noEvidenceReason, Instant dueAt, String owner, Input draft, String reviewer, List<String> collaborators) {
+        public Command { confirmed = Boolean.TRUE.equals(confirmed); }
+    }
+
+    /** Loaded from the database only. HTTP and tool callers cannot bind status, actor or source data. */
+    public static final class Task {
+        public String id, unitId, projectId, parentId, creator, owner, reviewer, title, description, priority,
+                criteria, status, lastNote, meetingId, segmentId, sourceType;
+        public long version;
+        public int progress;
+        public Instant createdAt, updatedAt, dueAt, requestedDueAt;
+        public List<String> dependencyIds = new ArrayList<>(), collaborators = new ArrayList<>(),
+                risks = new ArrayList<>(), actions = new ArrayList<>();
+    }
+
+    public record Activity(long version, String action, String actor, Instant createdAt, String fromStatus,
+                           String toStatus, String reason, String note, Integer progress, String nextStep,
+                           Instant eta, String evidenceUrl, String noEvidenceReason, String owner, Instant dueAt,
+                           Instant requestedDueAt) {}
+    public record Related(String id, String title, String status) {}
+    public record Detail(Task task, List<Activity> history, Map<String,Object> source, Related parent,
+                         List<Related> dependencies, List<Related> children) {}
+    public record Group(String dimension, String unitId, String projectId, String owner,
+                        long total, long accepted, long risk, long formal) {}
+    public record Page(List<Task> items, long total, Map<String,Long> counts, Instant asOf, List<Group> groups) {}
+    public record Suggestion(String username, String reason, long load) {}
+    public record Brief(String answer, Instant asOf, String filter, List<Task> sources, String method,
+                        String unitId, String projectId, String owner) {}
+}

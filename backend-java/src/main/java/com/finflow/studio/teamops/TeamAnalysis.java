@@ -1,0 +1,145 @@
+package com.finflow.studio.teamops;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static com.finflow.studio.teamops.TaskModels.*;
+import static com.finflow.studio.teamops.TaskRules.*;
+
+@Service
+public class TeamAnalysis {
+    private final TaskQuery query;
+    private final TeamDirectory directory;
+    private final TeamNoticePolicy policy;
+
+    public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy) {
+        this.query = query;
+        this.directory = directory;
+        this.policy = policy;
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<Suggestion> suggest(String tenant, String unit, String project, String q) {
+        var scope = directory.scope(tenant);
+        scope.requireManage(unit,project);
+        var eligible = directory.eligibleMembers(tenant,unit,project);
+        var loads = query.loads(scope);
+        var text = text(q, 8500, "任务说明").toLowerCase(Locale.ROOT);
+        record Ranked(Suggestion suggestion, int score) {}
+        return directory.directory(scope).members().stream()
+                .filter(m -> eligible.contains(m.username()) && !m.username().equals(scope.actor()))
+                .map(m -> {
+                    long load = loads.getOrDefault(m.username(),0L);
+                    var skills = m.skills().stream().filter(skill -> text.contains(skill.toLowerCase(Locale.ROOT))).toList();
+                    boolean position = !m.position().isEmpty() && text.contains(m.position().toLowerCase(Locale.ROOT));
+                    var why = new ArrayList<String>();
+                    if (!skills.isEmpty()) why.add("匹配技能 " + String.join("、",skills));
+                    if (position) why.add("岗位匹配 " + m.position());
+                    if (why.isEmpty()) why.add("范围内候选，技能待核实");
+                    why.add("可见未结 " + load + " 项");
+                    return new Ranked(new Suggestion(m.username(),String.join(" · ",why),load),
+                            2 * skills.size() + (position ? 1 : 0));
+                })
+                .sorted(Comparator.comparingInt(Ranked::score).reversed()
+                        .thenComparingLong(r -> r.suggestion.load()).thenComparing(r -> r.suggestion.username()))
+                .limit(3).map(Ranked::suggestion).toList();
+    }
+
+    private record Intent(String filter, String label, String words) {}
+    private static final List<Intent> INTENTS = List.of(
+            new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|一周进展"),
+            new Intent("DAILY","今天更新","日报|今天进展|今日更新|今日进展"),
+            new Intent("OVERDUE","逾期","逾期|超期|过期|超时"),
+            new Intent("DUE","临近截止","临期|即将到期|快到期|快截止"),
+            new Intent("STALE","长期未更新","没更新|未更新|没有更新|停滞|没动静"),
+            new Intent("BLOCKED","阻塞","阻塞|卡住|卡在|受阻|卡点"),
+            new Intent("EXTENSION_REQUESTED","申请延期","申请延期|延期申请"),
+            new Intent("RISK","存在风险","风险|异常|预警|延期"),
+            new Intent("DECISION","待决策","决策|协调|拍板|需处理|审批"),
+            new Intent("PENDING_CLAIM","待认领","认领|接单|未接"),
+            new Intent("SUBMITTED","待验收","待验收|需要验收|等我验收|已提交|等验收"),
+            new Intent("TODAY","今天截止","今天|今日"),
+            new Intent("OPEN","未结","未完成|没完成|未结|待办|待处理|还有多少"),
+            new Intent("ACCEPTED","已验收","完成|已验收|办结|交付"),
+            new Intent("IN_PROGRESS","进行中","进行中|执行中|在做"),
+            new Intent("ALL","全部任务","进度|进展|概况|概览|情况|多少|汇报|任务|工作|报告|总结|汇总|负荷|负载"));
+
+    private static <T> String resolve(String question, List<T> rows, Function<T,String> name, Function<T,String> id,
+                                      String fallback) {
+        var matches = rows.stream().filter(r -> name.apply(r).length() >= 2 && question.contains(name.apply(r)))
+                .sorted(Comparator.comparingInt((T r) -> name.apply(r).length()).reversed()).toList();
+        if (matches.isEmpty()) return clean(fallback);
+        var best = name.apply(matches.getFirst());
+        if (matches.stream().skip(1).anyMatch(r -> best.equals(name.apply(r)) || !best.contains(name.apply(r))))
+            throw new IllegalArgumentException("匹配到多项，请先用筛选器指定范围");
+        return id.apply(matches.getFirst());
+    }
+
+    /** Parse a limited query vocabulary; all numbers and source links come from the authorized read model. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Brief brief(String tenant, String question, String unitId, String projectId, String owner, boolean mine) {
+        String q = text(question,500,"问题");
+        var scope = directory.scope(tenant);
+        var data = directory.directory(scope);
+        var unit = resolve(q,data.units(),TeamDirectory.Unit::name,TeamDirectory.Unit::id,unitId);
+        var project = resolve(q,data.projects(),TeamDirectory.Project::name,TeamDirectory.Project::id,projectId);
+        var user = resolve(q,data.members(),TeamDirectory.Member::displayName,TeamDirectory.Member::username,owner);
+        var intent = INTENTS.stream().filter(i -> Arrays.stream(i.words.split("\\|")).anyMatch(q::contains))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("请指定想看的任务范围，例如“本周进展”“谁有逾期任务”或“需要我拍板的事”"));
+        var page = query.list(scope,unit,project,user,intent.filter,"",mine,1,8);
+        var counts = page.counts();
+        long formal = counts.get("OPEN") + counts.get("ACCEPTED");
+        var labels = data.members().stream().collect(Collectors.toMap(TeamDirectory.Member::username,TeamDirectory.Member::displayName));
+        var period = switch (intent.filter) {
+            case "DAILY" -> "日报草稿 · ";
+            case "WEEK" -> "周报草稿 · ";
+            default -> "";
+        };
+        var summary = new StringBuilder(period).append(intent.label).append(" ").append(page.total()).append(" 项。");
+        if (!period.isEmpty()) {
+            var end = page.asOf().atZone(policy.zone());
+            var start = end.toLocalDate().minusDays(intent.filter.equals("WEEK") ? 6 : 0).atStartOfDay(policy.zone());
+            var changes = query.activity(scope,unit,project,user,mine,start.toInstant(),page.asOf());
+            summary.append("\n").append(start.toLocalDate()).append(" 至 ").append(end.toLocalDate())
+                    .append(" 新增 ").append(changes.getOrDefault("CONFIRM",0L))
+                    .append(" 项，更新进展 ").append(changes.getOrDefault("PROGRESS",0L))
+                    .append(" 项，提交 ").append(changes.getOrDefault("SUBMIT",0L))
+                    .append(" 项，验收通过 ").append(changes.getOrDefault("ACCEPT",0L))
+                    .append(" 项，退回 ").append(changes.getOrDefault("RETURN",0L)).append(" 项。");
+            for (var task : page.items().stream().limit(4).toList()) {
+                var who = task.owner.isEmpty() ? "待分派" : labels.getOrDefault(task.owner,task.owner);
+                summary.append("\n• ").append(task.title).append(" · ").append(who);
+                if (!task.lastNote.isEmpty()) summary.append(" · ").append(task.lastNote,0,Math.min(task.lastNote.length(),120));
+                if (!task.risks.isEmpty()) summary.append("（需跟进）");
+            }
+        } else if (!page.items().isEmpty()) {
+            var top = page.items().getFirst();
+            String person = top.owner.isEmpty() ? "待分派" : labels.getOrDefault(top.owner,top.owner);
+            summary.append("\n优先查看「").append(top.title).append("」 · ").append(person);
+            if (top.dueAt != null) summary.append(" · ").append(DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(policy.zone()).format(top.dueAt)).append(" 截止");
+            if (!top.lastNote.isEmpty()) summary.append("\n最近说明  ").append(top.lastNote,0,Math.min(140,top.lastNote.length()));
+        }
+        summary.append("\n当前范围共 ").append(formal).append(" 项正式任务，已验收 ").append(counts.get("ACCEPTED"))
+                .append(" 项，待验收 ").append(counts.get("SUBMITTED")).append(" 项，阻塞 ").append(counts.get("BLOCKED"))
+                .append(" 项，逾期 ").append(counts.get("OVERDUE")).append(" 项。");
+        if (formal > 0 && !period.isEmpty()) {
+            summary.append("验收率 ").append(Math.round(100.0 * counts.get("ACCEPTED") / formal)).append("%。");
+        }
+        if (q.contains("负荷") || q.contains("负载")) {
+            var busy = page.groups().stream().filter(g -> g.dimension().equals("owner") && !g.owner().isEmpty() && g.formal() > g.accepted())
+                    .sorted(Comparator.comparingLong((Group g) -> g.formal()-g.accepted()).reversed()).limit(3)
+                    .map(g -> labels.getOrDefault(g.owner(),g.owner()) + " " + (g.formal()-g.accepted()) + " 项")
+                    .collect(Collectors.joining("、"));
+            if (!busy.isEmpty()) summary.append("\n未结较多  ").append(busy);
+        }
+        var method = "按当前账号可见范围统计，正式任务排除草稿和取消，仅验收通过计完成。"
+                + "日报、周报按最后更新时间筛选正式任务，含今天。各类事件按任务去重，其余为当前快照。时区 " + policy.zone() + "。来源最多列出 8 项。";
+        return new Brief(summary.toString(),page.asOf(),intent.filter,page.items(),method,unit,project,user);
+    }
+}

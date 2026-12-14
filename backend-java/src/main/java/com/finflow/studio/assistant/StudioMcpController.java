@@ -1,6 +1,8 @@
 package com.finflow.studio.assistant;
 
 import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.teamops.TeamTools;
+import org.springframework.web.bind.annotation.RequestHeader;
 import com.finflow.studio.workflow.WorkflowDefinitionService;
 import com.finflow.studio.workflow.WorkflowRunService;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,18 +23,20 @@ public class StudioMcpController {
     private final WorkflowDefinitionService workflows;
     private final WorkflowRunService runs;
     private final AgentMemoryService memory;
+    private final TeamTools teamTools;
 
     public StudioMcpController(ProjectService projects, WorkflowDefinitionService workflows,
-                               WorkflowRunService runs, AgentMemoryService memory) {
+                               WorkflowRunService runs, AgentMemoryService memory, TeamTools teamTools) {
         this.projects = projects;
         this.workflows = workflows;
         this.runs = runs;
         this.memory = memory;
+        this.teamTools = teamTools;
     }
 
     @GetMapping("/tools")
     public List<ToolDefinition> tools() {
-        return List.of(
+        var existing = List.of(
                 tool("project.list", "查看项目", "READ_ONLY", List.of()),
                 tool("workflow.list", "查看项目工作流", "READ_ONLY", List.of("projectId")),
                 tool("workflow.get", "读取工作流", "READ_ONLY", List.of("workflowId")),
@@ -42,12 +46,25 @@ public class StudioMcpController {
                 tool("workflow.run", "运行工作流", "CREATE_VERSION", List.of("workflowId")),
                 tool("run.cancel", "停止运行", "DESTRUCTIVE_OR_EXTERNAL", List.of("runId"))
         );
+        return java.util.stream.Stream.concat(existing.stream(), TeamTools.TOOLS.stream()
+                .map(t -> tool(t.name(),t.description(),t.risk(),t.required()))).toList();
+    }
+
+    @GetMapping("/team-tools")
+    public List<TeamTools.Tool> schemas() {
+        return TeamTools.TOOLS;
     }
 
     @PostMapping("/call")
-    public ToolResult call(@RequestBody ToolCall request) {
+    public ToolResult call(@RequestBody ToolCall request,
+                           @RequestHeader(value = "X-TeamOps-Tenant", required = false) String tenant) {
         var definition = tools().stream().filter(item -> item.name().equals(request.name())).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("MCP 工具不存在"));
+        if (TeamTools.TOOLS.stream().anyMatch(t -> t.name().equals(request.name()))) {
+            var content = teamTools.invoke(tenant, request.name(),
+                    request.arguments() == null ? Map.of() : request.arguments(), request.idempotencyKey());
+            return new ToolResult(true, content, "", false, definition.risk());
+        }
         if (!"READ_ONLY".equals(definition.risk()) && (request.confirmationToken() == null || request.confirmationToken().isBlank())) {
             return new ToolResult(false, Map.of(), "该操作需要用户确认", true, definition.risk());
         }
