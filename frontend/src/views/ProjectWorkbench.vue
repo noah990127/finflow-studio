@@ -925,7 +925,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
     <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
       <template #team-actions>
-        <div v-if="inboxCount || related" class="mobile-inbox">
+        <div v-if="!projectManagerOpen && (inboxCount || related)" class="mobile-inbox">
           <button v-if="inboxCount" aria-label="团队待办" title="团队待办" @click="inbox?.show()">
             <ListChecks :size="16"/><span v-if="!related">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount }}
           </button>
@@ -1022,7 +1022,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .team-btn + .team-btn { margin-left: 8px; }
 .mobile-inbox { display: none; }
 @media (max-width: 980px) {
-  .project-shell.assistant-open .inbox-entry { display: none; }
+  .project-shell.assistant-open .work-tabs .inbox-entry { display: none; }
   .mobile-inbox { display: inline-flex; align-items: center; flex: none; gap: 4px; }
   .mobile-inbox button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; min-height: 32px; border: 0; border-radius: 6px; color: #2052a3; background: #eef5ff; white-space: nowrap; font-size: 12px; }
   .project-shell :deep(.assistant-control-row:has(.mobile-inbox)) { gap: 5px; }
