@@ -59,6 +59,12 @@ final class TaskRules {
     }
 
     static void validateDelivery(Command c) {
+        if (c.output() != null) {
+            if (!Set.of("PROGRESS", "SUBMIT").contains(c.action()) || !c.confirmed()
+                    || !Boolean.TRUE.equals(c.output().consent()))
+                throw new IllegalArgumentException("仅在更新进展或提交验收时，可经确认复制个人输出件");
+            if (!clean(c.noEvidenceReason()).isBlank()) throw new IllegalArgumentException("已附输出件，无需填写免交理由");
+        }
         var link = text(c.evidenceUrl(), 1800, "交付链接");
         if (!link.isEmpty()) {
             try {
@@ -69,7 +75,7 @@ final class TaskRules {
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("请填写完整的 HTTP 或 HTTPS 成果链接");
             }
-        } else if ("SUBMIT".equals(c.action())) required(c.noEvidenceReason(), 2000, "无需交付物的原因");
+        } else if ("SUBMIT".equals(c.action()) && c.output() == null) required(c.noEvidenceReason(), 2000, "无需交付物的原因");
         text(c.noEvidenceReason(), 2000, "无需交付物的原因");
     }
 

@@ -32,7 +32,7 @@ import static com.finflow.studio.teamops.TeamOrgService.*;
         "finflow.storage.root=${java.io.tmpdir}/team-inbox",
         "finflow.teamops.scan-start-ms=3600000", "finflow.teamops.mail-policy="
 })
-class TeamNoticeIntegrationTest {
+class TeamNoticeIntegrationTest extends TeamDatabaseTest {
     @Autowired TeamNoticeScanner scanner;
     @Autowired TeamNotices notices;
     @Autowired FixedAccountService accounts;

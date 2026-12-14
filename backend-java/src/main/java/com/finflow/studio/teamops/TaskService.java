@@ -21,15 +21,17 @@ public class TaskService {
     private final TeamEvents events;
     private final TeamMeetings meetings;
     private final TaskQuery query;
+    private final TeamEvidence evidence;
     private final ObjectMapper json;
 
     public TaskService(JdbcTemplate db, TeamDirectory directory, TeamEvents events, TeamMeetings meetings,
-                       TaskQuery query, ObjectMapper json) {
+                       TaskQuery query, ObjectMapper json, TeamEvidence evidence) {
         this.db = db;
         this.directory = directory;
         this.events = events;
         this.meetings = meetings;
         this.query = query;
+        this.evidence = evidence;
         this.json = json;
     }
 
@@ -54,15 +56,17 @@ public class TaskService {
         var scope = directory.scope(tenant);
         var task = query.get(scope,id);
         var activity = db.query("""
-                select a.*,d.evidence_url,d.no_evidence_reason from team_activity a
+                select a.*,d.evidence_url,d.no_evidence_reason,
+                    e.file_name,e.file_format,e.output_version,e.size_bytes,e.checksum from team_activity a
                 left join team_delivery d on d.tenant_id=a.tenant_id and d.task_id=a.task_id and d.version=a.version
+                left join team_output_evidence e on e.tenant_id=a.tenant_id and e.task_id=a.task_id and e.version=a.version
                 where a.tenant_id=? and a.task_id=? order by a.version desc
                 """, (rs,n) -> new Activity(rs.getLong("version"), rs.getString("action"), rs.getString("actor"),
                 instant(rs,"created_at"),rs.getString("from_status"),rs.getString("to_status"),
                 rs.getString("reason"),rs.getString("note"),rs.getObject("progress", Integer.class),
                 rs.getString("next_step"),instant(rs,"eta"),clean(rs.getString("evidence_url")),
                 clean(rs.getString("no_evidence_reason")),rs.getString("owner"),instant(rs,"due_at"),
-                instant(rs,"requested_due_at")), tenant,id);
+                instant(rs,"requested_due_at"),TeamEvidence.attachment(rs)), tenant,id);
         Map<String,Object> source = null;
         if (!task.meetingId.isEmpty()) {
             var snapshot = db.queryForObject("select source_json from team_task where tenant_id=? and id=?", String.class, tenant,id);
@@ -224,7 +228,9 @@ public class TaskService {
 
     @Transactional
     public Detail act(String tenant, String id, Command c) {
-        directory.scope(tenant);
+        var initial = directory.scope(tenant);
+        // Resolve the immutable bytes before acquiring the tenant lock. Recheck access and version under the lock.
+        var snapshot = c.output() == null ? null : evidence.prepare(initial,id,c);
         String replay = events.begin(tenant,c.requestId(),new Targeted(id,c));
         if (replay != null) return detail(tenant,replay);
         var scope = directory.scope(tenant);
@@ -269,6 +275,7 @@ public class TaskService {
                     where d.tenant_id=? and d.depends_on=? and t.status not in ('CANCELLED','ACCEPTED')
                     """, Integer.class, tenant,id) > 0) throw new IllegalStateException("该任务仍有下游依赖");
             record(scope,t,previous,c.action(),c);
+            if (c.output() != null) evidence.attach(scope,t,snapshot);
         }
         return save(scope,t,c.requestId(),c.action());
     }
@@ -282,7 +289,7 @@ public class TaskService {
                 c == null ? "" : clean(c.reason()),c == null ? "" : clean(c.note()),
                 action.equals("PROGRESS") ? t.progress : null,c == null ? "" : clean(c.nextStep()),
                 c == null ? null : stamp(c.eta()),t.owner,stamp(t.dueAt),stamp(t.requestedDueAt));
-        if (c != null && (action.equals("SUBMIT") || !clean(c.evidenceUrl()).isEmpty())) {
+        if (c != null && (action.equals("SUBMIT") || c.output() != null || !clean(c.evidenceUrl()).isEmpty())) {
             db.update("""
                     insert into team_delivery(tenant_id,task_id,version,evidence_url,no_evidence_reason) values(?,?,?,?,?)
                     """,scope.tenant(),t.id,t.version,clean(c.evidenceUrl()),clean(c.noEvidenceReason()));

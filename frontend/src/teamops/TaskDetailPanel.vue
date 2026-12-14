@@ -1,19 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowUpRight, CalendarClock, CircleCheck, FileText, GitBranch, MoreHorizontal, RefreshCw } from 'lucide-vue-next'
+import { ArrowUpRight, CalendarClock, CircleCheck, FileText, GitBranch, MoreHorizontal, RefreshCw, Paperclip, Download, Sparkles } from 'lucide-vue-next'
 import type { Activity, Directory, Task, TaskDetail } from './types'
 import { get, write } from './api'
 import { memberOptions } from './directory'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
 import { actionBody, actionLabels, evidenceLink, inScope, message, needsReason, newAction, nextActions, progressHint, reviewersInScope, timeZone, unitPath } from './formSupport'
 import AssigneeField from './AssigneeField.vue'
+import type { WorkspaceResource } from '../api/client'
+import PersonalEvidenceField from './PersonalEvidenceField.vue'
+import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
 import './forms.css'
 
-const props = defineProps<{ tenant: string; directory: Directory; actor: string; taskId: string; revision: number }>()
+const props = defineProps<{
+  tenant: string; directory: Directory; actor: string; taskId: string; revision: number
+  personalProjectId?: string; personalOutputs?: WorkspaceResource[]
+}>()
 const emit = defineEmits<{
-  close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
+  assist: [task: Task]; close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
 }>()
 const names = computed(() => namesOf(props.directory))
 const detail = ref<TaskDetail>()
@@ -32,6 +38,26 @@ const latest = ref<TaskDetail>()
 const action = ref('')
 const form = ref(newAction(0))
 const editedProgress = ref(false)
+const personalEvidence = ref(false)
+const output = ref<OutputChoice>()
+// Draft only a factual statement about the attachment. The picker never uploads
+// content before confirmation or derives a completion percentage from a filename.
+let attachmentNote = ''
+watch(output, choice => {
+  if (form.value.note && form.value.note !== attachmentNote) return
+  attachmentNote = choice ? (action.value === 'SUBMIT'
+    ? '提交第 ' + choice.version + ' 版成果，请按验收标准核对。'
+    : '本次进展附第 ' + choice.version + ' 版成果。') : ''
+  form.value.note = attachmentNote
+})
+function togglePersonal() {
+  output.value = undefined
+  personalEvidence.value = !personalEvidence.value
+}
+watch(() => props.personalProjectId, () => {
+  personalEvidence.value = false
+  output.value = undefined
+})
 const comment = ref('')
 const activityLimit = ref(20)
 const dateChange = computed(() => ['APPROVE_EXTENSION', 'DENY_EXTENSION'].includes(action.value))
@@ -96,6 +122,9 @@ function stopEditing() {
 function begin(id: string) {
   if (!task.value || busy.value) return
   action.value = id
+  attachmentNote = ''
+  personalEvidence.value = false
+  output.value = undefined
   editedProgress.value = false
   comment.value = ''
   form.value = newAction(task.value.progress)
@@ -120,7 +149,10 @@ async function execute() {
   comment.value = ''
   ++epoch
   try {
-    const body = actionBody(id, task.value, form.value)
+    if (personalEvidence.value && (!output.value?.consent || output.value.projectId !== props.personalProjectId)) {
+      throw new Error('请先选择个人成果并确认共享此版本')
+    }
+    const body = actionBody(id, task.value, form.value, personalEvidence.value ? output.value : undefined)
     if (id === 'HANDOVER') {
       const next = form.value
       const prior = task.value
@@ -167,6 +199,12 @@ function historyLabel(entry: Activity) {
       <template v-if="task">
         <div class="tf-row tf-between">
           <span class="tf-meta">{{ unitPath(directory, task.unitId) }}<template v-if="task.projectId"> · {{ names.project(task.projectId) }}</template></span>
+          <template v-if="!action && canAssist(task, actor)">
+            <button v-if="personalProjectId !== undefined" class="tf-link" @click="emit('assist', task)">
+              <Sparkles :size="15" />交给个人 Agent
+            </button>
+            <a v-else class="tf-link" :href="personalTaskPath(tenant, task.id)">在个人工作台处理</a>
+          </template>
           <button v-if="maySplit" class="tf-link" @click="emit('create', task)"><GitBranch :size="15" />拆分子任务</button>
         </div>
         <h2>{{ task.title }}</h2>
@@ -208,6 +246,10 @@ function historyLabel(entry: Activity) {
           <div v-if="task.status === 'SUBMITTED' && pending" class="tf-card">
             <strong>提交说明</strong>
             <p class="tf-pre">{{ pending.note }}</p>
+            <a v-if="pending.attachment" class="tf-link snapshot" :aria-label="'下载交付物 ' + pending.attachment.name"
+              :download="pending.attachment.name" :href="evidencePath(tenant, task.id, pending.version)">
+              <Download :size="15" />下载交付物 · {{ attachmentLabel(pending.attachment) }}
+            </a>
             <a v-if="evidenceLink(pending.evidenceUrl)" class="tf-link" target="_blank" rel="noopener noreferrer"
               :href="evidenceLink(pending.evidenceUrl)">查看本次交付物<ArrowUpRight :size="14" /></a>
             <p v-else-if="pending.noEvidenceReason" class="tf-meta">无需交付物 · {{ pending.noEvidenceReason }}</p>
@@ -274,10 +316,17 @@ function historyLabel(entry: Activity) {
             </div>
             <label class="tf-field"><span>下一步（可选）</span><input v-model="form.nextStep" maxlength="2000" /></label>
           </template>
-          <label v-if="showEvidence" class="tf-field"><span>成果链接{{ action === 'SUBMIT' ? '' : '（可选）' }}</span>
+          <div v-if="personalProjectId && ['PROGRESS', 'SUBMIT'].includes(action)" class="tf-stack">
+            <button type="button" class="tf-link source-toggle" :disabled="busy" @click="togglePersonal">
+              <Paperclip :size="15" />{{ personalEvidence ? '改用成果链接' : '选择个人成果' }}
+            </button>
+            <PersonalEvidenceField v-if="personalEvidence" v-model="output" :tenant="tenant" :task-id="task.id"
+              :project-id="personalProjectId" :resources="personalOutputs || []" :disabled="busy" />
+          </div>
+          <label v-if="showEvidence && !personalEvidence" class="tf-field"><span>成果链接{{ action === 'SUBMIT' ? '' : '（可选）' }}</span>
             <input v-model="form.evidenceUrl" type="url" maxlength="1800" placeholder="https://" />
           </label>
-          <label v-if="action === 'SUBMIT' && !form.evidenceUrl.trim()" class="tf-field">
+          <label v-if="action === 'SUBMIT' && !personalEvidence && !form.evidenceUrl.trim()" class="tf-field">
             <span>无需交付物时请说明原因</span><input v-model="form.noEvidenceReason" maxlength="2000" />
           </label>
           <p v-if="action === 'SUBMIT'" class="tf-meta">提交后，等待 {{ actorName(task.reviewer) }}<span v-if="task.reviewer && task.reviewer !== actor && actorName(task.reviewer) !== task.reviewer" class="tf-meta"> · {{ task.reviewer }}</span> 验收。</p>
@@ -285,7 +334,7 @@ function historyLabel(entry: Activity) {
           <p v-if="action === 'CANCEL'" class="tf-alert">取消后无法继续处理，任务历史会保留。</p>
           <p v-if="comment" class="tf-error" role="alert">{{ comment }}</p>
           <div class="tf-buttons">
-            <button class="tf-btn" :class="negative.includes(action) ? 'danger' : 'primary'" :disabled="busy || !!latest" @click="execute">
+            <button class="tf-btn" :class="negative.includes(action) ? 'danger' : 'primary'" :disabled="busy || !!latest || (personalEvidence && !output?.consent)" @click="execute">
               {{ busy ? '同步中…' : action === 'HANDOVER' ? '核对交接' : '确认' + label(action) }}
             </button>
           </div>
@@ -305,6 +354,10 @@ function historyLabel(entry: Activity) {
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
                 <p v-if="h.eta" class="tf-meta">预计完成 · {{ dateTime(h.eta) }}</p>
                 <p v-if="h.action === 'EXTEND'" class="tf-meta">申请延期至 {{ dateTime(h.requestedDueAt) }}</p>
+                <a v-if="h.attachment" class="tf-link snapshot" :aria-label="'下载交付物 ' + h.attachment.name"
+                  :download="h.attachment.name" :href="evidencePath(tenant, task.id, h.version)">
+                  <Download :size="14" />下载交付物 · {{ attachmentLabel(h.attachment) }}
+                </a>
                 <a v-if="evidenceLink(h.evidenceUrl)" class="tf-link" :href="evidenceLink(h.evidenceUrl)"
                   target="_blank" rel="noopener noreferrer">查看成果<ArrowUpRight :size="14" /></a>
                 <p v-if="h.noEvidenceReason" class="tf-meta">无需交付物 · {{ h.noEvidenceReason }}</p>
@@ -319,6 +372,8 @@ function historyLabel(entry: Activity) {
 </template>
 
 <style scoped>
+.tf-form .tf-link.snapshot { max-width: 100%; text-align: left; margin-top: 5px; }
+.tf-form .source-toggle { justify-self: start; }
 .task-people { gap: 8px; }
 .task-people > div { display: flex; gap: 10px; }
 .task-people .wide { grid-column: 1 / -1; }

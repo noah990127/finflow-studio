@@ -111,6 +111,11 @@ export const useAssistantStore = defineStore('assistant', {
       this.executionMode = mode
       localStorage.setItem('finflow.assistant.executionMode', mode)
     },
+    endUserSession() {
+      ++sessionLoadSequence
+      this.resetForProject('')
+      this.$reset()
+    },
     resetForProject(projectId: string) {
       eventSource?.close()
       eventSource = null
@@ -175,7 +180,7 @@ export const useAssistantStore = defineStore('assistant', {
     async createNewSession(projectId: string) {
       if (this.busy || (this.run && ['QUEUED', 'RUNNING'].includes(this.run.status))) return
       await this.ensureSession(projectId)
-      if (this.sessionProjectTarget !== projectId) return
+      if (this.sessionProjectTarget !== projectId || this.canInterrupt) return
       const sequence = ++sessionLoadSequence
       const stamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       const session = await api.createSession(projectId, `新对话 ${stamp}`)
@@ -183,6 +188,7 @@ export const useAssistantStore = defineStore('assistant', {
       this.sessions.unshift(session)
       this.sessionsProjectId = projectId
       await this.activateSession(session, projectId, sequence)
+      if (sequence === sessionLoadSequence && this.sessionId === session.id) return session.id
     },
     async switchSession(sessionId: string) {
       if (sessionId === this.sessionId || this.busy || (this.run && ['QUEUED', 'RUNNING'].includes(this.run.status))) return
@@ -224,12 +230,14 @@ export const useAssistantStore = defineStore('assistant', {
     },
     async loadHistory(restoreLatestRun = true) {
       if (!this.sessionId) return
+      const requestedSession = this.sessionId
       const [messages, events] = await Promise.all([
-        api.listAssistantMessages(this.sessionId),
+        api.listAssistantMessages(requestedSession),
         restoreLatestRun ? api.listAssistantEvents(this.sessionId) : Promise.resolve([]),
       ])
+      if (requestedSession !== this.sessionId) return
       this.history = messages
-      this.historySessionId = this.sessionId
+      this.historySessionId = requestedSession
       if (!restoreLatestRun || !events.length) return
 
       const lastRequestIndex = events.findLastIndex(event => event.type === 'assistant.request.received')

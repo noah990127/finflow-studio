@@ -1,3 +1,5 @@
+import type { Attachment } from './personalEvidence'
+
 export type Role = 'ADMIN' | 'LEADER' | 'MANAGER' | 'MEMBER'
 export interface Tenant {
   id: string
@@ -85,6 +87,7 @@ export interface Task extends Required<Omit<TaskInput, 'confirmed' | 'requestId'
   sourceType: string
 }
 export interface Activity {
+  attachment?: Attachment | null
   version: number
   requestedDueAt?: string
   action: string

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ProjectWorkbench from './views/ProjectWorkbench.vue'
 import LoginView from './views/LoginView.vue'
+import { useAssistantStore } from './stores/assistant'
 import { useProjectsStore } from './stores/projects'
 import { api, type AuthUser } from './api/client'
 
@@ -14,6 +15,7 @@ syncTeamRoute()
 
 const invitation = ref(window.location.hash.startsWith('#/join?'))
 const projects = useProjectsStore()
+const assistant = useAssistantStore()
 const user = ref<AuthUser | null>(null)
 const resolvingSession = ref(true)
 
@@ -38,18 +40,19 @@ function login(authenticatedUser: AuthUser) {
 async function logout() {
   try { await api.logout() } finally {
     // Explicit logout must not carry another account's shared destination forward.
-    if (teamRoute.value || window.location.hash.startsWith('#/work-share')) {
+    if (teamRoute.value || /^#\/(work-share|personal)/.test(window.location.hash)) {
       history.replaceState(null, '', `${location.pathname}${location.search}#/`)
       syncTeamRoute()
     }
-    user.value = null
-    projects.reset()
+    unauthorized()
   }
 }
 
 function unauthorized() {
   user.value = null
   projects.reset()
+  // Let draft watchers unmount before clearing Pinia and the previous user's SSE.
+  void nextTick(() => { if (!user.value) assistant.endUserSession() })
 }
 
 onMounted(() => {

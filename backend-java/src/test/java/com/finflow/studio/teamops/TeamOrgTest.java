@@ -32,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "finflow.teamops.scan-start-ms=3600000"
 })
 @AutoConfigureMockMvc
-class TeamOrgTest {
+class TeamOrgTest extends TeamDatabaseTest {
     @Autowired MockMvc mvc;
     @Autowired SessionTokenService tokens;
     @Autowired TeamOrgService service;

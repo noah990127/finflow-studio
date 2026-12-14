@@ -1,6 +1,7 @@
 import { scheduleLocal, scheduleTime } from '../domain/scheduling.ts'
 import type { Directory, Task } from './types'
 import { indexUnits } from './directory.ts'
+import { outputCommand, type OutputChoice } from './personalEvidence.ts'
 
 export const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 export const toLocal = (value?: string) => value ? scheduleLocal(value, timeZone) : ''
@@ -69,7 +70,7 @@ export function newAction(progress: number) {
 }
 
 // Keep confirmation tied to the reviewed version. Never resubmit a changed task silently.
-export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'>, fields: ReturnType<typeof newAction>) {
+export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'>, fields: ReturnType<typeof newAction>, output?: OutputChoice) {
   if (!Object.hasOwn(actionLabels, action) || ['CONFIRM', 'CREATE', 'DRAFT'].includes(action)) throw new Error('请选择可用操作')
   const { reason, note, nextStep, eta, progress, owner, dueAt, noEvidenceReason } = fields
   const input: Record<string, unknown> = { action, version: task.version, confirmed: true }
@@ -98,7 +99,10 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
     if (!Number.isInteger(progress) || progress < 0 || progress > 100) throw new Error('进展应为 0 至 100 的整数')
     Object.assign(input, { progress, nextStep: nextStep.trim(), eta: toInstant(eta) })
   }
-  if (['PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN'].includes(action) && fields.evidenceUrl.trim()) {
+  if (output) {
+    // The user selected a snapshot in place of the URL. Never forward a previous link or waiver.
+    input.output = outputCommand(action, output)
+  } else if (['PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN'].includes(action) && fields.evidenceUrl.trim()) {
     const url = evidenceLink(fields.evidenceUrl)
     if (!url || url.length > 1800) throw new Error('请使用有效的 HTTP 或 HTTPS 成果链接，不要包含账号密码')
     input.evidenceUrl = url

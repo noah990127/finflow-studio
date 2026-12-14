@@ -13,10 +13,21 @@ public final class TaskModels {
         public Input { confirmed = Boolean.TRUE.equals(confirmed); }
     }
 
+    public record OutputSelection(String projectId, String resourceId, Integer version, String checksum, Boolean consent) {}
+    public record Attachment(String name, String format, int version, long sizeBytes, String checksum) {}
+
     public record Command(String action, long version, String requestId, Boolean confirmed, String reason,
                           Integer progress, String note, String nextStep, Instant eta, String evidenceUrl,
-                          String noEvidenceReason, Instant dueAt, String owner, Input draft, String reviewer, List<String> collaborators) {
+                          String noEvidenceReason, Instant dueAt, String owner, Input draft, String reviewer, List<String> collaborators,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                          OutputSelection output) {
         public Command { confirmed = Boolean.TRUE.equals(confirmed); }
+        public Command(String action, long version, String requestId, Boolean confirmed, String reason,
+                       Integer progress, String note, String nextStep, Instant eta, String evidenceUrl,
+                       String noEvidenceReason, Instant dueAt, String owner, Input draft, String reviewer, List<String> collaborators) {
+            this(action, version, requestId, confirmed, reason, progress, note, nextStep, eta, evidenceUrl,
+                    noEvidenceReason, dueAt, owner, draft, reviewer, collaborators, null);
+        }
     }
 
     /** Loaded from the database only. HTTP and tool callers cannot bind status, actor or source data. */
@@ -33,7 +44,7 @@ public final class TaskModels {
     public record Activity(long version, String action, String actor, Instant createdAt, String fromStatus,
                            String toStatus, String reason, String note, Integer progress, String nextStep,
                            Instant eta, String evidenceUrl, String noEvidenceReason, String owner, Instant dueAt,
-                           Instant requestedDueAt) {}
+                           Instant requestedDueAt, Attachment attachment) {}
     public record Related(String id, String title, String status) {}
     public record Detail(Task task, List<Activity> history, Map<String,Object> source, Related parent,
                          List<Related> dependencies, List<Related> children) {}

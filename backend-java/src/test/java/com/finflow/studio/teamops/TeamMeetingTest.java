@@ -32,7 +32,7 @@ import static org.assertj.core.api.Assertions.*;
         "finflow.auth.default-username=default", "finflow.auth.default-password=team-meetings-pass",
         "finflow.storage.root=./target/team-meeting-storage", "finflow.teamops.scan-start-ms=3600000"
 })
-class TeamMeetingTest {
+class TeamMeetingTest extends TeamDatabaseTest {
     @Autowired TeamMeetings meetings;
     @Autowired TeamOrgService org;
     @Autowired FixedAccountService accounts;

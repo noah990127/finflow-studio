@@ -20,6 +20,7 @@ create table if not exists team_task (
 create index if not exists team_task_dept on team_task(tenant_id,unit_id,status,due_at);
 create index if not exists team_task_project on team_task(tenant_id,project_id,status,due_at);
 create index if not exists team_task_person on team_task(tenant_id,owner,status,updated_at);
+create index if not exists team_task_creator on team_task(tenant_id,creator,status);
 create index if not exists team_task_review on team_task(tenant_id,reviewer,status);
 create index if not exists team_task_parent on team_task(tenant_id,parent_id);
 
@@ -53,3 +54,20 @@ create table if not exists team_delivery (
     primary key(tenant_id,task_id,version),
     foreign key(tenant_id,task_id,version) references team_activity(tenant_id,task_id,version)
 );
+
+-- An explicit transfer of one version, never a grant to the underlying private project.
+-- H2 PostgreSQL mode and PostgreSQL both support BYTEA. Nothing references the source file.
+create table if not exists team_output_evidence (
+    tenant_id varchar(64) not null, task_id varchar(64) not null, version bigint not null,
+    file_name varchar(240) not null, file_format varchar(8) not null, output_version integer not null,
+    size_bytes bigint not null check (size_bytes between 1 and 10485760),
+    checksum varchar(72) not null, content bytea not null,
+    primary key (tenant_id, task_id, version),
+    foreign key (tenant_id, task_id, version) references team_delivery(tenant_id, task_id, version)
+);
+create table if not exists team_evidence_access (
+    id varchar(64) primary key, tenant_id varchar(64) not null, task_id varchar(64) not null,
+    version bigint not null, actor varchar(64) not null, created_at timestamp with time zone not null,
+    foreign key (tenant_id, task_id, version) references team_output_evidence(tenant_id, task_id, version)
+);
+create index if not exists team_evidence_history on team_evidence_access(tenant_id,task_id,version,created_at);
