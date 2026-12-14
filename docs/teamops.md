@@ -6,6 +6,8 @@
 
 ## 工作入口
 
+[目标分工、执行跟踪与复盘](teamops-execution.md)串联计划、派发、个人执行、独立验收和方法复用。配套操作包括[授权与审计](teamops-governance.md)、[草稿与项目计划](teamops-planning.md)、[忙闲和转派](teamops-staffing.md)、[综合简报](teamops-publications.md)、[会议跟进](teamops-meeting-quality.md)及[转写恢复](teamops-transcription-recovery.md)。
+
 [今日重点与验收手册](teamops-today.md)串联[决策中心](teamops-decisions.md)、[阶段核验](teamops-stages.md)、[项目目标与会前简报](teamops-objectives.md)及[项目方法库](teamops-playbooks.md)。管理概览优先显示待处理的决定、目标偏差及工作安排。回顾只记录当前用户查看到的版本，不会代替通知或业务操作。
 
 ## 两个工作台如何协作
@@ -218,9 +220,9 @@ PostgreSQL 脚本需要非 root 用户和 PATH 中的 initdb、pg_ctl、mvn。�
 | Java 全仓 | 变更前单进程 561 项有 6 个失败、1 个错误、1 个跳过。并行基线多出 WorkSharingServiceTest 时序失败。加上个人协作后、最后一轮限流调整前并行回归 597 项，6 个失败、1 个错误、1 个跳过。未通过项与单进程基线同名，涉及 AssistantLongTextTest 四例、AssistantFlowTest、BrowserWorkOutcomeTest 和 ToolCatalogContractAuditTest。合并后定向复测见上方记录 |
 | Python 全仓 | 安装完整浏览器依赖后基线通过 829 项。本次通过 830 项，另有 17 项失败、1 项跳过。失败列表与基线相同，涉及当前运行环境的 Chromium 沙箱启动限制。未关闭安全隔离。解析与上传相关专项 38 项通过 |
 
-### 后续交付任务
+### 历史交付估算
 
-下列估算为单项开发人日，依赖真实企业数据和渠道授权的验证需另排时间。正式开放前由部署方确定并验证可用性、容量、恢复目标与合规要求。
+下表保留初版的估算与依赖。草稿续改、忙闲、转派、模型辅助评估、站内综合简报、项目规划、审计和服务端转写续跑已在后续版本实现。当前能力与部署边界请以[验收清单](teamops-review.md)为准。
 
 | 优先级与范围 | 状态、依赖、风险、估算和完成条件 |
 | --- | --- |
