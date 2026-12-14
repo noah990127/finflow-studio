@@ -1,0 +1,10 @@
+{
+  "executable": "/opt/studio/wetask/adapter",
+  "projects": {
+    "studio-project-id": {
+      "alias": "wetask",
+      "workspaceId": "workspace-01",
+      "writeFields": []
+    }
+  }
+}
