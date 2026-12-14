@@ -107,6 +107,10 @@ def main():
                 submitted[i]["id"] for i in range(lead + 1, lead + team_size)}
             dashboard = read(people[lead], route + "tasks?filter=PRIORITY&size=1")
             assert dashboard["total"] == dashboard["counts"]["MY_REVIEW"] == team_size - 1
+            focus = read(people[lead], route + "today")
+            assert focus["queue"]["total"] == focus["queue"]["assigned"] == team_size - 1
+            assert all(t["reason"] == "MY_REVIEW" and t["owner"] in names[lead+1:lead+team_size]
+                       for t in focus["queue"]["items"])
             other = submitted[(lead + team_size) % count + 1]
             assert people[lead].get("teamops/" + route + "tasks/" + other["id"]).status_code == 403
 
@@ -121,6 +125,7 @@ def main():
         result = read(admin, route + "tasks?size=1")
         assert result["counts"]["ACCEPTED"] == result["total"] == len(staff)
         assert all(read(people[i], "inbox")["total"] == 0 for i in managers)
+        assert all(read(people[i], route + "today")["queue"]["total"] == 0 for i in managers)
         log(f"PASS {len(staff)} accepted, 10 peer department denials, no actionable items remaining")
 
 
