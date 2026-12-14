@@ -285,6 +285,7 @@ onBeforeUnmount(() => {
           </select>
           <button type="button" title="新建工作流（当前项目）" aria-label="新建工作流" :disabled="creatingWork || controlsLocked || assistant.canInterrupt || assistant.stopping || !project" @click="createWork"><MessageSquarePlus :size="15" /></button>
         </label>
+        <slot name="team-actions" />
         <AssistantModelSettings v-if="!shared" :session-id="assistant.sessionId" :disabled="controlsLocked || waitingConfirmation || assistant.stopping" />
         <BrowserAuthorizations />
       </div>

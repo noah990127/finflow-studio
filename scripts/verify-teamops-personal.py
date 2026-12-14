@@ -71,6 +71,12 @@ def first_personal_project(lead, peer, tenant, suffix, mobile):
     assert get(peer, f"assistant/sessions/{session}")["projectId"] == project["id"]
     assert get(peer, f"assistant/sessions/{session}/messages") == []
     assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    button(mobile, "团队待办").click()
+    expect(mobile.locator("button.inbox-task").filter(has_text=title)).to_be_visible()
+    mobile.keyboard.press("Escape")
+    expect(mobile.locator("button.inbox-task").first).not_to_be_visible()
+    button(mobile, "回到团队任务").click()
+    expect(detail).to_contain_text(title)
     mobile.close()
 
 

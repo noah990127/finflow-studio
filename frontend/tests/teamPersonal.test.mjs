@@ -7,9 +7,10 @@ test('handoff creates an explicit allowlisted prompt without copying meeting tex
     history: ['internal'], description: 'internal', lastNote: 'internal', creator: 'internal', segmentId: 'internal' }
   const result = personalPrompt(task)
   assert.ok(!result.includes('internal'))
-  assert.deepEqual(JSON.parse(result.slice(result.indexOf('{'))), {
-    任务: task.title, 验收标准: task.criteria, 截止时间: task.dueAt,
-  })
+  assert.ok(result.includes('复核收入\n> "注释"'))
+  assert.ok(result.includes(task.criteria))
+  assert.match(result, /截止时间.*2030/)
+  assert.ok(result.split('\n').slice(1).every(line => line.startsWith('> ')))
 })
 test('personal handoff resolves only a tenant and task on the expected route', () => {
   assert.deepEqual(personalDestination('#/personal?tenant=org-a&task=task_2&body=secret'), { tenantId: 'org-a', id: 'task_2' })

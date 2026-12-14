@@ -923,7 +923,16 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'" />
+    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
+      <template #team-actions>
+        <div v-if="inboxCount || related" class="mobile-inbox">
+          <button v-if="inboxCount" aria-label="团队待办" title="团队待办" @click="inbox?.show()">
+            <ListChecks :size="16"/><span v-if="!related">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount }}
+          </button>
+          <button v-if="related" aria-label="回到团队任务" @click="inbox?.inspect(related)">回到任务</button>
+        </div>
+      </template>
+    </AssistantPanel>
     <div v-if="addPanelOpen" class="project-form-backdrop" @click.self="addPanelOpen = false"><section class="project-form-panel add-content-panel" :class="{ 'paste-content-panel': addPanelMode === 'paste' }"><header><div><strong>{{ addPanelMode === 'choose' ? '添加来源' : addPanelMode === 'url' ? '添加网站地址' : addPanelMode === 'paste' ? '粘贴外部结果' : connectionForm.sourceType === 'HTTP_API' ? '接入数据服务' : '连接数据库' }}</strong><small v-if="addPanelMode === 'choose'">文件、数据库、API、网页和外部助手结果都可以作为来源</small><small v-else-if="addPanelMode === 'paste'">先识别结构并核对，再加入项目</small></div><button class="icon-button" type="button" title="关闭" @click="addPanelOpen = false"><X :size="17"/></button></header>
       <div v-if="addPanelMode === 'choose'" class="add-source-list"><p>新增资料将保存到项目。需要用于某项工作时，请选择文件并交给该工作的助手。</p>
         <button type="button" @click="chooseAdd('upload-data')"><FileSpreadsheet :size="19"/><span><strong>上传数据文件</strong><small>CSV、Excel、Parquet 等结构化数据</small></span><ChevronRight :size="15"/></button>
@@ -961,7 +970,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="projectManagerOpen = false">
       <section class="project-manager-panel">
         <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header>
-        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button v-if="inboxCount && !sharedActive" class="team-entry" aria-label="团队待办" @click="inbox?.show()"><ListChecks :size="16"/>团队待办 {{ inboxCount }}</button><button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
+        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button v-if="inboxCount && !sharedActive" class="team-entry inbox-entry" aria-label="团队待办" @click="inbox?.show()"><ListChecks :size="16"/>团队待办 {{ inboxCount }}</button><button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
         <div class="project-groups">
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
@@ -1011,6 +1020,20 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .personal-draft p { margin: 0; }
 .personal-draft textarea { font-size: 14px; line-height: 1.6; }
 .team-btn + .team-btn { margin-left: 8px; }
+.mobile-inbox { display: none; }
+@media (max-width: 980px) {
+  .project-shell.assistant-open .inbox-entry { display: none; }
+  .mobile-inbox { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+  .mobile-inbox button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; min-height: 32px; border: 0; border-radius: 6px; color: #2052a3; background: #eef5ff; white-space: nowrap; font-size: 12px; }
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox)) { gap: 5px; }
+}
+@media (max-width: 420px) {
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger) { width: 32px; justify-content: center; }
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger span) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger svg) { flex: none; width: 16px; height: 16px; }
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher) { grid-template-columns: minmax(0, 1fr) 32px; }
+  .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher > svg) { display: none; }
+}
 .team-entry:hover { background: #e1edfe; }
 .project-topbar > div { min-width: 0; }
 .project-topbar > div :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

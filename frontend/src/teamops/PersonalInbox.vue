@@ -155,8 +155,10 @@ defineExpose({ show, inspect, close() { dismiss(); open.value = false } })
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
       <div class="filters" aria-label="筛选待办">
-        <button v-for="(name, key) in filters" :key="key" type="button" :aria-pressed="filter === key"
+        <template v-for="(name, key) in filters" :key="key">
+        <button v-if="key === 'ALL' || filter === key || result?.counts[key]" type="button" :aria-pressed="filter === key"
           @click="filter = key; changePage(1)">{{ name }} <span>{{ result?.counts[key] ?? '·' }}</span></button>
+        </template>
       </div>
       <p v-if="issue" role="alert" class="team-alert"><CircleAlert :size="16"/>{{ issue }}</p>
       <p v-else-if="!result" role="status" class="team-empty">正在读取待办…</p>
