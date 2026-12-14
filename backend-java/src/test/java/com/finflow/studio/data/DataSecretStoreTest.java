@@ -22,6 +22,28 @@ class DataSecretStoreTest {
     }
 
     @Test
+    void hostedModeRejectsBothNewAndPersistedServerReferencesWithoutRevealingTheirNames() {
+        var store = new DataSecretStore(tempDir.resolve("connection.key").toString());
+        var hosted = new SecretResolver(store, "hosted");
+        for (String ref : java.util.List.of("env:PATH", "env:UNCONFIGURED_TEST_NAME")) {
+            assertThatThrownBy(() -> hosted.checkReference(ref))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("专用凭据");
+            assertThatThrownBy(() -> hosted.resolve(ref))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("专用凭据")
+                    .hasMessageNotContaining(ref.substring(4));
+        }
+        assertThat(hosted.resolve(store.encrypt("budget-password"))).isEqualTo("budget-password");
+        assertThat(hosted.resolve("")).isEmpty();
+        assertThat(hosted.resolve(null)).isEmpty();
+    }
+
+    @Test
+    void localDataSourceEnvironmentReferencesStillWork() {
+        var local = new SecretResolver(new DataSecretStore(tempDir.resolve("connection.key").toString()), "local");
+        assertThat(local.resolve("env:PATH")).isEqualTo(System.getenv("PATH"));
+    }
+
+    @Test
     void rejectsTamperedCiphertext() {
         var store = new DataSecretStore(tempDir.resolve("connection.key").toString());
         var encrypted = store.encrypt("secret");

@@ -145,3 +145,17 @@ def test_pptx_native_tables_and_image_only_slides(tmp_path: Path) -> None:
     assert parsed.chunks[0].text == "Quarter"
     assert parsed.chunks[0].location["text_extraction_version"] == 2
     assert any("第2张幻灯片" in warning for warning in parsed.warnings)
+
+
+def test_whisper_decodes_pcm_recording_without_downloading_a_model(tmp_path: Path) -> None:
+    """Exercise the actual PyAV boundary used before Whisper inference."""
+    import wave
+    from faster_whisper.audio import decode_audio
+
+    recording = tmp_path / "meeting.wav"
+    with wave.open(str(recording), "wb") as output:
+        output.setparams((1, 2, 16000, 16000, "NONE", "uncompressed"))
+        output.writeframes(b"\x00\x04" * 16000)
+    samples = decode_audio(str(recording), sampling_rate=16000)
+    assert len(samples) == 16000
+    assert samples[0] == pytest.approx(1024 / 32768)

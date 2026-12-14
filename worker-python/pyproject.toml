@@ -28,6 +28,8 @@ dependencies = [
   "duckdb>=1.4,<2.0",
   "sqlglot>=27,<29",
   "faster-whisper>=1.2,<2.0",
+  # faster-whisper 1.2.x calls av.open(metadata_errors=...), removed in PyAV 19.
+  "av>=14,<19",
   "deepagents>=0.7.13,<0.8",
   "langchain-openai>=1.1,<2.0",
 ]

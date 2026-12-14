@@ -78,20 +78,38 @@ public class S3BlobStore implements BlobStore {
         }
     }
 
+    private Path cachePath(String location, String key) {
+        try {
+            var suffix = Path.of(key).getFileName().toString();
+            var cacheKey = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(location.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            var target = cacheRoot.resolve(cacheKey + "-" + suffix).normalize();
+            if (!target.startsWith(cacheRoot)) throw new IllegalStateException("缓存位置不合法");
+            return target;
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
     @Override
     public Path materialize(String location) {
         if (!location.startsWith("s3://" + bucket + "/")) throw new IllegalStateException("对象不属于当前存储空间");
         var key = location.substring(("s3://" + bucket + "/").length());
+        var target = cachePath(location, key);
         try {
-            var suffix = Path.of(key).getFileName().toString();
-            var cacheKey = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(location.getBytes()));
-            var target = cacheRoot.resolve(cacheKey + "-" + suffix).normalize();
-            if (!target.startsWith(cacheRoot)) throw new IllegalStateException("缓存位置不合法");
             if (!Files.isRegularFile(target)) {
                 Files.createDirectories(cacheRoot);
-                var temp = Files.createTempFile(cacheRoot, cacheKey, ".part");
-                client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build(), temp);
-                Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                var temp = Files.createTempFile(cacheRoot, "download-", ".part");
+                try {
+                    // The SDK's Path overload expects a non-existing file. Keep the private temp file.
+                    try (var input = client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build());
+                         var output = Files.newOutputStream(temp)) {
+                        input.transferTo(output);
+                    }
+                    Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
             }
             return target;
         } catch (Exception exception) {
@@ -104,5 +122,10 @@ public class S3BlobStore implements BlobStore {
         if (!location.startsWith("s3://" + bucket + "/")) throw new IllegalStateException("对象不属于当前存储空间");
         var key = location.substring(("s3://" + bucket + "/").length());
         client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+        try {
+            Files.deleteIfExists(cachePath(location, key));
+        } catch (java.io.IOException exception) {
+            throw new IllegalStateException("对象缓存清理失败", exception);
+        }
     }
 }

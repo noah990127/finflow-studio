@@ -12,6 +12,7 @@ from ..runtime.interruptions import ClientDisconnected, until_disconnected
 from ..agent.model_config import AgentModelConfig, test_model
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from ..config import settings
 from ..deepseek import deepseek
@@ -40,7 +41,7 @@ from ..models import (
     TransformGenerateResponse,
 )
 from ..services import generate_content, generate_content_stream, profile_dataset, search, summarize
-from ..document_parser import parse_document
+from ..document_parser import MEDIA_SUFFIXES, parse_document
 from ..document_preview import preview_document
 from ..office_preview import render_office_html
 from ..artifacts import generate_artifact
@@ -325,6 +326,11 @@ async def dataset_profile(request: DatasetProfileRequest) -> DatasetProfileRespo
     return profile_dataset(request)
 
 
+# Loading Whisper and decoding long recordings must not block the Agent event loop.
+# Keep one model in flight per Worker, with waiting requests outside the thread pool.
+_media_slot = asyncio.Semaphore(1)
+
+
 @app.post("/v1/files/parse", response_model=ParsedDocument)
 async def parse_file(
     file: UploadFile = File(...),
@@ -334,7 +340,11 @@ async def parse_file(
         async with temporary_upload(
             file, original_name, prefix="finflow-", max_bytes=settings.max_upload_bytes
         ) as temp_path:
-            return parse_document(temp_path, original_name, file.content_type or "application/octet-stream")
+            media_type = file.content_type or "application/octet-stream"
+            if temp_path.suffix.lower() in MEDIA_SUFFIXES:
+                async with _media_slot:
+                    return await run_in_threadpool(parse_document, temp_path, original_name, media_type)
+            return parse_document(temp_path, original_name, media_type)
     except HTTPException:
         raise
     except ValueError as exception:

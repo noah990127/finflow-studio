@@ -563,7 +563,7 @@ create table if not exists browser_agent_task (
     step_id varchar(128) not null unique,
     owner_id varchar(128) not null,
     session_id varchar(128) not null,
-    last_result clob not null,
+    last_result text not null,
     created_at timestamp default current_timestamp not null
 );
 
@@ -710,7 +710,7 @@ create table if not exists tacit_ontology_publication (
 create index if not exists idx_tacit_publication_history on tacit_ontology_publication(project_id,created_at,id);
 create table if not exists fixed_work_interaction (
     run_id varchar(128) primary key,
-    interaction_json clob not null
+    interaction_json text not null
 );
 
 -- Workflow sharing is an ACL on native fixed definitions, not a second execution engine.

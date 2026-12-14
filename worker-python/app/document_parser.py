@@ -17,6 +17,8 @@ from PIL import Image
 from .config import settings
 from .models import ParsedChunk, ParsedDocument
 
+MEDIA_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a"})
+
 
 @dataclass
 class LocatedText:
@@ -46,7 +48,7 @@ def parse_document(path: Path, file_name: str, media_type: str) -> ParsedDocumen
         located, warnings = _parse_parquet(path)
     elif suffix in {".txt", ".md", ".mermaid", ".mmd", ".excalidraw", ".srt", ".vtt", ".json"} or media_type.startswith("text/"):
         located = [LocatedText(_read_text(path), {"type": "text", "start": 0})]
-    elif suffix in {".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a"}:
+    elif suffix in MEDIA_SUFFIXES:
         located = _transcribe_media(path)
     else:
         raise ValueError("暂不支持该文件格式")
