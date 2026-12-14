@@ -1,6 +1,9 @@
 package com.finflow.studio.workflow;
 
 import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.worker.WorkerClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import static org.mockito.Mockito.doReturn;
 import com.finflow.studio.workflow.WorkflowModels.EdgeDefinition;
 import com.finflow.studio.workflow.WorkflowModels.NodeDefinition;
 import com.finflow.studio.workflow.WorkflowModels.NodeType;
@@ -33,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 class WorkflowFlowTest {
+    @MockitoSpyBean WorkerClient worker;
     @Autowired ProjectService projects;
     @Autowired WorkflowDefinitionService definitions;
     @Autowired WorkflowRunService runs;
@@ -205,6 +209,9 @@ class WorkflowFlowTest {
 
     @Test
     void pausesForReviewPersistsAdjustmentAndResumes() throws Exception {
+        // Only the source is synthetic. Exercise the real pause, persistence and resume without public network I/O.
+        doReturn(Map.of("text", "Reference data for manual review")).when(worker)
+                .fetchResearchSource("https://example.com/report");
         var project = projects.create("人工复核测试", "严谨财经作业");
         var source = new NodeDefinition("source", NodeType.LINK_INPUT, "中间分析", 80, 100,
                 Map.of("url", "https://example.com/report", "title", "模拟报告"));
