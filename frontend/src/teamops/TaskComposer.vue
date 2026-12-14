@@ -1,0 +1,255 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowLeft, ClipboardPenLine, Send, Sparkles } from 'lucide-vue-next'
+import { get, requestId, write } from './api'
+import { memberOptions } from './directory'
+import { defaultScope, inScope, message, person, reviewersInScope, timeZone, toInstant, toLocal } from './formSupport'
+import { dateTime } from './labels'
+import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
+import type { Directory, Task, TaskDetail, TaskInput, TaskPage } from './types'
+import AssigneeField from './AssigneeField.vue'
+import ScopeFields from './ScopeFields.vue'
+import './forms.css'
+
+const props = defineProps<{
+  tenant: string; directory: Directory; actor: string; unitId?: string; projectId?: string; seed?: string
+  parent?: Task; draft?: Task; meeting?: MeetingLink
+}>()
+const emit = defineEmits<{ close: []; saved: [id: string] }>()
+let mounted = true
+onBeforeUnmount(() => { mounted = false })
+const fixed = props.draft || props.parent
+const defaults = defaultScope(props.directory, props.actor, props.unitId, props.projectId)
+const unitId = ref(fixed?.unitId ?? defaults.unitId)
+const projectId = ref(fixed?.projectId ?? defaults.projectId)
+const text = ref(props.seed || '')
+const allowModel = ref(true)
+const busy = ref(false)
+const error = ref('')
+const mode = ref('')
+const warning = ref('')
+const advanced = ref(false)
+const current = ref(0)
+const lastSaved = ref('')
+
+function prepare(item?: Suggestion | Task) {
+  const task = props.draft
+  return {
+    title: item?.title || '', description: item?.description || '', criteria: item?.criteria || '',
+    owner: item?.owner || '', reviewer: task?.reviewer || props.actor, priority: item?.priority || 'P2',
+    due: toLocal(item?.dueAt), collaborators: [...(task?.collaborators || [])],
+    dependencyIds: [...(task?.dependencyIds || [])],
+    reason: item && 'reason' in item ? item.reason : '',
+  }
+}
+const cards = ref<ReturnType<typeof prepare>[]>([])
+if (props.draft || props.meeting) {
+  const item = prepare(props.draft || props.meeting?.suggestion)
+  if (!item.title && props.meeting) item.title = props.meeting.segment.text.slice(0, 240)
+  cards.value = [item]
+}
+const form = computed(() => cards.value[current.value])
+const title = computed(() => props.draft ? '确认任务草稿' : props.meeting ? '从会议创建任务' : props.parent ? '拆分子任务' : '安排任务')
+const people = computed(() => inScope(props.directory, unitId.value, projectId.value))
+const collaborators = computed(() => memberOptions(people.value.filter(m => m.username !== form.value?.owner && m.username !== form.value?.reviewer)))
+const reviewers = computed(() => memberOptions(reviewersInScope(props.directory, unitId.value, projectId.value, people.value)))
+const dependencies = ref<{ label: string; value: string }[]>([])
+const dependencyError = ref('')
+let generation = 0
+async function findDependencies(q = '') {
+  const marker = ++generation
+  try {
+    const result = await get<TaskPage>(props.tenant, '/tasks', { unitId: unitId.value, projectId: projectId.value, q, size: 30 })
+    if (generation !== marker) return
+    dependencies.value = result.items.filter(t => t.unitId === unitId.value && t.projectId === projectId.value
+      && !['DRAFT', 'CANCELLED', 'PENDING_CONFIRMATION'].includes(t.status) && t.id !== props.draft?.id && t.id !== props.parent?.id)
+      .map(t => ({ value: t.id, label: t.title }))
+    dependencyError.value = ''
+  } catch (e) {
+    if (generation === marker) dependencyError.value = message(e)
+  }
+}
+
+watch([unitId, projectId], () => {
+  for (const card of cards.value) {
+    if (!people.value.some(m => m.username === card.owner)) card.owner = ''
+    card.collaborators = card.collaborators.filter(id => people.value.some(m => m.username === id))
+    card.dependencyIds = []
+    if (!reviewers.value.some(m => m.value === card.reviewer)) card.reviewer = props.actor
+  }
+  if (advanced.value) void findDependencies()
+})
+
+function manual() {
+  error.value = ''
+  const card = prepare()
+  card.title = text.value.trim().split('\n')[0].slice(0, 240)
+  if (text.value.trim() !== card.title) card.description = text.value.trim().slice(0, 8000)
+  cards.value = [card]
+}
+
+async function analyze() {
+  if (busy.value || !text.value.trim()) return
+  busy.value = true
+  error.value = ''
+  try {
+    const data = await meetingApi.intake(props.tenant, {
+      requestId: requestId(), text: text.value.trim(), allowModel: allowModel.value, unitId: unitId.value, projectId: projectId.value,
+    })
+    mode.value = data.mode === 'MODEL' ? 'AI 建议' : '规则提取'
+    warning.value = data.warning
+    cards.value = data.items.map(prepare)
+    if (!cards.value.length) {
+      warning.value ||= '未识别到明确的行动项，请核对原文并补充。'
+      manual()
+    }
+  } catch (e) { error.value = message(e) } finally { busy.value = false }
+}
+
+function input(confirmed: boolean): TaskInput {
+  const f = form.value
+  if (!f.title.trim()) throw new Error('请填写任务名称')
+  if (f.owner && !people.value.some(m => m.username === f.owner)) throw new Error('请在当前组织或项目范围内选择负责人')
+  if (f.owner && f.reviewer === f.owner) throw new Error('负责人不能验收自己的任务，请另选验收人')
+  if (confirmed && (!f.criteria.trim() || !f.due)) throw new Error('派发前请补齐截止时间和验收标准，也可以先保存草稿')
+  if (f.title.length > 240 || f.description.length > 8000 || f.criteria.length > 2000) throw new Error('名称、说明或验收标准过长，请精简后重试')
+  return {
+    title: f.title.trim(), description: f.description.trim(), criteria: f.criteria.trim(), priority: f.priority,
+    unitId: unitId.value, projectId: projectId.value, owner: f.owner, reviewer: f.reviewer, dueAt: toInstant(f.due),
+    parentId: props.parent?.id || props.draft?.parentId, dependencyIds: f.dependencyIds,
+    collaborators: f.collaborators.filter(c => c !== f.owner && c !== f.reviewer),
+    meetingId: props.meeting?.meetingId || props.draft?.meetingId,
+    segmentId: props.meeting?.segment.id || props.draft?.segmentId, confirmed,
+  }
+}
+
+async function save(confirmed: boolean) {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    const body = input(confirmed)
+    if (confirmed) {
+      const who = body.owner ? '通知 ' + person(props.directory, body.owner) + '（' + body.owner + '）认领' : '登记为待分派任务'
+      const accepted = await ElMessageBox.confirm(
+        `「${body.title}」将${who}，截止于 ${dateTime(body.dueAt)}，由 ${person(props.directory, body.reviewer)}（${body.reviewer}）验收。`,
+        '核对任务安排', { confirmButtonText: body.owner ? '确认派发' : '确认创建', cancelButtonText: '继续修改', closeOnClickModal: false },
+      ).then(() => true, () => false)
+      if (!accepted || !mounted) return
+    }
+    const result = props.draft
+      ? await write<TaskDetail>(props.tenant, '/tasks/' + props.draft.id + '/actions', {
+          action: 'CONFIRM', version: props.draft.version, confirmed: true, draft: body,
+        })
+      : await write<TaskDetail>(props.tenant, '/tasks', body)
+    lastSaved.value = result.task.id
+    ElMessage.success(!confirmed ? '草稿已保存' : body.owner ? '已发出认领通知' : '已登记待分派任务')
+    cards.value.splice(current.value, 1)
+    if (cards.value.length) current.value = Math.min(current.value, cards.value.length - 1)
+    else emit('saved', lastSaved.value)
+  } catch (e) { error.value = message(e) } finally { busy.value = false }
+}
+
+function close() {
+  if (!busy.value) lastSaved.value ? emit('saved', lastSaved.value) : emit('close')
+}
+function restart() {
+  cards.value = []
+  mode.value = warning.value = error.value = ''
+  current.value = 0
+}
+onMounted(() => { if (props.seed?.trim() && !form.value) void analyze() })
+</script>
+
+<template>
+  <el-drawer :model-value="true" append-to-body class="tf-drawer" :title="title" size="min(610px, 100vw)"
+    :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" :before-close="close">
+    <div class="tf-stack tf-form" :inert="busy && !!form">
+      <div v-if="parent" class="tf-hint">父任务 · {{ parent.title }}</div>
+      <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory"
+        :fixed="!!fixed || !!meeting" :disabled="busy || cards.length > 1" />
+      <template v-if="!form">
+        <label class="tf-field">
+          <span>把安排说清楚，剩下的交给助手</span>
+          <textarea v-model="text" rows="6" maxlength="10000" :disabled="busy" autofocus
+            placeholder="谁来负责、做什么、何时交付？可以一次粘贴多条安排。"
+            @keydown.ctrl.enter.prevent="analyze" @keydown.meta.enter.prevent="analyze" />
+        </label>
+        <label class="tf-check"><input v-model="allowModel" type="checkbox" :disabled="busy" />允许使用组织配置的模型提取任务</label>
+        <p class="tf-meta" role="status">{{ busy ? '正在整理任务、匹配负责人和时间…' : '整理后先展示草稿，由你确认再派发。' }}</p>
+      </template>
+      <template v-else>
+        <div v-if="meeting" class="tf-stack">
+          <blockquote>{{ meeting.segment.at }} {{ meeting.segment.speaker }}　{{ meeting.segment.text }}</blockquote>
+          <p class="tf-alert">此段原文将随任务共享给有权查看任务的人，请先核对内容。</p>
+        </div>
+        <div v-if="mode || form.reason" class="tf-row">
+          <span class="tf-chip">{{ mode || '行动项建议' }} · 待确认</span>
+          <small v-if="form.reason" class="tf-meta">{{ form.reason }}</small>
+        </div>
+        <p v-if="warning" class="tf-alert">{{ warning }}</p>
+        <div v-if="cards.length > 1" class="tf-row">
+          <span class="tf-meta">待核对 {{ cards.length }} 项</span>
+          <button v-for="(card, i) in cards" :key="i" class="tf-btn" :class="{primary: current === i}"
+            :title="card.title" :disabled="busy" @click="current = i; error = ''">{{ i + 1 }}</button>
+        </div>
+        <label class="tf-field"><span>任务名称</span><textarea v-model="form.title" class="title-text" rows="2" maxlength="240" placeholder="需要完成什么？" /></label>
+        <AssigneeField v-model="form.owner" :tenant="tenant" :directory="directory" :unit-id="unitId" :project-id="projectId"
+          :query="form.title" :disabled="busy" />
+        <div class="tf-grid">
+          <label class="tf-field"><span>截止时间</span>
+            <input v-model="form.due" type="datetime-local" :title="timeZone" />
+          </label>
+          <label class="tf-field"><span>优先级</span>
+            <select v-model="form.priority">
+              <option value="P0">P0 · 紧急</option><option value="P1">P1 · 高</option>
+              <option value="P2">P2 · 常规</option><option value="P3">P3 · 低</option>
+            </select>
+          </label>
+        </div>
+        <label class="tf-field"><span>验收标准</span>
+          <textarea v-model="form.criteria" maxlength="2000" rows="2" placeholder="交付什么，达到哪些要求？" />
+        </label>
+        <div class="tf-field"><span>验收人</span>
+          <el-select-v2 v-model="form.reviewer" filterable :options="reviewers" aria-label="验收人" no-match-text="未找到成员" />
+          <small v-if="form.reviewer === form.owner" class="tf-error">请指定其他成员验收</small>
+        </div>
+        <details class="tf-section" :open="advanced" @toggle="advanced = ($event.target as HTMLDetailsElement).open; if (advanced) findDependencies()">
+          <summary>任务说明、协作人和前置任务{{ form.description || form.collaborators.length || form.dependencyIds.length ? ' · 已填写' : '' }}</summary>
+          <div class="tf-stack">
+            <label class="tf-field"><span>任务说明</span><textarea v-model="form.description" rows="4" maxlength="8000" /></label>
+            <div class="tf-field"><span>协作人</span>
+              <el-select-v2 v-model="form.collaborators" :options="collaborators" :multiple-limit="30" filterable multiple clearable aria-label="协作人"
+                no-match-text="未找到成员" placeholder="可选，多人协作" />
+            </div>
+            <div class="tf-field"><span>前置任务</span>
+              <el-select-v2 v-model="form.dependencyIds" filterable remote :remote-method="findDependencies" :options="dependencies"
+                :multiple-limit="30" multiple clearable aria-label="前置任务" placeholder="搜索本范围内的任务" no-data-text="暂无可选任务" no-match-text="未找到任务" />
+              <small v-if="dependencyError" class="tf-error">{{ dependencyError }}</small>
+            </div>
+          </div>
+        </details>
+      </template>
+    </div>
+    <template #footer>
+      <div class="tf-form tf-stack">
+        <p v-if="error" class="tf-error" role="alert">{{ error }}</p>
+        <div class="tf-row tf-between">
+          <template v-if="!form">
+            <button class="tf-link" :disabled="busy" @click="manual"><ClipboardPenLine :size="15" />手动填写</button>
+            <button class="tf-btn primary" :disabled="busy || !text.trim()" @click="analyze"><Sparkles :size="16" />{{ busy ? '整理中…' : '整理为任务' }}</button>
+          </template>
+          <template v-else>
+            <button v-if="!draft && !meeting && !lastSaved" class="tf-link" :disabled="busy" @click="restart"><ArrowLeft :size="15" />返回输入</button>
+            <span v-else />
+            <div class="tf-buttons">
+              <button v-if="!draft" class="tf-btn" :disabled="busy" @click="save(false)">保存草稿</button>
+              <button class="tf-btn primary" :disabled="busy" @click="save(true)"><Send :size="15" />{{ form.owner ? '核对并派发' : '创建待分派任务' }}</button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </template>
+  </el-drawer>
+</template>

@@ -1,0 +1,266 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Check, FileText, History, PencilLine, PlayCircle, Send, Sparkles } from 'lucide-vue-next'
+import { meetingApi, minuteLabels, type Meeting, type MeetingLink, type Minutes, type Segment, type Suggestion } from './meetingApi'
+import { dateTime, namesOf } from './labels'
+import { message, unitPath } from './formSupport'
+import type { Directory } from './types'
+import TaskComposer from './TaskComposer.vue'
+import MeetingDraftBatch from './MeetingDraftBatch.vue'
+
+const props = defineProps<{ tenant: string; actor: string; directory: Directory; record: Meeting }>()
+const emit = defineEmits<{ changed: [meeting: Meeting]; refresh: []; open: [id: string]; saved: [id: string] }>()
+let mounted = true
+onBeforeUnmount(() => { mounted = false })
+const names = computed(() => namesOf(props.directory))
+const composing = ref<MeetingLink>()
+const batch = ref(false)
+const draftable = computed(() => props.record.items.filter(item => !openLink(item.segmentId)))
+const failure = ref('')
+const busy = ref(false)
+const edit = ref(false)
+const fields = ref<Record<string, string>>({})
+const editVersion = ref(0)
+const selected = ref(props.record.version)
+const revision = ref<Awaited<ReturnType<typeof meetingApi.revision>>>()
+const loadingRevision = ref(false)
+const earliest = computed(() => props.record.canEdit ? 1 : 2)
+const versions = computed(() => Array.from({ length: props.record.version - earliest.value + 1 }, (_, i) => props.record.version - i))
+const prior = computed(() => selected.value !== props.record.version)
+const visibleMinutes = computed(() => prior.value ? revision.value?.minutes : props.record.minutes)
+const confirmed = computed(() => props.record.status === 'CONFIRMED')
+const segments = computed(() => new Map(props.record.segments.map(s => [s.id, s])))
+const proposals = computed(() => new Map(props.record.items.map(item => [item.segmentId, item])))
+const transcript = ref<HTMLDetailsElement>()
+const player = ref<HTMLAudioElement>()
+const playError = ref('')
+const filter = ref('')
+const highlighted = ref('')
+const limit = ref(30)
+const matching = computed(() => props.record.segments.filter(segment =>
+  (segment.speaker + ' ' + segment.at + ' ' + segment.text).toLowerCase().includes(filter.value.toLowerCase())))
+const minuteKeys = Object.keys(minuteLabels) as (keyof Minutes)[]
+watch(() => props.record.version, value => { selected.value = value })
+watch(selected, async (value, _, invalidate) => {
+  let active = true
+  invalidate(() => { active = false })
+  revision.value = undefined
+  failure.value = ''
+  loadingRevision.value = prior.value
+  if (!prior.value) return
+  try {
+    const result = await meetingApi.revision(props.tenant, props.record.id, value)
+    if (active) revision.value = result
+  } catch (e) {
+    if (active) failure.value = message(e)
+  } finally { if (active) loadingRevision.value = false }
+})
+
+function editMinutes() {
+  fields.value = Object.fromEntries(minuteKeys.map(key => [key, props.record.minutes[key].join('\n')]))
+  editVersion.value = props.record.version
+  failure.value = ''
+  edit.value = true
+}
+
+async function publish() {
+  if (!props.record.canEdit || busy.value || prior.value) return
+  const meeting = props.record
+  failure.value = ''
+  busy.value = true
+  try {
+    const minutes = edit.value
+      ? Object.fromEntries(minuteKeys.map(k => [k, fields.value[k].split('\n').map(s => s.trim()).filter(Boolean)])) as Minutes
+      : meeting.minutes
+    if (edit.value && editVersion.value !== meeting.version) throw new Error('会议已有新版本，请返回查看最新内容。')
+    const empty = !minuteKeys.some(k => minutes[k].length)
+    const audience = meeting.participants.length
+      ? '原文及纪要将向 ' + meeting.participants.length + ' 位参会人开放，并向他们发送站内通知。'
+      : '没有指定其他参会人，原文和纪要仅自己可见。'
+    const ok = await ElMessageBox.confirm((empty ? '当前没有结构化纪要，将仅发布原文。' : '') + audience + '行动项仍需单独确认派发。', confirmed.value ? '确认发布更正' : '发布会议纪要', {
+      confirmButtonText: '确认发布', cancelButtonText: '继续核对', closeOnClickModal: false,
+    }).then(() => true, () => false)
+    if (!ok || !mounted) return
+    const result = await meetingApi.confirm(props.tenant, meeting, minutes)
+    edit.value = false
+    emit('changed', result)
+    ElMessage.success('会议纪要已发布')
+  } catch (e) { failure.value = message(e) } finally { busy.value = false }
+}
+
+function create(id: string, suggestion?: Suggestion) {
+  const segment = segments.value.get(id)
+  if (segment && confirmed.value && props.record.canEdit) {
+    composing.value = { meetingId: props.record.id, segment, suggestion }
+  }
+}
+
+async function locate(segmentId: string) {
+  if (!transcript.value) return
+  transcript.value.open = true
+  filter.value = ''
+  highlighted.value = segmentId
+  await nextTick()
+  const index = matching.value.findIndex(s => s.id === segmentId)
+  limit.value = Math.max(limit.value, index + 1)
+  await nextTick()
+  document.getElementById('meeting-segment-' + segmentId)?.scrollIntoView({ block: 'center' })
+}
+
+async function seek(segment: Segment) {
+  if (!player.value) return
+  playError.value = ''
+  try {
+    player.value.currentTime = segment.at.split(':').reduce((time, part) => time * 60 + Number(part), 0)
+    await player.value.play()
+  } catch { playError.value = '当前浏览器无法播放此录音，或已超过保留期。' }
+}
+
+function openLink(segmentId: string) {
+  return props.record.linkedTasks?.[segmentId] || proposals.value.get(segmentId)?.createdTaskId
+}
+</script>
+
+<template>
+  <article class="tf-stack">
+    <header class="tf-stack">
+      <div class="tf-row tf-between">
+        <div class="tf-row">
+          <span class="tf-chip" :class="{done: confirmed}">{{ confirmed ? '已发布' : '待核对' }}</span>
+          <span class="tf-meta">{{ unitPath(directory, record.unitId) }}<template v-if="record.projectId"> · {{ names.project(record.projectId) }}</template></span>
+        </div>
+        <label v-if="versions.length > 1" class="tf-row tf-meta"><History :size="14" />
+          <select v-model.number="selected" aria-label="纪要版本">
+            <option v-for="version in versions" :key="version" :value="version">
+              版本 {{ version }}{{ version === record.version ? ' · 最新' : version === 1 ? ' · 草稿' : '' }}
+            </option>
+          </select>
+        </label>
+      </div>
+      <h2>{{ record.title }}</h2>
+      <div class="tf-meta tf-row">
+        <span>{{ dateTime(record.heldAt) }}</span> · <span>{{ names.person(record.host) }} 主持</span>
+        <details v-if="record.participants.length">
+          <summary>参会人 {{ record.participants.length }} 位</summary>
+          <span>{{ record.participants.map(names.person).join('、') }}</span>
+        </details>
+      </div>
+      <p v-if="record.agenda" class="tf-pre tf-meta">议程 · {{ record.agenda }}</p>
+    </header>
+    <section class="tf-section tf-stack">
+      <div class="tf-row tf-between">
+        <h3>会议纪要</h3>
+        <div v-if="record.canEdit && !prior" class="tf-buttons">
+          <button class="tf-link" @click="editMinutes"><PencilLine :size="14" />{{ confirmed ? '更正纪要' : '编辑纪要' }}</button>
+          <button v-if="!confirmed" class="tf-btn primary" :disabled="busy" @click="publish"><Check :size="15" />确认并发布</button>
+        </div>
+      </div>
+      <p v-if="failure && !edit" role="alert" class="tf-error">{{ failure }}</p>
+      <p v-if="loadingRevision" class="tf-meta">正在读取历史纪要…</p>
+      <p v-if="revision" class="tf-hint">历史版本 · {{ names.person(revision.actor) }} · {{ dateTime(revision.createdAt) }}</p>
+      <div v-if="selected === 1" class="tf-row tf-hint"><Sparkles :size="15" />
+        {{ record.mode === 'MODEL' ? 'AI 整理草稿' : '规则整理草稿' }}　{{ record.warning }}
+      </div>
+      <div v-if="visibleMinutes" class="tf-stack minute-list">
+        <template v-for="key in minuteKeys" :key="key">
+          <div v-if="visibleMinutes[key]?.length">
+            <strong>{{ minuteLabels[key] }}</strong>
+            <ul><li v-for="(line, index) in visibleMinutes[key]" :key="index">{{ line }}</li></ul>
+          </div>
+        </template>
+        <p v-if="!minuteKeys.some(k => visibleMinutes?.[k]?.length)" class="tf-meta">没有提取到明确纪要。可根据原文补充议题或待澄清事项。</p>
+      </div>
+    </section>
+    <section v-if="record.canEdit && !prior" class="tf-section tf-stack">
+      <div class="tf-row tf-between">
+        <h3>行动项建议 · {{ record.items.length }}</h3>
+        <button v-if="confirmed && draftable.length > 1" class="tf-link" @click="batch = true">批量保存草稿</button>
+        <span v-else class="tf-meta">{{ confirmed ? '核对后再派发' : '纪要发布后可转为任务' }}</span>
+      </div>
+      <p v-if="!record.items.length" class="tf-meta">未提取到明确行动项，可从下方发言片段手动创建。</p>
+      <div v-for="item in record.items" :key="item.segmentId" class="tf-card meeting-action">
+        <div>
+          <strong>{{ item.title }}</strong>
+          <div class="tf-row tf-meta">
+            {{ item.owner ? names.person(item.owner) + '（' + item.owner + '）' : '负责人待确认' }} · {{ item.dueAt ? dateTime(item.dueAt) : '期限待确认' }}
+            <button class="tf-link" @click="locate(item.segmentId)"><FileText :size="14" />查看原文</button>
+          </div>
+        </div>
+        <button v-if="openLink(item.segmentId)" class="tf-link" @click="emit('open', openLink(item.segmentId)!)">查看任务</button>
+        <button v-else-if="confirmed" class="tf-btn" @click="create(item.segmentId, item)"><Send :size="14" />转为任务</button>
+      </div>
+    </section>
+    <details ref="transcript" class="tf-section">
+      <summary>会议原文 · {{ record.segments.length }} 段</summary>
+      <div class="tf-stack">
+        <template v-if="record.recordingAvailable">
+          <audio ref="player" controls preload="none" :src="meetingApi.recording(tenant, record.id)" aria-label="会议录音"
+            @error="playError = '暂时无法播放此录音，请检查格式或保留期限。'" />
+          <p class="tf-meta">录音仅主持人可回放，保留至 {{ dateTime(record.recordingExpiresAt) }}</p>
+          <p v-if="playError" class="tf-error" role="alert">{{ playError }}</p>
+        </template>
+        <input v-model="filter" type="search" class="tf-input" placeholder="搜索原文、时间或发言人" aria-label="搜索原文" @input="limit = 30" />
+        <p v-if="!matching.length" class="tf-meta">没有匹配的片段</p>
+        <div v-for="segment in matching.slice(0, limit)" :id="'meeting-segment-' + segment.id" :key="segment.id"
+          class="segment" :class="{ highlight: highlighted === segment.id }">
+          <div class="tf-row tf-between">
+            <div class="tf-row tf-meta">
+              <button v-if="record.recordingAvailable && segment.at" class="tf-link" @click="seek(segment)"><PlayCircle :size="14" />{{ segment.at }}</button>
+              <span v-else-if="segment.at">{{ segment.at }}</span>
+              {{ segment.speaker || '发言人未标注' }}
+            </div>
+            <template v-if="record.canEdit && confirmed && !prior">
+              <button v-if="openLink(segment.id)" class="tf-link" @click="emit('open', openLink(segment.id)!)">查看任务</button>
+              <button v-else class="tf-link" @click="create(segment.id, proposals.get(segment.id))">从此段创建任务</button>
+            </template>
+          </div>
+          <p class="tf-pre">{{ segment.text }}</p>
+        </div>
+        <button v-if="matching.length > limit" class="tf-link" @click="limit += 30">显示更多片段</button>
+      </div>
+    </details>
+    <el-dialog v-model="edit" :title="confirmed ? '更正会议纪要' : '编辑会议纪要'" append-to-body width="min(670px, 95vw)"
+      top="5vh" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
+      <div class="tf-grid tf-form">
+        <label v-for="key in minuteKeys" :key="key" class="tf-field">
+          <span>{{ minuteLabels[key] }}</span><textarea v-model="fields[key]" :disabled="busy" rows="4" placeholder="每行一条" />
+        </label>
+      </div>
+      <template #footer>
+        <div class="tf-form tf-stack">
+          <p v-if="failure" role="alert" class="tf-error">{{ failure }}</p>
+          <div class="tf-buttons">
+            <button class="tf-btn" :disabled="busy" @click="edit = false">取消</button>
+            <button class="tf-btn primary" :disabled="busy" @click="publish">{{ confirmed ? '发布更正' : '确认并发布' }}</button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
+    <MeetingDraftBatch v-if="batch" :meeting="record" :directory="directory" :actor="actor" :items="draftable"
+      @close="batch = false" @refresh="emit('refresh')" />
+    <TaskComposer v-if="composing" :tenant="tenant" :directory="directory" :actor="actor"
+      :unit-id="record.unitId" :project-id="record.projectId" :meeting="composing"
+      @close="composing = undefined" @saved="composing = undefined; emit('saved', $event)" />
+  </article>
+</template>
+
+<style scoped>
+header.tf-stack { gap: 10px; }
+select { padding: 4px 6px; color: #40576e; border: 0; background: #f4f7fb; border-radius: 6px; font-size: 13px; }
+.minute-list { gap: 12px; }
+.minute-list > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 12px; }
+.minute-list ul { padding-left: 16px; }
+.minute-list li::marker { color: #8fa5c1; }
+.meeting-action { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+.meeting-action > button { flex-shrink: 0; }
+.meeting-action .tf-row { margin-top: 5px; }
+audio { width: 100%; }
+.segment { padding: 9px 12px; border-radius: 8px; background: #f7f9fc; }
+.segment.highlight { background: #fff4da; }
+.segment p { margin-top: 4px; }
+@media (max-width: 580px) {
+  .minute-list > div { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .meeting-action { align-items: flex-start; flex-direction: column; }
+}
+</style>

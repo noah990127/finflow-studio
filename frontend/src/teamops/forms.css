@@ -1,0 +1,60 @@
+/* Drawers are teleported outside the workspace. Keep field rules scoped to these forms. */
+.el-drawer.tf-drawer { max-width: 100vw; --el-drawer-padding-primary: clamp(16px, 4vw, 28px); }
+.tf-drawer .el-drawer__header { margin: 0; padding-block: 18px; border-bottom: 1px solid #e9eef4; }
+.tf-drawer .el-drawer__title { font-size: 17px; color: var(--text-strong); font-weight: 650; }
+.tf-drawer .el-drawer__body { overflow: auto; overscroll-behavior: contain; }
+.tf-drawer .el-drawer__footer { border-top: 1px solid #e9eef4; padding-block: 14px max(14px, env(safe-area-inset-bottom)); text-align: left; }
+.tf-form { --el-color-primary: #215fc8; --el-border-color: #d8e1ec; --el-border-radius-base: 7px; --el-component-size: 38px; --el-font-size-base: 14px; min-width: 0; line-height: 1.6; color: var(--text-body); font-size: 14px; overflow-wrap: anywhere; }
+.tf-form :is(h2, h3, h4, p, ul, ol, blockquote, dl, dd) { margin: 0; }
+.tf-form :is(h2, h3, h4, strong) { color: var(--text-strong); font-weight: 620; }
+.tf-form h2 { font-size: 21px; line-height: 1.4; }
+.tf-form h3 { font-size: 16px; }
+.tf-form svg { flex-shrink: 0; }
+.tf-form .el-select { min-width: 0; width: 100%; }
+.tf-form .el-select__wrapper { min-height: 38px; }
+.tf-stack, .tf-grid { display: grid; gap: 15px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.tf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tf-row, .tf-check, .tf-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.tf-between { justify-content: space-between; }
+.tf-buttons { justify-content: flex-end; }
+.tf-field { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; color: #41556c; font-size: 13px; }
+.tf-field > span { font-weight: 580; }
+.tf-field > :is(input, select, textarea), .tf-form .tf-input {
+  padding: 8px 11px; border: 1px solid #d8e1ec; border-radius: 7px; width: 100%; max-width: 100%; min-width: 0; min-height: 38px;
+  background: #fff; color: var(--text-strong); font-size: 14px; font-family: inherit; line-height: 1.5;
+}
+.tf-form textarea { resize: vertical; }
+.tf-field > :is(input, select, textarea):focus, .tf-form .tf-input:focus { outline: none; border-color: #427ad4; box-shadow: var(--focus-ring); }
+.tf-form .tf-check { flex-wrap: nowrap; color: #576d85; font-size: 13px; }
+.tf-check input { accent-color: #215fc8; margin: 0; width: 15px; height: 15px; flex-shrink: 0; }
+.tf-form .tf-meta { color: #62748a; font-size: 13px; font-weight: 400; }
+.tf-form .tf-error { color: #ae3242; font-size: 13px; }
+.tf-form .tf-alert { padding: 10px 12px; color: #875300; background: #fff7e9; border-radius: 7px; font-size: 13px; }
+.tf-form .tf-hint { padding: 11px 13px; color: #305989; background: #eef5ff; border-radius: 8px; font-size: 13px; }
+.tf-form .tf-chip { padding: 2px 8px; color: #225aa8; background: #edf4ff; font-size: 12px; border-radius: 6px; }
+.tf-form .tf-chip.done { color: #13775e; background: #e8f7f1; }
+.tf-form .tf-chip.warn { color: #935014; background: #fff0da; }
+.tf-form .tf-btn, .tf-form .tf-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; line-height: 1.4; text-align: center;
+  color: #374e68; background: #fff; border-radius: 7px; padding: 8px 14px; min-height: 36px; border: 1px solid #d8e1ec; cursor: pointer;
+}
+.tf-form .tf-btn:hover:enabled { background: #f5f8fd; color: #215fc8; border-color: #a9bfe3; }
+.tf-form .tf-link { padding: 2px 0; background: none; color: #215fc8; min-height: 24px; font-size: 13px; border: none; }
+.tf-form .tf-link:hover:enabled { text-decoration: underline; }
+.tf-form .tf-btn.primary { background: #215fc8; color: white; border-color: #215fc8; font-weight: 550; }
+.tf-form .tf-btn.primary:hover:enabled { background: #194fa9; color: #fff; border-color: #194fa9; }
+.tf-form .tf-btn.danger { background: #af3240; color: #fff; border-color: #af3240; }
+.tf-form .tf-link.danger { color: #af3240; }
+.tf-form :disabled { opacity: .58; cursor: not-allowed; }
+.tf-form .tf-card { padding: 16px; border-radius: 10px; border: 1px solid #dfe7f0; background: white; min-width: 0; }
+.tf-form .tf-section { padding-top: 16px; border-top: 1px solid #e8edf3; }
+.tf-form .tf-pre { white-space: pre-wrap; }
+.tf-form summary { color: #3f5872; cursor: pointer; font-weight: 580; font-size: 14px; }
+.tf-form details[open] > summary { margin-bottom: 12px; }
+.tf-form blockquote { padding: 9px 12px; border-left: 3px solid #b8cfea; background: #f5f8fc; font-size: 13px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
+@media (max-width: 550px) {
+  .tf-form .tf-grid { grid-template-columns: minmax(0, 1fr); }
+  .tf-form .tf-card { padding: 12px; }
+}
+.tf-form textarea.title-text { field-sizing: content; max-height: 166px; }
+.tf-form .el-select__placeholder { pointer-events: none; }

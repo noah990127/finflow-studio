@@ -54,6 +54,13 @@ const sharedResources = computed(() => {
 })
 const sharedSource = computed(() => sharedState.value?.resources.find(r => r.id === sharedSourceId.value))
 let sharedRouteGeneration = 0, sharedTimer: ReturnType<typeof setTimeout> | undefined
+function openTeam() {
+  if (assistant.canInterrupt) {
+    notice.value = '请先完成或中止当前任务，再切换工作台'
+    return
+  }
+  window.location.hash = '/team'
+}
 function openSharedFlow(id: string) {
   if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再切换工作'; return }
   projectManagerOpen.value = false
@@ -814,6 +821,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
+        <button class="team-entry" type="button" @click="openTeam"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
       <nav v-if="!sharedActive" class="work-tabs"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
@@ -874,7 +882,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="projectManagerOpen = false">
       <section class="project-manager-panel">
         <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" @click="projectManagerOpen = false"><X :size="18"/></button></header>
-        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
+        <div class="project-manager-toolbar"><span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span><button class="team-entry" type="button" @click="openTeam"><UsersRound :size="16"/>团队工作台</button><button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button></div>
         <div class="project-groups">
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
@@ -901,4 +909,25 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .project-groups{min-height:0;overflow:auto;padding:16px 18px 20px}.project-groups>section+section{margin-top:22px}.project-groups h3{display:flex;align-items:center;gap:7px;margin:0 0 10px;color:#5d7086;font-size:12px;font-weight:500}.project-groups h3>span{color:#8b9bad;font-size:11px}.project-groups .project-list{padding:0;overflow:visible}.project-group-empty{margin:0;padding:8px 0;color:#8b9bad;font-size:12px}.project-list .shared-project-card{grid-template-columns:minmax(0,1fr)}.project-card-icon.shared{background:#edf5f2;color:#408474}.shared-origin{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;color:#548477}.shared-origin>svg,.shared-work-label>svg{flex-shrink:0}.shared-origin>span,.shared-work-label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-switcher .shared-origin{margin-top:6px}.shared-work-label{display:flex;align-items:center;gap:4px;max-width:42%;min-width:0;color:#548477}.project-groups .project-card-main strong{white-space:normal;overflow-wrap:anywhere;line-height:1.5}@media(max-width:600px){.project-groups .project-list{grid-template-columns:minmax(0,1fr)}}
 
 .library-file-manager-mask{position:fixed;inset:0;z-index:2900;background:#172b4d44;display:grid;place-items:center;padding:20px}.library-file-manager{background:white;border-radius:10px;padding:22px;width:680px;max-width:100%;box-sizing:border-box;color:#415974}.library-file-manager header,.library-file-manager footer{display:flex;align-items:center;justify-content:space-between;gap:15px}.library-file-manager p{font-size:12px;color:#7a8da5}.library-file-manager>div{max-height:55vh;overflow:auto;margin:14px 0}.library-file-manager label{display:flex;gap:10px;padding:10px 0;font-size:13px;overflow-wrap:anywhere}.library-file-manager small{display:block;color:#8b9bae;margin-top:5px}.library-file-manager button{border:1px solid #dce4ed;background:white;padding:6px 10px;border-radius:5px;cursor:pointer}.library-file-manager footer button{color:#ae4848}.library-file-manager button:disabled{opacity:.5}
+</style>
+
+<style scoped>
+.team-entry {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 0 auto;
+  padding: 7px 10px;
+  background: #eef5ff;
+  border: 0;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--blue-700);
+}
+.team-entry:hover { background: #e1edfe; }
+.project-topbar > div { min-width: 0; }
+.project-topbar > div :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-manager-toolbar { gap: 6px; flex-wrap: wrap; }
 </style>

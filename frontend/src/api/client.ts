@@ -90,7 +90,7 @@ export type FinancialReportSection = { heading: string; paragraphs: string[]; bu
 export type FinancialReportSpec = { schema_version: number; renderer: string; title: string; subtitle: string; theme: string; sections: FinancialReportSection[]; references: Array<CitationSource | string> }
 export type SystemStatus = { java: Record<string, unknown>; pythonWorker: Record<string, unknown>; llm: Record<string, unknown>; reportEngine: Record<string, unknown> }
 
-async function request<T>(url: string, options: RequestInit = {}, timeoutMs = 30000): Promise<T> {
+export async function request<T>(url: string, options: RequestInit = {}, timeoutMs = 30000): Promise<T> {
   const headers = new Headers(options.headers)
   if (!(options.body instanceof FormData) && options.body !== undefined) headers.set('Content-Type', 'application/json')
   const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined

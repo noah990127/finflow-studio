@@ -43,7 +43,7 @@ async function submit() {
         <p>在一个安静、连续的工作空间里，完成研究、分析、工作流编排和结果生成。</p>
       </div>
       <div class="login-brand-footer">
-        <span>个人专注工作台</span>
+        <span>个人与团队工作台</span>
         <small>AI 处理可能向所配置的模型服务发送任务相关资料</small>
       </div>
     </section>

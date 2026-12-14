@@ -1,0 +1,336 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowUpRight, CalendarClock, CircleCheck, FileText, GitBranch, MoreHorizontal, RefreshCw } from 'lucide-vue-next'
+import type { Activity, Directory, Task, TaskDetail } from './types'
+import { get, write } from './api'
+import { memberOptions } from './directory'
+import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
+import { actionBody, actionLabels, evidenceLink, inScope, message, needsReason, newAction, nextActions, progressHint, reviewersInScope, timeZone, unitPath } from './formSupport'
+import AssigneeField from './AssigneeField.vue'
+import TaskComposer from './TaskComposer.vue'
+import './forms.css'
+
+const props = defineProps<{ tenant: string; directory: Directory; actor: string; taskId: string; revision: number }>()
+const emit = defineEmits<{
+  close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
+}>()
+const names = computed(() => namesOf(props.directory))
+const detail = ref<TaskDetail>()
+const task = computed(() => detail.value?.task)
+const source = computed(() => detail.value?.source)
+const actions = computed(() => task.value ? nextActions(task.value) : [])
+const history = computed(() => [...(detail.value?.history || [])].sort((a, b) => b.version - a.version))
+const pending = computed(() => history.value.find(h => h.action === 'SUBMIT'))
+const maySplit = computed(() => task.value?.actions.includes('CANCEL')
+  && !['DRAFT', 'PENDING_CONFIRMATION', 'SUBMITTED'].includes(task.value.status))
+const actorName = (id: string) => props.actor === id ? '我' : names.value.person(id)
+const loading = ref(true)
+const busy = ref(false)
+const failure = ref('')
+const latest = ref<TaskDetail>()
+const action = ref('')
+const form = ref(newAction(0))
+const editedProgress = ref(false)
+const comment = ref('')
+const activityLimit = ref(20)
+const dateChange = computed(() => ['APPROVE_EXTENSION', 'DENY_EXTENSION'].includes(action.value))
+const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION'].includes(action.value))
+const showEvidence = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'RETURN'].includes(action.value))
+const label = (id: string) => id === 'ASSIGN' && task.value?.owner ? '改派负责人' : actionLabels[id] || id
+const negative = ['DENY_EXTENSION', 'RETURN', 'CANCEL', 'REJECT']
+let mounted = true
+onBeforeUnmount(() => { mounted = false })
+const reviewers = computed(() => {
+  const t = task.value
+  if (!t) return []
+  return memberOptions(reviewersInScope(props.directory, t.unitId, t.projectId).filter(m => m.username !== t.owner))
+})
+const collaborators = computed(() => {
+  const t = task.value
+  if (!t) return []
+  return memberOptions(inScope(props.directory, t.unitId, t.projectId)
+    .filter(m => m.username !== t.owner && m.username !== form.value.reviewer))
+})
+function accountLabel(id: string) {
+  const name = names.value.person(id)
+  return name === id ? name : name + '（' + id + '）'
+}
+let epoch = 0
+const path = () => '/tasks/' + encodeURIComponent(props.taskId)
+
+watch(() => props.taskId, () => {
+  detail.value = latest.value = undefined
+  action.value = ''
+  activityLimit.value = 20
+  void load()
+}, { immediate: true })
+watch(() => props.revision, () => { if (!busy.value) void load() })
+watch(() => form.value.note, note => {
+  if (action.value !== 'PROGRESS' || editedProgress.value) return
+  form.value.progress = progressHint(note) ?? task.value?.progress ?? 0
+})
+
+async function load() {
+  const marker = ++epoch
+  loading.value = !detail.value
+  try {
+    const result = await get<TaskDetail>(props.tenant, path())
+    if (marker !== epoch) return
+    failure.value = ''
+    if (!action.value) detail.value = result
+    else if (result.task.version !== task.value?.version) latest.value = result
+  } catch (e) {
+    if (marker !== epoch) return
+    failure.value = message(e)
+    if ([401, 403, 404].includes((e as {status?: number}).status || 0)) detail.value = undefined
+  } finally { if (marker === epoch) loading.value = false }
+}
+
+function stopEditing() {
+  action.value = comment.value = ''
+  if (latest.value) detail.value = latest.value
+  latest.value = undefined
+}
+
+function begin(id: string) {
+  if (!task.value || busy.value) return
+  action.value = id
+  editedProgress.value = false
+  comment.value = ''
+  form.value = newAction(task.value.progress)
+  if (id === 'HANDOVER') {
+    form.value.reviewer = reviewers.value.some(m => m.value === task.value?.reviewer) ? task.value.reviewer : ''
+    form.value.collaborators = task.value.collaborators.filter(id => collaborators.value.some(m => m.value === id))
+  }
+  if (id === 'SUBMIT') {
+    const progress = history.value.find(h => ['PROGRESS', 'SUBMIT', 'RETURN'].includes(h.action))
+    if (progress?.action === 'PROGRESS' && progress.actor === props.actor) {
+      form.value.note = progress.note || ''
+      form.value.evidenceUrl = progress.evidenceUrl || ''
+    }
+  }
+  if (['CLAIM', 'RESUME', 'REMIND'].includes(id)) void execute()
+}
+
+async function execute() {
+  if (busy.value || !task.value || latest.value) return
+  const id = action.value
+  busy.value = true
+  comment.value = ''
+  ++epoch
+  try {
+    const body = actionBody(id, task.value, form.value)
+    if (id === 'HANDOVER') {
+      const next = form.value
+      const prior = task.value
+      const changes = [
+        '验收人　' + accountLabel(prior.reviewer) + ' → ' + accountLabel(next.reviewer),
+        '协作人　' + (prior.collaborators.map(accountLabel).join('、') || '无') + ' → ' + (next.collaborators.map(accountLabel).join('、') || '无'),
+      ]
+      const ok = await ElMessageBox.confirm(changes.join('。') + '。请核对交接后的任务访问范围。', '核对交接安排', {
+        confirmButtonText: '确认交接', cancelButtonText: '继续修改', closeOnClickModal: false,
+      }).then(() => true, () => false)
+      if (!ok || !mounted) return
+    }
+    const result = await write<TaskDetail>(props.tenant, path() + '/actions', body)
+    detail.value = result
+    stopEditing()
+    ElMessage.success(id === 'REMIND' ? '已提醒负责人跟进' : (statusLabels[result.task.status] || '任务已更新') + ' · 已同步')
+    emit('saved', result.task.id)
+  } catch (e) {
+    comment.value = message(e)
+    if ([403, 409].includes((e as {status?: number}).status || 0)) await load()
+  } finally { busy.value = false }
+}
+
+function confirmed(id: string) {
+  stopEditing()
+  emit('saved', id)
+  void load()
+}
+
+function historyLabel(entry: Activity) {
+  if (entry.action === 'ASSIGN') return '指派给 ' + names.value.person(entry.owner)
+  return actionLabels[entry.action] || statusLabels[entry.toStatus] || entry.action
+}
+</script>
+
+<template>
+  <el-drawer :model-value="true" append-to-body class="tf-drawer" title="任务详情" size="min(580px, 100vw)"
+    :close-on-click-modal="!action" :close-on-press-escape="!busy" :show-close="!busy" :before-close="() => emit('close')">
+    <div class="tf-form tf-stack">
+      <p v-if="loading" class="tf-meta" role="status">正在读取任务…</p>
+      <div v-if="failure" class="tf-row tf-error" role="alert">{{ failure }}
+        <button class="tf-link" @click="load"><RefreshCw :size="14" />重试</button>
+      </div>
+      <template v-if="task">
+        <div class="tf-row tf-between">
+          <span class="tf-meta">{{ unitPath(directory, task.unitId) }}<template v-if="task.projectId"> · {{ names.project(task.projectId) }}</template></span>
+          <button v-if="maySplit" class="tf-link" @click="emit('create', task)"><GitBranch :size="15" />拆分子任务</button>
+        </div>
+        <h2>{{ task.title }}</h2>
+        <div class="tf-row">
+          <span class="tf-chip" :class="{done: task.status === 'ACCEPTED'}">{{ statusLabels[task.status] || task.status }}</span>
+          <span class="tf-chip">{{ task.priority }}</span>
+          <span v-for="risk in task.risks" :key="risk" class="tf-chip warn">{{ riskLabels[risk] || risk }}</span>
+          <span class="tf-meta tf-row"><CalendarClock :size="14" />{{ task.dueAt ? dateTime(task.dueAt) + ' 截止' : '尚无期限' }}</span>
+        </div>
+        <dl class="tf-grid task-people">
+          <div><dt>负责人</dt><dd>{{ actorName(task.owner) }}<span v-if="task.owner && task.owner !== actor && actorName(task.owner) !== task.owner" class="tf-meta"> · {{ task.owner }}</span></dd></div>
+          <div><dt>验收人</dt><dd>{{ actorName(task.reviewer) }}<span v-if="task.reviewer && task.reviewer !== actor && actorName(task.reviewer) !== task.reviewer" class="tf-meta"> · {{ task.reviewer }}</span></dd></div>
+          <div v-if="task.collaborators.length" class="wide"><dt>协作人</dt><dd>{{ task.collaborators.map(accountLabel).join('、') }}</dd></div>
+        </dl>
+        <p v-if="task.description && task.description !== task.title && task.description !== source?.text" class="tf-pre">{{ task.description }}</p>
+        <p v-if="task.criteria" class="tf-hint tf-pre"><strong>验收标准</strong>　{{ task.criteria }}</p>
+        <div v-if="detail?.parent || detail?.dependencies?.length" class="tf-row tf-meta">
+          <button v-if="detail.parent" class="tf-link" @click="emit('open', detail.parent.id)">父任务 · {{ detail.parent.title }}</button>
+          <button v-for="dep in detail.dependencies" :key="dep.id" class="tf-link" @click="emit('open', dep.id)">
+            前置任务 · {{ dep.title }} · {{ statusLabels[dep.status] }}
+          </button>
+        </div>
+        <details v-if="detail?.children?.length">
+          <summary>子任务 · {{ detail.children.length }}{{ detail.children.length === 100 ? '（显示前 100 项）' : '' }}</summary>
+          <div v-for="child in detail.children" :key="child.id" class="tf-row tf-between">
+            <button class="tf-link" @click="emit('open', child.id)">{{ child.title }}</button>
+            <span class="tf-meta">{{ statusLabels[child.status] }}</span>
+          </div>
+        </details>
+        <details v-if="source?.text">
+          <summary>会议依据 · {{ source.speaker || '发言人未标注' }} {{ source.at }}</summary>
+          <blockquote>{{ source.text }}</blockquote>
+          <button class="tf-link" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
+        </details>
+        <div class="tf-stack task-progress">
+          <div class="tf-between tf-row"><span class="tf-meta">人工进度</span><strong>{{ task.progress }}%</strong></div>
+          <progress :value="task.progress" max="100" aria-label="人工进度" />
+          <p v-if="task.requestedDueAt" class="tf-alert">申请延期至 {{ dateTime(task.requestedDueAt) }}</p>
+          <div v-if="task.status === 'SUBMITTED' && pending" class="tf-card">
+            <strong>提交说明</strong>
+            <p class="tf-pre">{{ pending.note }}</p>
+            <a v-if="evidenceLink(pending.evidenceUrl)" class="tf-link" target="_blank" rel="noopener noreferrer"
+              :href="evidenceLink(pending.evidenceUrl)">查看本次交付物<ArrowUpRight :size="14" /></a>
+            <p v-else-if="pending.noEvidenceReason" class="tf-meta">无需交付物 · {{ pending.noEvidenceReason }}</p>
+          </div>
+          <p v-else-if="task.lastNote" class="tf-pre">{{ task.lastNote }}</p>
+        </div>
+        <div v-if="!action && actions.length" class="tf-row">
+          <button v-for="(name, i) in actions.slice(0, 2)" :key="name" class="tf-btn" :class="{ primary: !i && !negative.includes(name) }"
+            @click="begin(name)">{{ label(name) }}</button>
+          <el-dropdown v-if="actions.length > 2" trigger="click" @command="begin">
+            <button class="tf-btn" title="更多操作" aria-label="更多操作"><MoreHorizontal :size="17" /></button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="name in actions.slice(2)" :key="name" :command="name" :divided="name === 'CANCEL'">
+                  {{ label(name) }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+        <TaskComposer v-if="action === 'CONFIRM'" :actor="actor" :draft="task" :directory="directory" :tenant="tenant"
+          @close="stopEditing" @saved="confirmed" />
+        <div v-else-if="action" class="tf-card tf-stack">
+          <div class="tf-row tf-between">
+            <h3>{{ label(action) }}</h3>
+            <button class="tf-link" :disabled="busy" @click="stopEditing">返回</button>
+          </div>
+          <div v-if="latest" class="tf-alert" role="alert">任务在编辑期间有更新。请先核对最新进展，再重新操作。
+            <button class="tf-link" @click="stopEditing">查看最新版本</button>
+          </div>
+          <AssigneeField v-if="action === 'ASSIGN'" v-model="form.owner" :tenant="tenant" :directory="directory"
+            :unit-id="task.unitId" :project-id="task.projectId" :query="task.title" :excluded="[task.owner, task.reviewer]" />
+          <template v-if="action === 'HANDOVER'">
+            <p class="tf-hint">交接后保留负责人和任务进展。请核对完整协作名单，停用或已离开当前范围的成员已取消勾选。</p>
+            <div class="tf-field"><span>交接后的验收人</span>
+              <el-select-v2 v-model="form.reviewer" :options="reviewers" filterable aria-label="交接后的验收人" placeholder="请选择验收人"
+                no-data-text="没有可选验收人" no-match-text="未找到成员" :disabled="busy"
+                @change="form.collaborators = form.collaborators.filter(id => id !== form.reviewer)" />
+            </div>
+            <div class="tf-field"><span>保留或添加协作人</span>
+              <el-select-v2 v-model="form.collaborators" :options="collaborators" multiple filterable clearable
+                :multiple-limit="30" :disabled="busy" no-data-text="没有可选成员" no-match-text="未找到成员"
+                aria-label="保留或添加协作人" placeholder="不选择将清空协作人" />
+            </div>
+          </template>
+          <p v-if="dateChange" class="tf-hint">原期限 {{ dateTime(task.dueAt) }} → 新期限 {{ dateTime(task.requestedDueAt) }}</p>
+          <label v-if="action === 'EXTEND'" class="tf-field"><span>申请延期至</span>
+            <input v-model="form.dueAt" type="datetime-local" :title="timeZone" />
+          </label>
+          <label v-if="needsReason(action, task.owner)" class="tf-field"><span>{{ action === 'BLOCK' ? '遇到什么困难，需要谁协助？' : '原因' }}</span>
+            <textarea v-model="form.reason" rows="2" maxlength="2000" />
+          </label>
+          <label v-if="showNote" class="tf-field">
+            <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : '处理意见（可选）' }}</span>
+            <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '写下已完成的工作，明确的百分比会自动填入下方' : ''"
+              rows="3" maxlength="2000" />
+          </label>
+          <template v-if="action === 'PROGRESS'">
+            <div class="tf-grid">
+              <label class="tf-field"><span>人工进度（%）</span>
+                <input v-model.number="form.progress" type="number" min="0" max="100" @input="editedProgress = true" />
+              </label>
+              <label class="tf-field"><span>预计完成时间（可选）</span><input v-model="form.eta" type="datetime-local" :title="timeZone" /></label>
+            </div>
+            <label class="tf-field"><span>下一步（可选）</span><input v-model="form.nextStep" maxlength="2000" /></label>
+          </template>
+          <label v-if="showEvidence" class="tf-field"><span>成果链接{{ action === 'SUBMIT' ? '' : '（可选）' }}</span>
+            <input v-model="form.evidenceUrl" type="url" maxlength="1800" placeholder="https://" />
+          </label>
+          <label v-if="action === 'SUBMIT' && !form.evidenceUrl.trim()" class="tf-field">
+            <span>无需交付物时请说明原因</span><input v-model="form.noEvidenceReason" maxlength="2000" />
+          </label>
+          <p v-if="action === 'SUBMIT'" class="tf-meta">提交后，等待 {{ actorName(task.reviewer) }}<span v-if="task.reviewer && task.reviewer !== actor && actorName(task.reviewer) !== task.reviewer" class="tf-meta"> · {{ task.reviewer }}</span> 验收。</p>
+          <p v-if="action === 'ACCEPT'" class="tf-hint">确认交付物已满足验收标准后，任务将记为完成。</p>
+          <p v-if="action === 'CANCEL'" class="tf-alert">取消后无法继续处理，任务历史会保留。</p>
+          <p v-if="comment" class="tf-error" role="alert">{{ comment }}</p>
+          <div class="tf-buttons">
+            <button class="tf-btn" :class="negative.includes(action) ? 'danger' : 'primary'" :disabled="busy || !!latest" @click="execute">
+              {{ busy ? '同步中…' : action === 'HANDOVER' ? '核对交接' : '确认' + label(action) }}
+            </button>
+          </div>
+        </div>
+        <section class="tf-section tf-stack">
+          <div class="tf-row tf-between"><h3>活动记录</h3><small class="tf-meta">{{ names.person(task.creator) }} 创建</small></div>
+          <ol class="task-log">
+            <li v-for="h in history.slice(0, activityLimit)" :key="h.version">
+              <CircleCheck :size="16" :color="h.action === 'ACCEPT' ? '#13805e' : '#859cb5'" />
+              <div>
+                <div class="tf-row tf-between">
+                  <strong>{{ actorName(h.actor) }} · {{ historyLabel(h) }}{{ h.action === 'PROGRESS' ? ' ' + h.progress + '%' : '' }}</strong>
+                  <time class="tf-meta">{{ dateTime(h.createdAt) }}</time>
+                </div>
+                <p v-if="h.reason" class="tf-pre">{{ h.reason }}</p>
+                <p v-if="h.note && h.note !== h.reason" class="tf-pre">{{ h.note }}</p>
+                <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
+                <p v-if="h.eta" class="tf-meta">预计完成 · {{ dateTime(h.eta) }}</p>
+                <p v-if="h.action === 'EXTEND'" class="tf-meta">申请延期至 {{ dateTime(h.requestedDueAt) }}</p>
+                <a v-if="evidenceLink(h.evidenceUrl)" class="tf-link" :href="evidenceLink(h.evidenceUrl)"
+                  target="_blank" rel="noopener noreferrer">查看成果<ArrowUpRight :size="14" /></a>
+                <p v-if="h.noEvidenceReason" class="tf-meta">无需交付物 · {{ h.noEvidenceReason }}</p>
+              </div>
+            </li>
+          </ol>
+          <button v-if="history.length > activityLimit" class="tf-link" @click="activityLimit += 20">展开更早记录</button>
+        </section>
+      </template>
+    </div>
+  </el-drawer>
+</template>
+
+<style scoped>
+.task-people { gap: 8px; }
+.task-people > div { display: flex; gap: 10px; }
+.task-people .wide { grid-column: 1 / -1; }
+.task-people dt { color: #62748a; flex-shrink: 0; }
+.task-progress { gap: 8px; }
+.task-progress progress { width: 100%; border: 0; height: 6px; border-radius: 4px; background: #eaf0f8; }
+.task-progress progress::-webkit-progress-bar { background: #eaf0f8; border-radius: 4px; }
+.task-progress progress::-webkit-progress-value { background: #276bcc; border-radius: 4px; }
+.task-log { list-style: none; padding: 0; }
+.task-log li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; position: relative; padding: 0 0 19px; }
+.task-log li > svg { margin-top: 3px; }
+.task-log li:not(:last-child)::after { content: ''; width: 1px; background: #e1e8f1; position: absolute; top: 22px; bottom: 1px; left: 8px; }
+.task-log li > div { font-size: 13px; }
+.task-log p { margin-top: 4px; }
+</style>

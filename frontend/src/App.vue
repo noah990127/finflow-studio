@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import ProjectWorkbench from './views/ProjectWorkbench.vue'
 import LoginView from './views/LoginView.vue'
 import { useProjectsStore } from './stores/projects'
 import { api, type AuthUser } from './api/client'
+
+const TeamWorkbench = defineAsyncComponent(() => import('./teamops/TeamWorkbench.vue'))
+const teamRoute = ref('')
+function syncTeamRoute() {
+  teamRoute.value = /^#\/team(?:\?|$)/.test(location.hash) ? location.hash : ''
+}
+syncTeamRoute()
 
 const invitation = ref(window.location.hash.startsWith('#/join?'))
 const projects = useProjectsStore()
@@ -31,8 +38,9 @@ function login(authenticatedUser: AuthUser) {
 async function logout() {
   try { await api.logout() } finally {
     // Explicit logout must not carry another account's shared destination forward.
-    if (window.location.hash.startsWith('#/work-share')) {
+    if (teamRoute.value || window.location.hash.startsWith('#/work-share')) {
       history.replaceState(null, '', `${location.pathname}${location.search}#/`)
+      syncTeamRoute()
     }
     user.value = null
     projects.reset()
@@ -45,13 +53,18 @@ function unauthorized() {
 }
 
 onMounted(() => {
+  window.addEventListener('hashchange', syncTeamRoute)
   window.addEventListener('finflow:unauthorized', unauthorized)
   void resolveSession()
 })
-onBeforeUnmount(() => { window.removeEventListener('finflow:unauthorized', unauthorized) })
+onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', syncTeamRoute)
+  window.removeEventListener('finflow:unauthorized', unauthorized)
+})
 </script>
 <template>
   <main v-if="resolvingSession" class="session-loading">正在打开工作台</main>
   <LoginView v-else-if="!user || invitation" @login="login" />
+  <TeamWorkbench v-else-if="teamRoute" :key="teamRoute" :account="user.username" :admin="user.admin" @logout="logout" />
   <ProjectWorkbench v-else :project="projects.current" :loading="projects.loading" :error="projects.error" :account="user.username" :admin="user.admin" @logout="logout" />
 </template>
