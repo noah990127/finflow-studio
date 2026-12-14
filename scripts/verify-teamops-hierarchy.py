@@ -1,0 +1,121 @@
+"""Real, destructive-to-test-state acceptance on an isolated local instance only.
+
+Creates 10 departments, each with a manager and individual contributors. Uses
+the public invitation, membership, task and inbox endpoints; no database access.
+Distinct user sessions, at most 12 concurrent requests, not a peak-load test.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+import os
+import secrets
+from time import perf_counter
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import httpx
+
+
+def main():
+    origin = os.environ.get("TEAMOPS_URL", "http://127.0.0.1:5174").rstrip("/")
+    if urlparse(origin).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise SystemExit("Use an isolated local instance.")
+    count = int(os.environ.get("TEAMOPS_TEST_MEMBERS", "100"))
+    if count not in (100, 1000):
+        raise SystemExit("Choose 100 or 1000 test accounts.")
+    names = [f"check-{uuid4().hex[:16]}" for _ in range(count)]
+    team_size = count // 10
+    staff = [i for i in range(count) if i % team_size]
+    managers = list(range(0, count, team_size))
+    started = perf_counter()
+
+    def log(text):
+        print(f"{perf_counter() - started:.1f}s {text}", flush=True)
+
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=12) as pool:
+        def client():
+            return stack.enter_context(httpx.Client(base_url=origin + "/api/", trust_env=False, timeout=60,
+                limits=httpx.Limits(max_keepalive_connections=2, keepalive_expiry=2)))
+        admin = client()
+        admin.post("auth/login", json={"username": os.environ["FINFLOW_TEST_USERNAME"],
+                                      "password": os.environ["FINFLOW_TEST_PASSWORD"]}).raise_for_status()
+        people = [client() for _ in names]
+
+        def post(session, route, **data):
+            response = session.post("teamops/" + route, json=dict(data, confirmed=True, requestId=str(uuid4())))
+            return response.raise_for_status().json()
+
+        def invite(i):
+            invitation = admin.post("auth/invitations", json={"username": names[i], "reset": False})
+            token = invitation.raise_for_status().json()["token"]
+            people[i].post("auth/accept-invite", json={"token": token,
+                "password": secrets.token_urlsafe(30) + "a9!"}).raise_for_status()
+
+        route = post(admin, "tenants", name="分层隔离验收 " + names[0])["id"] + "/"
+        units = [post(admin, route + "units", name=f"业务部 {i + 1}", kind="DEPARTMENT")["id"]
+                 for i in range(10)]
+        # Leave headroom under the invitation endpoint's in-flight limit.
+        invitations = stack.enter_context(ThreadPoolExecutor(max_workers=6))
+        for lead in managers:
+            group = range(lead, lead + team_size)
+            list(invitations.map(invite, group))
+            members = [dict(username=names[i], displayName=f"成员 {i}", unitId=units[lead // team_size],
+                            role="MANAGER" if i == lead else "MEMBER", manager="" if i == lead else names[lead])
+                       for i in group]
+            assert len(post(admin, route + "members/batch", members=members)) == team_size
+            if team_size == 100:
+                log(f"enrolled {lead + team_size} of {count}")
+        log(f"activated and enrolled {count} accounts across 10 departments")
+        deadline = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+
+        def assign(i):
+            lead = i // team_size * team_size
+            return post(people[lead], route + "tasks", title=f"复核 {i}", criteria="现场核对",
+                        unitId=units[i // team_size], owner=names[i], reviewer=names[lead], dueAt=deadline)["task"]
+
+        pending = dict(zip(staff, pool.map(assign, staff)))
+        assert len({task["id"] for task in pending.values()}) == len(staff)
+        log(f"{len(pending)} tasks assigned by department managers")
+
+        def read(session, path):
+            return session.get("teamops/" + path).raise_for_status().json()
+
+        def work(i):
+            task = pending[i]
+            inbox = read(people[i], "inbox?filter=CLAIM")
+            assert inbox["total"] == 1 and inbox["items"][0]["id"] == task["id"]
+            for action, fields in [("CLAIM", {}), ("PROGRESS", {"progress": 70, "note": "已核对 70%"}),
+                                   ("SUBMIT", {"note": "等待核验", "noEvidenceReason": "线下核验"})]:
+                task = post(people[i], route + "tasks/" + task["id"] + "/actions",
+                            action=action, version=task["version"], **fields)["task"]
+            assert task["status"] == "SUBMITTED"
+            return task
+
+        submitted = dict(zip(staff, pool.map(work, staff)))
+        log("all contributors saw exactly their own task, claimed, updated and submitted")
+        assert read(admin, route + "tasks?filter=SUBMITTED&size=1")["total"] == len(staff)
+        for lead in managers:
+            review = read(people[lead], "inbox?filter=REVIEW&size=100")
+            assert review["total"] == team_size - 1
+            assert {t["id"] for t in review["items"]} == {
+                submitted[i]["id"] for i in range(lead + 1, lead + team_size)}
+            assert read(people[lead], route + "tasks?size=1")["total"] == team_size - 1
+            other = submitted[(lead + team_size) % count + 1]
+            assert people[lead].get("teamops/" + route + "tasks/" + other["id"]).status_code == 403
+
+        def accept(i):
+            task = submitted[i]
+            accepted = post(people[i // team_size * team_size], route + "tasks/" + task["id"] + "/actions",
+                            action="ACCEPT", note="已核验", version=task["version"])["task"]
+            assert accepted["status"] == "ACCEPTED"
+            assert read(people[i], "inbox")["total"] == 0
+
+        list(pool.map(accept, staff))
+        result = read(admin, route + "tasks?size=1")
+        assert result["counts"]["ACCEPTED"] == result["total"] == len(staff)
+        assert all(read(people[i], "inbox")["total"] == 0 for i in managers)
+        log(f"PASS {len(staff)} accepted, 10 peer department denials, no actionable items remaining")
+
+
+if __name__ == "__main__":
+    main()
