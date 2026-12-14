@@ -95,7 +95,7 @@ public class WorkerClient {
                 .publishOn(reactor.core.scheduler.Schedulers.boundedElastic())
                 .doOnNext(event -> {
                     switch (String.valueOf(event.get("type"))) {
-                        case "progress" -> progress.accept(event);
+                        case "progress", "model_start", "usage" -> progress.accept(event);
                         case "complete" -> result.set(event);
                         case "error" -> throw new IllegalStateException(String.valueOf(event.getOrDefault("message", "固定模型执行失败")));
                         default -> { /* heartbeat is transport only */ }

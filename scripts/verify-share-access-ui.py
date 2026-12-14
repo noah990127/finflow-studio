@@ -34,7 +34,7 @@ async def main():
             await page.wait_for_function("!location.hash.includes('work-share')")
             if '--probe' in sys.argv:
                 await page.wait_for_timeout(1000)
-                print(json.dumps({'denied': denied, 'personalWorks': await page.locator('.work-navigator article').count(), 'overviewVisible': await page.locator('.agent-work-overview').is_visible(), 'loadingMessage': await page.get_by_text('正在整理项目空间', exact=True).is_visible()}, ensure_ascii=False))
+                print(json.dumps({'denied': denied, 'personalWorks': await page.locator('.workflow-picker option[value^="work:"]').count(), 'overviewVisible': await page.locator('.agent-work-overview').is_visible(), 'loadingMessage': await page.get_by_text('正在整理项目空间', exact=True).is_visible()}, ensure_ascii=False))
                 return
             await page.locator('.agent-work-overview').wait_for()
             assert denied and all('/work-shares/' in r['url'] for r in denied)

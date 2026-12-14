@@ -120,7 +120,10 @@ async def test_stream_terminal_approval_and_cleanup(monkeypatch, outcome):
             assert '我的工作' in events[-1]['content']
         elif outcome != 'approval':
             assert events[-1]['content'] == '已完成'
-            assert [e for e in events if e['type'] == 'usage'] == [{'type':'usage', 'inputTokens':120, 'outputTokens':30, 'cachedInputTokens':80}]
+            start, = [e for e in events if e['type'] == 'model_start']
+            assert start['callId'] and start['model']
+            assert [e for e in events if e['type'] == 'usage'] == [
+                {**start, 'type':'usage', 'inputTokens':120, 'outputTokens':30, 'cachedInputTokens':80}]
             assert [e['message'] for e in events if e['type'] == 'message'] == ['正在处理', '已', '已完成']
     assert stopped
 

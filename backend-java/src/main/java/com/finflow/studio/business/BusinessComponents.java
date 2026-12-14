@@ -16,6 +16,8 @@ public final class BusinessComponents {
         c("external.verify","核验外部操作","READ_ONLY","key,operationId","key","从操作历史读取operationId；只读回核验，不重新提交操作。"),
         c("object.define","建立业务对象","WRITE_PROJECT","key,title,schema","key,title,schema","schema={fields:[{key,label,type:text|number|boolean|date,required}],views:[{id,title,type:table|tasks|heatmap,labelField,parentField,groupField,valueField}]}。字段定义固定，视图共用记录。"),
         c("object.read","读取当前业务状态","READ_ONLY","key","key","返回版本、字段、rows和证据；修改必须绑定返回的version。"),
+        c("object.merge_file","按文件更新事项","WRITE_PROJECT","key","key","source绑定本轮资料，current绑定当前事项表，delta绑定已校验变更。由系统登记来源和提交版本。"),
+        c("object.progress","进展简报","READ_ONLY","key,version","key","从已保存的事项表版本汇总变更、阻塞、人员工时。"),
         c("object.commit","更新业务对象","WRITE_PROJECT","key,expectedVersion,operationKey,consumerKey,changes,sourceRevisions","key,consumerKey","changes=[{id,values}]按ID合并，不删除未提及记录；sourceRevisions为本轮资料版本ID列表；版本冲突或已消费则停止。操作键需稳定且重试不变。"),
         c("object.view","展示业务对象","READ_ONLY","key,viewId,version","key,viewId","绑定指定对象版本生成table/tasks/heatmap视图；version必须来自本轮object.read/commit，切换不调用模型。"),
         c("source.define","建立资料系列","WRITE_PROJECT","key,title","key,title","按稳定系列标识创建，重复相同定义返回已有系列。"),

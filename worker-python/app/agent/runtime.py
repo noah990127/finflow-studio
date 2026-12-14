@@ -1108,7 +1108,9 @@ async def run_continuous_agent_stream(request: ContinuousAgentRequest, model_ove
         interrupt_on=interrupt_on,
         name="finflow-continuous-agent",
     )
-    config = {"configurable": {"thread_id": f"continuous:{request.run_id}"},
+    from .usage_callback import UsageCallback
+    usage = UsageCallback(queue)
+    config = {"callbacks": [usage], "configurable": {"thread_id": f"continuous:{request.run_id}"},
               "recursion_limit": max(30, request.max_tool_calls * 3)}
     if request.resume:
         decisions = [{"type": "approve"} for _ in range(max(1, request.approval_count))]
@@ -1178,6 +1180,7 @@ async def run_continuous_agent_stream(request: ContinuousAgentRequest, model_ove
                 "type": "retrying", "status": "running", "activity_id": "required-workflow-run",
                 "message": "刚才没有真正运行流程，正在继续定位并执行", "progress": 24,
             }
+            usage.repairing = True
             invocation = asyncio.create_task(agent.ainvoke({"messages": [{
                 "role": "user",
                 "content": (

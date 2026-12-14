@@ -129,6 +129,19 @@ class AssistantFlowTest {
     }
 
     @Test
+    void unavailablePlannerCannotSubstituteConfigurationForRequestedDeliverable() throws Exception {
+        var project=projects.create("不可用时的成果请求","").id();
+        var session=json(postJson("/api/projects/"+project+"/assistant/sessions",Map.of("title","需要实际成果")));
+        mockMvc.perform(post("/api/assistant/sessions/"+session.get("id").asText()+"/messages")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("projectId",project,
+                        "text","根据当前收入字段创建一条数据清理工作流，并生成 PPT 汇报","page","workflow",
+                        "selection",Map.of("type","dataset_columns","resourceId","dataset-1","range",List.of("收入")),
+                        "clientContextVersion",3))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
     void modifyingPlanRequiresAValidConfirmation() throws Exception {
         var project = json(postJson("/api/projects", Map.of(
                 "name", "测试项目",
@@ -139,7 +152,7 @@ class AssistantFlowTest {
         var response = json(postJson("/api/assistant/sessions/" + session.get("id").asText() + "/messages",
                 Map.of(
                         "projectId", project.get("id").asText(),
-                        "text", "根据当前收入字段创建一条数据清理工作流，并生成 PPT 汇报",
+                        "text", "根据当前收入字段创建一条数据清理工作流，配置 PPT 汇报，暂不运行",
                         "page", "workflow",
                         "selection", Map.of(
                                 "type", "dataset_columns",

@@ -22,7 +22,7 @@ import WorkApplicationInput from './WorkApplicationInput.vue'
 import { readDraft, saveDraft } from '../domain/localDraft'
 import { workResults } from '../domain/workResults'
 
-const props = defineProps<{ project: Project; resources: WorkspaceResource[]; workId?: string; shared?: WorkShareState }>()
+const props = defineProps<{ project: Project; resources: WorkspaceResource[]; internal?: Set<string>; workId?: string; shared?: WorkShareState }>()
 const emit = defineEmits<{ works: [works: AgentWork[]]; started: [sessionId: string]; openResource: [id: string]; addInput: []; resourcesChanged: []; openSource: [citation: CitationSource]; manageData: []; useAsInput: [resource: WorkspaceResource]; deleteResource: [resource: WorkspaceResource]; openBrowserView: [taskId: string] }>()
 const assistant = useAssistantStore()
 const works = ref<AgentWork[]>([]), stageId = ref(''), artifactId = ref('')
@@ -79,6 +79,34 @@ const baseWork = computed(() => props.shared?.work ?? (props.workId ? works.valu
 const fixedState = ref<{ sessionId: string; state: FixedWorkState } | null>(null)
 const work = computed(() => baseWork.value ? withFixedExecution(baseWork.value, props.shared?.fixed ?? (fixedState.value?.sessionId === baseWork.value.sessionId ? fixedState.value.state : null)) : undefined)
 function fixedUpdated(sessionId: string, state: FixedWorkState) { fixedState.value = { sessionId, state } }
+// Show the outcome of the exact delegated run, never that of a later manual execution.
+watch([resultState, () => assistant.run?.result?.fixedRunId, () => assistant.sessionId], ([state, id, session]) => {
+  if (props.shared || !state || !id || !session || baseWork.value?.sessionId !== session || typeof id !== 'string') return
+  const index = state.runs.findIndex(item => item.id === id)
+  const run = state.runs[index]
+  if (!run || run.definitionId !== state.definition?.id || run.interaction) return
+  const stages = run.businessStages ?? []
+  if (!stages.length || !state.definition.implementation.steps.some(step => {
+    if (step.kind !== 'TOOL') return false
+    try { return JSON.parse(step.code).tool === 'object.progress' } catch { return false }
+  })) return
+  const previous = state.runs.slice(index + 1).find(r => r.definitionId === run.definitionId && r.status === 'SUCCEEDED')
+  const primary = stages.flatMap(s => s.outputs.filter(o => o.role === 'PRIMARY'))
+  const prior = previous?.businessStages?.flatMap(s => s.outputs.filter(o => o.role === 'PRIMARY')) ?? []
+  const unchanged = primary.length > 0 && primary.length === prior.length && primary.every(o =>
+    prior.some(p => p.resourceId === o.resourceId && p.version === o.version))
+  const status = run.status
+  const receipt = { session, run:id, status }
+  if (status === 'SUCCEEDED') {
+    assistant.workflowReceipt = { ...receipt, label:'处理完成', message: unchanged
+      ? '已核对，这份记录已处理过。任务表和简报沿用原版本，没有重复记账。'
+      : '任务表和进展简报已保存。打开简报可查看进度变化、待协调事项和每个人的剩余工时。' }
+  } else if (status === 'FAILED' || status === 'CANCELED') {
+    assistant.workflowReceipt = { ...receipt, label:status === 'FAILED' ? '未完成' : '已停止', message:'请在「我的工作」查看已保存的成果和未完成的步骤。' }
+  } else {
+    assistant.workflowReceipt = { ...receipt, label:'工作流处理中', message:'正在核对任务记录并整理简报。' }
+  }
+}, {immediate:true})
 function executionChanged() { emit('resourcesChanged'); clearTimeout(timer); void refresh() }
 const workTitle = computed(() => work.value?.title || work.value?.stages.at(-1)?.title || '未命名工作')
 async function renameWork() {
@@ -147,7 +175,7 @@ function readable(text: string) {
     <p v-if="error" role="alert" class="work-error">{{ error }}</p>
     <div v-if="loading" class="resource-state">正在读取工作记录</div>
     <template v-else-if="work">
-      <WorkExecution ref="execution" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @resources-changed="emit('resourcesChanged')" @executed="executionChanged" @state="fixedUpdated" @talk="talk" @repair="repairWithAgent">
+      <WorkExecution ref="execution" :internal="internal" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @resources-changed="emit('resourcesChanged')" @executed="executionChanged" @state="fixedUpdated" @talk="talk" @repair="repairWithAgent">
         <template #heading>
       <header class="agent-work-heading compact-heading"><div class="work-title-line"><h1>{{ workTitle }}</h1><button v-if="!shared" class="text-button compact-icon" title="重命名工作" aria-label="重命名工作" @click="renameWork"><Pencil :size="14"/></button><span class="work-status">{{ status }}</span><button class="text-button compact-icon" title="原始要求" aria-label="原始要求" :aria-expanded="goalOpen" @click="goalOpen = !goalOpen"><Info :size="15"/></button><button v-if="!shared" class="text-button compact-icon" title="分享工作流" aria-label="分享工作流" @click="sharing = true"><Share2 :size="15"/></button></div></header>
         </template>

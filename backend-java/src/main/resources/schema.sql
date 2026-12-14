@@ -115,6 +115,7 @@ create table if not exists agent_work (
     run_id varchar(64) primary key references assistant_run(id) on delete cascade,
     stages_json text not null
 );
+alter table agent_work add column if not exists description varchar(240);
 create table if not exists artifact_review (
     id varchar(64) primary key,
     project_id varchar(64) not null references project(id),
@@ -993,4 +994,54 @@ create table if not exists guided_browser_download (
     download_id varchar(36) not null,
     resource_id varchar(36) not null,
     primary key(task_id,download_id)
+);
+
+-- Each provider call owns one receipt. Unknown token counts stay NULL.
+create table if not exists model_call_observation (
+    id varchar(64) primary key,
+    session_id varchar(64) not null references assistant_session(id) on delete cascade,
+    run_id varchar(64) not null,
+    stage varchar(320) not null,
+    model varchar(200) not null,
+    retry boolean not null,
+    started_at timestamp with time zone not null,
+    finished_at timestamp with time zone,
+    input_tokens bigint,
+    output_tokens bigint,
+    cached_tokens bigint
+);
+create index if not exists model_call_by_run on model_call_observation(session_id,run_id);
+create index if not exists model_call_by_start on model_call_observation(started_at);
+create table if not exists guided_attempt_observation (
+    task_id varchar(64) primary key,
+    run_id varchar(64) not null references fixed_work_run(id) on delete cascade,
+    stage varchar(160) not null,
+    mode varchar(12) not null,
+    outcome varchar(16) not null,
+    started_at timestamp with time zone not null,
+    finished_at timestamp with time zone
+);
+create index if not exists guided_attempt_by_start on guided_attempt_observation(started_at);
+
+-- A guided step suspends its run without holding an executor thread.
+create table if not exists guided_checkpoint (
+    task_id varchar(64) primary key references guided_attempt_observation(task_id) on delete cascade,
+    run_id varchar(64) not null references fixed_work_run(id) on delete cascade,
+    step_id varchar(80) not null,
+    owner_id varchar(160) not null,
+    state varchar(16) not null,
+    pending_json text not null,
+    result_json text,
+    unique(run_id,step_id)
+);
+create index if not exists guided_checkpoint_state on guided_checkpoint(state,run_id);
+alter table technical_workflow_plan add column if not exists base_version integer;
+
+create table if not exists business_projection_file (
+    object_id varchar(64) not null,
+    view_key varchar(120) not null,
+    object_version integer not null,
+    file_id varchar(64) not null,
+    file_version integer not null,
+    primary key (object_id, view_key)
 );

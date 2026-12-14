@@ -14,7 +14,7 @@ async def main():
   await page.goto(BASE)
   await page.locator('.project-shell').wait_for()
   await page.evaluate("""id => {const p=document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('projects');p.select(p.projects.find(x=>x.id===id))}""",demo['projectId'])
-  await page.locator('.work-navigator article button').filter(has_text='业务成果展示').first.click()
+  await page.get_by_role('combobox',name='选择工作流').select_option(label='业务成果展示')
   await expect(page.locator('.work-application-input textarea')).to_be_visible()
   launcher=page.get_by_title('打开 AI 助手',exact=True)
   if await launcher.is_visible():await launcher.click()

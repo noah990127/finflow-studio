@@ -32,10 +32,11 @@ class WorkSharingServiceTest {
     @MockitoBean FixedAccountService accounts;
     @MockitoBean WorkConversationRouter router;
 
+    private volatile org.mockito.stubbing.Answer<Map<String,Object>> generate=call->Map.of("content","# Result\nCompleted");
     @BeforeEach void configure() {
         when(accounts.exists(anyString())).thenAnswer(c->Set.of("member","viewer","other").contains(c.getArgument(0)));
         doReturn(Map.of("provider","test","model","fixed")).when(worker).fixedWorkModel(eq("snapshot"),any());
-        doReturn(Map.of("content","# Result\nCompleted")).when(worker).fixedWorkModelStreaming(any(),any());
+        doAnswer(call->generate.answer(call)).when(worker).fixedWorkModelStreaming(any(),any());
         when(worker.parse(any(),anyString())).thenReturn(new WorkerClient.ParsedDocument("test","text/plain","test",0,List.of(),List.of()));
     }
     @org.junit.jupiter.api.AfterEach void stopBackgroundExecutionsBeforeMocksReset() throws Exception {
@@ -253,12 +254,12 @@ class WorkSharingServiceTest {
         }
         var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
         var prompts=new java.util.concurrent.CopyOnWriteArrayList<String>();
-        when(worker.fixedWorkModelStreaming(any(),any())).thenAnswer(call->{
+        generate=call->{
             Map<?,?> request=call.getArgument(0);String name=request.get("prompt").toString();prompts.add(name);
             if(name.equals("first")){entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();}
             else assertThat(((Map<?,?>)request.get("inputs")).get("ledger").toString()).contains("first");
             return Map.of("content",json.writeValueAsString(List.of(Map.of("id","","values",Map.of("topic",name)))));
-        });
+        };
         try {
             fixed.start(project,sessions.get(0),new FixedWorkService.Start(definitions.get(0).id(),UUID.randomUUID().toString()));
             assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).as("first run: %s",fixed.state(project,sessions.get(0)).runs()).isTrue();

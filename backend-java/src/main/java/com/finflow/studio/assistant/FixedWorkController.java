@@ -28,6 +28,10 @@ public class FixedWorkController {
     FixedWorkService.Run start(@PathVariable String projectId, @PathVariable String sessionId, @RequestBody FixedWorkService.Start request) {
         return works.start(projectId, sessionId, request);
     }
+    @GetMapping("/versions")
+    java.util.List<FixedWorkService.Revision> versions(@PathVariable String projectId,@PathVariable String sessionId) {
+        return works.versions(projectId,sessionId);
+    }
     @GetMapping("/versions/{definitionId}")
     FixedWorkService.Definition definition(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String definitionId) {
         return works.definition(projectId, sessionId, definitionId);
@@ -39,6 +43,18 @@ public class FixedWorkController {
     @PostMapping("/runs/{runId}/resume")
     FixedWorkService.Run resume(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId, @RequestBody FixedWorkService.Resume request) {
         return works.resume(projectId,sessionId,runId,request);
+    }
+    @GetMapping("/runs/{runId}/downloads")
+    java.util.List<FixedWorkService.SavedDownload> downloads(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
+        return works.savedDownloads(projectId, sessionId, runId);
+    }
+    @GetMapping("/runs/{runId}/turn-usage")
+    FixedWorkService.TurnUsage turnUsage(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
+        return works.turnUsage(projectId,sessionId,runId);
+    }
+    @GetMapping("/runs/{runId}/usage")
+    java.util.List<RunObservations.Usage> usage(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {
+        return works.usage(projectId,sessionId,runId);
     }
     @GetMapping("/runs/{runId}/details")
     java.util.Map<String, Object> details(@PathVariable String projectId, @PathVariable String sessionId, @PathVariable String runId) {

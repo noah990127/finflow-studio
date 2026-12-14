@@ -281,3 +281,26 @@ def test_json_output_is_explicit_and_scoped(monkeypatch, structured, thinking, e
     assert result["content"] == '{"facts":[]}'
     assert len(calls) == 1
     assert calls[0].get("response_format") == ({"type": "json_object"} if enabled else None)
+
+
+def test_usage_only_chunk_after_final_text_is_recorded_once(monkeypatch):
+    import httpx, json
+    from app.fixed_text_api import complete_api_text
+    original = httpx.AsyncClient
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    chunks = [
+        {"choices": [{"delta": {"content": "report"}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 30, "prompt_cache_hit_tokens": 80}},
+    ]
+    def reply(req):
+        assert json.loads(req.content)["stream_options"]["include_usage"]
+        return httpx.Response(200, text="".join("data: "+json.dumps(c)+"\n\n" for c in chunks))
+    monkeypatch.setattr("app.fixed_text_api.httpx.AsyncClient",
+                        lambda **kw: original(transport=httpx.MockTransport(reply), **kw))
+    events = []
+    assert asyncio.run(complete_api_text("deepseek", None, "fixed", "input", idle_seconds=2,
+                                         total_seconds=5, on_progress=events.append)) == "report"
+    start, = [e for e in events if e["type"] == "model_start"]
+    usage, = [e for e in events if e["type"] == "usage"]
+    assert start["callId"] == usage["callId"]
+    assert (usage["inputTokens"], usage["outputTokens"], usage["cachedInputTokens"]) == (120,30,80)

@@ -462,7 +462,7 @@ async def run(id,request:Request):
     if sum(len(f[1]) for f in files.values())>30*1024*1024:raise HTTPException(400,"附件总大小超限")
     downloads.new_batch(folder(r))
     previous_status=r["status"]
-    info={"id":rid,"previousStatus":previous_status,"programHash":program["hash"],"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
+    info={"actionStarted":False,"attachmentUncertain":False,"attachmentSelected":False,"id":rid,"previousStatus":previous_status,"programHash":program["hash"],"status":"RUNNING","completed":0,"total":len(program["steps"]),"submission":"NOT_STARTED","entries":[]}
     r["runs"].append(info);r.update(status="REPLAYING",error="");save(r)
     def report(receipt):
         info.update(json.loads(json.dumps(receipt)))

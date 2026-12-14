@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RunTokenUsage from "./RunTokenUsage.vue"
 import { useDraft } from '../composables/useDraft'
 import { toRef } from 'vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -147,7 +148,15 @@ const controlsLocked = computed(() => assistant.busy || waitingConfirmation.valu
 const displayedExecutionMode = computed(() => running.value || waitingConfirmation.value
   ? assistant.activeExecutionMode || assistant.executionMode
   : assistant.executionMode)
+const workflowReceipt = computed(() => {
+  const receipt = assistant.workflowReceipt
+  return receipt && assistant.run?.status === 'SUCCEEDED' && receipt.session === assistant.sessionId
+    && receipt.run === assistant.run.result?.fixedRunId ? receipt : null
+})
 const taskState = computed(() => {
+  const receipt = workflowReceipt.value
+  if (receipt) return { code: receipt.status === 'SUCCEEDED' ? 'completed' : receipt.status === 'FAILED' ? 'failed'
+    : receipt.status === 'CANCELED' ? 'canceled' : 'running', label: receipt.label, detail: receipt.message }
   if (assistant.stopping) return { code: 'running', label: '正在中断', detail: '正在停止后续处理' }
   if (assistant.interrupted) return { code: 'canceled', label: '已中断', detail: assistant.progressLabel || '已停止本次处理，可以继续发送新的要求' }
   if (assistant.error || assistant.run?.status === 'FAILED') return { code: 'failed', label: '未完成', detail: businessError(assistant.error || assistant.run?.resultSummary || '执行遇到问题') }
@@ -309,7 +318,7 @@ onBeforeUnmount(() => {
       <AgentComposer ref="composer" v-model="sharedInput" allow-while-running :disabled="sharedBusy || sharedTurns.some(t => t.status === 'PENDING')" :running="canStopShared" :context-label="sharedTitle" @send="sendShared" @stop="stopShared"/>
     </template>
     <template v-else>
-    <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
+    <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, workflowReceipt?.message, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
       <section v-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
         <span><Sparkles :size="21"/></span>
         <strong>今天想完成什么？</strong><p class="first-work-guide">先在项目中添加资料，再说明希望得到的结果。提交后可查看工作进展，成果会保存在工作区。</p>
@@ -364,7 +373,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <AssistantRichText v-if="assistant.assistantMessage && assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus !== 'DELEGATED'" class="assistant-final-answer" :content="assistant.assistantMessage" />
+          <AssistantRichText v-if="assistant.assistantMessage && assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus !== 'DELEGATED'" class="assistant-final-answer"  :content="workflowReceipt?.message || assistant.assistantMessage" />
           <div v-if="assistant.error" class="assistant-error"><AlertCircle :size="15" /><span>{{ businessError(assistant.error) }}</span><details><summary>问题详情</summary><pre>{{ assistant.error }}</pre></details></div>
 
 
@@ -387,6 +396,7 @@ onBeforeUnmount(() => {
         </details>
       </div>
     </div>
+    <RunTokenUsage turn v-if="!shared && project && assistant.sessionId && assistant.run" :project="project.id" :session="assistant.sessionId" :run="assistant.run.id" :live="assistant.canInterrupt"/>
     <AgentComposer :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
     </template>
   </aside>

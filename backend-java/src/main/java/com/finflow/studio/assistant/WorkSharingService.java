@@ -86,7 +86,14 @@ public class WorkSharingService {
         var projectResources=workspace.get(s.project).resources();
         var initial=d.implementation().steps().stream().map(step->new FixedWorkService.StageResult(step.id(),step.title(),"PENDING",step.inputs().stream().flatMap(i->projectResources.stream().filter(r->r.id().equals(i.resourceId())).map(r->new FixedWorkService.Bound(r.id(),r.currentVersion(),r.name(),"FILE"))).toList(),null,"")).toList();
         var stages=runs.isEmpty()?BusinessWorkProjection.project(d.implementation(),initial):runs.getFirst().businessStages();
-        var work=new AgentWorkService.Work(d.id(),s.session,d.implementation().title(),runs.isEmpty()?"PENDING":runs.getFirst().status(),runs.isEmpty()?"":runs.getFirst().error(),d.implementation().title(),d.createdAt(),stages,Map.of());
+        var description = jdbc.sql("""
+                select w.description, tp.plan_json from fixed_work_definition d
+                left join agent_work w on w.run_id=d.source_run_id
+                left join technical_workflow_plan tp on tp.run_id=d.source_run_id and w.description is null
+                where d.id=:id
+                """).param("id",d.id()).query((row,n) -> AgentWorkService.displayDescription(
+                        row.getString("description"), row.getString("plan_json"), json)).optional().orElse(null);
+        var work=new AgentWorkService.Work(d.id(),s.session,d.implementation().title(),runs.isEmpty()?"PENDING":runs.getFirst().status(),runs.isEmpty()?"":runs.getFirst().error(),d.implementation().title(),d.createdAt(),stages,Map.of(),description);
         var ids=new HashSet<String>();d.implementation().steps().forEach(step->step.inputs().forEach(i->{if(i.resourceId()!=null)ids.add(i.resourceId());}));
         runs.forEach(r->{r.snapshot().values().forEach(b->ids.add(b.resourceId()));r.stages().forEach(step->{if(step.output()!=null){ids.add(step.output().resourceId());step.output().visibleOutputs().forEach(file->ids.add(file.resourceId()));if(step.output().executionRecord()!=null)ids.add(step.output().executionRecord().resourceId());}});});
         fixedState.artifacts().forEach(a->ids.add(a.resourceId()));

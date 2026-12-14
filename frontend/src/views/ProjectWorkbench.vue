@@ -2,7 +2,7 @@
 import AccountSettings from '../components/AccountSettings.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
-import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, Files, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
+import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
 import LibraryEntryView from '../components/LibraryEntryView.vue'
@@ -57,6 +57,7 @@ let sharedRouteGeneration = 0, sharedTimer: ReturnType<typeof setTimeout> | unde
 function openSharedFlow(id: string) {
   if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再切换工作'; return }
   projectManagerOpen.value = false
+  if (sharedSelection.value === id) { sharedSourceId.value = ''; activeTabId.value = 'home'; navigationOpen.value = false; return }
   window.location.hash = `/work-share/${id}`
 }
 function leaveSharedWork() {
@@ -94,7 +95,7 @@ async function syncSharedRoute() {
   finally { if (version === sharedRouteGeneration) sharedRouteLoading.value = false }
 }
 function showSharedSource(id: string) { sharedSourceId.value = id; navigationOpen.value = false }
-const workSearch = ref(''), focusMode = ref(false), navigationOpen = ref(false)
+const focusMode = ref(false), navigationOpen = ref(false)
 const bulkMode = ref(false), selectedResources = ref<string[]>([]), deletingResources = ref(false)
 const bulkMoving = ref(false), movingBusy = ref(false)
 async function confirmAction(message: string) {
@@ -125,7 +126,6 @@ async function deleteSelectedResources() {
     notice.value = `已删除 ${removed.length} 项。${failures.length ? `未删除 ${failures.length} 项：${failures.join('；')}` : '全部完成。'}`
   } finally { deletingResources.value = false }
 }
-const visibleWorks = computed(() => works.value.filter(work => `${work.title ?? ''} ${work.goal}`.toLowerCase().includes(workSearch.value.toLowerCase())))
 async function selectWork(id: string) {
   if (!props.project) return
   const projectId = props.project.id
@@ -136,7 +136,7 @@ async function selectWork(id: string) {
     await assistant.switchSession(id)
     if (props.project?.id !== projectId) return
     if (assistant.sessionId !== id) throw new Error('工作对话未能打开，请重试')
-    selectedWorkId.value = id; activeTabId.value = 'home'
+    selectedWorkId.value = id; activeTabId.value = 'home'; navigationOpen.value = false
     assistant.setWorkbenchContext('work', works.value.find(w => w.sessionId === id)?.goal ?? '当前工作')
   } catch (e) { notice.value = e instanceof Error ? e.message : '工作未能打开' }
 }
@@ -165,6 +165,28 @@ const canvasWorkId = computed(() => {
   if (active && !sharedActive.value) return active.sessionId
   return selectedWorkId.value
 })
+const workflowOptions = computed(() => [
+  ...(showPersonalWork.value ? works.value.map(work => ({
+    key: 'work:' + work.sessionId, title: work.title || work.stages.at(-1)?.title || '未命名工作',
+    status: workStatusLabels[workStatus(work)] ?? work.status,
+  })) : []),
+  ...sharedFlows.value.map(flow => ({ key: 'share:' + flow.id, title: flow.title + ' · ' + sharedLabel(flow), status: '' })),
+])
+const workflowKey = computed(() => {
+  if (sharedSourceId.value || activeTabId.value !== 'home') return ''
+  if (sharedActive.value) return 'share:' + sharedSelection.value
+  const id = canvasWorkId.value || works.value[0]?.sessionId
+  return works.value.some(work => work.sessionId === id) ? 'work:' + id : ''
+})
+const currentWorkflow = computed(() => workflowOptions.value.find(option => option.key === workflowKey.value))
+const pickerPlaceholder = computed(() => workflowOptions.value.length ? '选择工作流' : loadingWorkspace.value || sharedRouteLoading.value ? '加载中…' : '暂无工作流')
+function chooseWorkflow(event: Event) {
+  const select = event.currentTarget as HTMLSelectElement
+  const key = select.value
+  select.value = workflowKey.value
+  if (key.startsWith('share:')) openSharedFlow(key.slice(6))
+  else if (key.startsWith('work:')) void selectWork(key.slice(5))
+}
 const SIDEBAR_WIDTH_KEY = 'finflow:resource-sidebar-width'
 const sidebarWidth = ref(288), resizingSidebar = ref(false)
 let sidebarOrigin = 0
@@ -790,7 +812,24 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <aside class="resource-sidebar">
       <div class="workbench-brand"><span>N</span><div><strong>Nexus studio</strong><button class="text-button" title="账号与隐私" @click="accountSettingsOpen = true">{{ account }}</button></div><button class="workbench-logout" type="button" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button></div>
       <button class="project-switcher" type="button" @click="openProjectManager"><div><small>当前项目</small><strong>{{ currentProjectName ?? '正在打开' }}</strong><span v-if="sharedActive" class="shared-origin" :title="currentSharedLabel"><UsersRound :size="12"/><span>{{ currentSharedLabel }}</span></span></div><ChevronDown :size="15"/></button>
-      <section class="work-navigator"><input v-model="workSearch" class="work-search" aria-label="搜索工作" placeholder="搜索工作"><header><Files :size="15"/><strong>我的工作</strong><span>{{ (showPersonalWork ? works.length : 0) + sharedFlows.length }}</span><button v-if="!sharedActive" type="button" title="在此项目新建独立工作流" :disabled="assistant.canInterrupt" @click="startAgentWork"><Plus :size="13"/>新工作流</button></header><div><article v-for="item in sharedFlows.filter(item => item.title.includes(workSearch))" :key="item.id" :class="{ active: sharedSelection === item.id }"><button type="button" @click="openSharedFlow(item.id)"><span>{{ item.title }}</span><small class="shared-work-label" :title="sharedLabel(item)"><UsersRound :size="11"/><span>{{ sharedLabel(item) }}</span></small></button></article><article v-for="item in showPersonalWork ? visibleWorks : []" :key="item.id" :class="{ active: !sharedActive && activeTabId === 'home' && (canvasWorkId === item.sessionId || !canvasWorkId && works[0]?.id === item.id) }"><button type="button" @click="selectWork(item.sessionId)"><span :title="item.goal">{{ item.title || item.stages.at(-1)?.title || '未命名工作' }}</span><small>{{ workStatusLabels[workStatus(item)] ?? item.status }}</small></button></article></div></section>
+      <section class="work-navigator workflow-picker" aria-label="我的工作">
+        <div class="picker-heading">
+          <strong>我的工作</strong>
+          <button v-if="!sharedActive" type="button" title="新建工作流" aria-label="新建工作流" :disabled="assistant.canInterrupt || startingAgentWork" @click="startAgentWork"><Plus :size="16"/></button>
+        </div>
+        <div class="picker-row">
+          <WorkflowIcon class="picker-icon" :size="17" aria-hidden="true"/>
+          <div class="picker-copy">
+            <span aria-hidden="true">{{ currentWorkflow?.title ?? pickerPlaceholder }}</span>
+            <small v-if="currentWorkflow?.status" id="workflow-picker-status">{{ currentWorkflow.status }}</small>
+          </div>
+          <ChevronDown v-if="workflowOptions.length" :size="15" aria-hidden="true"/>
+          <select aria-label="选择工作流" :aria-describedby="currentWorkflow?.status ? 'workflow-picker-status' : undefined" :title="currentWorkflow?.title" :value="workflowKey" :disabled="!workflowOptions.length" @change="chooseWorkflow">
+            <option v-if="!currentWorkflow" value="" disabled>{{ pickerPlaceholder }}</option>
+            <option v-for="option in workflowOptions" :key="option.key" :value="option.key">{{ option.title }}</option>
+          </select>
+        </div>
+      </section>
       <section v-if="sharedActive" class="source-hub">
         <header class="source-hub-header"><div><Database :size="15"/><strong>来源</strong><span>{{ sharedResources.length }}</span></div></header>
         <div class="source-list">
@@ -825,7 +864,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         </template>
         <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
         <div v-else-if="error" class="resource-state error">{{ error }}</div>
-        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
+        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
         <LibraryEntryView v-else-if="activeTab?.kind === 'library' && activeTab.entry && project" :entry="activeTab.entry" :project-id="project.id" :works="works" @changed="refreshLibrary" @use-as-input="useAsInput" @delete-resource="deleteResource" @open-source="openCitationSource"/>
         <ConnectionWorkspace v-else-if="activeTab?.kind === 'connections' && project" :key="project.id" :project-id="project.id" :connections="(workspace?.resources??[]).filter(r=>['DATABASE_CONNECTION','API_CONNECTION'].includes(r.resourceType))" @open-resource="openResource" @add-data="addConnection" />
         <BrowserLiveView v-else-if="activeTab?.kind === 'browser' && activeTab.taskId" :key="activeTab.taskId" :task-id="activeTab.taskId" @ended="browserViewEnded" />
@@ -896,6 +935,70 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 </template>
 
 <style scoped>
+.resource-sidebar .workflow-picker {
+  margin: 2px 10px 8px;
+  padding: 0;
+  border: 0;
+  max-height: none;
+  overflow: visible;
+}
+.picker-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding-inline: 6px 0;
+  color: var(--text-body);
+}
+.picker-heading strong { font-size: var(--font-body); font-weight: 600; }
+.picker-heading button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.picker-heading button:hover:not(:disabled) { background: var(--surface-hover); }
+.picker-heading button:disabled { opacity: .45; cursor: default; }
+.picker-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 40px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+.picker-icon { color: var(--blue-700); }
+.picker-copy { display: grid; gap: 2px; }
+.picker-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: var(--font-control);
+  font-weight: 500;
+  line-height: 1.5;
+}
+.picker-copy small { font-size: var(--font-caption); line-height: 1.5; }
+.picker-row:hover:has(select:enabled) { background: var(--surface-hover); }
+.picker-row:has(select:focus-visible) { outline: 2px solid var(--blue-600); outline-offset: 1px; }
+/* The native select owns the whole row, including touch and keyboard input. */
+.picker-row select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; font: inherit; }
+.picker-row select:disabled { cursor: default; }
+@media (forced-colors: active) {
+  .picker-row { border: 1px solid ButtonText; }
+  .picker-row:has(select:focus-visible) { outline-color: Highlight; }
+}
 .project-manager-backdrop{z-index:1100}.project-form-backdrop{z-index:1110}
 
 .project-groups{min-height:0;overflow:auto;padding:16px 18px 20px}.project-groups>section+section{margin-top:22px}.project-groups h3{display:flex;align-items:center;gap:7px;margin:0 0 10px;color:#5d7086;font-size:12px;font-weight:500}.project-groups h3>span{color:#8b9bad;font-size:11px}.project-groups .project-list{padding:0;overflow:visible}.project-group-empty{margin:0;padding:8px 0;color:#8b9bad;font-size:12px}.project-list .shared-project-card{grid-template-columns:minmax(0,1fr)}.project-card-icon.shared{background:#edf5f2;color:#408474}.shared-origin{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;color:#548477}.shared-origin>svg,.shared-work-label>svg{flex-shrink:0}.shared-origin>span,.shared-work-label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-switcher .shared-origin{margin-top:6px}.shared-work-label{display:flex;align-items:center;gap:4px;max-width:42%;min-width:0;color:#548477}.project-groups .project-card-main strong{white-space:normal;overflow-wrap:anywhere;line-height:1.5}@media(max-width:600px){.project-groups .project-list{grid-template-columns:minmax(0,1fr)}}

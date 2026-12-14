@@ -58,6 +58,7 @@ export const useAssistantStore = defineStore('assistant', {
     activeRequestId: '',
     interruptedRuns: [] as string[],
     error: '',
+    workflowReceipt: null as { session: string; run: string; label: string; message: string; status: string } | null,
     assistantMessage: '',
     currentRequest: '',
     plan: null as Plan | null,
