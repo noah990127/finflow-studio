@@ -150,11 +150,11 @@ defineExpose({ create })
                 </template>
                 <div class="definition">
                   <p v-if="mine">我的任务包含本人负责、协作或待我验收的事项。</p>
-                  <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，任务优先展示需要我处理和待决策的事项，再按优先级和期限排序。</p>
+                  <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，优先展示需要我处理和待跟进的任务，再按优先级和期限排序。</p>
                   <p v-if="dashboard">总进展是可见正式任务的平均执行进度，每项权重相同。待验收和已验收按 100% 计算，其他任务按最近填报值计算。草稿、待确认和已取消的任务不参与统计。</p>
                   <p>未完成指未验收的正式任务，排除草稿、待确认和已取消。风险包括阻塞、临期、逾期、待延期审批、长期未更新、拒领、依赖未完成，每项任务只计一次。</p>
                   <p v-if="dashboard">需要我处理只列出你能直接协调、审批延期、验收和分派的工作。发出协调意见后归入「已协调待反馈」，由负责人确认何时恢复。</p>
-                  <p>待决策包括待我验收，以及管理范围内待分派、逾期、阻塞、拒领和延期申请。</p>
+                  <p>待跟进包括待我验收的任务，以及管理范围内待分派、逾期、阻塞、拒领和申请延期的任务。需要选择方案的事项在「决策中心」单独统计。</p>
                   <span>统计时间 {{ dateTime(result.asOf) }}</span>
                 </div>
               </el-popover>
@@ -168,7 +168,7 @@ defineExpose({ create })
           </header>
           <p v-if="dashboard && !busy && totals.formal" class="attention">
             <button v-if="counts.PRIORITY" class="team-link first-action" @click="show('PRIORITY')">{{ counts.PRIORITY }} 项需要我处理</button>
-            <strong v-else>{{ attention.length ? '接下来关注' : '暂时没有等你处理的事项' }}</strong>
+            <strong v-else>{{ attention.length ? '接下来关注' : '暂无待协调、审批、分派或验收的任务' }}</strong>
             <template v-for="(status, index) in attention" :key="status">
               <span v-if="index">、</span>
               <button class="team-link" @click="show(status)">{{ counts[status] }} 项{{ filterLabels[status] }}</button>

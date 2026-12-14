@@ -90,7 +90,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
       </select>
       <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '查进展，或直接输入负责人、交付内容和期限' : scope.mine ? '今天有哪些待办？' : '哪些事项需要我决策？'">
+        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '查进展，或直接输入负责人、交付内容和期限' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
       <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
         <X :size="15"/>
       </button>

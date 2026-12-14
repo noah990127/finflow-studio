@@ -89,7 +89,7 @@ def check_chat(employee, task, tenant, project, adapter, group_id=None):
 
 
 def bind_group(page, bridge, project):
-    button(page, "项目").click()
+    button(page.get_by_role("navigation", name="团队工作台"), "项目").click()
     button(page, "关联 WeLink 群").click()
     dialog = page.get_by_role("dialog", name="关联 WeLink 群")
     dialog.get_by_label("群备注").fill("预算复核小组")
@@ -138,7 +138,7 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     adapter = Client(port, "/internal/teamops/" + tenant + "/welink", tokens["welink"])
     if on_progress:
         bind_group(manager, adapter, project)
-    button(manager, "会议").click()
+    button(manager.get_by_role("navigation", name="团队工作台"), "会议").click()
     calendar = Client(port, "/internal/teamops/" + tenant + "/outlook", tokens["outlook"])
     bind_calendar(manager, calendar, project)
     schedule = manager.request.get(base + "/agenda").json()["upcoming"]

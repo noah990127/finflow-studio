@@ -71,7 +71,7 @@ public class TeamAnalysis {
             new Intent("BLOCKED","阻塞","阻塞|卡住|卡在|受阻|卡点"),
             new Intent("EXTENSION_REQUESTED","申请延期","申请延期|延期申请"),
             new Intent("RISK","存在风险","风险|异常|预警|延期"),
-            new Intent("DECISION","待决策","决策|协调|拍板|需处理|审批"),
+            new Intent("DECISION","待跟进任务","待跟进|需跟进|决策|协调|拍板|需处理|审批"),
             new Intent("PENDING_CLAIM","待认领","认领|接单|未接"),
             new Intent("SUBMITTED","待验收","待验收|需要验收|等我验收|已提交|等验收"),
             new Intent("TODAY","今天截止","今天|今日"),
@@ -112,6 +112,9 @@ public class TeamAnalysis {
             default -> "";
         };
         var summary = new StringBuilder(period).append(intent.label).append(" ").append(page.total()).append(" 项。");
+        if (intent.filter.equals("DECISION")) {
+            summary.append(" 此处统计待验收、待分派、逾期、阻塞、拒领或申请延期的任务。方案选择与复核请查看「决策中心」。");
+        }
         if (!period.isEmpty()) {
             var end = page.asOf().atZone(policy.zone());
             var start = end.toLocalDate().minusDays(intent.filter.equals("WEEK") ? 6 : 0).atStartOfDay(policy.zone());
