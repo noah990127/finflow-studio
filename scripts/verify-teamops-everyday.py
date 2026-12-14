@@ -1,0 +1,189 @@
+"""Exercise workbench shortcuts and hand off decisions without leaving personal work.
+
+Uses the real packaged JAR, an isolated H2 database and built Vue application.
+Requires Python 3.11+, Playwright, Chromium and JDK 21. No third-party accounts.
+"""
+import argparse
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+import runpy
+import secrets
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+checks = runpy.run_path(str(HERE / "verify-teamops-decisions.py"))
+helper = checks["helpers"]
+button, fits, process = checks["button"], checks["fits"], checks["process"]
+approved = helper["approved"]
+
+
+def verify(browser, port, passwords, dist):
+    tenant, project = helper["bootstrap"](port, *passwords)
+    base = "/api/teamops/" + tenant
+    origin, errors = f"http://127.0.0.1:{port}", []
+    admin = helper["Client"](port).login("organizer", passwords[0])
+    staff = helper["Client"](port).login("alice", passwords[1])
+    lead = checks["workbench"](browser, origin, dist, "organizer", passwords[0], 1280, errors)
+    member = checks["workbench"](browser, origin, dist, "alice", passwords[1], 360, errors)
+    team = "/#/team?tenant=" + tenant
+    empty = admin.call("/api/teamops/tenants", approved(name="首次使用"))["id"]
+    lead.goto("/#/team?tenant=" + empty)
+    expect(lead.locator(".listing")).to_contain_text("先添加一位成员")
+    expect(lead.locator(".cards")).to_have_count(0)
+    button(lead, "添加成员").click()
+    dialog = lead.get_by_role("dialog", name="添加成员")
+    expect(dialog).to_be_visible()
+    button(dialog, "取消").click()
+    print("PASS no empty metrics, one click from new organization to member form", flush=True)
+    lead.goto(team)
+    member.goto("/#/")
+    prompt = lead.get_by_label("查询团队进展", exact=True)
+    expect(prompt).to_be_visible()
+    for width in (360, 1280):
+        lead.set_viewport_size({"width": width, "height": 820})
+        expect(lead.locator(".explorer .filters")).not_to_be_visible()
+        button(lead, "搜索与筛选").click()
+        expect(lead.get_by_label("搜索任务")).to_be_visible()
+        fits(lead)
+        button(lead, "收起筛选").click()
+    requests = []
+    lead.on("request", lambda r: requests.append(r.url) if r.url.endswith("/intake") else None)
+    prompt.fill("请陈静明天下午3点前交付报表，验收标准：数据已复核。")
+    button(lead, "生成任务草稿").click()
+    criteria = lead.get_by_label("验收标准", exact=True)
+    expect(criteria).to_have_value("数据已复核", timeout=20000)
+    deadline = lead.get_by_label("截止时间", exact=True).input_value()
+    assert deadline.endswith("T15:00")
+    criteria.fill("报表金额逐行核对并签字")
+    button(lead, "返回输入").click()
+    button(lead, "继续核对").click()
+    expect(criteria).to_have_value("报表金额逐行核对并签字")
+    assert len(requests) == 1
+    button(lead, "核对并派发").click()
+    expect(lead.locator(".el-message-box")).to_contain_text("报表金额逐行核对并签字")
+    expect(lead.locator(".el-message-box")).to_contain_text("15:00")
+    button(lead, "继续修改").click()
+    assert admin.call(base + "/tasks")["total"] == 0
+    button(lead, "核对并派发").click()
+    with lead.expect_response(lambda r: r.url.endswith("/tasks") and r.request.method == "POST") as assigned:
+        button(lead, "确认派发").click()
+    task = assigned.value.json()["task"]
+    assert task["owner"] == "alice" and task["criteria"] == "报表金额逐行核对并签字"
+    assert "数据已复核" not in task["description"]
+    expect(prompt).to_have_value("")
+    print("PASS single intake, preserved review, cancellation did not write, explicit dispatch", flush=True)
+
+    def inbox(page):
+        return button(page.locator(".project-manager-toolbar"), "团队待办")
+
+    inbox(member).click()
+    member.locator(".inbox-task").filter(has_text="交付报表").click()
+    panel = member.locator(".tf-drawer:visible").filter(has=member.locator(".task-progress"))
+    button(panel, "认领任务").click()
+    button(panel, "求助").click()
+    expect(button(panel, "确认上报阻塞")).to_be_visible()
+    button(panel, "返回").click()
+    button(panel, "更新进展").click()
+    note = "本周已核对 40%，还有余额待确认"
+    panel.get_by_label("进展说明", exact=True).fill(note)
+    expect(panel.locator("input[type=number]")).to_have_value("40")
+    panel.get_by_text("补充时间、下一步或成果链接", exact=True).click()
+    panel.get_by_label("成果链接（可选）", exact=True).fill("https://example.org/evidence")
+    button(panel, "提交验收").click()
+    expect(panel.get_by_label("提交说明", exact=True)).to_have_value(note)
+    expect(panel.get_by_label("成果链接", exact=True)).to_have_value("https://example.org/evidence")
+    panel.get_by_label("提交说明", exact=True).fill("本次提交的独立说明")
+    button(panel, "求助").click()
+    expect(panel.get_by_label("遇到什么困难，需要谁协助？")).to_have_value(note)
+    button(panel, "提交验收").click()
+    expect(panel.get_by_label("提交说明", exact=True)).to_have_value("本次提交的独立说明")
+    button(panel, "更新进展").click()
+    fits(member)
+    assert admin.call(base + "/tasks/" + task["id"])["task"]["progress"] == 0
+    button(panel, "确认更新进展").click()
+    expect(panel.locator("progress")).to_have_attribute("value", "40")
+    expect(lead.locator(".overall")).to_contain_text("总进展 40%", timeout=18000)
+    print("PASS mobile progress, help and evidence drafts stayed local until submission", flush=True)
+    member.keyboard.press("Escape")
+    expect(panel).not_to_be_visible()
+    due = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    question = "本月账目采用哪种核对方式？"
+    staff.call(base + "/decisions", approved(taskId=task["id"], decider="organizer",
+               question=question, options=[dict(title="复核", impact="延长一天"), dict(title="抽查", impact="覆盖面较小")],
+               recommendation="完整复核", dueAt=due))
+    lead.keyboard.press("Escape")
+    expect(lead.locator(".tf-drawer:visible")).to_have_count(0)
+    prompt.fill("哪些事需要我拍板？")
+    button(lead, "查询").click()
+    expect(button(lead, "待我处理")).to_have_attribute("aria-pressed", "true")
+    expect(lead.locator(".record h2")).to_have_text(question)
+    lead.goto("/#/")
+    assert admin.call("/api/teamops/inbox")["decisions"] == {"total": 1, "items": []}
+    inbox(lead).click()
+
+    def respond(page, *args, **kwargs):
+        row = page.locator(".inbox .decision-row")
+        expect(row).to_contain_text(question, timeout=18000)
+        row.click()
+        expect(page.locator(".record h2")).to_have_text(question)
+        fits(page)
+        process(page, *args, **kwargs)
+        expect(page.locator(".record")).not_to_be_visible()
+        expect(row).not_to_be_visible(timeout=18000)
+        assert page.url.endswith("/#/")
+
+    respond(lead, "要求补充", "涉及多少笔？", "NEEDS_INFO")
+    respond(member, "补充材料", "十八笔", "PENDING", context="涉及多少笔？")
+    respond(lead, "作出决策", "逐条检查", "DECIDED", choice="方案 1", context="十八笔")
+    respond(member, "反馈结果", "检查无误", "IN_REVIEW")
+    respond(lead, "复核通过", "数据一致", "CLOSED")
+    assert admin.call(base + "/tasks/" + task["id"])["task"]["progress"] == 40
+    print("PASS both people handled every decision step inside their personal workbench", flush=True)
+
+    # More than one page of eligible tasks. Keep the query while navigating real server pages.
+    for i in range(21):
+        admin.call(base + "/tasks", approved(title=f"月结检查第{i+1}项", owner="alice", criteria="交付记录",
+                  reviewer="organizer", projectId=project, dueAt=due))
+    member.goto(team)
+    button(member.get_by_role("navigation", name="团队工作台"), "决策中心").click()
+    button(member, "发起决策").click()
+    picker = member.get_by_role("combobox", name="关联任务")
+    picker.click()
+    picker.fill("月结检查")
+    pager = member.locator(".task-pages:visible")
+    expect(pager).to_contain_text("共 21 项")
+    picker.press("PageDown")
+    expect(pager).to_contain_text("2 / 2")
+    expect(picker).to_have_value("月结检查")
+    option = member.locator("li.decision-task-option:visible")
+    expect(option).to_have_count(1)
+    option.click()
+    fits(member)
+    expect(member.get_by_label("决策问题", exact=True)).to_be_visible()
+    assert not errors, errors
+    print("PASS eligible task selector second page with retained search", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
+    parser.add_argument("--java", default="java")
+    parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
+    if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
+        parser.error("Build the JAR and frontend first and run without -O")
+    passwords = [secrets.token_urlsafe(32) for _ in range(2)]
+    with tempfile.TemporaryDirectory(prefix="teamops-everyday-") as tmp:
+        with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0]) as port, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.chromium)
+            try:
+                verify(browser, port, passwords, args.dist.resolve())
+            finally:
+                browser.close()
+
+
+if __name__ == "__main__":
+    main()
