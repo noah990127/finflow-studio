@@ -7,7 +7,7 @@ import {
   type Crew, type MemberDraft, type Role,
 } from '../domain/agentCrew'
 
-const props = defineProps<{ selected?: Crew[] }>()
+const props = defineProps<{ selected?: Crew[]; team?: boolean }>()
 const emit = defineEmits<{ choose: [members: Crew[]]; updated: [members: Crew[]]; close: [] }>()
 const url = '/api/assistant/crews'
 const controller = new AbortController()
@@ -174,7 +174,7 @@ function save(template?: Role) {
     </header>
     <div ref="body" class="body" :aria-busy="busy" :inert="!!confirm || busy">
       <template v-if="!draft">
-        <p>按选择顺序协作，最多 {{ maxSelected }} 位。点击「开始协作」后，成员依次阅读提交的文字和前序回答，不操作工具或发送消息。</p>
+        <p>可选 1 到 {{ maxSelected }} 位成员，按顺序接力。选好后核对任务和工具范围，点「开始协作」才执行。</p>
         <p v-if="!loaded && busy" role="status">正在读取成员…</p>
         <template v-if="loaded">
           <div class="heading">
@@ -243,7 +243,7 @@ function save(template?: Role) {
           <p v-if="selected.length" class="order" role="status">已选 {{ selected.length }} 位 · {{ selected.map(item => item.name).join(' → ') }}</p>
           <p v-if="selected.length > 1" class="ux-caption">取消选择后重新选中，可将该成员移至最后。</p>
           <div class="actions">
-            <button type="button" class="plain" :disabled="busy" @click="choose([])">使用普通助手</button>
+            <button type="button" class="plain" :disabled="busy" @click="choose([])">{{ team ? '取消委派' : '使用普通助手' }}</button>
             <button v-if="!loaded && !busy" type="button" @click="perform(load)">重试</button>
             <button v-else class="primary" type="button" :disabled="!loaded || busy || !selected.length" @click="choose(selected)">使用所选成员</button>
           </div>

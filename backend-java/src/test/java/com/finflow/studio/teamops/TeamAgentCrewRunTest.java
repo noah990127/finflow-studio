@@ -7,6 +7,7 @@ import com.finflow.studio.assistant.AgentCrewRunController.Member;
 import com.finflow.studio.assistant.AgentCrewRunController.Start;
 import com.finflow.studio.assistant.AgentCrewRuns;
 import com.finflow.studio.assistant.AssistantService;
+import com.finflow.studio.assistant.CrewJobs;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.FixedAccountService;
@@ -32,6 +33,9 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
     @Autowired ProjectService projects;
     @Autowired AssistantService assistant;
     @Autowired JdbcTemplate jdbc;
+    @Autowired CrewJobs jobs;
+    @Autowired TeamOrgService org;
+    @Autowired TaskService tasks;
 
     private String key() { return UUID.randomUUID().toString(); }
 
@@ -66,6 +70,40 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
                 assertThatThrownBy(() -> start(privateSession,new Start(List.of(reviewer),"核对",key())))
                         .isInstanceOf(IllegalStateException.class);
                 assertThat(runs.recent(privateSession)).isEmpty();
+            }
+        }
+    }
+
+    @Test void delegatedSessionIsPrivateBoundToOneTaskAndDoesNotClaimOnOfflineWorker() {
+        try (var admin = ActorContext.bind("default")) {
+            String owner = accounts.accept(accounts.invite("u"+key(), false).token(),key());
+            String tenant = org.create(new TeamOrgService.CreateTenant("工作组",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(owner,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            var task = tasks.create(tenant,new TaskModels.Input("周报","汇总本周进度","","",null,List.of(),owner,
+                    "default",List.of(),"P2",java.time.Instant.now().plusSeconds(86400),"含核对记录",null,null,key(),true)).task();
+            String foreign = projects.create("主管项目","").id();
+            assertThatThrownBy(() -> jobs.lookup(tenant,task.id)).isInstanceOf(AccessDeniedException.class);
+            try (var account = ActorContext.bind(owner)) {
+                var reviewer = member("周报审核");
+                var privateSession = session();
+                var project = assistant.getSession(privateSession).projectId();
+                assertThat(jobs.lookup(tenant,task.id).sessionId()).isEmpty();
+                assertThatThrownBy(() -> jobs.open(tenant,task.id,task.version,foreign)).isInstanceOf(IllegalArgumentException.class);
+                var opened = jobs.open(tenant,task.id,task.version,project);
+                assertThat(jobs.open(tenant,task.id,task.version,null)).isEqualTo(opened);
+                assertThat(assistant.listSessions()).extracting("id").contains(privateSession).doesNotContain(opened.sessionId());
+                var target = new TeamCrewTasks.Target(tenant,task.id,task.version,"REVIEW");
+                var request = new Start(List.of(reviewer),"准备报告",key(),new CrewJobs.Request(null,target));
+                assertThatThrownBy(() -> start(privateSession,request)).isInstanceOf(AccessDeniedException.class);
+                var forged = new TeamCrewTasks.Target(tenant,key(),task.version,"SUBMIT");
+                assertThatThrownBy(() -> start(opened.sessionId(),new Start(List.of(reviewer),"准备报告",key(),
+                        new CrewJobs.Request(null,forged)))).isInstanceOf(AccessDeniedException.class);
+                var run = start(opened.sessionId(),request);
+                await().pollInSameThread().until(() -> runs.get(opened.sessionId(),run.id()).status().equals("FAILED"));
+                assertThat(jobs.lookup(tenant,task.id).latest().id()).isEqualTo(run.id());
+                var current = tasks.detail(tenant,task.id).task();
+                assertThat(current.version).isEqualTo(task.version);
+                assertThat(current.status).isEqualTo("PENDING_CLAIM");
             }
         }
     }

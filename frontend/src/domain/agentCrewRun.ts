@@ -10,17 +10,60 @@ export type RunSummary = {
   createdAt: string
 }
 
-export type CrewRun = RunSummary & { crew: Crew; input: string; outputs: string[]; error: string }
+export type WorkTarget = { tenantId: string; taskId: string; version: number; title: string }
+export type WorkSource = { id: string; version: number; name: string }
+export type WorkOptions = { source?: WorkSource; target?: WorkTarget; autoSubmit?: boolean }
+type WorkRequest = {
+  source?: Pick<WorkSource, 'id' | 'version'>
+  target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT' }
+}
+export type WorkReport = WorkRequest & {
+  context?: string
+  sourceText?: string
+  phase: string
+  log: string[]
+  output?: { name: string; resourceId: string; projectId: string; version: number; checksum: string }
+  submitted: boolean
+}
+export type CrewRun = RunSummary & { crew: Crew; input: string; outputs: string[]; error: string; work?: WorkReport }
+
+function validVersion(version: number) {
+  return Number.isSafeInteger(version) && version > 0
+}
+
+// The service increments the task version as steps are posted. Recheck before *each* user decision.
+export function sameTaskVersion(current?: WorkTarget, bound?: Omit<WorkTarget, 'title'>) {
+  if (!current || !bound) return !current && !bound
+  return !!current.tenantId && current.tenantId === bound.tenantId && !!current.taskId && current.taskId === bound.taskId
+    && validVersion(current.version) && current.version === bound.version
+}
+
+export function canSubmitWord(current?: WorkTarget, run?: CrewRun) {
+  return !!(current && run?.work?.output && !run.work.submitted && finalOutput(run)
+    && sameTaskVersion(current, run.work.target))
+}
 
 export const crewInputLimit = 12000
-export function prepareCrewRun(members: Crew[], text: string) {
+export function prepareCrewRun(members: Crew[], text: string, options?: WorkOptions) {
   const input = text.trim()
   if (!input || text.length > crewInputLimit || input.includes('\0')
     || !members.length || members.length > maxSelected
     || new Set(members.map(m => m.id)).size !== members.length
     || members.some(m => !m.id || !Number.isSafeInteger(m.version) || m.version < 1)) return
-  // Only member references and the reviewed task cross the conversation boundary.
-  return { members: members.map(({ id, version }) => ({ id, version })), input }
+  const command = { members: members.map(({ id, version }) => ({ id, version })), input }
+  if (!options) return command
+  const { source, target, autoSubmit } = options
+  const work: WorkRequest = {}
+  if (source) {
+    if (!source.id || !validVersion(source.version)) return
+    work.source = { id: source.id, version: source.version }
+  }
+  if (target) {
+    if (!target.tenantId || !target.taskId || !validVersion(target.version)) return
+    work.target = { tenantId: target.tenantId, taskId: target.taskId, version: target.version,
+      mode: autoSubmit === true ? 'SUBMIT' : 'REVIEW' }
+  } else if (autoSubmit) return
+  return { ...command, work }
 }
 
 export const runStatus = {
@@ -47,7 +90,10 @@ export function finalOutput(run?: CrewRun) {
 
 // A local comparison, not a fact checker. Derived figures may be legitimate and still need review.
 function figures(text: string) {
-  const plain = text.normalize('NFKC').replace(/^[ \t]*(?:#{1,6}\s*)?\d{1,3}(?:[.)]\s+|、)/gm, '')
+  // An automatically attached due timestamp is metadata, not a list of signed quantities.
+  const plain = text.normalize('NFKC')
+    .replace(/^截止时间[ \t]+\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?[ \t]*$/gm, '')
+    .replace(/^[ \t]*(?:#{1,6}\s*)?\d{1,3}(?:[.)]\s+|、)/gm, '')
   const values = new Set<string>()
   for (const match of plain.matchAll(/((?:[+−-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[ \t]*(?:%|‰|亿元|万元|元|万人|人|份|件|个|项|天|年|月|日|小时|分钟|万|亿)?)/g)) {
     values.add(match[1].replace(/[ \t,]/g, '').replace('−', '-'))
@@ -55,10 +101,13 @@ function figures(text: string) {
   return values
 }
 
-export function compareFigures(input: string, output: string) {
+export function compareFigures(input: string, output: string, material = '') {
   const source = figures(input)
+  // Supporting tables often contain IDs and thousands of individual values.
+  // They can explain a result without making every cell mandatory in the report.
+  const reference = figures(material)
   const final = figures(output)
-  const added = [...final].filter(value => !source.has(value))
+  const added = [...final].filter(value => !source.has(value) && !reference.has(value))
   const omitted = [...source].filter(value => !final.has(value))
   return { added, omitted }
 }

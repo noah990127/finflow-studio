@@ -1079,3 +1079,13 @@ create table if not exists assistant_crew_run (
     unique (session_id, owner_id, request_id)
 );
 create index if not exists idx_crew_run_history on assistant_crew_run(session_id, owner_id, created_at);
+
+-- Explicitly authorized tool jobs extend existing private member runs. Null keeps plain text runs tool-free.
+alter table assistant_crew_run add column if not exists work_json text;
+create table if not exists assistant_crew_task_session (
+    owner_id varchar(64) not null references user_account(username),
+    tenant_id varchar(64) not null,
+    task_id varchar(64) not null,
+    session_id varchar(64) not null unique references assistant_session(id) on delete cascade,
+    primary key (owner_id, tenant_id, task_id)
+);

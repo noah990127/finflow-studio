@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { Check, Copy, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { Check, Copy, Download, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
 import { request } from '../api/client'
 import { requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
-  type CrewRun, type RunSummary } from '../domain/agentCrewRun'
+  canSubmitWord, sameTaskVersion, type WorkSource, type WorkTarget, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
+import CrewWorkOptions from './CrewWorkOptions.vue'
 
-const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean }>()
-const emit = defineEmits<{ append: [text: string]; close: [] }>()
+const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
+  target?: WorkTarget; deliveryBlock?: string; projectName?: string }>()
+const emit = defineEmits<{ append: [text: string]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
 const pending = pendingCrewWrite(requestId)
+const id = useId()
 const desk = ref<HTMLDialogElement>()
 const taskBox = ref<HTMLTextAreaElement>()
 const pane = ref<HTMLElement>()
@@ -26,12 +29,41 @@ const run = shallowRef<CrewRun>()
 const loading = ref(false)
 const posting = ref(false)
 const issue = ref('')
-const confirming = ref(false)
+const confirming = ref<'delete' | 'submit' | 'retry'>()
+const tools = ref(false)
+const source = shallowRef<WorkSource>()
+const autoSubmit = ref(false)
+const draftTarget = shallowRef<WorkTarget>()
+const working = computed(() => !!props.target || tools.value)
+const readOnly = computed(() => !!props.target && props.disabled)
+const stale = computed(() => !sameTaskVersion(props.target, draftTarget.value))
+const current = computed(() => sameTaskVersion(props.target, run.value?.work?.target))
+const maySubmit = computed(() => !props.disabled && !props.deliveryBlock && canSubmitWord(props.target, run.value))
+const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && current.value
+  && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
+
+function resetWork() {
+  source.value = undefined
+  autoSubmit.value = tools.value = false
+  draftTarget.value = props.target ? { ...props.target } : undefined
+}
+watch(tools, enabled => { if (!enabled) source.value = undefined })
+watch([() => props.deliveryBlock, readOnly, stale], () => { autoSubmit.value = false })
+watch([maySubmit, mayRetry], () => {
+  if (confirming.value !== 'delete') confirming.value = undefined
+})
 const copied = ref('')
 const output = computed(() => finalOutput(run.value))
-const review = computed(() => run.value && output.value ? compareFigures(run.value.input, output.value) : undefined)
+const review = computed(() => run.value && output.value ? compareFigures(
+  [run.value.input, run.value.work?.context].join('\n'), output.value, run.value.work?.sourceText,
+) : undefined)
 const appendBlock = computed(() => appendIssue(props.draft, output.value))
-const prepared = computed(() => prepareCrewRun(members.value, task.value))
+const prepared = computed(() => {
+  if (stale.value || autoSubmit.value && props.deliveryBlock) return
+  return prepareCrewRun(members.value, task.value, working.value ? {
+    source: source.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+  } : undefined)
+})
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
 let ticket = 0
 let timer = 0
@@ -45,13 +77,19 @@ function useCurrentDraft() {
 function reset() {
   ticket++
   window.clearTimeout(timer)
-  loading.value = confirming.value = false
+  loading.value = false
+  confirming.value = undefined
   copied.value = issue.value = ''
   return ticket
 }
 function dismiss() {
   reset()
+  resetWork()
   desk.value?.close()
+  // Unmount the source picker so the next visit rechecks available files and versions.
+  view.value = 'history'
+  run.value = undefined
+  summaries.value = []
   editing.value = false
 }
 onBeforeUnmount(dismiss)
@@ -69,12 +107,18 @@ function reveal(tab: typeof view.value) {
   })
 }
 function compose() {
+  if (readOnly.value) return
   reset()
   if (!dirty.value) useCurrentDraft()
   if (!members.value.length) { editing.value = true; return }
   reveal('draft')
 }
+function newWork() {
+  resetWork()
+  compose()
+}
 function choose(value: Crew[]) {
+  autoSubmit.value = false
   members.value = value
   if (!value.length) { close(); return }
   compose()
@@ -86,6 +130,8 @@ function editorClosed() {
 }
 function openMembers() {
   if (editing.value || desk.value?.open) return
+  if (readOnly.value) { openHistory(); return }
+  resetWork()
   reset()
   editing.value = true
 }
@@ -95,7 +141,13 @@ function openHistory() {
   reveal('history')
   void history(true)
 }
-defineExpose({ openMembers, openHistory })
+function openRun(id: string) {
+  if (editing.value || desk.value?.open || !id) return
+  summaries.value = []
+  reveal('history')
+  void inspect(id)
+}
+defineExpose({ openMembers, openHistory, openRun })
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '暂时无法读取协作，请稍后重试。'
 }
@@ -110,7 +162,10 @@ async function history(initial = false) {
     const list = await request<RunSummary[]>(root)
     if (seq !== ticket) return
     summaries.value = list
-    if (initial && !list.length) editing.value = true
+    if (initial && !list.length && !readOnly.value) {
+      resetWork()
+      editing.value = true
+    }
     else reveal('history')
   } catch (e) {
     if (seq === ticket) {
@@ -136,7 +191,10 @@ function schedule(id: string, seq: number) {
       try {
         const data = await request<CrewRun>(root + '/' + encodeURIComponent(id))
         if (seq !== ticket) return
+        const previous = run.value
         run.value = data
+        if (previous?.status !== data.status || previous?.work?.target?.version !== data.work?.target?.version)
+          emit('change')
         issue.value = ''
         if (data.status !== 'RUNNING') return
       } catch (e) {
@@ -166,13 +224,14 @@ async function inspect(id: string) {
   }
 }
 
-async function act(action: 'start' | 'retry' | 'cancel' | 'delete') {
+async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
   const active = run.value
   if (posting.value || loading.value) return
   if (action === 'start' && !canStart.value) return
-  if (action === 'retry' && (props.disabled || active?.status !== 'FAILED')) return
+  if (action === 'retry' && (!mayRetry.value || (active?.work?.target?.mode === 'SUBMIT' && confirming.value !== 'retry'))) return
+  if (action === 'submit' && (!maySubmit.value || confirming.value !== 'submit')) return
   if (action === 'cancel' && active?.status !== 'RUNNING') return
-  if (action === 'delete' && (!active || active.status === 'RUNNING' || !confirming.value)) return
+  if (action === 'delete' && (!active || active.status === 'RUNNING' || confirming.value !== 'delete')) return
   const seq = reset()
   const path = action === 'start' ? root : root + '/' + encodeURIComponent(active!.id)
   const command = action === 'start' ? prepared.value! : {}
@@ -184,22 +243,31 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete') {
       if (seq === ticket) {
         run.value = undefined
         summaries.value = []
+        emit('change')
         void history()
       }
       return
     }
     const data = await request<CrewRun>(action === 'start' ? path : path + '/' + action, {
-      method: 'POST', body: id ? JSON.stringify({ ...command, requestId: id }) : undefined,
+      method: 'POST', body: id ? JSON.stringify({ ...command, requestId: id }) :
+        action === 'submit' ? JSON.stringify({ confirmed: true }) : undefined,
     })
     if (id) pending.acknowledge(id)
-    if (action === 'start') dirty.value = false
-    if (seq === ticket) showRun(data)
+    if (seq === ticket) {
+      if (action === 'start') {
+        dirty.value = false
+        resetWork()
+      }
+      showRun(data)
+      emit('change')
+    }
   } catch (e) {
     if (seq !== ticket) return
     const status = (e as { status?: number })?.status
     if (status && status < 500 && id) pending.acknowledge(id)
     issue.value = errorMessage(e)
     if (action === 'cancel') schedule(active!.id, seq)
+    if (action === 'submit') emit('change')
   } finally { posting.value = false }
 }
 
@@ -221,7 +289,7 @@ async function copy() {
   }
 }
 function append() {
-  if (props.disabled || appendBlock.value) return
+  if (props.disabled || props.target || run.value?.work?.target || appendBlock.value) return
   emit('append', output.value)
   close()
 }
@@ -235,13 +303,17 @@ function append() {
         <button v-if="view !== 'history'" type="button" class="flat" :disabled="loading || posting" @click="history()">
           <History :size="16"/>协作记录
         </button>
-        <button v-else type="button" class="flat" :disabled="loading || posting" @click="compose">
+        <button v-else-if="!readOnly" type="button" class="flat" :disabled="loading || posting" @click="newWork">
           <Plus :size="16"/>新协作
         </button>
         <button type="button" class="flat" aria-label="关闭协作" @click="close"><X :size="18"/></button>
       </header>
       <div ref="pane" class="pane" tabindex="-1" :aria-busy="loading || posting">
         <template v-if="view === 'draft' && members.length">
+          <section v-if="draftTarget" class="plan">
+            <strong>{{ draftTarget.title }}</strong>
+            <p>开始后，AI 成员会代你认领待领取的任务，读取任务说明、期限和验收标准，按完成的步骤向团队反馈进度并生成 Word。</p>
+          </section>
           <div class="line">
             <h3 class="ux-section-title">按以下顺序协作</h3>
             <button type="button" class="flat" :disabled="posting || loading" @click="editing = true">更换成员</button>
@@ -250,24 +322,32 @@ function append() {
             <li v-for="(member, index) in members" :key="index"><span>{{ index + 1 }}</span>{{ member.name }}</li>
           </ol>
           <div class="line">
-            <label for="crew-task">协作任务</label>
+            <label :for="id + '-task'">协作任务</label>
             <span class="ux-caption" :class="{ danger: task.length > crewInputLimit }">{{ task.length }} / {{ crewInputLimit }}</span>
           </div>
-          <textarea ref="taskBox" id="crew-task" v-model="task" :disabled="posting" rows="7"
+          <textarea ref="taskBox" :id="id + '-task'" v-model="task" :disabled="posting" rows="7"
             :maxlength="crewInputLimit" placeholder="写下要完成的工作，粘贴所需资料，说明希望得到的结果。"
-            aria-describedby="crew-scope" @input="dirty = true"/>
+            :aria-describedby="id + '-scope'" @input="dirty = true"/>
           <p v-if="task.length > crewInputLimit" class="danger" role="alert">原草稿较长，请精简至 {{ crewInputLimit }} 字以内。原草稿保留不变。</p>
           <p v-if="task.includes('\0')" class="danger" role="alert">请移除内容中的空字符。</p>
           <div class="line" v-if="dirty && sourceDraft !== draft && draft">
             <span>已保留上次未提交的协作任务。</span>
             <button type="button" :disabled="posting" @click="useCurrentDraft">替换为当前个人草稿</button>
           </div>
-          <p v-if="hasAttachment" class="notice">当前选中的资料不会自动带入，请将必要内容粘贴到上方。</p>
-          <p id="crew-scope">服务器模型只接收本次任务文字、成员职责和前序结果。不会读取对话历史或附件、调用工具、发送消息或提交团队任务。</p>
+          <label v-if="!target" class="tools">
+            <input v-model="tools" type="checkbox" aria-label="用工具完成" :disabled="posting"/>
+            用工具完成
+            <span>生成 Word 成果</span>
+          </label>
+          <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
+          <CrewWorkOptions v-if="working" v-model:source="source" v-model:auto-submit="autoSubmit"
+            :team="!!target" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
+          <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
+          <p v-else :id="id + '-scope'">服务器模型只接收本次任务文字、成员职责和前序结果。不会读取对话历史或附件、调用工具、发送消息或提交团队任务。</p>
         </template>
         <template v-else-if="view === 'history'">
           <h3 class="ux-section-title">本对话的协作记录</h3>
-          <p v-if="!summaries.length && !issue && !loading">还没有协作记录。点「新协作」选择或创建助手。</p>
+          <p v-if="!summaries.length && !issue && !loading">还没有协作记录。{{ readOnly ? '' : '点「新协作」选择或创建助手。' }}</p>
           <p v-else-if="summaries.length" class="ux-caption">最近 20 条 · 仅自己可见</p>
           <button v-for="item in summaries" :key="item.id" type="button" class="crew-row" :disabled="loading"
             @click="inspect(item.id)">
@@ -283,12 +363,36 @@ function append() {
             <strong class="crew-status" role="status">{{ runStatus[run.status] }} · 已完成 {{ run.completed }}/{{ run.total }}</strong>
             <span class="ux-caption">{{ date(run.createdAt) }}</span>
           </div>
-          <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在本对话的「协作记录」查看。</p>
-          <p v-if="run.status === 'FAILED'" class="danger" role="alert">{{ run.error || '本次未完成，请检查模型配置。' }}</p>
-          <p v-if="run.status === 'FAILED'">继续时会保留已完成的结果。若成员已修改，请新建协作。</p>
+          <section v-if="run.work" class="plan">
+            <strong v-if="run.work.phase && !['FAILED', 'CANCELED'].includes(run.status)" role="status">{{ run.work.phase }}</strong>
+            <ol v-if="run.work.log.length" class="work-log" aria-label="工具执行记录">
+              <li v-for="(item, index) in run.work.log" :key="index">{{ item }}</li>
+            </ol>
+            <a v-if="run.work.output" class="artifact" :href="root + '/' + encodeURIComponent(run.id) + '/artifact'"
+              :download="run.work.output.name" aria-label="下载 Word">
+              <Download :size="16"/><span>下载 Word · {{ run.work.output.name }} · 第 {{ run.work.output.version }} 版</span>
+            </a>
+            <template v-if="run.work.target">
+              <p v-if="run.work.submitted" class="complete">已提交验收，验收结果请查看原任务。</p>
+              <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权完成后自动提交验收。' : '完成后先由你核对成果，不会自动提交。' }}</p>
+              <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请核对 Word 成果，确认后再提交。') }}</p>
+              <p v-else>本次未提交成果。已同步的任务进度仍保留。</p>
+            </template>
+          </section>
+          <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
+          <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查模型配置。' }}</p>
+          <p v-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
           <details>
             <summary>查看原任务</summary>
             <p class="crew-result">{{ run.input }}</p>
+          </details>
+          <details v-if="run.work?.context">
+            <summary>核对团队任务要求</summary>
+            <p class="crew-result">{{ run.work.context }}</p>
+          </details>
+          <details v-if="run.work?.sourceText">
+            <summary>核对授权资料摘要和统计</summary>
+            <p class="crew-result">{{ run.work.sourceText }}</p>
           </details>
           <details v-for="(role, index) in run.crew.roles" :key="index" class="crew-stage">
             <summary>{{ index + 1 }}. {{ role.name }} · {{ stageStatus(run, index) }}</summary>
@@ -306,40 +410,52 @@ function append() {
             </div>
             <p ref="resultText" class="crew-final crew-result" tabindex="0">{{ output }}</p>
             <p role="status" v-if="copied">{{ copied }}</p>
-            <p>{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
+            <p v-if="!target && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
           </template>
         </article>
         <p role="status" v-if="loading">正在读取记录…</p>
       </div>
       <footer v-if="view !== 'history' || issue">
         <p v-if="issue" role="alert" class="danger">{{ issue }}</p>
-        <p v-if="disabled && view !== 'history'">普通助手正在工作，结束后可以开始协作或追加结果。</p>
+        <p v-if="target && view === 'draft' && (stale || disabled)" class="danger" role="alert">任务状态已变化，请关闭后重新核对任务。</p>
+        <p v-if="!target && disabled && view !== 'history'">普通助手正在工作，结束后可以开始协作或追加结果。</p>
         <div v-if="view === 'draft'" class="actions">
-          <button type="button" class="primary" :disabled="!canStart" @click="act('start')"><Play :size="15"/>开始协作</button>
+          <span v-if="target && autoSubmit" class="notice">完成后自动提交 Word</span>
+          <button v-if="!readOnly" type="button" class="primary" :disabled="!canStart" @click="act('start')"><Play :size="15"/>开始协作</button>
         </div>
         <template v-else-if="view === 'run' && run">
           <div class="actions" v-if="run.status === 'RUNNING'">
             <button type="button" class="danger" :disabled="posting || loading" @click="act('cancel')"><Square :size="14"/>停止协作</button>
           </div>
-          <template v-else-if="confirming">
-            <p role="alert">删除这条协作记录及所有成员结果？此操作无法撤销。</p>
+          <template v-else-if="confirming === 'submit' || confirming === 'retry'">
+            <p role="alert">{{ confirming === 'retry' ? '继续执行，完成后自动提交 Word' : '将「' + run.work?.output?.name + '」第 ' + run.work?.output?.version + ' 版提交验收' }}？「{{ target?.title }}」的任务可见者可下载副本。请确认内容可以共享。</p>
             <div class="actions">
-              <button type="button" @click="confirming = false">取消</button>
+              <button type="button" @click="confirming = undefined">取消</button>
+              <button v-if="confirming === 'submit'" type="button" class="primary" :disabled="!maySubmit" @click="act('submit')">确认提交验收</button>
+              <button v-else type="button" class="primary" :disabled="!mayRetry" @click="act('retry')">确认继续并自动提交</button>
+            </div>
+          </template>
+          <template v-else-if="confirming === 'delete'">
+            <p role="alert">删除这条协作记录及所有成员结果？此操作无法撤销。{{ run.work?.submitted ? '团队已收到的副本仍保留。' : '' }}</p>
+            <div class="actions">
+              <button type="button" @click="confirming = undefined">取消</button>
               <button type="button" class="danger" @click="act('delete')">确认删除</button>
             </div>
           </template>
           <div v-else class="actions">
-            <button type="button" class="flat danger remove" aria-label="删除记录" title="删除记录" :disabled="posting || loading" @click="confirming = true"><Trash2 :size="16"/></button>
-            <button type="button" :disabled="posting || loading" @click="compose">新协作</button>
-            <button v-if="run.status === 'FAILED'" type="button" class="primary" :disabled="posting || loading || disabled" @click="act('retry')">从失败处继续</button>
-            <button v-if="output" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
+            <button type="button" class="flat danger remove" aria-label="删除记录" title="删除记录" :disabled="posting || loading" @click="confirming = 'delete'"><Trash2 :size="16"/></button>
+            <button v-if="!readOnly" type="button" :disabled="posting || loading" @click="newWork">新协作</button>
+            <button v-if="mayRetry" type="button" class="primary" :disabled="posting || loading"
+              @click="run.work?.target?.mode === 'SUBMIT' ? confirming = 'retry' : act('retry')">从失败处继续</button>
+            <button v-if="maySubmit" type="button" class="primary" :disabled="posting || loading" @click="confirming = 'submit'">提交验收</button>
+            <button v-if="output && !target && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
               <Check :size="16"/>追加到个人草稿
             </button>
           </div>
         </template>
       </footer>
     </dialog>
-    <AgentCrewEditor v-if="editing" :selected="members" @choose="choose" @updated="members = $event" @close="editorClosed"/>
+    <AgentCrewEditor v-if="editing" :selected="members" :team="!!target" @choose="choose" @updated="members = $event" @close="editorClosed"/>
   </Teleport>
 </template>
 
@@ -349,6 +465,17 @@ function append() {
   max-height: min(88dvh, 880px); border: 0; border-radius: 14px; background: white;
   box-shadow: 0 12px 52px #17263a33; overflow: hidden; overflow-wrap: anywhere;
 }
+.plan { background: var(--surface-subtle); padding: 12px; border-radius: 8px; }
+.plan > * + * { margin-top: 6px; }
+.work-log { margin-bottom: 0; padding-left: 21px; max-height: 18dvh; overflow-y: auto; }
+.work-log li + li { margin-top: 4px; }
+.complete { color: #07684b; }
+.tools, .artifact { display: flex; align-items: center; min-height: 36px; gap: 8px; cursor: pointer; }
+.tools input { width: 16px; height: 16px; margin: 0; }
+.tools span { color: #52627a; font-weight: 400; }
+.artifact { color: #1857aa; text-decoration: underline; }
+.artifact svg { flex: none; }
+.artifact span { min-width: 0; }
 .review { overflow-wrap: anywhere; padding: 8px 12px; border-radius: 6px; background: #fff8eb; color: #834509; }
 .crew-desk[open] { display: flex; flex-direction: column; }
 .crew-desk::backdrop { background: #10213a52; }

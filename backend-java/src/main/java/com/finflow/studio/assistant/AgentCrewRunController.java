@@ -13,12 +13,19 @@ import java.util.List;
 @RequestMapping("/api/assistant/sessions/{sessionId}/crew-runs")
 public class AgentCrewRunController {
     public record Member(String id, int version) {}
-    public record Start(List<Member> members, String input, String requestId) {}
+    public record Start(List<Member> members, String input, String requestId,CrewJobs.Request work) {
+        public Start(List<Member> members, String input, String requestId) { this(members,input,requestId,null); }
+    }
     public record Retry(String requestId) {}
 
     private final AgentCrewRuns runs;
 
-    public AgentCrewRunController(AgentCrewRuns runs) { this.runs = runs; }
+    private final CrewArtifacts files;
+
+    public AgentCrewRunController(AgentCrewRuns runs,CrewArtifacts files) {
+        this.runs = runs;
+        this.files = files;
+    }
 
     private static <T> ResponseEntity<T> privateResponse(T body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
@@ -47,6 +54,29 @@ public class AgentCrewRunController {
     @PostMapping("/{id}/cancel")
     public ResponseEntity<Run> cancel(@PathVariable String sessionId, @PathVariable String id) {
         return privateResponse(runs.cancel(sessionId, id));
+    }
+
+    @GetMapping("/sources")
+    public ResponseEntity<List<CrewArtifacts.Choice>> sources(@PathVariable String sessionId) {
+        return privateResponse(runs.sources(sessionId,files));
+    }
+
+    @GetMapping("/{id}/artifact")
+    public ResponseEntity<Void> artifact(@PathVariable String sessionId,@PathVariable String id) {
+        var work=runs.get(sessionId,id).work();
+        if (work==null || work.output()==null) throw new IllegalArgumentException("暂时没有可下载的成果");
+        var file=work.output();
+        return ResponseEntity.status(HttpStatus.SEE_OTHER).cacheControl(CacheControl.noStore())
+                .location(java.net.URI.create("/api/deliverables/" + file.resourceId() + "/download?version=" + file.version()))
+                .build();
+    }
+
+    @PostMapping("/{id}/submit")
+    public ResponseEntity<Run> submit(@PathVariable String sessionId,@PathVariable String id,
+                                      @RequestBody java.util.Map<String,Object> command) {
+        if (!Boolean.TRUE.equals(command.get("confirmed")))
+            throw new IllegalArgumentException("请确认将此版本 Word 副本提交到团队验收");
+        return privateResponse(runs.deliver(sessionId,id));
     }
 
     @DeleteMapping("/{id}")

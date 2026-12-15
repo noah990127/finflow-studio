@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendIssue, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+import { appendIssue, canSubmitWord, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
 
 const first = { id: 'a', version: 2, name: '核对', roles: [{ name: '核对', instructions: '只核对原文' }] }
 const last = { ...first, id: 'b', name: '整理' }
@@ -64,10 +64,69 @@ test('new numbers prompt review without flagging list markers, width or thousand
   assert.deepEqual(newFigures('12人', '2人已参与。另有 5 人'), ['2人', '5人'])
 })
 
+test('task metadata does not introduce six spurious missing quantities for an ISO deadline', () => {
+  for (const due of ['2026-12-17T03:14:32.146239Z', '2026-12-17T11:14+08:00']) {
+    const context = '任务说明　预算 4 万元\n截止时间　' + due + '\n验收标准　提交 2 份'
+    assert.deepEqual(compareFigures(context, '预算 4 万元'), { added: [], omitted: ['2份'] })
+  }
+})
+
+test('table amounts support results without flagging unrelated IDs or raw rows as missing', () => {
+  const data = '合计 42.75\n编号,金额\nREQ-757,20\nREQ-212,22.75'
+  assert.deepEqual(compareFigures('报告采购金额', '合计42.75', data), { added: [], omitted: [] })
+  assert.deepEqual(compareFigures('核对 2 份', '合计43.75', data), { added: ['43.75'], omitted: ['2份'] })
+})
+
 test('show omissions even when the remaining figures are correct and keep reviews compact', () => {
   assert.deepEqual(compareFigures('已核对 4 份，另有 2 份', '剩余2份'), { added: [], omitted: ['4份'] })
   assert.deepEqual(compareFigures('计划 3 万元', '计划3亿元'), { added: ['3亿元'], omitted: ['3万元'] })
   assert.deepEqual(compareFigures('总额100元', '总额 100 元'), { added: [], omitted: [] })
   assert.equal(figureSummary(['10%', '20%', '30%', '40%', '50%']), '10%、20%、30%、40% 等 5 项')
   assert.ok(figureSummary(['1'.repeat(4000)]).length <= 24)
+})
+
+const task = { tenantId: 'org', taskId: 'task', title: '团队要求', version: 4 }
+const source = { id: 'file', version: 2, name: '私人资料.csv', text: '不在请求中传文件内容' }
+
+test('tool access is opt-in, with only the explicitly selected file version in the request', () => {
+  assert.ok(!('work' in prepareCrewRun([first], '整理')))
+  assert.deepEqual(prepareCrewRun([first], '整理', {}).work, {})
+  assert.deepEqual(prepareCrewRun([first], '整理', { source }).work, { source: { id: 'file', version: 2 } })
+  for (const version of [0, null, 1.5, NaN, -1, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(prepareCrewRun([first], '整理', { source: { ...source, version } }), undefined)
+    assert.equal(prepareCrewRun([first], '整理', { target: { ...task, version } }), undefined)
+  }
+  assert.equal(prepareCrewRun([first], '整理', { source: { ...source, id: '' } }), undefined)
+  assert.equal(prepareCrewRun([first], '整理', { autoSubmit: true }), undefined)
+})
+
+test('team work defaults to review. A distinct request is required for an automatic submission grant', () => {
+  const ref = { tenantId: 'org', taskId: 'task', version: 4 }
+  const body = prepareCrewRun([first], '整理', { source, target: task })
+  assert.deepEqual(body.work, { source: { id: 'file', version: 2 }, target: { ...ref, mode: 'REVIEW' } })
+  const automatic = prepareCrewRun([first], '整理', { source, target: task, autoSubmit: true })
+  assert.deepEqual(automatic.work.target, { ...ref, mode: 'SUBMIT' })
+  assert.equal(prepareCrewRun([first], '整理', { target: task, autoSubmit: 'true' }).work.target.mode, 'REVIEW')
+  let sequence = 0
+  const ids = pendingCrewWrite(() => ++sequence)
+  assert.notEqual(ids.id(body), ids.id(automatic))
+  assert.notEqual(ids.id(body), ids.id(prepareCrewRun([first], '整理', { target: task })))
+})
+
+test('a completed Word can only be submitted from its current team task and not after submission', () => {
+  const work = { output: { name: '成果.docx' }, submitted: false, target: { ...task, mode: 'REVIEW' } }
+  const complete = { ...busy, status: 'SUCCEEDED', completed: 2, outputs: ['初稿', '结论'], work }
+  assert.equal(canSubmitWord(task, complete), true)
+  assert.equal(canSubmitWord(task, { ...complete, work: { ...work, target: { ...task, mode: 'SUBMIT' } } }), true)
+  for (const bound of [undefined, { ...task, tenantId: 'other' }, { ...task, taskId: 'next' }, { ...task, version: 5 }]) {
+    assert.equal(sameTaskVersion(task, bound), false)
+    assert.equal(canSubmitWord(bound, complete), false)
+  }
+  for (const changes of [{ submitted: true }, { output: undefined }, { target: undefined }]) {
+    assert.equal(canSubmitWord(task, { ...complete, work: { ...work, ...changes } }), false)
+  }
+  for (const status of ['RUNNING', 'FAILED', 'CANCELED']) {
+    assert.equal(canSubmitWord(task, { ...complete, status }), false)
+  }
+  assert.equal(canSubmitWord(undefined, { ...complete, work: { ...work, target: undefined } }), false)
 })

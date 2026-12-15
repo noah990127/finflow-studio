@@ -272,17 +272,36 @@ public class TaskService {
     }
 
     private record Targeted(String id, Command command) {}
+    // A client-supplied note or request id cannot impersonate a trusted member delegation.
+    private record Delegated(String id, Command command, String mode) {}
 
     @Transactional
     public Detail act(String tenant, String id, Command c) {
+        return act(tenant,id,c,null);
+    }
+
+    @Transactional
+    Detail actForMember(String tenant, String id, Command c, String mode) {
+        if (!Set.of("REVIEW","SUBMIT").contains(mode)
+                || !Set.of("CLAIM","PROGRESS","SUBMIT").contains(c.action())) throw TeamDirectory.denied();
+        return act(tenant,id,c,mode);
+    }
+
+    private Detail act(String tenant, String id, Command c, String mode) {
         var initial = directory.scope(tenant);
         // Resolve the immutable bytes before acquiring the tenant lock. Recheck access and version under the lock.
         var snapshot = c.output() == null ? null : evidence.prepare(initial,id,c);
-        String replay = events.begin(tenant,c.requestId(),new Targeted(id,c));
+        String replay = events.begin(tenant,c.requestId(),mode == null ? new Targeted(id,c) : new Delegated(id,c,mode));
         if (replay != null) return detail(tenant,replay);
         var scope = directory.scope(tenant);
         var t = query.get(scope,id);
         if (t.version != c.version()) throw new IllegalStateException("任务已更新，请核对最新进展后重试");
+        if (mode != null) {
+            // Membership changes need not bump task.version. Re-check inside the tenant lock.
+            var eligible = directory.eligibleMembers(tenant,t.unitId,t.projectId);
+            if (!scope.actor().equals(t.owner) || t.transferPending || !eligible.contains(t.owner)
+                    || !eligible.contains(t.reviewer)) throw TeamDirectory.denied();
+        }
         String previous = t.status;
         TaskRules.apply(t,c);
         if (t.delegatedReview && Set.of("ACCEPT","RETURN").contains(c.action())) {
@@ -337,7 +356,7 @@ public class TaskService {
             record(scope,t,previous,c.action(),c);
             if (c.output() != null) evidence.attach(scope,t,snapshot);
         }
-        return save(scope,t,c.requestId(),c.action());
+        return save(scope,t,c.requestId(),c.action(),mode);
     }
 
     private void record(TeamDirectory.Scope scope, Task t, String previous, String action, Command c) {
@@ -359,6 +378,10 @@ public class TaskService {
     }
 
     private Detail save(TeamDirectory.Scope scope, Task t, String request, String action) {
+        return save(scope,t,request,action,null);
+    }
+
+    private Detail save(TeamDirectory.Scope scope, Task t, String request, String action, String mode) {
         db.update("""
                 update team_task set title=?,description=?,owner=?,reviewer=?,priority=?,criteria=?,planned_start_at=?,due_at=?,
                     requested_due_at=?,progress=?,status=?,last_note=?,version=?,updated_at=?,transfer_pending=? where tenant_id=? and id=?
@@ -378,10 +401,11 @@ public class TaskService {
             if (Set.of("BLOCK","EXTEND","REJECT","REQUEST_TRANSFER").contains(action))
                 recipients.addAll(directory.recipients(scope.tenant(),t.unitId,t.projectId));
         }
-        events.emit(scope.tenant(),request,"task",t.id,action,
-                Map.of("version",t.version,"status",t.status,"reviewer",t.reviewer,
-                        "owner",t.owner,"collaborators",t.collaborators,
-                        "onBehalfOf",t.delegatedReview && Set.of("ACCEPT","RETURN").contains(action) ? t.reviewer : ""),recipients);
+        var details = new LinkedHashMap<String,Object>(Map.of("version",t.version,"status",t.status,"reviewer",t.reviewer,
+                "owner",t.owner,"collaborators",t.collaborators,
+                "onBehalfOf",t.delegatedReview && Set.of("ACCEPT","RETURN").contains(action) ? t.reviewer : ""));
+        if (mode != null) details.put("aiMemberDelegation", mode);
+        events.emit(scope.tenant(),request,"task",t.id,action,details,recipients);
         if ("ACCEPT".equals(action)) events.dependenciesReady(scope.tenant(), t.id,
                 () -> directory.eligibleMembers(scope.tenant(),t.unitId,t.projectId));
         return detail(scope.tenant(),t.id);

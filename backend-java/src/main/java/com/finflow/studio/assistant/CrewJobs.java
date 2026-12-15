@@ -1,0 +1,142 @@
+package com.finflow.studio.assistant;
+
+import com.finflow.studio.assistant.CrewArtifacts.Output;
+import com.finflow.studio.assistant.CrewArtifacts.Source;
+import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.teamops.TeamCrewTasks;
+import com.finflow.studio.teamops.TeamCrewTasks.Target;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+/** A delegation is a capability for one account, one conversation and one reviewed task revision. */
+@Service
+public class CrewJobs {
+    public record Request(Source source, Target target) {}
+    public record Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
+                       String sourceText, String context) {
+        static Work requested(Request request) {
+            return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","");
+        }
+        Work step(String label, String entry) {
+            var history = new ArrayList<>(log);
+            if (entry != null && !entry.isBlank()) history.add(entry);
+            // Long-running retries should not grow a single response without bound.
+            if (history.size() > 40) history.removeFirst();
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context);
+        }
+        Work prepared(Target next, String text, String material) {
+            return new Work(source,next,phase,log,output,submitted,material,text);
+        }
+        Work artifact(Output saved) {
+            return new Work(source,target,phase,log,saved,false,sourceText,context);
+        }
+        Work delivered(Target next) {
+            return new Work(source,next,phase,log,output,true,sourceText,context)
+                    .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
+        }
+    }
+    public record Latest(String id,String name,String title,String status,int completed,int total,Instant createdAt,
+                         boolean submitted,boolean hasArtifact,long taskVersion) {}
+    public record TaskSession(String sessionId,String projectName,Latest latest) {}
+
+    private final JdbcTemplate db;
+    private final JsonMapper json;
+    private final AssistantService assistant;
+    private final ProjectService projects;
+    private final TeamCrewTasks tasks;
+    private final CrewArtifacts files;
+
+    public CrewJobs(JdbcTemplate db, JsonMapper json, AssistantService assistant, ProjectService projects,
+                    TeamCrewTasks tasks, CrewArtifacts files) {
+        this.db=db;
+        this.json=json;
+        this.assistant=assistant;
+        this.projects=projects;
+        this.tasks=tasks;
+        this.files=files;
+    }
+
+    private String actor(String tenant, String task) {
+        if (!ActorContext.isBound() || !tasks.owned(tenant,task))
+            throw new AccessDeniedException("只有当前任务负责人可查看自己的委派记录");
+        return ActorContext.current();
+    }
+
+    @Transactional(readOnly = true)
+    public TaskSession lookup(String tenant, String task) {
+        String actor=actor(tenant,task);
+        String session=db.queryForList("""
+                select c.session_id from assistant_crew_task_session c
+                  join assistant_session s on s.id=c.session_id and s.default_user_id=c.owner_id
+                  join project p on p.id=s.project_id and p.owner_id=c.owner_id
+                  join user_account u on u.username=c.owner_id
+                where c.owner_id=? and c.tenant_id=? and c.task_id=? and s.status='ACTIVE' and not p.deleted and u.enabled
+                """,String.class,actor,tenant,task).stream().findFirst().orElse("");
+        if (session.isEmpty()) return new TaskSession("","",null);
+        var latest=db.query("""
+                select id,name,title,status,completed,total,created_at,work_json from assistant_crew_run
+                where session_id=? and owner_id=? and work_json is not null order by created_at desc,id desc limit 1
+                """,(r,n)->{
+            Work work=decode(r.getString(8));
+            return new Latest(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getInt(5),r.getInt(6),
+                    r.getTimestamp(7).toInstant(),work.submitted(),work.output()!=null,work.target().version());
+        },session,actor);
+        return new TaskSession(session,projects.get(project(session)).name(),latest.isEmpty()?null:latest.getFirst());
+    }
+
+    @Transactional
+    public TaskSession open(String tenant, String task, long version, String projectId) {
+        String actor=actor(tenant,task);
+        if (db.queryForList("select username from user_account where username=? and enabled=true for update",
+                String.class,actor).isEmpty()) throw new AccessDeniedException("账号不可用");
+        tasks.check(new Target(tenant,task,version,"REVIEW"));
+        var current=lookup(tenant,task);
+        if (!current.sessionId().isEmpty()) return current;
+        // Keep private projects and sessions owned by the human. Opening this window never claims a team task.
+        var personal=projects.list();
+        var project=projectId!=null && !projectId.isBlank() ? projects.get(projectId) : personal.isEmpty() ? projects.create("我的团队工作","个人资料与交付物") : personal.getFirst();
+        var session=assistant.createSession(project.id(),"AI 成员委派").id();
+        db.update("delete from assistant_crew_task_session where owner_id=? and tenant_id=? and task_id=?",actor,tenant,task);
+        db.update("insert into assistant_crew_task_session(owner_id,tenant_id,task_id,session_id) values(?,?,?,?)",
+                actor,tenant,task,session);
+        return new TaskSession(session,project.name(),null);
+    }
+
+    String project(String session) {
+        return assistant.getSession(session).projectId();
+    }
+
+    Work decode(String value) {
+        return value==null ? null : json.readValue(value,Work.class);
+    }
+
+    void verify(String session, Work work) {
+        var target=work.target();
+        if (target!=null) {
+            if (!Boolean.TRUE.equals(db.queryForObject("""
+                    select exists(select 1 from assistant_crew_task_session
+                    where session_id=? and owner_id=? and tenant_id=? and task_id=?)
+                    """, Boolean.class,session,ActorContext.current(),target.tenantId(),target.taskId())))
+                throw new AccessDeniedException("任务委派与当前个人对话不匹配");
+            tasks.check(target);
+        } else if (Boolean.TRUE.equals(db.queryForObject(
+                "select exists(select 1 from assistant_crew_task_session where session_id=?)",Boolean.class,session))) {
+            throw new IllegalArgumentException("请从任务详情委派，独立工作请新建个人对话");
+        }
+        if (work.source()!=null) files.verify(project(session),work.source());
+    }
+
+    void access(String session,String actor) {
+        var binding=db.query("select tenant_id,task_id from assistant_crew_task_session where session_id=? and owner_id=?",
+                (r,n)->List.of(r.getString(1),r.getString(2)),session,actor);
+        if (!binding.isEmpty()) actor(binding.getFirst().getFirst(),binding.getFirst().getLast());
+    }
+}

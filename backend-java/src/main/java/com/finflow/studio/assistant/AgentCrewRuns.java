@@ -31,7 +31,8 @@ public class AgentCrewRuns {
     public record Summary(String id, String name, String title, String status,
                           int completed, int total, Instant createdAt) {}
     public record Run(String id, String name, String title, String status, int completed, int total,
-                      Instant createdAt, Crew crew, String input, List<String> outputs, String error) {}
+                      Instant createdAt, Crew crew, String input, List<String> outputs, String error,
+                      CrewJobs.Work work) {}
     private record Submission(Run run, boolean created) {}
     private static final String KIND = "personal-crew";
     private static final String INTERRUPTED = "服务已重启，本次协作中断。已保存的结果仍可查看，请核对后从中断处继续。";
@@ -41,12 +42,16 @@ public class AgentCrewRuns {
     private final JdbcTemplate db;
     private final JsonMapper json;
     private final TransactionTemplate tx;
+    private final CrewJobs jobs;
+    private final CrewWorkExecutor executor;
     private final String endpoint;
     private final Map<String, Thread> active = new ConcurrentHashMap<>();
 
     public AgentCrewRuns(AgentCrewCatalog catalog, WorkerClient worker, ExecutionCapacity capacity,
-                         JdbcTemplate db, JsonMapper json, TransactionTemplate tx,
+                         JdbcTemplate db, JsonMapper json, TransactionTemplate tx, CrewJobs jobs, CrewWorkExecutor executor,
                          @Value("${finflow.crew.model-base-url:}") String configured) {
+        this.jobs = jobs;
+        this.executor = executor;
         this.catalog = catalog;
         this.worker = worker;
         this.capacity = capacity;
@@ -81,6 +86,7 @@ public class AgentCrewRuns {
                   join user_account u on u.username=s.default_user_id
                 where s.id=? and s.default_user_id=? and s.status='ACTIVE' and not p.deleted and u.enabled)
                 """, Boolean.class, session, actor))) throw new AccessDeniedException("无法访问该个人对话");
+        jobs.access(session,actor);
         return actor;
     }
 
@@ -96,7 +102,7 @@ public class AgentCrewRuns {
         return new Run(r.getString("id"), r.getString("name"), r.getString("title"), r.getString("status"),
                 r.getInt("completed"), r.getInt("total"), r.getTimestamp("created_at").toInstant(),
                 json.readValue(r.getString("crew_json"), Crew.class), r.getString("input_text"),
-                List.of(json.readValue(r.getString("outputs_json"), String[].class)), r.getString("error"));
+                List.of(json.readValue(r.getString("outputs_json"), String[].class)), r.getString("error"),jobs.decode(r.getString("work_json")));
     }
 
     public Run get(String session, String id) {
@@ -126,6 +132,7 @@ public class AgentCrewRuns {
             if (Boolean.TRUE.equals(db.queryForObject("""
                     select exists(select 1 from assistant_crew_run where session_id=? and owner_id=? and status='RUNNING')
                     """, Boolean.class, session, actor))) throw new IllegalStateException("当前对话已有协作在执行，请先查看记录");
+            CrewJobs.Work work=null;
             String input;
             List<Member> members;
             List<String> outputs;
@@ -135,15 +142,18 @@ public class AgentCrewRuns {
                 members = List.of(json.readValue(db.queryForObject(
                         "select members_json from assistant_crew_run where id=? and owner_id=? and session_id=?",
                         String.class, priorId, actor, session), Member[].class));
+                work = prior.work();
                 outputs = prior.outputs();
                 input = prior.input();
             } else {
                 input = start.input() == null ? "" : start.input().strip();
                 if (input.isBlank() || input.length() > 12000 || input.indexOf(0) >= 0)
                     throw new IllegalArgumentException("请输入 1 到 12000 字的协作任务");
+                if (start.work()!=null) work=CrewJobs.Work.requested(start.work());
                 members = start.members();
                 outputs = List.of();
             }
+            if (work!=null) jobs.verify(session,work);
             if (members == null || members.isEmpty() || members.size() > 5)
                 throw new IllegalArgumentException("请选择 1 至 5 位 AI 成员");
             var ids = new HashSet<String>();
@@ -160,10 +170,10 @@ public class AgentCrewRuns {
             title = title.substring(0, title.offsetByCodePoints(0, Math.min(60, title.codePointCount(0,title.length()))));
             db.update("""
                     insert into assistant_crew_run(id,session_id,owner_id,request_id,request_hash,name,title,
-                    members_json,crew_json,input_text,outputs_json,completed,total,status,created_at)
-                    values(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?)
+                    members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json)
+                    values(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?)
                     """, id,session,actor,requestId,hash,crew.name(),title,json.writeValueAsString(members),json.writeValueAsString(crew),input,
-                    json.writeValueAsString(outputs),outputs.size(),crew.roles().size(),OffsetDateTime.now(ZoneOffset.UTC));
+                    json.writeValueAsString(outputs),outputs.size(),crew.roles().size(),OffsetDateTime.now(ZoneOffset.UTC),work==null ? null : json.writeValueAsString(work));
             return new Submission(get(session,id), true);
         }));
         if (submission.created()) dispatch(session, actor, submission.run());
@@ -182,7 +192,13 @@ public class AgentCrewRuns {
                 fail(run.id(), "今日执行额度已用完，请稍后再试。");
             } catch (RuntimeException e) {
                 // Provider errors may include the prompt, server address or credentials.
-                fail(run.id(), "本步未能完成。请检查账号权限和模型状态后继续。");
+                String message = "本步未能完成。请检查账号权限和模型状态后继续。";
+                if (run.work()!=null) {
+                    message = "本步未完成。请核对资料版本、执行权限和模型服务。";
+                    if (run.work().target()!=null)
+                        message = "已停止自动操作。请核对任务最新状态、授权、资料和模型服务，任务有变动时请重新委派。";
+                }
+                fail(run.id(), message);
             } finally {
                 active.remove(run.id());
                 capacity.release(KIND, actor);
@@ -209,7 +225,13 @@ public class AgentCrewRuns {
         if (!running(session,run.id())) return;
         Map<String,Object> snapshot;
         try {
-            snapshot = worker.fixedWorkModel("snapshot",Map.of(),Duration.ofSeconds(6));
+            try {
+                snapshot = worker.fixedWorkModel("snapshot",Map.of(),Duration.ofSeconds(6));
+            } catch (org.springframework.web.reactive.function.client.WebClientRequestException disconnected) {
+                // An idle HTTP connection may have expired. A snapshot never submits text or starts inference.
+                if (!running(session,run.id())) return;
+                snapshot = worker.fixedWorkModel("snapshot", Map.of(), Duration.ofSeconds(6));
+            }
         } catch (RuntimeException e) {
             fail(run.id(),"推理服务暂不可用，请检查 Worker 和模型配置后继续。");
             return;
@@ -217,6 +239,10 @@ public class AgentCrewRuns {
         if (!endpoint.equals(snapshot.get("baseUrl")) || !"direct-api-v2".equals(snapshot.get("executor"))
                 || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()) {
             fail(run.id(),"推理地址或能力与批准的配置不一致，未发送协作内容。请联系管理员。");
+            return;
+        }
+        if (run.work()!=null) {
+            executor.execute(session,run,snapshot);
             return;
         }
         var outputs = new ArrayList<>(run.outputs());
@@ -254,6 +280,19 @@ public class AgentCrewRuns {
 
     private void fail(String id, String message) {
         db.update("update assistant_crew_run set status='FAILED', error=? where id=? and status='RUNNING'",message,id);
+    }
+
+    public Run deliver(String session,String id) {
+        var row=get(session,id);
+        if (row.work()==null || row.work().output()==null || !"SUCCEEDED".equals(row.status()))
+            throw new IllegalStateException("当前协作没有可提交的成果");
+        executor.submit(session,id,row.name(),false);
+        return get(session,id);
+    }
+
+    public List<CrewArtifacts.Choice> sources(String session, CrewArtifacts files) {
+        owner(session);
+        return files.choices(jobs.project(session));
     }
 
     public Run cancel(String session, String id) {

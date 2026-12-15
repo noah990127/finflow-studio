@@ -1,0 +1,186 @@
+package com.finflow.studio.assistant;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.deliverable.DeliverableModels.CreateRequest;
+import com.finflow.studio.deliverable.DeliverableModels.SectionRequest;
+import com.finflow.studio.deliverable.DeliverableService;
+import com.finflow.studio.knowledge.KnowledgeService;
+import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.workspace.ResourceVisibilityService;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/** Explicit, version-pinned personal file input and fresh, native Word outputs. */
+@Service
+public class CrewArtifacts {
+    public record Source(String id, int version) {}
+    public record Choice(String id, int version, String name) {}
+    public record Material(String name, String text) {}
+    public record Output(String projectId, String resourceId, int version, String checksum, String name) {}
+    private record File(Choice choice, String checksum) {}
+
+    private final JdbcClient jdbc;
+    private final ProjectService projects;
+    private final KnowledgeService files;
+    private final ResourceVisibilityService visibility;
+    private final DeliverableService deliverables;
+    private final JsonMapper json;
+
+    public CrewArtifacts(JdbcClient jdbc, ProjectService projects, KnowledgeService files,
+                         ResourceVisibilityService visibility, DeliverableService deliverables, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.projects = projects;
+        this.files = files;
+        this.visibility = visibility;
+        this.deliverables = deliverables;
+        this.json = json;
+    }
+
+    private void requireProject(String projectId) {
+        if (!ActorContext.isBound() || projectId == null || projectId.isBlank())
+            throw new AccessDeniedException("请先打开自己的工作项目");
+        if (!"ACTIVE".equals(projects.get(projectId).status()))
+            throw new AccessDeniedException("当前项目不可用");
+    }
+
+    private static final String AVAILABLE = """
+            select f.id,f.current_version,f.name,v.checksum from file_resource f
+            join file_version v on v.resource_id=f.id and v.version_number=f.current_version
+            where f.project_id=:project and f.status='READY' and v.parse_status='READY'
+              and exists (select 1 from knowledge_ref k where k.file_version_id=v.id and k.project_id=f.project_id)
+              and not exists (select 1 from technical_artifact a where a.project_id=f.project_id and a.resource_id=f.id)
+              and (lower(f.name) not like '%.csv' and lower(f.name) not like '%.tsv' or v.size_bytes<=2097152)
+            """;
+
+    public List<Choice> choices(String projectId) {
+        requireProject(projectId);
+        var hidden = visibility.internalIds(projectId);
+        return jdbc.sql(AVAILABLE + " order by f.updated_at desc,f.id").param("project",projectId)
+                .query((rs,n) -> new Choice(rs.getString(1),rs.getInt(2),rs.getString(3))).list()
+                .stream().filter(item -> !hidden.contains(item.id())).toList();
+    }
+
+    private File current(String projectId, Source source) {
+        requireProject(projectId);
+        if (source == null || source.id() == null || source.id().isBlank() || source.id().length() > 64
+                || source.version() < 1) throw new IllegalArgumentException("请选择资料和版本");
+        if (visibility.internalIds(projectId).contains(source.id())) throw unavailable();
+        return jdbc.sql(AVAILABLE + " and f.id=:id and f.current_version=:version")
+                .param("project",projectId).param("id",source.id()).param("version",source.version())
+                .query((rs,n) -> new File(new Choice(rs.getString(1),rs.getInt(2),rs.getString(3)),rs.getString(4)))
+                .optional().orElseThrow(CrewArtifacts::unavailable);
+    }
+
+    private static IllegalStateException unavailable() {
+        return new IllegalStateException("资料不可用、尚未解析或已更新，请重新核对文件版本");
+    }
+
+    public void verify(String projectId, Source source) {
+        current(projectId,source);
+    }
+
+    public Material read(String projectId, Source source) {
+        var file = current(projectId, source);
+        String name = file.choice().name();
+        String lower = name.toLowerCase(Locale.ROOT);
+        String content;
+        if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
+            content = CrewTable.summarize(files.filePath(source.id(),source.version()),file.checksum(),
+                    lower.endsWith(".tsv") ? '\t' : ',');
+        } else {
+            var data = json.readTree(files.versionEvidence(source.id(),source.version()));
+            var text = new StringBuilder("以下为已解析的文本片段，相邻片段可能有重叠。");
+            String warnings = data.path("parseWarnings").asText("");
+            if (!warnings.isBlank()) text.append("\n解析提示　").append(warnings);
+            for (var chunk : data.path("chunks")) {
+                var location = chunk.path("location");
+                text.append("\n\n");
+                for (var key : List.of("page","sheet","slide","rows")) {
+                    if (location.has(key)) text.append(key).append(' ').append(location.path(key).asText()).append(' ');
+                }
+                text.append(chunk.path("text").asText());
+            }
+            content = text.toString();
+        }
+        String material = "资料　" + name + "　第 " + source.version() + " 版\n" + content;
+        if (material.length() > 12000) throw new IllegalArgumentException("资料内容超过 12000 字，请缩小范围后再试");
+        verify(projectId,source);
+        return new Material(name,material);
+    }
+
+    @Transactional
+    public Output publish(String projectId, String runId, String title, String text) {
+        requireProject(projectId);
+        if (runId == null || runId.isBlank() || runId.length() > 64)
+            throw new IllegalArgumentException("缺少协作记录");
+        if (text == null || text.isBlank() || text.length() > 16000)
+            throw new IllegalArgumentException("请检查交付内容，Word 支持 1 至 16000 字");
+        String name = Objects.toString(title,"").replaceAll("[\\p{Cntrl}/\\\\]+"," ").strip();
+        if (name.isBlank()) name = "工作成果";
+        if (name.length() > 120) name = name.substring(0, Character.isHighSurrogate(name.charAt(119)) ? 119 : 120);
+        String subtitle = "由 AI 成员生成 · " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " · 请对照原始材料核对";
+        var result = deliverables.create(new CreateRequest(projectId,null,name,subtitle,
+                "docx",null,false,"IEEE",sections(text),"fixed",Map.of("crewRun",runId)));
+        return new Output(projectId,result.id(),result.currentVersion(),result.checksum(),result.name());
+    }
+
+    // Only headings and plain paragraphs. The response cannot set links, charts or template options.
+    private static List<SectionRequest> sections(String body) {
+        var sections = new ArrayList<SectionRequest>();
+        var lines = new ArrayList<String>();
+        String heading = null;
+        for (var line : body.lines().map(String::strip).filter(s -> !s.isEmpty()).toList()) {
+            if (line.matches("#{1,4}\\s+.{1,100}") && sections.size() < 90) {
+                if (!lines.isEmpty() || heading != null) {
+                    sections.add(section(heading,lines));
+                    lines.clear();
+                }
+                heading = line.replaceFirst("^#+\\s+","");
+            } else lines.add(line);
+        }
+        if (!lines.isEmpty() || heading != null) sections.add(section(heading,lines));
+        if (sections.isEmpty()) throw new IllegalArgumentException("请补充交付正文");
+        return sections;
+    }
+
+    private static SectionRequest section(String heading,List<String> paragraphs) {
+        var copy = new ArrayList<>(paragraphs);
+        // Block automatic JSON report reinterpretation in the native renderer.
+        if (!copy.isEmpty() && (copy.getFirst().startsWith("{") || copy.getFirst().startsWith("```")))
+            copy.set(0,"\u200B" + copy.getFirst());
+        return new SectionRequest(Objects.toString(heading,"工作成果"),copy,List.of(),List.of(),List.of());
+    }
+
+    /** Only an unedited, unpublished result produced by this path can be compensated. */
+    @Transactional
+    public void discard(Output output) {
+        if (output == null || output.version() != 1) return;
+        requireProject(output.projectId());
+        var spec = jdbc.sql("""
+                select v.source_spec_json from deliverable_resource r join deliverable_version v
+                    on v.resource_id=r.id and v.version_number=r.current_version
+                where r.id=:id and r.project_id=:project and r.format='docx' and r.name=:name
+                      and r.current_version=1 and v.checksum=:checksum for update
+                """).param("id",output.resourceId()).param("project",output.projectId()).param("name",output.name())
+                .param("checksum",output.checksum()).query(String.class).optional();
+        if (spec.isEmpty()) return;
+        var runId = json.readTree(spec.get()).path("presentation_brief").path("crewRun").asText("");
+        if (runId.isBlank()) return;
+        var work = jdbc.sql("""
+                select c.work_json from assistant_crew_run c join assistant_session s on c.session_id=s.id
+                where c.id=? and c.owner_id=? and s.project_id=?
+                """).params(runId,ActorContext.current(),output.projectId()).query(String.class).optional();
+        if (work.isPresent() && !work.get().contains(output.resourceId())) deliverables.delete(output.resourceId());
+    }
+}

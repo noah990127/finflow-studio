@@ -92,9 +92,10 @@ public class AssistantService {
 
     public List<SessionResponse> listSessions() {
         return jdbc.sql("""
-                        select * from assistant_session
-                        where default_user_id = :actor
-                        order by updated_at desc
+                        select s.* from assistant_session s
+                        where s.default_user_id = :actor
+                          and not exists (select 1 from assistant_crew_task_session c where c.session_id=s.id)
+                        order by s.updated_at desc
                         """)
                 .param("actor", ActorContext.current())
                 .query((rs, rowNum) -> new SessionResponse(

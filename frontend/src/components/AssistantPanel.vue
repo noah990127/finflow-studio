@@ -431,7 +431,7 @@ onBeforeUnmount(() => {
     <AgentComposer :mentionable="canMention" @mention="mentionMembers"
       :placeholder="canMention ? '交代任务，或输入 @ 选择 AI 成员' : undefined" :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
     <AgentCrewDesk v-if="!shared && project && assistant.sessionProjectId === project.id && assistant.sessionId"
-      ref="crewDesk" :key="assistant.sessionId" :session-id="assistant.sessionId" :draft="assistant.input"
+      ref="crewDesk" :project-name="project.name" :key="assistant.sessionId" :session-id="assistant.sessionId" :draft="assistant.input"
       :has-attachment="!!assistant.selection"
       :disabled="creatingWork || controlsLocked || assistant.stopping || assistant.canInterrupt || browserAgentActive"
       @append="appendCrew" @close="focusShared"/>

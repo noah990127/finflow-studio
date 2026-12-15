@@ -12,6 +12,7 @@ import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
+import TaskDelegation from './TaskDelegation.vue'
 import { showSource } from './taskComposer'
 import ConnectorAction from './ConnectorAction.vue'
 import ExecutionAid from './ExecutionAid.vue'
@@ -59,6 +60,7 @@ const maySplit = computed(() => task.value?.actions.includes('CANCEL')
 const actorName = (id: string) => props.actor === id ? '我' : names.value.person(id)
 const loading = ref(true)
 const busy = ref(false)
+const delegating = ref(false)
 const failure = ref('')
 const receipt = ref<{ version: number; message: string }>()
 const latest = ref<TaskDetail>()
@@ -123,6 +125,7 @@ const path = () => '/tasks/' + encodeURIComponent(props.taskId)
 
 watch([() => props.taskId, () => props.tenant, () => props.actor], () => {
   context++
+  delegating.value = false
   busy.value = false
   failure.value = ''
   detail.value = latest.value = undefined
@@ -281,7 +284,7 @@ function historyLabel(entry: Activity) {
 
 <template>
   <el-drawer :model-value="true" append-to-body class="tf-drawer" title="任务详情" size="min(580px, 100vw)"
-    :close-on-click-modal="!action" :close-on-press-escape="!busy" :show-close="!busy" :before-close="() => emit('close')">
+    :close-on-click-modal="!action && !delegating" :close-on-press-escape="!busy && !delegating" :show-close="!busy" :before-close="() => emit('close')">
     <div ref="content" class="ux-surface tf-form tf-stack">
       <p v-if="loading" class="tf-meta" role="status">正在读取任务…</p>
       <div v-if="failure" class="tf-row tf-error" role="alert">{{ failure }}
@@ -398,13 +401,19 @@ function historyLabel(entry: Activity) {
             </template>
           </el-dropdown>
         </div>
-        <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION','CANCELLED'].includes(task.status)">
+        <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION'].includes(task.status)">
           <div class="tf-row" v-if="task.owner === actor || directory.managedProjects.includes(task.projectId)
             || directory.managedUnits.includes(task.unitId) || ['ADMIN','LEADER'].includes(directory.tenant.role)">
-            <button class="tf-link" @click="emit('decide', task.id)">{{ task.status === 'ACCEPTED' ? '关联决策' : '发起或查看决策' }}</button>
+            <TaskDelegation v-if="task.owner === actor" :key="JSON.stringify([actor, tenant, task.id])"
+              :actor="actor" :tenant="tenant" :task="task" :project-id="personalProjectId"
+              :disabled="busy || !!failure" :delivery-block="block"
+              @dialog="delegating = $event" @refresh="load"/>
+            <button v-if="task.status !== 'CANCELLED'" class="tf-link" @click="emit('decide', task.id)">{{ task.status === 'ACCEPTED' ? '关联决策' : '发起或查看决策' }}</button>
             <button class="tf-link" v-if="task.status === 'ACCEPTED' && task.projectId
               && (task.owner === actor || directory.managedProjects.includes(task.projectId))" @click="emit('capture', task.id)">整理为项目方法</button>
           </div>
+        </template>
+        <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION','CANCELLED'].includes(task.status)">
           <ExecutionAid v-if="task.owner === actor || task.reviewer === actor" :tenant="tenant" :task="task" :revision="revision"/>
           <StagePanel :task="task" :directory="directory" :actor="actor" :revision="revision" @changed="emit('saved', task.id)"/>
         </template>
