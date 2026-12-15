@@ -91,6 +91,21 @@ class EnterprisePolicyTest {
         }
     }
 
+    @Test void delegatedProjectsAreTenantSpecificAndDisjointFromFixedMappings() throws IOException {
+        String pool = "\"wetaskProjects\":{\"W-1\":\"协同交付\"},";
+        String source = config.replace("\"projects\":", pool + "\"projects\":");
+        var policy = load(source);
+        assertThat(policy.wetaskProjects("north")).hasSize(1).containsEntry("W-1", "协同交付");
+        assertThat(policy.wetaskProjects("south")).isEmpty();
+        for (String invalid : List.of(
+                source.replace("W-1","OPS-1"), source.replace("W-1","W 1"),
+                source.replace("协同交付"," "), source.replace("协同交付","展示\\n名称"),
+                source.replace("\"协同交付\"","42"), source.replace("协同交付","名".repeat(161)),
+                source.replace("\"W-1\":", "\"W-1\":\"重复\",\"W-1\":"))) {
+            rejects(invalid);
+        }
+    }
+
     @Test void duplicateKeysAndAmbiguousMappingsFailStartup() {
         for (String invalid : List.of(
                 config.replace(other, welink), config.replace(wetask, outlook),

@@ -5,13 +5,14 @@ import { get, write } from './api'
 import { type MeetingRule, ruleCommand } from './connectors'
 import { defaultScope, message } from './formSupport'
 import type { MeetingSummary } from './meetingApi'
-import type { Directory } from './types'
+import type { Directory, Project } from './types'
 import ScopeFields from './ScopeFields.vue'
 
-const props = defineProps<{ directory: Directory; actor: string; current?: MeetingSummary }>()
+const props = defineProps<{ directory: Directory; actor: string; current?: MeetingSummary; project?: Project }>()
 const emit = defineEmits<{ close: [] }>()
 const tenant = props.directory.tenant.id
-const initial = props.current?.canEdit ? props.current : defaultScope(props.directory, props.actor)
+const initial = props.project ? { unitId: props.project.unitId, projectId: props.project.id }
+  : props.current?.canEdit ? props.current : defaultScope(props.directory, props.actor)
 const unitId = ref(initial.unitId)
 const projectId = ref(initial.projectId)
 const stored = ref<MeetingRule>()
@@ -64,7 +65,7 @@ async function save() {
   <el-dialog :model-value="true" append-to-body title="会后自动派单" width="min(550px, 94vw)" align-center
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" :before-close="() => emit('close')">
     <div class="ux-surface tf-form tf-stack rule-fields">
-      <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory" :disabled="busy" />
+      <ScopeFields :fixed="!!project" v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory" :disabled="busy" />
       <p class="tf-meta">仅适用于你主持、归属与上方选择完全一致的后续 WeLink 会议。下级部门和其他项目需单独设置。</p>
       <template v-if="form">
         <label class="tf-check">

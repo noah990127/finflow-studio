@@ -1,4 +1,4 @@
-import type { Directory } from './types'
+import type { Directory, Project } from './types'
 
 export const operationNames = { LIST: '获取会议列表', IMPORT: '导入转写', SEND: '发送消息' }
 export const stateNames = {
@@ -11,13 +11,20 @@ export type DesktopDevice = {
   capabilities: Operation[]; targets: string[]; online: boolean; lastSeenAt: string | null; createdAt: string; expiresAt: string
   runtimeMode?: 'LOGIN' | 'MANUAL' | null
 }
-export type MeetingSource = { id: string; title: string; heldAt: string }
+export type MeetingSource = {
+  id: string; title: string; heldAt: string; seriesId?: string
+  bindingId?: string; seriesBindingId?: string; bindingUnavailable?: boolean
+}
+export type MeetingBinding = {
+  id: string; deviceId: string; projectId: string; unitId: string; scope: 'OCCURRENCE' | 'SERIES'
+  title: string; heldAt: string; createdAt: string
+}
 export type DesktopJob = {
   id: string; deviceId: string; kind: Operation; state: keyof typeof stateNames
   createdAt: string; expiresAt: string; date: string; projectId: string; meetingId: string
   title: string; target: string; meetings: MeetingSource[]; receipt: string
 }
-export type DesktopState = { devices: DesktopDevice[]; jobs: DesktopJob[] }
+export type DesktopState = { devices: DesktopDevice[]; jobs: DesktopJob[]; bindings?: MeetingBinding[] }
 export type Pairing = { code: string; expiresAt: string }
 export type MessagePreview = { deviceId: string; fingerprint: string; target: string; text: string }
 
@@ -89,17 +96,68 @@ export function importProjects(directory: Directory) {
   return directory.projects.filter(p => p.status === 'ACTIVE' && directory.managedProjects.includes(p.id))
 }
 
-export function importCommand(device: DesktopDevice, jobs: DesktopJob[], directory: Directory,
-  listJobId: string, meetingId: string, projectId: string, consent: boolean, allowModel: boolean) {
+// The server resolves a single meeting before its series. Never infer a match from a title
+// or silently redirect an unavailable binding to the user's only remaining project.
+export function meetingOptions(source: MeetingSource, deviceId: string, projects: Project[],
+  bindings: MeetingBinding[], projectId?: string) {
+  function lookup(id?: string) {
+    const binding = id && bindings.find(b => b.deviceId === deviceId && b.id === id)
+    if (!binding) return
+    const project = projects.find(p => p.id === binding.projectId && p.unitId === binding.unitId)
+    if (project) return { scope: binding.scope, project }
+  }
+  const current = lookup(source.bindingId)
+  const series = current?.scope === 'SERIES' ? current : lookup(source.seriesBindingId)
+  const pinned = projects.find(p => p.id === projectId)
+  const unavailable = !!source.bindingUnavailable || (!!source.bindingId && !current)
+  const matchesProject = !projectId || (!!pinned && (!current || current.project.id === projectId))
+  const canImport = !unavailable && projects.length > 0 && matchesProject
+  return {
+    occurrence: current?.scope === 'OCCURRENCE' ? current.project : undefined,
+    series: series?.scope === 'SERIES' ? series.project : undefined,
+    canBindOccurrence: !!pinned && (!source.bindingId || current?.scope === 'SERIES'),
+    canBindSeries: !!pinned && !!source.seriesId && !source.seriesBindingId && !series,
+    unavailable, canImport,
+    project: canImport ? current?.project ?? pinned ?? (projects.length === 1 ? projects[0] : undefined) : undefined,
+  }
+}
+
+function listedMeeting(device: DesktopDevice, jobs: DesktopJob[], listJobId: string, meetingId: string) {
   const list = jobs.find(job => job.id === listJobId)
-  if (!canUse(device, 'IMPORT') || !list || !usableList(list, device, Date.now())
-    || !list.meetings.some(source => source.id === meetingId)) {
+  const source = list?.meetings.find(item => item.id === meetingId)
+  if (!list || !usableList(list, device, Date.now()) || !source) {
     throw new Error('会议列表已失效，请重新获取后选择会议。')
   }
-  const project = importProjects(directory).find(project => project.id === projectId)
+  return source
+}
+
+export function bindingCommand(device: DesktopDevice, jobs: DesktopJob[], directory: Directory,
+  listJobId: string, meetingId: string, projectId: string, scope: MeetingBinding['scope'], bindings: MeetingBinding[]) {
+  const source = listedMeeting(device, jobs, listJobId, meetingId)
+  const projects = importProjects(directory)
+  const project = projects.find(p => p.id === projectId)
+  const options = meetingOptions(source, device.id, projects, bindings, projectId)
+  const allowed = scope === 'SERIES' ? options.canBindSeries : scope === 'OCCURRENCE' && options.canBindOccurrence
+  if (!project || !allowed) {
+    throw new Error('无法绑定该会议，请刷新后核对项目和绑定范围。')
+  }
+  return { listJobId, meetingId, projectId, unitId: project.unitId, scope, confirmed: true }
+}
+
+export function importCommand(device: DesktopDevice, jobs: DesktopJob[], directory: Directory,
+  listJobId: string, meetingId: string, projectId: string, consent: boolean, allowModel: boolean,
+  bindings: MeetingBinding[] = [], reviewedBindingId = '') {
+  const source = listedMeeting(device, jobs, listJobId, meetingId)
+  const projects = importProjects(directory)
+  const project = projects.find(p => p.id === projectId)
   if (!project) throw new Error('请选择你管理的启用中项目。')
+  if (!canUse(device, 'IMPORT') || (source.bindingId || '') !== reviewedBindingId
+    || !meetingOptions(source, device.id, projects, bindings, projectId).canImport) {
+    throw new Error('会议绑定或权限已变更，请重新核对会议和项目。')
+  }
   if (!consent) throw new Error('请先确认导入授权。')
-  return { kind: 'IMPORT', listJobId, meetingId, projectId, unitId: project.unitId, consent, allowModel, confirmed: true }
+  return { kind: 'IMPORT', listJobId, meetingId, projectId, unitId: project.unitId, consent, allowModel, confirmed: true,
+    ...(reviewedBindingId ? { bindingId: reviewedBindingId } : {}) }
 }
 
 // The review belongs to one specific desktop. Never substitute an alias or a newly selected device.

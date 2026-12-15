@@ -29,7 +29,8 @@ public class EnterprisePolicy {
     private static final byte[] DISABLED = new byte[32];
 
     private record Tenant(Map<String, byte[]> digests, Map<String, String> usernames,
-                          Map<String, String> employees, Map<String, String> emails, Map<String, String> projects, boolean chatEnabled) {}
+                          Map<String, String> employees, Map<String, String> emails, Map<String, String> projects,
+                          Map<String, String> wetaskProjects, boolean chatEnabled) {}
     private final Map<String, Tenant> tenants;
 
     public EnterprisePolicy(@Value("${finflow.teamops.connectors:}") String path, ObjectMapper json) {
@@ -54,7 +55,8 @@ public class EnterprisePolicy {
     }
 
     private static Tenant readTenant(JsonNode node, Set<String> tokens) {
-        checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects", "chatEnabled"));
+        checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects",
+                "wetaskProjects", "chatEnabled"));
         var digests = new HashMap<String, byte[]>();
         for (String provider : PROVIDERS) {
             var field = node.get(provider + "Token");
@@ -96,11 +98,22 @@ public class EnterprisePolicy {
                 projects.put(identifier(entry.getKey(), 64), key);
             }
         }
+        // Only explicitly delegated targets may be listed. A fixed project reserves its key.
+        var wetaskProjects = new HashMap<String, String>();
+        if (node.has("wetaskProjects")) {
+            for (var entry : node.get("wetaskProjects").asObject().properties()) {
+                String key = identifier(entry.getKey(), 256);
+                String name = entry.getValue().stringValue();
+                if (!keys.add(key) || name == null || name.isBlank() || name.length() > 160
+                        || name.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
+                wetaskProjects.put(key, name.strip());
+            }
+        }
         if (node.has("chatEnabled") && !node.get("chatEnabled").isBoolean()) throw new IllegalArgumentException();
         boolean chat = node.has("chatEnabled") && node.get("chatEnabled").booleanValue();
         if (chat && !digests.containsKey("welink")) throw new IllegalArgumentException();
         return new Tenant(Map.copyOf(digests), Map.copyOf(usernames), Map.copyOf(employees),
-                Map.copyOf(emails), Map.copyOf(projects), chat);
+                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat);
     }
 
     private static void checkFields(JsonNode node, Set<String> fields) {
@@ -157,6 +170,14 @@ public class EnterprisePolicy {
 
     public String projectKey(String tenant, String projectId) {
         return lookup(requireTenant(tenant).projects, projectId);
+    }
+
+    boolean fixedProject(String tenant, String projectId) {
+        return requireTenant(tenant).projects.containsKey(projectId);
+    }
+
+    Map<String, String> wetaskProjects(String tenant) {
+        return requireTenant(tenant).wetaskProjects;
     }
 
     private Tenant requireTenant(String tenant) {

@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { CalendarClock, CheckCircle2, Circle, Flag, Kanban, List, Pencil, Plus, Target, X } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { CalendarClock, CheckCircle2, Circle, Flag, Link2, Kanban, List, Pencil, Plus, Target, X } from 'lucide-vue-next'
 import ObjectivePanel from './ObjectivePanel.vue'
-import ProjectGroups from './ProjectGroups.vue'
-import { useConnectors } from './useConnectors'
 import DirectoryEditor from './DirectoryEditor.vue'
 import { write } from './api'
 import { dateTime, namesOf } from './labels'
@@ -12,8 +10,9 @@ import { toInstant, toLocal } from './formSupport'
 import { editablePlan } from './projectPlanning'
 import { executionProgress, type Directory, type Group, type Project, type ProjectPlan, type TaskScope } from './types'
 
+const ProjectConnections = defineAsyncComponent(() => import('./ProjectConnections.vue'))
 const props = defineProps<{ directory: Directory, account: string, groups?: Group[] | null, projectId?: string, initialObjective?: string, revision?: number }>()
-const emit = defineEmits<{ changed: [], clear: [], drill: [scope: TaskScope], create: [scope: TaskScope] }>()
+const emit = defineEmits<{ changed: [], clear: [], drill: [scope: TaskScope], create: [scope: TaskScope], meeting: [id: string], queued: [], task: [id: string] }>()
 const statuses: Record<string,string> = {
   PLANNED: '筹备中', ACTIVE: '进行中', PAUSED: '已暂停', COMPLETED: '已完成', ARCHIVED: '已归档',
 }
@@ -77,8 +76,8 @@ const objectiveId = ref(props.initialObjective || '')
 watch(() => props.directory.projects, projects => {
   if (objectiveId.value && !projects.some(p => p.id === objectiveId.value)) objectiveId.value = ''
 })
-const { connectors } = useConnectors(() => props.directory)
-const groupProject = ref<Project>()
+const connectionId = ref('')
+const connected = computed(() => props.directory.projects.find(p => p.id === connectionId.value && managedProjects.value.has(p.id)))
 const canAssign = computed(() => !!edit.value && managedUnits.value.has(edit.value.unitId))
 const choices = computed(() => projectChoices(props.directory, index.value, edit.value?.unitId || '', edit.value?.id || ''))
 const people = computed(() => choices.value.people.filter(m => m.value !== edit.value?.owner))
@@ -112,13 +111,14 @@ function open(project?: Project) {
   }
 }
 watch(managedProjects, projects => {
-  if (groupProject.value && !projects.has(groupProject.value.id)) groupProject.value = undefined
+  if (!projects.has(connectionId.value)) connectionId.value = ''
   if (edit.value?.id && !projects.has(edit.value.id)) edit.value = undefined
   if (edit.value && !edit.value.id && !managedUnits.value.size) edit.value = undefined
 })
 watch([() => props.directory.tenant.id, () => props.account], () => {
   objectiveId.value = ''
-  edit.value = groupProject.value = undefined
+  edit.value = undefined
+  connectionId.value = ''
   search.value = status.value = ''
 })
 function changeOwner(username: string) {
@@ -210,6 +210,8 @@ function saved() {
             <button class="team-link" @click="emit('drill', { projectId: event.project.id })">{{ event.project.name }}</button>
             <button class="team-icon" :aria-label="'量化目标 · ' + event.project.name" title="量化目标"
               @click="objectiveId = event.project.id"><Target :size="16" /></button>
+            <button v-if="managedProjects.has(event.project.id)" class="team-icon" :aria-label="'项目连接 · ' + event.project.name"
+              title="项目连接" @click="connectionId = event.project.id"><Link2 :size="16" /></button>
           </div>
         </div>
       </div>
@@ -268,7 +270,7 @@ function saved() {
               <button class="team-link" @click="emit('drill', { projectId: p.id })">查看任务</button>
               <template v-if="managedProjects.has(p.id)">
                 <button v-if="!['ARCHIVED','COMPLETED'].includes(p.status)" class="team-link" @click="emit('create', { projectId:p.id, unitId:p.unitId })">安排任务</button>
-                <button v-if="connectors?.chat" class="team-link" @click="groupProject = p">关联 WeLink 群</button>
+                <button class="team-link connection-link" :title="'项目连接 · ' + p.name" @click="connectionId = p.id"><Link2 :size="15"/>项目连接</button>
                 <button class="team-link" :title="'编辑项目 ' + p.name" @click="open(p)"><Pencil :size="14" />编辑</button>
               </template>
             </div>
@@ -280,8 +282,9 @@ function saved() {
 
     <ObjectivePanel v-if="objectiveId" :key="objectiveId" :directory="directory" :actor="account"
       :revision="revision ?? 0" :project-id="objectiveId" @close="objectiveId = ''" @changed="emit('changed')" />
-    <ProjectGroups v-if="groupProject && connectors?.chat" :key="groupProject.id" :tenant="directory.tenant.id"
-      :project="groupProject" @close="groupProject = undefined" />
+    <ProjectConnections v-if="connected" :key="connected.id" :directory="directory" :actor="account" :project="connected"
+      :revision="revision ?? 0" @close="connectionId = ''" @meeting="emit('meeting', $event)" @queued="emit('queued')"
+      @task="connectionId = ''; emit('task', $event)" @tasks="emit('drill', { projectId: connectionId })" @changed="emit('changed')" />
     <DirectoryEditor v-if="edit" :title="edit.id ? '编辑项目' : '新建项目'" :submit-label="edit.id ? '保存' : '创建项目'"
       :review="review" :save="save" @close="edit = undefined" @saved="saved">
       <label class="full">项目名称<input v-model.trim="edit.name" class="team-input" maxlength="150" required autofocus /></label>
@@ -391,7 +394,7 @@ summary { color: #52677f; cursor: pointer; }
 .milestone svg { flex: none; }
 .milestone small, .actions { margin-left: auto; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
-.actions .team-link, .suggestions .team-link { font-size: 13px; }
+.actions .team-link, .suggestions .team-link { font-size: var(--font-control); min-height: 36px; }
 .timeline { padding: 16px 24px; }
 .event { display: grid; align-items: center; grid-template-columns: 136px 16px minmax(0,1fr); gap: 16px; padding: 13px 0; }
 .event + .event { border-top: 1px solid #edf1f6; }

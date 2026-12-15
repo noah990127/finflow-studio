@@ -74,7 +74,7 @@ func TestExports(t *testing.T) {
 	write(t, dir, "ignore.md", "ignored")
 	raw := execute(t, c, "LIST", dateRequest, nil)
 	var l listing
-	if !decode([]byte(raw), &l) || len(l.Meetings) != 2 || strings.Contains(raw, "private") || strings.Contains(raw, dir) {
+	if !decode([]byte(raw), &l) || len(l.Meetings) != 2 || strings.Contains(raw, "private") || strings.Contains(raw, dir) || strings.Contains(raw, "seriesId") {
 		t.Fatal("wrong metadata")
 	}
 	if got := execute(t, c, "IMPORT", importRequest, nil); got != `{"text":"private"}` {
@@ -96,6 +96,47 @@ func TestExports(t *testing.T) {
 	execute(t, c, "LIST", dateRequest, invalid)
 }
 
+func TestExportSeries(t *testing.T) {
+	dir := t.TempDir()
+	c := load(t, config{ExportDir: dir})
+	series := "Ab_:.-@1" + strings.Repeat("x", 120)
+	for _, id := range []string{"m1", "m2"} {
+		write(t, dir, id+".json", fmt.Sprintf(`{"id":"%s","title":"周会","heldAt":"2026-03-15T01:00:00Z","seriesId":"%s","text":"private-%s"}`, id, series, id))
+	}
+	raw := execute(t, c, "LIST", dateRequest, nil)
+	var l listing
+	if !decode([]byte(raw), &l) || len(l.Meetings) != 2 || strings.Contains(raw, "private") {
+		t.Fatal("wrong series metadata")
+	}
+	for i, m := range l.Meetings {
+		if m.ID != fmt.Sprintf("m%d", i+1) || m.SeriesID == nil || *m.SeriesID != series {
+			t.Fatal("lost meeting ID or series ID")
+		}
+	}
+	if got := execute(t, c, "IMPORT", importRequest, nil); got != `{"text":"private-m1"}` {
+		t.Fatal(got)
+	}
+	execute(t, c, "IMPORT", `{"meetingId":"m1","seriesId":"weekly"}`, badInput)
+	execute(t, c, "IMPORT", `{"seriesId":"weekly"}`, badInput)
+	execute(t, c, "LIST", `{"date":"2026-03-15","seriesId":"weekly"}`, badInput)
+}
+
+func TestRejectInvalidSeries(t *testing.T) {
+	r := request{Op: "LIST", Date: "2026-03-15", ExpectedAccount: "here"}
+	for _, value := range []string{
+		`null`, `""`, `" "`, `"."`, `".."`, `"x/y"`, `" x"`, `"会议"`, `42`, `{}`,
+		`"` + strings.Repeat("x", 129) + `"`, `"weekly","SeriesId":"other"`,
+	} {
+		fields := `"id":"m1","title":"周会","heldAt":"2026-03-15T01:00:00Z","seriesId":` + value
+		if _, ok := parseExport("meeting.json", ".json", []byte(`{`+fields+`,"text":"private"}`)); ok {
+			t.Errorf("export accepted series ID %s", value)
+		}
+		if out, err := result(r, []byte(`{"account":"here","meetings":[{`+fields+`}]}`)); err != invalid || len(out) != 0 {
+			t.Errorf("CLI accepted series ID %s", value)
+		}
+	}
+}
+
 func TestRejectInvalidData(t *testing.T) {
 	c := load(t, config{ExportDir: t.TempDir()})
 	for _, input := range []string{`{"meetingId":".."}`, `{"meetingId":"../outside"}`, `{"meetingId":"m1","path":"/etc"}`, `{"meetingId":"m1","meetingId":"m2"}`, `{"meetingId":"m1"}{}`} {
@@ -113,7 +154,7 @@ func TestRejectInvalidData(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
-	for _, raw := range []string{`{"text":" "}`, `{"text":"\u0000"}`, `{"text":"private","token":"do not send"}`, `{"text":"` + strings.Repeat("😀", 30001) + `"}`} {
+	for _, raw := range []string{`{"text":" "}`, `{"text":"\u0000"}`, `{"text":"private","token":"do not send"}`, `{"account":"here","text":"private","seriesId":"weekly"}`, `{"text":"` + strings.Repeat("😀", 30001) + `"}`} {
 		if _, err := result(request{Op: "IMPORT", ExpectedAccount: "here"}, []byte(raw)); err != invalid {
 			t.Fatal("unexpected transcript")
 		}
@@ -273,7 +314,7 @@ func runTestCLI(op, action string) int {
 			if r.Date != "2026-03-15" {
 				return 4
 			}
-			fmt.Print(`{"account":"corp:alice","meetings":[{"id":"m1","title":"会议","heldAt":"2026-03-15T02:00:00Z"}]}`)
+			fmt.Print(`{"account":"corp:alice","meetings":[{"id":"m1","title":"会议","heldAt":"2026-03-15T02:00:00Z","seriesId":"weekly"},{"id":"m2","title":"会议","heldAt":"2026-03-15T03:00:00Z"}]}`)
 		case "IMPORT":
 			if r.MeetingID != "m1" {
 				return 5
@@ -295,7 +336,7 @@ func TestNativeCLI(t *testing.T) {
 	if !slices.Equal(c.Targets(), []string{"backup", "review"}) || !slices.Contains(c.Capabilities(), "SEND") {
 		t.Fatal("bad capabilities")
 	}
-	if got := execute(t, c, "LIST", dateRequest, nil); !strings.Contains(got, "会议") || strings.Contains(got, "corp:alice") {
+	if got := execute(t, c, "LIST", dateRequest, nil); got != `{"meetings":[{"id":"m1","title":"会议","heldAt":"2026-03-15T02:00:00Z","seriesId":"weekly"},{"id":"m2","title":"会议","heldAt":"2026-03-15T03:00:00Z"}]}` {
 		t.Fatal(got)
 	}
 	if got := execute(t, c, "IMPORT", importRequest, nil); got != `{"text":"转写"}` {

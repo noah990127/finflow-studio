@@ -36,6 +36,9 @@ create table if not exists team_welink_import (
 -- Existing installations can receive occurrences without a known series.
 alter table team_outlook_event add column if not exists series_id varchar(512);
 
+create index if not exists team_outlook_series_by_host
+    on team_outlook_event(tenant_id,organizer,employee_hash,series_id,starts_at);
+
 -- Keep a cleared binding's version to reject stale writes (including after a clear + rebind).
 create table if not exists team_calendar_binding (
     tenant_id varchar(64) not null,

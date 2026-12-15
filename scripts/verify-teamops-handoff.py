@@ -50,7 +50,7 @@ def workbench(browser, origin, dist, username, password, width, errors):
 
 def fits(page):
     assert page.evaluate("""() => [document.documentElement,
-        ...document.querySelectorAll('.tf-drawer, .el-dialog, .meeting-list, .rule-fields, .connector-detail')]
+        ...document.querySelectorAll('.tf-drawer, .el-dialog, .meeting-list, .rule-fields, .connector-detail, .connections, .connections section, .picker')]
         .every(el => el.scrollWidth <= el.clientWidth + 1)""")
 
 
@@ -89,8 +89,8 @@ def check_chat(employee, task, tenant, project, adapter, group_id=None):
 
 
 def bind_group(page, bridge, project):
-    button(page.get_by_role("navigation", name="团队工作台"), "项目").click()
-    button(page, "关联 WeLink 群").click()
+    drawer = open_connections(page)
+    button(drawer, "关联 WeLink 群").click()
     dialog = page.get_by_role("dialog", name="关联 WeLink 群")
     dialog.get_by_label("群备注").fill("预算复核小组")
     button(dialog, "生成配对码").click()
@@ -104,6 +104,9 @@ def bind_group(page, bridge, project):
     expect(button(dialog, "解除关联")).to_be_visible()
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+    expect(drawer).to_contain_text("预算复核小组")
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
     print("PASS project manager paired the verified group", flush=True)
 
 
@@ -129,7 +132,76 @@ def bind_calendar(page, calendar, project):
     print("PASS organizer associated the recurring appointment once", flush=True)
 
 
-def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=None):
+def open_connections(page):
+    button(page.get_by_role("navigation", name="团队工作台"), "项目").click()
+    button(page, "项目连接").click()
+    drawer = page.get_by_role("dialog", name="项目连接", exact=True)
+    expect(drawer).to_contain_text("验收项目")
+    return drawer
+
+
+def verify_connections(page, employee, base, project):
+    root = base + "/projects/" + project
+    drawer = open_connections(page)
+    calendar = drawer.get_by_role("region", name="我的 Outlook 日程")
+    expect(calendar).to_contain_text("预算工作会")
+    button(calendar, "解除关联").click()
+    button(calendar, "确认解除").click()
+    expect(calendar).not_to_contain_text("预算工作会")
+    assert not any(e.get("projectId") for e in page.request.get(base + "/agenda").json()["upcoming"])
+
+    page.set_viewport_size({"width": 360, "height": 840})
+    button(calendar, "选择日程").click()
+    picker = page.get_by_role("dialog", name="选择 Outlook 日程")
+    picker.get_by_label("日程标题").fill("预算")
+    button(picker, "搜索").click()
+    expect(button(picker, "关联整个周期")).to_have_count(2)
+    fits(page)
+    button(picker, "关联整个周期").first.click()
+    expect(picker).not_to_be_visible()
+    expect(calendar).to_contain_text("整个周期")
+    assert all(e["projectId"] == project for e in page.request.get(base + "/agenda").json()["upcoming"])
+
+    wetask = drawer.get_by_role("region", name="WeTask 项目")
+    assert employee.request.get(root + "/wetask-binding").status in (403, 404)
+    for round_number in range(2):
+        button(wetask, "选择 WeTask 项目").click()
+        wetask.get_by_role("combobox", name="选择 WeTask 项目").click()
+        page.locator("li[role=option]:visible").filter(has_text="OPS-1").click()
+        fits(page)
+        with page.expect_response(lambda r: r.url.endswith("/wetask-binding") and r.request.method == "POST") as saved:
+            button(wetask, "确认绑定").click()
+        assert saved.value.json()["source"] == "SELECTED"
+        expect(wetask).to_contain_text("预算项目 · OPS-1")
+        if not round_number:
+            button(wetask, "解除 WeTask 绑定").click()
+            button(wetask, "确认解除").click()
+            expect(button(wetask, "选择 WeTask 项目")).to_be_visible()
+
+    for label in ["会前简报", "进度变化", "项目风险"]:
+        switch = drawer.get_by_role("switch", name=label, exact=True)
+        expect(switch).to_have_attribute("aria-checked", "false")
+        switch.click()
+        expect(switch).to_have_attribute("aria-checked", "true")
+    fits(page)
+    assert page.request.get(root + "/subscriptions").json() == dict(brief=True, progress=True, risk=True, version=3)
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    page.set_viewport_size({"width": 1360, "height": 840})
+    drawer = open_connections(page)
+    expect(drawer).to_contain_text("预算项目 · OPS-1")
+    expect(drawer.get_by_role("switch", name="项目风险")).to_have_attribute("aria-checked", "true")
+    button(drawer, "整理会议").click()
+    capture = page.get_by_role("dialog", name="整理会议", exact=True)
+    expect(capture).to_contain_text("验收项目")
+    page.keyboard.press("Escape")
+    expect(capture).not_to_be_visible()
+    fits(page)
+    print("PASS mobile series search, unsubscribe/rebind, WeTask authorization, preferences and fixed project", flush=True)
+    return drawer
+
+
+def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=None, project_connections=False):
     origin, errors = f"http://127.0.0.1:{port}", []
     base = "/api/teamops/" + tenant
     manager = workbench(browser, origin, dist, "organizer", passwords[0], 1360, errors)
@@ -143,9 +215,13 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     bind_calendar(manager, calendar, project)
     schedule = manager.request.get(base + "/agenda").json()["upcoming"]
     assert len(schedule) == 2 and all(a["projectId"] == project and a["binding"] == "SERIES" for a in schedule)
-    button(manager, "会后自动派单").click()
-    manager.get_by_role("combobox", name="关联项目").click()
-    manager.locator("li[role=option]:visible").filter(has_text="验收项目").click()
+    if project_connections:
+        drawer = verify_connections(manager, employee, base, project)
+        button(drawer, "会后自动派单").click()
+    else:
+        button(manager, "会后自动派单").click()
+        manager.get_by_role("combobox", name="关联项目").click()
+        manager.locator("li[role=option]:visible").filter(has_text="验收项目").click()
     enabled = manager.get_by_label("启用会后自动派单")
     expect(enabled).not_to_be_checked()
     enabled.check()
@@ -155,6 +231,11 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     fits(manager)
     button(manager, "确认启用").click()
     expect(enabled).not_to_be_visible()
+    if project_connections:
+        expect(drawer).to_contain_text("已启用")
+        manager.keyboard.press("Escape")
+        expect(drawer).not_to_be_visible()
+        button(manager.get_by_role("navigation", name="团队工作台"), "会议").click()
     print("PASS host authorized automatic assignment for one project", flush=True)
 
     # Open the mobile personal workspace first. No reload or deep link after the event.
@@ -193,13 +274,33 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     manager.keyboard.press("Escape")
     expect(brief).not_to_be_visible()
     print("PASS meeting brief reflected the project task without other transcript lines", flush=True)
+    if project_connections:
+        soon = datetime.now(UTC) + timedelta(minutes=20)
+        calendar.call("/calendar", dict(externalId="budget-follow-up", seriesId="budget-reviews",
+                      organizerEmployeeId="E1", version=1, title="复核跟进", startsAt=soon.isoformat(),
+                      endsAt=(soon+timedelta(hours=1)).isoformat(), timeZone="Asia/Shanghai", cancelled=False))
     draft.click()
     manager.locator(".meeting-action").get_by_role("button", name="查看任务").click()
     panel = manager.locator(".tf-drawer:visible")
     expect(panel).to_contain_text("待认领")
     button(panel, "发布到 WeTask").click()
     expect(manager.locator(".connector-detail")).to_contain_text("OPS-1")
-    button(manager.locator(".el-dialog"), "取消").click()
+    if project_connections:
+        wetask = Client(port, "/internal/teamops/" + tenant + "/wetask", tokens["wetask"])
+        binding_path = base + "/projects/" + project + "/wetask-binding"
+        with manager.expect_response(lambda r: "/connectors/wetask/" in r.url and r.request.method == "POST") as sent:
+            button(manager.locator(".el-dialog:visible"), "确认发布").click()
+        assert sent.value.json()["state"] == "QUEUED"
+        assert not manager.request.get(binding_path).json()["editable"]
+        job = wetask.call("/claim", {})["job"]
+        assert job["payload"]["projectKey"] == "OPS-1" and job["payload"]["ownerEmployeeId"] == "E2"
+        receipt = dict(id=job["id"], lease=job["lease"], outcome="SENT", externalId="WT-budget")
+        assert wetask.call("/receipt", receipt)["state"] == "SENT"
+        assert not manager.request.get(binding_path).json()["editable"]
+        assert wetask.call("/claim", {})["job"] is None
+        print("PASS approved WeTask dispatch, receipt and protected project binding", flush=True)
+    else:
+        button(manager.locator(".el-dialog"), "取消").click()
     dashboard = manager.context.new_page()
     dashboard.on("pageerror", lambda error: errors.append(str(error)))
     dashboard.goto("/#/team?tenant=" + tenant)
@@ -224,11 +325,44 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     fits(manager)
     print("PASS manager received claim and 65% progress without refreshing", flush=True)
 
+    if project_connections:
+        link, = wetask.call("/links")["items"]
+        assert link["externalId"] == "WT-budget" and link["projectKey"] == "OPS-1"
+        update = dict(eventId="budget-76", externalId=link["externalId"], projectKey=link["projectKey"],
+                      employeeId="E2", sourceVersion=1, version=link["version"], action="PROGRESS",
+                      progress=76, note="第二轮核对完成")
+        assert wetask.call("/progress", update)["outcome"] == "APPLIED"
+        assert wetask.call("/progress", update)["outcome"] == "DUPLICATE"
+        expect(overall).to_contain_text("总进展 76%", timeout=12000)
+        expect(task).to_contain_text("第二轮核对完成", timeout=12000)
+        expect(panel.locator("progress")).to_have_attribute("value", "76", timeout=12000)
+        print("PASS one WeTask update reflected in both workbenches, replay ignored", flush=True)
+
     button(task, "更多操作").click()
     employee.get_by_role("menuitem", name="上报阻塞").click()
     task.get_by_label("遇到什么困难，需要谁协助？").fill("缺少字段映射")
     button(task, "确认上报阻塞").click()
     expect(dashboard.locator(".attention")).to_contain_text("1 项等我协调", timeout=12000)
+    if project_connections:
+        notices = manager.context.new_page()
+        notices.on("pageerror", lambda error: errors.append(str(error)))
+        notices.goto("/#/team?tenant=" + tenant)
+        button(notices, "通知").click()
+        item = notices.locator("button.notice")
+        item.filter(has_text="会前简报可查看").click()
+        summary = notices.get_by_role("dialog", name="会前简报", exact=True)
+        expect(summary).to_contain_text("预算复核")
+        notices.keyboard.press("Escape")
+        expect(summary).not_to_be_visible()
+        for label, key in [("任务有进展", "WEEK"), ("任务阻塞或逾期", "RISK")]:
+            button(notices, "通知").click()
+            with notices.expect_response(lambda r: "/tasks?" in r.url and "filter=" + key in r.url
+                                         and "projectId=" + project in r.url) as filtered:
+                item.filter(has_text=label).click()
+            assert filtered.value.json()["total"] == 1
+            expect(notices.get_by_role("dialog", name="通知", exact=True)).not_to_be_visible()
+        notices.close()
+        print("PASS automatic brief, progress and risk notifications opened the right project", flush=True)
     button(panel, "协调意见").click()
     panel.get_by_label("协调意见", exact=True).fill("请数据组提供字段映射")
     button(panel, "确认协调意见").click()
@@ -250,6 +384,8 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     expect(task).to_contain_text("已验收", timeout=12000)
     assert manager.request.get(base + "/tasks").json()["total"] == 1
     expect(overall).to_contain_text("已验收 1 / 1 项", timeout=12000)
+    if project_connections:
+        assert manager.request.get(binding_path).json()["editable"]
     assert not errors, errors
     print("PASS independent acceptance reached the employee's task", flush=True)
 
@@ -261,6 +397,7 @@ def main():
     parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
     parser.add_argument("--chromium", help="Optional path to a local Chromium executable")
     parser.add_argument("--chat", action="store_true", help="Also test one-shot relay, requires cryptography")
+    parser.add_argument("--project-connections", action="store_true", help="Bind a permitted WeTask project in the browser")
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
         parser.error("Build the backend JAR and frontend first, then run without -O")
@@ -271,14 +408,23 @@ def main():
         with backend(args.java, args.jar.resolve(), work, passwords[0]) as port:
             tenant, project = helpers["bootstrap"](port, *passwords)
         policy = helpers["write_policy"](work, tenant, project, tokens)
-        if args.chat:
+        if args.chat or args.project_connections:
             settings = json.loads(policy.read_text(encoding="utf-8"))
-            settings["tenants"][tenant]["chatEnabled"] = True
+            organization = settings["tenants"][tenant]
+            if args.chat:
+                organization["chatEnabled"] = True
+            if args.project_connections:
+                # Run the regular notification scheduler on a shorter interval in this disposable app only.
+                (work / "application.properties").write_text(
+                    "finflow.teamops.scan-start-ms=1000\nfinflow.teamops.scan-ms=1000\n", encoding="utf-8")
+                del organization["projects"]
+                organization["wetaskProjects"] = {"OPS-1": "预算项目"}
             policy.write_text(json.dumps(settings), encoding="utf-8")
         with backend(args.java, args.jar.resolve(), work, passwords[0], policy) as port, sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=args.chromium)
             try:
-                verify(browser, args.dist.resolve(), port, tenant, project, passwords, tokens, check_chat if args.chat else None)
+                verify(browser, args.dist.resolve(), port, tenant, project, passwords, tokens,
+                       check_chat if args.chat else None, args.project_connections)
             finally:
                 browser.close()
 

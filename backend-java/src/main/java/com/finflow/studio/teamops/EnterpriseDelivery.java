@@ -77,9 +77,14 @@ public class EnterpriseDelivery {
             return new Preview("UNAVAILABLE",false,"",0,"",List.of(),"","","",null);
         var last = latest(tenant,provider,object);
         String state = last == null ? "READY" : last.effective();
-        if ("wetask".equals(provider) && !db.queryForList(
-                "select 1 from team_connector_link where tenant_id=? and task_id=?",tenant,object).isEmpty()) {
-            state = "LINKED";
+        String project = plan.project();
+        if ("wetask".equals(provider)) {
+            var linked = db.queryForList("select project_key from team_connector_link where tenant_id=? and task_id=?",
+                    String.class,tenant,object);
+            if (!linked.isEmpty()) {
+                state = "LINKED";
+                project = linked.getFirst(); // Historical deliveries retain their exact destination.
+            }
         } else if ("outlook".equals(provider) && "SENT".equals(state) && plan.version() > last.version()) {
             state = "READY"; // A correction is an independent, versioned approval.
         }
@@ -87,7 +92,7 @@ public class EnterpriseDelivery {
         if (!plan.available() && state.equals("READY")) state = "UNAVAILABLE";
         return new Preview(state,canSend,plan.reason(),plan.version(),canSend ? approvalFingerprint(plan,last) : "",
                 canSend ? plan.recipients() : List.of(),canSend ? plan.subject() : "",canSend ? plan.body() : "",
-                plan.project(),last == null || "READY".equals(state) ? null : last.updated());
+                project,last == null || "READY".equals(state) ? null : last.updated());
     }
 
     @Transactional

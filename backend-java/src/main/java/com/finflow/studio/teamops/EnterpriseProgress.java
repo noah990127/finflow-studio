@@ -28,15 +28,17 @@ public class EnterpriseProgress {
     private static final Set<String> LINKABLE = Set.of("PENDING_CLAIM","IN_PROGRESS","BLOCKED","RETURNED_FOR_REVISION");
     private final JdbcTemplate db;
     private final EnterprisePolicy policy;
+    private final EnterpriseProjectBindings bindings;
     private final TeamDirectory directory;
     private final TaskService tasks;
     private final TeamEvents events;
     private final ObjectMapper json;
 
     public EnterpriseProgress(JdbcTemplate db, EnterprisePolicy policy, TeamDirectory directory,
-                              TaskService tasks, TeamEvents events, ObjectMapper json) {
+                              TaskService tasks, TeamEvents events, ObjectMapper json, EnterpriseProjectBindings bindings) {
         this.db = db;
         this.policy = policy;
+        this.bindings = bindings;
         this.directory = directory;
         this.tasks = tasks;
         this.events = events;
@@ -45,7 +47,12 @@ public class EnterpriseProgress {
 
     public record State(boolean linked, boolean canLink, String externalId, String projectKey, Instant linkedAt,
                         Instant syncedAt, Long sourceVersion, String lastAction, boolean needsReconciliation) {}
-    public record Attach(String externalId, long version, String requestId, boolean confirmed) {}
+    public record Attach(String externalId, long version, String requestId, boolean confirmed,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String projectKey) {
+        public Attach(String externalId, long version, String requestId, boolean confirmed) {
+            this(externalId, version, requestId, confirmed, null);
+        }
+    }
     private record Binding(String taskId, Attach request) {}
     public record Link(String taskId, String externalId, String employeeId, String projectKey, Instant linkedAt,
                        long version, String status, Long sourceVersion, boolean needsReconciliation,
@@ -78,30 +85,34 @@ public class EnterpriseProgress {
             rs.getObject("source_version",Long.class),TaskQuery.instant(rs,"received_at"),TaskRules.clean(rs.getString("action")),
             rs.getInt("progress"),TaskQuery.instant(rs,"updated_at"),rs.getObject("task_version",Long.class));
 
-    private boolean matches(String tenant, Current c, Set<String> eligibleOwners) {
+    private record Access(Set<String> owners, String projectKey) {}
+
+    private Access access(String tenant, Current c) {
+        return new Access(directory.eligibleMembers(tenant,c.unitId,c.projectId), bindings.projectKey(tenant,c.projectId));
+    }
+
+    private boolean matches(String tenant, Current c, Access access) {
         try {
-            return policy.enabled(tenant,"wetask") && eligibleOwners.contains(c.owner)
-                    && policy.username(tenant,c.employeeId).equals(c.owner)
-                    && policy.projectKey(tenant,c.projectId).equals(c.projectKey);
+            return !access.projectKey.isEmpty() && access.projectKey.equals(c.projectKey)
+                    && access.owners.contains(c.owner) && policy.username(tenant,c.employeeId).equals(c.owner);
         } catch (AccessDeniedException unmapped) {
             return false;
         }
     }
 
-    private boolean canLink(String tenant, Task task) {
+    private String linkTarget(String tenant, Task task) {
         if (!policy.enabled(tenant,"wetask") || task.projectId.isEmpty() || !LINKABLE.contains(task.status)
-                || !directory.scope(tenant).manages(task.unitId,task.projectId)) return false;
+                || !directory.scope(tenant).manages(task.unitId,task.projectId)) return "";
         try {
-            policy.projectKey(tenant,task.projectId);
             policy.employeeId(tenant,task.owner);
             directory.requireMember(tenant,task.owner,task.unitId,task.projectId);
         } catch (AccessDeniedException unmapped) {
-            return false;
+            return "";
         }
         return db.queryForList("""
                 select 1 from team_connector_job where tenant_id=? and provider='wetask' and object_id=?
                   and state in ('QUEUED','LEASED','UNCERTAIN','SENT')
-                """,tenant,task.id).isEmpty();
+                """,tenant,task.id).isEmpty() ? bindings.projectKey(tenant,task.projectId) : "";
     }
 
     @GetMapping(UI)
@@ -110,13 +121,13 @@ public class EnterpriseProgress {
         var task = tasks.detail(tenant,id).task();
         var links = db.query(LINKS + " and l.task_id=?",ROW,tenant,id);
         if (links.isEmpty()) {
-            boolean allowed = canLink(tenant,task);
-            return new State(false,allowed,"",allowed ? policy.projectKey(tenant,task.projectId) : "",
+            String key = linkTarget(tenant,task);
+            return new State(false,!key.isEmpty(),"",key,
                     null,null,null,"",false);
         }
         var c = links.getFirst();
         return new State(true,false,c.externalId,c.projectKey,c.linkedAt,c.syncedAt,c.sourceVersion,c.action,
-                !matches(tenant,c,directory.eligibleMembers(tenant,c.unitId,c.projectId)));
+                !matches(tenant,c,access(tenant,c)));
     }
 
     @PostMapping(UI)
@@ -128,15 +139,20 @@ public class EnterpriseProgress {
         var task = tasks.detail(tenant,id).task();
         directory.scope(tenant).requireManage(task.unitId,task.projectId);
         if (replay != null) return state(tenant,id);
-        if (task.version != request.version || !canLink(tenant,task) || !db.queryForList("""
+        String key = linkTarget(tenant,task);
+        // A change to the project binding does not increment the task version. Legacy requests with
+        // no displayed key remain valid only for deployment-owned (fixed) destinations.
+        if (task.version != request.version || key.isEmpty()
+                || !(request.projectKey == null ? policy.fixedProject(tenant,task.projectId) : key.equals(request.projectKey))
+                || !db.queryForList("""
                 select 1 from team_connector_link where tenant_id=? and (task_id=? or external_id=?)
                 """,tenant,id,request.externalId).isEmpty())
-            throw new IllegalStateException("请核对任务版本、派单状态及已有 WeTask 关联");
+            throw new IllegalStateException("请核对任务版本、派单状态、项目绑定及已有 WeTask 关联");
         db.update("""
                 insert into team_connector_link(tenant_id,task_id,external_id,employee_id,project_key,linked_at)
                 values(?,?,?,?,?,?)
                 """,tenant,id,request.externalId,policy.employeeId(tenant,task.owner),
-                policy.projectKey(tenant,task.projectId),Timestamp.from(Instant.now()));
+                key,Timestamp.from(Instant.now()));
         events.emit(tenant,request.requestId,"connector",id,"LINK_WETASK",Map.of("version",task.version),List.of());
         return state(tenant,id);
     }
@@ -150,11 +166,10 @@ public class EnterpriseProgress {
             throw new IllegalArgumentException("分页参数不正确");
         var rows = db.query(LINKS + " and l.task_id>? order by l.task_id limit ?",ROW,tenant,after,size+1);
         record Scope(String unit, String project) {}
-        var eligible = new HashMap<Scope,Set<String>>();
+        var eligible = new HashMap<Scope,Access>();
         var items = rows.stream().limit(size).map(c -> {
-            var owners = eligible.computeIfAbsent(new Scope(c.unitId,c.projectId),
-                    s -> directory.eligibleMembers(tenant,s.unit,s.project));
-            boolean authorized = matches(tenant,c,owners);
+            var access = eligible.computeIfAbsent(new Scope(c.unitId,c.projectId), s -> access(tenant,c));
+            boolean authorized = matches(tenant,c,access);
             String source = Objects.equals(c.appliedVersion,c.version) ? "WETASK" : "LOCAL";
             return new Link(c.taskId,c.externalId,c.employeeId,c.projectKey,c.linkedAt,c.version,c.status,c.sourceVersion,
                     !authorized,authorized ? c.progress : null,authorized ? c.updatedAt : null,authorized ? source : null);
@@ -178,7 +193,7 @@ public class EnterpriseProgress {
         var c = db.query(LINKS + " and l.external_id=?",ROW,tenant,change.externalId).stream()
                 .findFirst().orElseThrow(TeamDirectory::denied);
         if (!c.employeeId.equals(change.employeeId) || !c.projectKey.equals(change.projectKey)
-                || !matches(tenant,c,directory.eligibleMembers(tenant,c.unitId,c.projectId)))
+                || !matches(tenant,c,access(tenant,c)))
             throw TeamDirectory.denied();
 
         String hash = digest(change);

@@ -149,13 +149,15 @@ class TeamDeviceResults {
         var result=new ArrayList<Item>();
         for (var row:rows) {
             String id=field(row,"id",128), title=field(row,"title",200);
-            check(row.size()==3 && identifier(id) && ids.add(id) && title.chars().noneMatch(Character::isISOControl),
+            String series=row.has("seriesId") ? field(row,"seriesId",128) : null;
+            check((series==null ? row.size()==3 : row.size()==4 && identifier(series))
+                    && identifier(id) && ids.add(id) && title.chars().noneMatch(Character::isISOControl),
                     "请检查会议编号与标题");
             try {
                 var held=OffsetDateTime.parse(field(row,"heldAt",50));
                 // The exporting machine may be in another time zone.
                 check(Math.abs(held.toLocalDate().toEpochDay()-date.toEpochDay())<=1,"会议时间与所选日期不符");
-                result.add(new Item(id,title,held.toInstant()));
+                result.add(new Item(id,title,held.toInstant(),series));
             } catch (DateTimeException ex) { throw new IllegalArgumentException("请检查会议时间"); }
         }
         return json.writeValueAsString(result);

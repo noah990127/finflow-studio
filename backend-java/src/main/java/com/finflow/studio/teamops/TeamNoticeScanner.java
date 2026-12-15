@@ -30,10 +30,13 @@ public class TeamNoticeScanner {
     private final TeamEvents events;
     private final TaskService tasks;
     private final TeamDecisions decisions;
+    private final TeamSubscriptionScanner subscriptions;
     private final AtomicBoolean running = new AtomicBoolean();
 
     public TeamNoticeScanner(JdbcClient db, TransactionTemplate tx, TeamNoticePolicy policy,
-                             TeamDirectory directory, TeamEvents events, TaskService tasks, TeamDecisions decisions) {
+                             TeamDirectory directory, TeamEvents events, TaskService tasks, TeamDecisions decisions,
+                             TeamSubscriptionScanner subscriptions) {
+        this.subscriptions = subscriptions;
         this.decisions = decisions;
         this.db = db;
         this.tx = tx;
@@ -106,6 +109,7 @@ public class TeamNoticeScanner {
         }
         milestones(tenant, now);
         decisionDeadlines(tenant, now);
+        subscriptions.scan(tenant, now);
     }
 
     private <T> void pending(String tenant, Map<String,T> candidates, BiConsumer<String,T> work) {

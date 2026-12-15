@@ -41,6 +41,7 @@ const summaries = computed(() => data.value?.rows.filter(row => !row.policy.enab
 const kinds: Record<string,string> = {
   agent: 'Agent 调用', agent_policy: '策略', audit: '审计', task: '任务', project: '项目', meeting: '会议',
   decision: '决策', intake: '交办', objective: '目标', tenant: '组织', unit: '部门', member: '成员',
+  calendar_binding: '日程关联', wetask_binding: 'WeTask 项目', device: '桌面助手',
   playbook: '方法', notice: '提醒', connector: '连接', meeting_rule: '会议规则',
 }
 const outcomes: Record<string,string> = {
@@ -49,6 +50,8 @@ const outcomes: Record<string,string> = {
 }
 const actions: Record<string,string> = {
   ALLOW:'允许调用', PAUSE:'暂停调用', EXPORT:'导出记录', CREATE:'创建', UPDATE:'更新', ADD:'新增',
+  PROJECT_BRIEF:'会前提醒', PROJECT_PROGRESS:'项目进度提醒', PROJECT_RISK:'项目风险提醒',
+  BIND:'绑定项目', CLEAR:'解除关联', SUBSCRIPTIONS:'设置项目提醒', MEETING_BOUND:'关联会议', MEETING_UNBOUND:'解除会议关联',
   CLAIM:'认领', ACCEPT:'验收', SUBMIT:'提交', CONFIRM:'确认', CANCEL:'取消', PROGRESS:'更新进度', ASSIGN:'指派',
 }
 function blankFilters() {

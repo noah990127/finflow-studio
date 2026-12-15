@@ -2,11 +2,24 @@
 
 负责人在 WeTask 更新一次，Databuddy 将同一条进展写入任务历史、待办和领导看板。企业内网适配器须能读取经核验的操作人、项目、任务 ID 和有序变更记录。本文描述 Databuddy 的接收协议。企业 MCP 的工具名、字段、权限和事件顺序仍需按[企业接入说明](teamops-enterprise.md)在内网确认。
 
-## 建立关联
+## 绑定项目
+
+管理员先按[企业连接策略](teamops-policy.md)配置固定映射或授权可选目标。项目负责人及其他有项目管理权限的人员可在[项目连接](teamops-project-connections.md)绑定一次，后续发布和手工关联都会核对该目标。绑定本身不会创建或批量发布任务。
+
+使用登录会话访问 `/api/teamops/{tenant}/projects/{projectId}/wetask-binding`。读写均要求项目在当前用户的 `managedProjects` 内。
+
+- GET 返回 `enabled`、`editable`、`reason`、`source`、`projectKey`、`projectName`、`version` 和 `options`。来源 `STATIC` 表示管理员固定，`SELECTED` 表示项目内选择，`NONE` 表示无可用绑定。每个选项包含 `projectKey` 和 `projectName`。原目标被撤权后，`SELECTED` 仍保留，键和名称置空。请按 `reason` 提示处理。
+- 仅在 `editable` 为真时，向同一路径 POST `{"projectKey":"P01","version":0,"confirmed":true,"requestId":"bind-01"}`。选择或更换时使用选项中的键，解除时传空串。使用 GET 返回的**绑定版本**，首次为 0，每次修改递增，解除后继续计数。成功返回最新状态，并记录 `wetask_binding` 审计事件。
+- 未授权的目标返回 HTTP 403。版本过期、目标已占用或有排队、派送中、结果待核对的派单时，修改会返回 HTTP 409。已有任务关联时，须先验收通过或取消相关任务才能更换或解除绑定。历史关联保留原项目键。
+
+## 关联单个任务
 
 - 发布新任务后，收到成功的派单回执才建立关联。已有 WeTask 任务可由有管理权限的人员在任务详情核对项目、负责人和外部任务编号，选择「关联已有任务」并确认。手动关联不发起远程建单，服务端也不会向企业查询编号。
 - 每个组织内，本地任务与 WeTask 编号一一对应。仅允许已指派且处于待认领、执行中、受阻或退回修改状态的任务关联，且项目和当前负责人都有配置映射。若已排队、派送中、结果待核对或已发送，须先核查原派单。
-- 任务详情的 `GET /api/teamops/{tenant}/tasks/{id}/external-progress` 使用登录会话和当前任务权限。返回 `linked`、`canLink`、`externalId`、`projectKey`、`linkedAt`、`syncedAt`、`sourceVersion`、`lastAction`、`needsReconciliation`。未回传时同步时间和源版本为空。向同一路径 POST `{"externalId":"WT-18","version":4,"confirmed":true,"requestId":"…"}` 完成关联。重复提交须保留原请求编号和内容。
+- 任务详情的 `GET /api/teamops/{tenant}/tasks/{id}/external-progress` 使用登录会话和当前任务权限。返回 `linked`、`canLink`、`externalId`、`projectKey`、`linkedAt`、`syncedAt`、`sourceVersion`、`lastAction`、`needsReconciliation`。未回传时同步时间和源版本为空。
+- `canLink` 为真时，向同一路径 POST `{"externalId":"WT-18","projectKey":"P01","version":4,"confirmed":true,"requestId":"link-01"}`。此处使用任务详情的**本地任务版本**，并原样传回 GET 显示的项目键。旧客户端仅在固定映射下可省略 `projectKey`。项目内选择的目标若缺少键或键已变化，返回 HTTP 409，须刷新后重新核对。
+
+上述两种 POST 每次操作都使用新的 `requestId`。若未收到响应，重试时保留原编号和全部请求内容。
 
 ## 内网适配器
 

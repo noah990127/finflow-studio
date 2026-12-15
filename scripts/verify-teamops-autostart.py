@@ -1,4 +1,4 @@
-"""Exercise the Linux per-user login item on loopback HTTPS with a disposable profile.
+"""Exercise Linux login startup and personal WeLink project bindings on loopback HTTPS.
 
 Build the Linux agent, Java 21 JAR and Vue app first. Run with Python 3.11+,
 Playwright Chromium, OpenSSL and gio, passing --agent /path/to/local-agent.
@@ -168,7 +168,130 @@ def pair(page, drawer, devices, desktop, origin):
     return path
 
 
-def verify(browser, origin, dist, password, desktop):
+def project_meetings(page, member, tenant, project, path, exports):
+    base = "/api/teamops/" + tenant
+    devices, meetings = base + "/devices", base + "/meetings"
+    nav = page.get_by_role("navigation", name="团队工作台")
+    panel = page.locator(".welink-project-meetings")
+    drawer = page.locator(".welink-assistant")
+
+    def open_project():
+        button(nav, "项目").click()
+        cards = page.get_by_role("article")
+        expect(button(cards, "项目连接")).to_have_count(2)
+        button(cards.filter(has=button(page, "验收项目")), "项目连接").click()
+        expect(panel).to_be_visible()
+
+    def close(surface):
+        page.keyboard.press("Escape")
+        expect(surface).not_to_be_visible()
+
+    def check_layout(surface):
+        for width in (360, 1280):
+            page.set_viewport_size({"width": width, "height": 840})
+            web["fits"](page)
+            assert surface.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+    def fetch(day, *titles):
+        drawer.get_by_label("会议日期").fill(day)
+        job = click_post(page, button(drawer, "获取会议列表"), path + "/jobs").json()["id"]
+        expect(drawer.locator(".source")).to_have_count(len(titles), timeout=25000)
+        listing, = [j for j in page.request.get(devices).json()["jobs"] if j["id"] == job]
+        assert listing["state"] == "SUCCEEDED" and listing["kind"] == "LIST"
+        assert {m["title"] for m in listing["meetings"]} == set(titles)
+        assert all("text" not in m for m in listing["meetings"])
+        return job, {m["id"]: m for m in listing["meetings"]}
+
+    def source(title):
+        return drawer.locator(".source").filter(has_text=title)
+
+    def bind(title, label, scope, meeting_id):
+        response = click_post(page, button(source(title), label), path + "/bindings")
+        body = response.request.post_data_json
+        assert body["confirmed"] and body["scope"] == scope and body["projectId"] == project
+        assert body["listJobId"] == first and body["meetingId"] == meeting_id
+        expect(source(title)).to_contain_text("已" + label + " · 验收项目")
+        return response.json()["id"]
+
+    # A different title in the same series must inherit. A matching title alone must not.
+    for item in (
+        dict(id="single", title="验收复盘", heldAt="2026-05-15T09:00:00+08:00", text="本次复盘记录"),
+        dict(id="review-1", title="研发周会", heldAt="2026-05-15T10:00:00+08:00", seriesId="weekly", text="首周讨论"),
+        dict(id="review-2", title="二期评审", heldAt="2026-05-22T10:00:00+08:00", seriesId="weekly", text="陈静：复核二期交付清单"),
+        dict(id="other", title="研发周会", heldAt="2026-05-22T11:00:00+08:00", text="同名会议记录"),
+    ):
+        (exports / (item["id"] + ".json")).write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+
+    close(drawer)
+    open_project()
+    button(panel, "从 WeLink 选择会议").click()
+    first, rows = fetch("2026-05-15", "验收复盘", "研发周会")
+    assert not rows["single"].get("seriesId") and rows["review-1"]["seriesId"] == "weekly"
+    expect(button(source("验收复盘"), "绑定整个周期")).to_have_count(0)
+    check_layout(drawer)
+    single = bind("验收复盘", "绑定本次", "OCCURRENCE", "single")
+    series = bind("研发周会", "绑定整个周期", "SERIES", "review-1")
+    close(drawer)
+    bound = panel.locator(".bound")
+    expect(bound.filter(has_text="验收复盘")).to_contain_text("本次会议")
+    expect(bound.filter(has_text="研发周会")).to_contain_text("整个周期")
+    check_layout(panel)
+    state = page.request.get(devices).json()
+    assert {b["id"]: b["projectId"] for b in state["bindings"]} == {single: project, series: project}
+    other = member.get(devices)
+    assert other.ok and not other.json().get("bindings")
+    assert all(j["kind"] == "LIST" for j in state["jobs"])
+    assert page.request.get(meetings).json()["total"] == 0
+    print("PASS mobile and desktop project picker, single and recurring bindings without transcript import", flush=True)
+
+    # Use the general import entry so the project drawer cannot preselect a project for us.
+    close(panel)
+    button(nav, "会议").click()
+    button(page, "从 WeLink 导入").click()
+    second, rows = fetch("2026-05-22", "二期评审", "研发周会")
+    assert rows["review-2"]["bindingId"] == series and not rows["other"].get("bindingId")
+    expect(source("二期评审")).to_contain_text("已绑定整个周期 · 验收项目")
+    expect(source("研发周会")).not_to_contain_text("已绑定")
+    button(source("二期评审"), "导入转写").click()
+    expect(drawer.locator(".import-project")).to_contain_text("验收项目")
+    expect(drawer.get_by_label("关联项目")).to_have_count(0)
+    generate = button(drawer, "生成私密草稿")
+    expect(generate).to_be_disabled()
+    drawer.get_by_label("我已获得转写内容的导入授权").check()
+    response = click_post(page, generate, path + "/jobs")
+    body = response.request.post_data_json
+    assert body["kind"] == "IMPORT" and body["consent"] and not body["allowModel"]
+    assert body["listJobId"] == second and body["meetingId"] == "review-2"
+    assert body["bindingId"] == series and body["projectId"] == project
+    button(drawer, "打开草稿").click(timeout=25000)
+    expect(page.locator(".meeting-content")).to_contain_text("复核二期交付清单")
+    record, = page.request.get(meetings).json()["items"]
+    detail = meetings + "/" + record["id"]
+    draft = page.request.get(detail).json()
+    assert draft["status"] == "DRAFT" and draft["projectId"] == project
+    assert "同名会议记录" not in str(draft) and "首周讨论" not in str(draft)
+    assert member.get(meetings).json()["total"] == 0 and member.get(detail).status == 403
+    assert page.request.get(base + "/tasks").json()["total"] == 0
+    print("PASS second meeting inherited by series, explicit consent and one owner-only draft in the chosen project", flush=True)
+
+    open_project()
+    for title, binding in (("验收复盘", single), ("研发周会", series)):
+        row = bound.filter(has_text=title)
+        button(row, "解除绑定").click()
+        click_post(page, button(row, "确认解除"), path + "/bindings/" + binding + "/remove")
+        expect(row).to_have_count(0)
+    state = page.request.get(devices).json()
+    assert not state.get("bindings")
+    assert not any(m.get("bindingId") or m.get("seriesBindingId") for j in state["jobs"] for m in j["meetings"])
+    saved = page.request.get(detail).json()
+    assert saved["projectId"] == project and saved["status"] == "DRAFT"
+    close(panel)
+    button(nav, "管理概览").click()
+    button(page, "WeLink 助手").click()
+    print("PASS removed both bindings, cleared cached matches and preserved the imported draft", flush=True)
+
+
+def verify(browser, origin, dist, password, desktop, member):
     errors = []
 
     def sign_in():
@@ -180,8 +303,10 @@ def verify(browser, origin, dist, password, desktop):
         return page.locator(".welink-assistant")
 
     page = sign_in()
-    with browser.new_context(base_url=origin) as member:
-        tenant, _ = device["setup"](page.request, member.request)
+    tenant, project = device["setup"](page.request, member)
+    # More than one managed project rules out an implicit single-project fallback.
+    device["post"](page.request, "/api/teamops/" + tenant + "/projects",
+                   device["approved"](name="对照项目", owner="organizer", memberIds=["alice"]))
     devices = "/api/teamops/" + tenant + "/devices"
     drawer = open_assistant(page)
     path = pair(page, drawer, devices, desktop, origin)
@@ -280,6 +405,7 @@ def verify(browser, origin, dist, password, desktop):
     pid = presence("LOGIN", refresh=False)
     listing("2026-05-14", "登录后周会")
     print("PASS XDG launch via GIO, fresh web sign-in and meeting list without re-pairing or refresh", flush=True)
+    project_meetings(page, member, tenant, project, path, desktop.profile / "exports")
 
     drawer.get_by_text("设备管理", exact=True).click()
     button(drawer, "撤销授权").click()
@@ -292,6 +418,7 @@ def verify(browser, origin, dist, password, desktop):
     desktop.command("forget")
     assert not desktop.installed.exists() and not (desktop.profile / "device.dat").exists()
     assert len(list((desktop.profile / "exports").glob("*.txt"))) == 2
+    assert len(list((desktop.profile / "exports").glob("*.json"))) == 4
     assert not errors, "Unexpected browser errors"
     print("PASS revocation stopped the helper and removed its entry, forget preserved exports", flush=True)
 
@@ -319,7 +446,8 @@ def main():
             with pw.chromium.launch(executable_path=args.chromium,
                                     args=["--ignore-certificate-errors-spki-list=" + pin]) as browser:
                 try:
-                    verify(browser, origin, args.dist.resolve(), password, desktop)
+                    with browser.new_context(base_url=origin) as member:
+                        verify(browser, origin, args.dist.resolve(), password, desktop, member.request)
                 finally:
                     if desktop.marker.exists():
                         desktop.command("pause")

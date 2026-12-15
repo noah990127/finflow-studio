@@ -20,10 +20,12 @@ class TeamDeviceController {
     record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint) {}
     private final TeamDevices devices;
     private final TeamDeviceQueue jobs;
+    private final TeamDeviceBindings bindings;
 
-    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs) {
+    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings) {
         this.devices=devices;
         this.jobs=jobs;
+        this.bindings=bindings;
     }
     @ModelAttribute
     void protect(HttpServletRequest request,HttpServletResponse response) {
@@ -53,6 +55,16 @@ class TeamDeviceController {
     @PostMapping(value="/{id}/jobs",consumes="application/json")
     Map<String,String> submit(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceQueue.Command command) {
         return Map.of("id",jobs.submit(tenant,id,command));
+    }
+    @PostMapping(value="/{id}/bindings",consumes="application/json")
+    Map<String,String> bind(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceBindings.Bind body) {
+        return Map.of("id",bindings.bind(tenant,id,body));
+    }
+    @PostMapping(value="/{id}/bindings/{bindingId}/remove",consumes="application/json")
+    Map<String,Boolean> remove(@PathVariable String tenant,@PathVariable String id,@PathVariable String bindingId,
+                               @RequestBody TeamDeviceBindings.Remove body) {
+        bindings.remove(tenant,id,bindingId,body);
+        return Map.of("ok",true);
     }
     @PostMapping(value="/jobs/{id}/cancel",consumes="application/json")
     Map<String,Boolean> cancel(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {

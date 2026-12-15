@@ -145,6 +145,37 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         devicePost("status", auth, "{}", 401);
     }
 
+    @Test void webBindingsUseOnlyMetadataFromTheApprovedDevice() throws Exception {
+        var tenant=post("/api/teamops/tenants",new TeamOrgService.CreateTenant("会议","bind-team",true)).get("id").asString();
+        var base="/api/teamops/"+tenant;
+        var project=post(base+"/projects",new TeamOrgService.EditProject("","周会项目","","default","例会",
+                "ACTIVE",List.of(),null,null,List.of(),0,0,"bind-project",true)).get("id").asString();
+        var path=base+"/devices";
+        assertThat(panel(path).has("bindings")).isFalse();
+        var code=post(path+"/pairing",Map.of("confirmed",true)).get("code").asString();
+        var secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"个人电脑",secret,List.of("LIST","IMPORT"),List.of()));
+        var device=paired.get("deviceId").asString();
+        String auth="Bearer "+device+"."+secret, url=path+"/"+device;
+        post(url+"/approve",Map.of("confirmed",true,"fingerprint",paired.get("fingerprint")));
+        var job=post(url+"/jobs",Map.of("requestId","weekly-list","confirmed",true,
+                "kind","LIST","date","2026-12-14")).get("id");
+        var lease=devicePost("claim",auth,"{}",200).at("/job/lease");
+        var row=Map.of("id","w1","title","周会","heldAt","2026-12-14T08:00:00Z","seriesId","s1");
+        devicePost("receipt",auth,json.writeValueAsString(Map.of("id",job,"lease",lease,"outcome","SUCCESS",
+                "result",Map.of("meetings",List.of(row)))),200);
+        var binding=post(url+"/bindings",Map.of("requestId","weekly-bind","confirmed",true,
+                "listJobId",job,"meetingId","w1","scope","SERIES","projectId",project,"unitId","")).get("id");
+        var panel=panel(path);
+        assertThat(panel.at("/bindings/0/id")).isEqualTo(binding);
+        assertThat(panel.at("/bindings/0/projectId").asString()).isEqualTo(project);
+        assertThat(panel.at("/bindings/0/title").asString()).isEqualTo("周会");
+        assertThat(panel.at("/jobs/0/meetings/0/seriesBindingId")).isEqualTo(binding);
+        assertThat(panel.at("/jobs/0/meetings/0/bindingId")).isEqualTo(binding);
+        post(url+"/bindings/"+binding.asString()+"/remove",Map.of("requestId","weekly-remove","confirmed",true));
+        assertThat(panel(path).at("/jobs/0/meetings/0")).isEqualTo(json.valueToTree(row));
+    }
+
     private URI wake() { return URI.create("wss://127.0.0.1:" + port + "/device/teamops/wake"); }
 
     private void denied(WebSocket.Builder builder, URI uri, int status) {

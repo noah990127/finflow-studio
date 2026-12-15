@@ -151,6 +151,50 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
         }
     }
 
+    private JsonNode calendarProject(String user, String project, String suffix, String body, int status) throws Exception {
+        var req = request("/api/teamops/dept/projects/" + project + "/calendar-bindings" + suffix)
+                .header("Cookie",AuthController.COOKIE_NAME + "=" + tokens.issue(user));
+        if (body != null) req.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        return send(req,status);
+    }
+
+    @Test void projectCalendarRetainsOverriddenSeriesAndCanWithdrawAfterCancellation() throws Exception {
+        String project = project("", "default", ""), special = project("", "default", "");
+        var appointment = EVENT.replace("cal-A","pcl-only").replace("日程标题","站会99%")
+                .replace("{","{\"seriesId\":\"pcl-cycle\",");
+        post(CALENDAR,OUTLOOK,appointment,200);
+        var options = calendarProject("default",project,"/options?search=99%25",null,200);
+        assertThat(options.at("/items/0/event/externalId").asString()).isEqualTo("pcl-only");
+        assertThat(options.at("/items/0/seriesBound").asBoolean()).isFalse();
+        assertThat(calendarProject("peer",project,"/options",null,200).toString()).doesNotContain("pcl-only");
+        calendarProject("default",project,"?page=0",null,400);
+        calendarProject("default","missing","",null,403);
+        bindAs("default",binding("pcl-only","SERIES",project,0),200);
+        assertThat(calendarProject("default",project,"",null,200).at("/items/0/nextAt").isTextual()).isTrue();
+        bindAs("default",binding("pcl-only","INSTANCE",special,0),200);
+        var options2 = calendarProject("default",project,"/options?search=99%25",null,200);
+        assertThat(options2.at("/items/0/seriesBound").asBoolean()).isTrue();
+        assertThat(options2.at("/items/0/instanceBound").asBoolean()).isTrue();
+        assertThat(calendarProject("default",project,"",null,200).at("/items/0/nextAt").isNull()).isTrue();
+        assertThat(calendarProject("peer",project,"",null,200).get("items").size()).isZero();
+        post(CALENDAR,OUTLOOK,"""
+                {"externalId":"pcl-only","organizerEmployeeId":"001","version":2,"cancelled":true}
+                """,200);
+        var clearedTitle = calendarProject("default",project,"",null,200).at("/items/0");
+        assertThat(clearedTitle.get("title").isNull()).isTrue();
+        String payload = """
+            {"targetId":"pcl-cycle","kind":"SERIES","confirmed":true,"version":1,"requestId":"clear-pcl"}
+            """;
+        calendarProject("peer",project,"/clear",payload,409);
+        calendarProject("default",special,"/clear",payload,409);
+        calendarProject("default",project,"/clear",payload.replace("true","false"),400);
+        calendarProject("default",project,"/clear",payload,200);
+        calendarProject("default",project,"/clear",payload,200);
+        calendarProject("default",project,"/clear",payload.replace("clear-pcl","stale-pcl"),409);
+        assertThat(calendarProject("default",project,"",null,200).get("items").size()).isZero();
+        assertThat(calendarProject("default",special,"",null,200).get("items").size()).isOne();
+    }
+
     @Test void instanceOverridesSeriesAndImportedTasksStayInTheirOriginalProject(
             @Autowired EnterpriseAutoAssign assignments) throws Exception {
         String group;

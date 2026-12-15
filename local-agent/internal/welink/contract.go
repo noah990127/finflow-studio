@@ -128,9 +128,10 @@ type identity struct {
 }
 
 type meeting struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	HeldAt string `json:"heldAt"`
+	ID       string  `json:"id"`
+	Title    string  `json:"title"`
+	HeldAt   string  `json:"heldAt"`
+	SeriesID *string `json:"seriesId,omitempty"`
 }
 type listing struct {
 	Meetings []meeting `json:"meetings"`
@@ -144,7 +145,8 @@ type delivery struct {
 
 func (m meeting) valid() bool {
 	_, err := time.Parse(time.RFC3339, m.HeldAt)
-	return err == nil && timePattern.MatchString(m.HeldAt) && validID(m.ID) && singleLine(m.Title, 200)
+	return err == nil && timePattern.MatchString(m.HeldAt) && validID(m.ID) && singleLine(m.Title, 200) &&
+		(m.SeriesID == nil || validID(*m.SeriesID))
 }
 
 func result(r request, raw []byte) (json.RawMessage, error) {

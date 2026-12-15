@@ -54,3 +54,21 @@ create table if not exists team_device_job (
 create unique index if not exists team_device_source on team_device_job(source_hash);
 create index if not exists team_device_queue on team_device_job(device_id,state,created_at);
 create index if not exists team_device_expiry on team_device_job(state,expires_at);
+
+-- A binding belongs to one personal grant. Keep only a digest of the external
+-- key and the selected meeting's label, never a copy of the list or transcript.
+create table if not exists team_device_binding (
+    id varchar(36) primary key,
+    tenant_id varchar(64) not null,
+    device_id varchar(36) not null,
+    binding_scope varchar(12) not null check(binding_scope in ('OCCURRENCE','SERIES')),
+    source_hash varchar(64) not null,
+    project_id varchar(64) not null,
+    unit_id varchar(64) not null,
+    title varchar(200) not null,
+    held_at timestamp with time zone not null,
+    created_at timestamp with time zone not null,
+    unique(device_id,source_hash),
+    foreign key(device_id) references team_device(id),
+    foreign key(tenant_id,project_id) references team_project(tenant_id,id)
+);

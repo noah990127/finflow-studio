@@ -26,14 +26,16 @@ final class EnterpriseDispatch {
     private final TeamMeetings meetings;
     private final TaskQuery tasks;
     private final EnterprisePolicy policy;
+    private final EnterpriseProjectBindings bindings;
     private final ObjectMapper json;
 
     EnterpriseDispatch(TeamDirectory directory, TeamMeetings meetings, TaskQuery tasks,
-                       EnterprisePolicy policy, ObjectMapper json) {
+                       EnterprisePolicy policy, EnterpriseProjectBindings bindings, ObjectMapper json) {
         this.directory = directory;
         this.meetings = meetings;
         this.tasks = tasks;
         this.policy = policy;
+        this.bindings = bindings;
         this.json = json;
     }
 
@@ -98,9 +100,10 @@ final class EnterpriseDispatch {
         if (task.projectId.isBlank()) return Plan.unavailable("需要已映射的团队项目");
         if (!directory.eligible(tenant, task.owner, task.unitId, task.projectId))
             return Plan.unavailable("负责人已不在项目范围内");
+        var project = bindings.projectKey(tenant, task.projectId);
+        if (project.isEmpty()) return Plan.unavailable("请先在团队项目中绑定已授权的 WeTask 项目");
         try {
             var employee = policy.employeeId(tenant, task.owner);
-            var project = policy.projectKey(tenant, task.projectId);
             var data = new Assignment(task.title, task.description, task.criteria, employee, project,
                     task.dueAt.toString(), task.priority);
             String body = "任务说明\n" + task.description + "\n\n验收标准\n" + task.criteria +
@@ -108,7 +111,7 @@ final class EnterpriseDispatch {
             return new Plan(task.version, fingerprint(tenant, "wetask", id, task.version, data),
                     List.of(task.owner + " (" + employee + ")"), task.title, body, employee, project, data, "");
         } catch (AccessDeniedException unmapped) {
-            return Plan.unavailable("请管理员核对项目和负责人的 WeTask 映射");
+            return Plan.unavailable("请管理员核对负责人的 WeTask 人员映射");
         }
     }
 

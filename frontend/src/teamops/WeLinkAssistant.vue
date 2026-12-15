@@ -13,7 +13,7 @@ import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
 import './forms.css'
 
-const props = defineProps<{ directory: Directory; actor: string }>()
+const props = defineProps<{ directory: Directory; actor: string; projectId?: string }>()
 const emit = defineEmits<{ close: []; meeting: [id: string] }>()
 const tenant = props.directory.tenant.id
 const origin = location.origin
@@ -41,7 +41,9 @@ const readError = ref('')
 const failure = ref('')
 const tasks = ref<InstanceType<typeof WeLinkTasks>>()
 const more = ref(false)
-const jobs = computed(() => state.value?.jobs.slice(0, more.value ? undefined : 4) ?? [])
+const history = computed(() => state.value?.jobs.filter(job => !props.projectId || job.kind === 'LIST'
+  || (job.kind === 'IMPORT' && job.projectId === props.projectId)) ?? [])
+const jobs = computed(() => history.value.slice(0, more.value ? undefined : 4))
 let timer: ReturnType<typeof setTimeout>
 let generation = 0
 let closed = false
@@ -156,6 +158,10 @@ async function queue(id: string, command: object) {
   if (id !== device.value?.id) return false
   return mutate(() => write(tenant, path(id) + '/jobs', command))
 }
+async function bind(id: string, command: object) {
+  if (!props.projectId || id !== device.value?.id) return false
+  return mutate(() => write(tenant, path(id) + '/bindings', command))
+}
 function cancel(id: string) {
   return mutate(() => post(tenant, '/devices/jobs/' + encodeURIComponent(id) + '/cancel', { confirmed: true }))
 }
@@ -172,7 +178,7 @@ async function addDevice() {
 </script>
 
 <template>
-  <el-drawer :model-value="true" title="WeLink 桌面助手" class="tf-drawer" append-to-body size="min(560px, 100vw)"
+  <el-drawer :model-value="true" :title="projectId ? '从 WeLink 选择会议' : 'WeLink 桌面助手'" class="tf-drawer" append-to-body size="min(560px, 100vw)"
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" :before-close="() => emit('close')">
     <div class="ux-surface tf-form tf-stack welink-assistant">
       <div ref="owner" class="tf-row tf-between identity">
@@ -272,7 +278,8 @@ async function addDevice() {
               </div>
             </details>
           </section>
-          <WeLinkTasks ref="tasks" :key="device.id" :directory="directory" :jobs="state.jobs" :device="device" :now="now" :queue="queue"/>
+          <WeLinkTasks ref="tasks" :key="device.id" :directory="directory" :jobs="state.jobs" :device="device" :now="now" :queue="queue"
+            :project-id="projectId" :bindings="state.bindings ?? []" :bind="bind"/>
         </template>
         <section v-if="jobs.length" class="tf-stack tf-section">
           <h3 class="ux-section-title">最近操作</h3>
@@ -295,7 +302,7 @@ async function addDevice() {
               @click="emit('meeting', job.meetingId)">打开草稿</button>
             <button v-else-if="device && usableList(job, device, now)" class="tf-link" @click="viewList(job)">查看列表</button>
           </article>
-          <button v-if="state.jobs.length > 4" class="tf-link" @click="more = !more">{{ more ? '收起' : '查看更多操作' }}</button>
+          <button v-if="history.length > 4" class="tf-link" @click="more = !more">{{ more ? '收起' : '查看更多操作' }}</button>
         </section>
         <details v-if="revoked.length" class="tf-section">
           <summary>已撤销的设备 · {{ revoked.length }}</summary>

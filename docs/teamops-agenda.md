@@ -41,6 +41,16 @@
 
 主持人登录后，在 Outlook 日程选择一次会议或整个系列，关联本人管理的项目。设置只保存在 TeamOps，不会改动 Outlook 邀请。**本次会议的选择优先于系列设置**。清除本次关联就恢复系列设置，清除系列关联仍保留其他场次各自的选择。系列设置也适用于之后同步的新场次。
 
+### 从项目查找和解除关联
+
+在[项目连接](teamops-project-connections.md)中操作，前缀为 `/api/teamops/{tenant}/projects/{projectId}/calendar-bindings`。所有操作按登录人、当前员工映射及项目管理权限检查。以下两个列表都从第 1 页开始，每页 20 条，返回 `items` 和 `more`。
+
+- `GET ?page=1` 列出该项目的绑定。每条返回 `kind`、`targetId`、`version`、`title`、`nextAt`。单独改绑的场次不计入原系列下次时间。没有后续场次时仍可解除。
+- `GET /options?page=1&search=预算` 搜索本人未结束、未取消的日程，标题按字面匹配，最多 200 字。每条返回下文定义的 `event` 以及 `instanceBound`、`seriesBound`。从项目选择时只新增空闲层级。要覆盖已有绑定，请去「会议」页核对。
+- 新增沿用下文的 `POST /api/teamops/{tenant}/calendar-binding`。解除时向项目路径下的 `/clear` POST 列表中的 `kind`、`targetId`、`version`，另加 `confirmed: true` 与唯一 `requestId`。即便日程已取消也可按绑定版本解除。重复请求沿用原请求号。
+
+### 从会议页管理关联
+
 先读取 `GET /api/teamops/{tenant}/agenda`。每条 `upcoming` 除标题、起止时间和时区外，还包括以下字段。
 
 | 字段 | 用途 |

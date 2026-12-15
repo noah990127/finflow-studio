@@ -6,12 +6,12 @@ import { uploadRecording } from './transcriptions'
 import { memberOptions } from './directory'
 import { defaultScope, inScope, message, recordingTypes, timeZone, toInstant, toLocal, transcriptTypes, validateAttachment } from './formSupport'
 import { meetingApi, type Meeting } from './meetingApi'
-import type { Directory } from './types'
+import type { Directory, Project } from './types'
 import ScopeFields from './ScopeFields.vue'
 
-const props = defineProps<{ tenant: string; directory: Directory; actor: string }>()
+const props = defineProps<{ tenant: string; directory: Directory; actor: string; project?: Project }>()
 const emit = defineEmits<{ captured: [meeting: Meeting]; queued: [id: string]; close: [] }>()
-const initial = defaultScope(props.directory, props.actor)
+const initial = props.project ? { unitId: props.project.unitId, projectId: props.project.id } : defaultScope(props.directory, props.actor)
 const unitId = ref(initial.unitId)
 const projectId = ref(initial.projectId)
 const text = ref('')
@@ -104,7 +104,7 @@ async function capture() {
           <input v-model="held" type="datetime-local" :title="timeZone" />
         </label>
       </div>
-      <ScopeFields v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory" />
+      <ScopeFields :fixed="!!project" v-model:unit-id="unitId" v-model:project-id="projectId" :directory="directory" />
       <div class="tf-field"><span>参会人（发布后可见原文和纪要）</span>
         <el-select-v2 v-model="participants" :options="people" multiple clearable filterable collapse-tags collapse-tags-tooltip
           aria-label="参会人" placeholder="可选，默认仅自己" no-match-text="未找到成员" no-data-text="该范围内没有可选成员" />

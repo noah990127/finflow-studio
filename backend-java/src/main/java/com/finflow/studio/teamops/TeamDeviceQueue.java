@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.RateLimitException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,27 +25,33 @@ class TeamDeviceQueue {
                    String kind,String date,String listJobId,String meetingId,
                    String projectId,String unitId,
                    @JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean consent,
-                   @JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean allowModel,String target,String text) {
+                   @JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean allowModel,String target,String text,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) String bindingId) {
         Command { consent=Boolean.TRUE.equals(consent); allowModel=Boolean.TRUE.equals(allowModel); }
     }
     record Order(String deviceId,Command command) {}
-    record Item(String id,String title,Instant heldAt) {}
-    record Info(String date,Item source,boolean allowModel,String text) {}
+    record Item(String id,String title,Instant heldAt,@JsonInclude(JsonInclude.Include.NON_NULL) String seriesId) {}
+    record Info(String date,Item source,boolean allowModel,String text,String bindingId) {}
     record Job(String id,String deviceId,String kind,String state,Instant createdAt,Instant expiresAt,
-               String date,String projectId,String meetingId,String title,String target,List<Item> meetings,String receipt) {}
-    record Panel(List<Summary> devices,List<Job> jobs) {}
+               String date,String projectId,String meetingId,String title,String target,
+               List<TeamDeviceBindings.Listed> meetings,String receipt) {}
+    record Panel(List<Summary> devices,List<Job> jobs,
+                 @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TeamDeviceBindings.Binding> bindings) {}
     record Lease(String id,String kind,String lease,Map<String,String> input) {}
     record Claim(String state,Lease job) {}
     record Work(String id,String kind,String state,String lease,Instant leaseUntil,Instant expiresAt,String project,
                 String unit,int projectVersion,String payload,String target,String resultHash) {}
     private final TeamDevices devices;
+    private final TeamDeviceBindings bindings;
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final JdbcTemplate db;
     private final ObjectMapper json;
 
-    TeamDeviceQueue(TeamDevices devices,TeamDirectory directory,TeamEvents events,JdbcTemplate db,ObjectMapper json) {
+    TeamDeviceQueue(TeamDevices devices,TeamDeviceBindings bindings,TeamDirectory directory,TeamEvents events,
+                    JdbcTemplate db,ObjectMapper json) {
         this.devices=devices;
+        this.bindings=bindings;
         this.directory=directory;
         this.events=events;
         this.db=db;
@@ -59,27 +66,38 @@ class TeamDeviceQueue {
                 instant(r,"lease_until"),instant(r,"expires_at"),r.getString("project_id"),r.getString("unit_id"),
                 r.getInt("project_version"),r.getString("payload"),r.getString("send_target"),r.getString("result_hash"));
     }
-    Panel panel(String tenant) {
+    @Transactional(readOnly=true)
+    public Panel panel(String tenant) {
         var user=devices.owner(tenant);
+        var scope=directory.scope(tenant);
         var list=devices.list(user);
         var now=Instant.now();
+        var index=bindings.index(user,scope,null,null);
         var jobs=db.query("""
-                select j.id,j.kind,j.device_id,j.state,j.created_at,j.expires_at,j.project_id,j.meeting_id,
-                  j.listing,j.send_target,j.receipt,j.payload from team_device_job j
-                join team_device d on j.device_id=d.id where d.tenant_id=? and d.username=?
+                select j.id,j.kind,j.device_id,j.state,j.created_at,j.expires_at,j.project_id,j.unit_id,j.meeting_id,
+                  j.listing,j.send_target,j.receipt,j.payload,d.state as device_state,d.expires_at as device_expiry,
+                  p.status as project_status from team_device_job j
+                join team_device d on j.device_id=d.id
+                left join team_project p on p.tenant_id=d.tenant_id and p.id=j.project_id
+                where d.tenant_id=? and d.username=?
                 and d.member_version=? and d.session_version=? order by j.created_at desc limit 40
                 """,(r,i)->{
             var expires=instant(r,"expires_at");
             var kind=r.getString("kind");
-            var info="{}".equals(r.getString("payload")) ? new Info("",null,false,"") :
+            var device=r.getString("device_id");
+            var project=r.getString("project_id");
+            boolean active="ACTIVE".equals(r.getString("device_state")) && instant(r,"device_expiry").isAfter(now);
+            boolean managed=active && "ACTIVE".equals(r.getString("project_status")) && scope.manages(r.getString("unit_id"),project);
+            var info="{}".equals(r.getString("payload")) ? new Info("",null,false,"",null) :
                     json.readValue(r.getString("payload"),Info.class);
-            var items="LIST".equals(kind) && expires.isAfter(now)
-                    ? List.of(json.readValue(r.getString("listing"),Item[].class)) : List.<Item>of();
-            return new Job(r.getString("id"),r.getString("device_id"),kind,r.getString("state"),
-                    instant(r,"created_at"),expires,blank(info.date()),r.getString("project_id"),r.getString("meeting_id"),
-                    info.source()==null ? "" : info.source().title(),r.getString("send_target"),items,r.getString("receipt"));
+            var items=active && "LIST".equals(kind) && expires.isAfter(now)
+                    ? Arrays.stream(json.readValue(r.getString("listing"),Item[].class))
+                        .map(item->index.describe(device,item)).toList() : List.<TeamDeviceBindings.Listed>of();
+            return new Job(r.getString("id"),device,kind,r.getString("state"),
+                    instant(r,"created_at"),expires,blank(info.date()),managed ? project : "",managed ? r.getString("meeting_id") : "",
+                    !managed || info.source()==null ? "" : info.source().title(),r.getString("send_target"),items,r.getString("receipt"));
         },tenant,user.actor(),user.member(),user.session());
-        return new Panel(list,jobs);
+        return new Panel(list,jobs,index.visible());
     }
 
     @Transactional
@@ -113,17 +131,13 @@ class TeamDeviceQueue {
                 project=blank(c.projectId());
                 unit=blank(c.unitId());
                 check(!project.isEmpty(),"请选择项目");
-                directory.scope(tenant).requireManage(unit,project);
-                version=projectVersion(tenant,project);
+                var scope=directory.scope(tenant);
+                scope.requireManage(unit,project);
+                version=bindings.projectVersion(tenant,project);
                 if (version<1) throw new IllegalStateException("项目未启用，请核对归属");
-                var list=db.queryForList("""
-                        select listing from team_device_job where id=? and device_id=? and kind='LIST'
-                        and state='SUCCEEDED' and expires_at>?
-                        """,String.class,blank(c.listJobId()),deviceId,time(now));
-                if (list.isEmpty()) throw new IllegalStateException("会议列表已失效，请重新查询");
-                source=Arrays.stream(json.readValue(list.getFirst(),Item[].class))
-                        .filter(m->m.id().equals(c.meetingId())).findFirst()
-                        .orElseThrow(()->new IllegalArgumentException("只能导入选定设备刚刚列出的会议"));
+                source=bindings.selected(device,c.listJobId(),c.meetingId());
+                if (!bindings.index(user,scope,deviceId,source).permits(deviceId,source,c.bindingId(),project,unit))
+                    throw new IllegalStateException("会议绑定与所选项目不一致或已失效，请刷新后重试");
                 // Scope deduplication to the web identity. Another owner must not be able to probe
                 // whether someone else has already prepared a private draft.
                 sourceKey=hash(tenant+"\n"+user.actor()+"\n"+source.id()+"\n"+source.heldAt());
@@ -145,7 +159,8 @@ class TeamDeviceQueue {
             }
             default -> throw new IllegalArgumentException("未知操作");
         }
-        var payload=json.writeValueAsString(new Info(date,source,c.allowModel() && source!=null,message));
+        var payload=json.writeValueAsString(new Info(date,source,c.allowModel() && source!=null,message,
+                source==null ? null : c.bindingId()));
         db.update("""
                 insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
                   send_target,created_at,expires_at) values(?,?,?,'QUEUED',?,?,?,?,?,?,?,?)
@@ -156,16 +171,16 @@ class TeamDeviceQueue {
         return id;
     }
 
-    private int projectVersion(String tenant,String id) {
-        return db.queryForList("select version from team_project where tenant_id=? and id=? and status='ACTIVE'",
-                Integer.class,tenant,id).stream().findFirst().orElse(-1);
-    }
     boolean permitted(Device device,Work work) {
         if (!device.active()) return false;
         if (!"IMPORT".equals(work.kind())) return true;
         var tenant=device.owner().tenant();
-        return projectVersion(tenant,work.project())==work.projectVersion()
-                && directory.scope(tenant).manages(work.unit(),work.project());
+        var scope=directory.scope(tenant);
+        var info=json.readValue(work.payload(),Info.class);
+        return bindings.projectVersion(tenant,work.project())==work.projectVersion()
+                && scope.manages(work.unit(),work.project())
+                && bindings.index(device.owner(),scope,device.id(),info.source())
+                    .permits(device.id(),info.source(),info.bindingId(),work.project(),work.unit());
     }
 
     @Transactional

@@ -216,6 +216,7 @@ public class TeamDevices {
     }
     private void invalidate(String id) {
         db.update("update team_device set state='REVOKED',secret_hash='',targets='[]' where id=?",id);
+        db.update("delete from team_device_binding where device_id=?",id);
         db.update("""
                 update team_device_job set state=case when kind='SEND' and state='RUNNING' then 'UNCERTAIN'
                   when state in ('RUNNING','QUEUED') then 'CANCELLED' else state end,

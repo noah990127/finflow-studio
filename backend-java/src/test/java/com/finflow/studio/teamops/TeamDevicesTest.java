@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.*;
 class TeamDevicesTest extends TeamDatabaseTest {
     @Autowired TeamDevices devices;
     @Autowired TeamDeviceQueue queue;
+    @Autowired TeamDeviceBindings bindings;
     @Autowired TeamDeviceResults results;
     @Autowired TeamMeetings meetings;
     @Autowired FixedAccountService accounts;
@@ -58,25 +59,41 @@ class TeamDevicesTest extends TeamDatabaseTest {
         return new Client(res.deviceId(),"Bearer "+res.deviceId()+"."+req.secret());
     }
     Command date() {
-        return new Command(uuid(),true,"LIST","2026-03-20",null,null,null,null,false,false,null,null);
+        return new Command(uuid(),true,"LIST","2026-03-20",null,null,null,null,false,false,null,null,null);
     }
     Command extract(String list,String id,boolean consent) {
-        return new Command(uuid(),true,"IMPORT",null,list,id,project,"",consent,false,null,null);
+        return new Command(uuid(),true,"IMPORT",null,list,id,project,"",consent,false,null,null,null);
     }
     Command send(String target) {
-        return new Command(uuid(),true,"SEND",null,null,null,null,null,null,null,target,"仅限内部资料");
+        return new Command(uuid(),true,"SEND",null,null,null,null,null,null,null,target,"仅限内部资料",null);
     }
     TeamDeviceResults.Receipt response(Lease lease,Object result) {
         return new TeamDeviceResults.Receipt(lease.id(),lease.lease(),"SUCCESS",json.valueToTree(result));
     }
     String list(Client c) {
+        return list(c,Map.of("id","mtg-1","title","季度复盘","heldAt","2026-03-20T10:00:00+08:00"));
+    }
+    String list(Client c,Map<String,String> item) {
         String id=queue.submit(tenant,c.id(),date());
         var lease=queue.claim(c.auth()).job();
-        var result=response(lease,Map.of("meetings",List.of(Map.of("id","mtg-1","title","季度复盘",
-                "heldAt","2026-03-20T10:00:00+08:00"))));
+        var result=response(lease,Map.of("meetings",List.of(item)));
         results.submit(c.auth(),result);
         results.submit(c.auth(),result);
         return id;
+    }
+    String seriesList(Client c) {
+        return list(c,Map.of("id","mtg-1","title","季度复盘","heldAt","2026-03-20T10:00:00+08:00","seriesId","Series-1"));
+    }
+    TeamDeviceBindings.Bind bind(String list,String scope,String target) {
+        return new TeamDeviceBindings.Bind(uuid(),true,list,"mtg-1",scope,target,"");
+    }
+    TeamDeviceBindings.Remove remove() { return new TeamDeviceBindings.Remove(uuid(),true); }
+    Command bound(String list,String id,String target,String binding) {
+        return new Command(uuid(),true,"IMPORT",null,list,id,target,"",true,false,null,null,binding);
+    }
+    String newProject(String owner) {
+        return org.project(tenant,new EditProject("","第二项目","",owner,"汇总","ACTIVE",List.of(other),
+                null,null,List.of(),0,0,uuid(),true)).id();
     }
     Job job(String id) {
         return queue.panel(tenant).jobs().stream().filter(j->j.id().equals(id)).findFirst().orElseThrow();
@@ -183,6 +200,149 @@ class TeamDevicesTest extends TeamDatabaseTest {
         try (var ignored=ActorContext.bind(other)) {
             assertThatThrownBy(()->meetings.detail(tenant,meeting.id)).isInstanceOf(AccessDeniedException.class);
         }
+    }
+
+    @Test void seriesPersistsAcrossListingsAndOccurrenceOverridesOnlyTheSameInstant() {
+        var c=pair();
+        var first=seriesList(c);
+        var command=bind(first,"SERIES",project);
+        String series=bindings.bind(tenant,c.id(),command);
+        assertThat(bindings.bind(tenant,c.id(),command)).isEqualTo(series);
+        var secondProject=newProject("default");
+        assertThatThrownBy(()->bindings.bind(tenant,c.id(),bind(first,"SERIES",secondProject)))
+                .isInstanceOf(IllegalStateException.class);
+        String once=bindings.bind(tenant,c.id(),bind(first,"OCCURRENCE",secondProject));
+        assertThat(queue.panel(tenant).bindings()).extracting(TeamDeviceBindings.Binding::id,TeamDeviceBindings.Binding::projectId)
+                .containsExactlyInAnyOrder(tuple(once,secondProject),tuple(series,project));
+        db.update("update team_device_job set expires_at=? where id=?",time(Instant.now().minusSeconds(1)),first);
+        queue.cleanup();
+        assertThat(job(first).meetings()).isEmpty();
+        String repeated=list(c,Map.of("id","mtg-1","title","改名","heldAt","2026-03-20T02:00:00Z","seriesId","Series-1"));
+        var item=job(repeated).meetings().getFirst();
+        assertThat(item.bindingId()).isEqualTo(once);
+        assertThat(item.seriesBindingId()).isEqualTo(series);
+        String later=list(c,Map.of("id","mtg-1","title","季度复盘","heldAt","2026-03-21T02:00:00Z","seriesId","Series-1"));
+        assertThat(job(later).meetings().getFirst().bindingId()).isEqualTo(series);
+        String unrelated=list(c,Map.of("id","mtg-99","title","季度复盘","heldAt","2026-03-20T02:00:00Z","seriesId","series-1"));
+        assertThat(job(unrelated).meetings().getFirst().bindingId()).isNull();
+        var unbind=remove();
+        bindings.remove(tenant,c.id(),once,unbind);
+        bindings.remove(tenant,c.id(),once,unbind);
+        assertThat(job(repeated).meetings().getFirst().bindingId()).isEqualTo(series);
+        bindings.remove(tenant,c.id(),series,remove());
+        assertThat(job(repeated).meetings().getFirst().bindingId()).isNull();
+        assertThat(queue.panel(tenant).bindings()).isEmpty();
+        assertThat(db.queryForList("select details from team_event where tenant_id=? and kind='device'",String.class,tenant)
+                .toString()).doesNotContain("季度复盘","mtg-1","Series-1");
+    }
+
+    @Test void bindingDoesNotAuthorizeImportAndCannotBeChangedWhileAnImportIsInFlight() {
+        var c=pair();
+        var first=seriesList(c);
+        var series=bindings.bind(tenant,c.id(),bind(first,"SERIES",project));
+        var secondProject=newProject("default");
+        String later=list(c,Map.of("id","next","title","晚会","heldAt","2026-03-21T02:00:00Z","seriesId","Series-1"));
+        assertThat(job(later).meetings().getFirst().bindingId()).isEqualTo(series);
+        assertThat(queue.claim(c.auth()).job()).isNull();
+        var noConsent=new Command(uuid(),true,"IMPORT",null,later,"next",project,"",false,false,null,null,series);
+        assertThatThrownBy(()->queue.submit(tenant,c.id(),noConsent)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->queue.submit(tenant,c.id(),extract(later,"next",true))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->queue.submit(tenant,c.id(),bound(later,"next",secondProject,series)))
+                .isInstanceOf(IllegalStateException.class);
+        var pending=queue.submit(tenant,c.id(),bound(first,"mtg-1",project,series));
+        var once=bindings.bind(tenant,c.id(),bind(first,"OCCURRENCE",secondProject));
+        assertThat(queue.claim(c.auth()).job()).isNull();
+        assertThat(job(pending).state()).isEqualTo("CANCELLED");
+        var running=queue.submit(tenant,c.id(),bound(first,"mtg-1",secondProject,once));
+        var lease=queue.claim(c.auth()).job();
+        bindings.remove(tenant,c.id(),once,remove());
+        results.submit(c.auth(),response(lease,Map.of("text","不能保存")));
+        assertThat(job(running).state()).isEqualTo("CANCELLED");
+        assertThat(db.queryForObject("select count(*) from team_meeting where tenant_id=?",Long.class,tenant)).isZero();
+        var id=queue.submit(tenant,c.id(),bound(later,"next",project,series));
+        var approved=queue.claim(c.auth()).job();
+        assertThat(approved.input()).containsExactly(entry("meetingId","next"));
+        results.submit(c.auth(),response(approved,Map.of("text","请员工下周一发出清单。")));
+        var draft=meetings.detail(tenant,job(id).meetingId());
+        assertThat(draft.projectId).isEqualTo(project);
+        assertThat(draft.status).isEqualTo("DRAFT");
+        assertThat(draft.linkedTasks).isEmpty();
+    }
+
+    @Test void bindingsRequireFreshOwnedListingAndNeverFollowAnotherGrant() {
+        var c=pair();
+        var spare=pair();
+        var legacy=list(c);
+        assertThat(json.valueToTree(job(legacy).meetings().getFirst()).size()).isEqualTo(3);
+        assertThatThrownBy(()->bindings.bind(tenant,c.id(),bind(legacy,"SERIES",project))).isInstanceOf(IllegalArgumentException.class);
+        var first=seriesList(c);
+        var valid=bind(first,"SERIES",project);
+        assertThatThrownBy(()->bindings.bind(tenant,spare.id(),valid)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->bindings.bind(tenant,c.id(),new TeamDeviceBindings.Bind(uuid(),true,first,
+                "outside","OCCURRENCE",project,""))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->bindings.bind(tenant,c.id(),new TeamDeviceBindings.Bind(uuid(),true,first,
+                "mtg-1","OCCURRENCE",project,"wrong"))).isInstanceOf(AccessDeniedException.class);
+        var id=bindings.bind(tenant,c.id(),valid);
+        assertThat(job(seriesList(spare)).meetings().getFirst().bindingId()).isNull();
+        assertThatThrownBy(()->bindings.remove(tenant,spare.id(),id,remove())).isInstanceOf(AccessDeniedException.class);
+        var secondTenant=org.create(new CreateTenant("外部",uuid(),true)).id();
+        assertThat(queue.panel(secondTenant).bindings()).isEmpty();
+        assertThatThrownBy(()->bindings.remove(secondTenant,c.id(),id,remove())).isInstanceOf(AccessDeniedException.class);
+        try (var ignored=ActorContext.bind(other)) {
+            var otherDevice=pair();
+            var otherList=seriesList(otherDevice);
+            assertThat(queue.panel(tenant).bindings()).isEmpty();
+            assertThatThrownBy(()->bindings.remove(tenant,c.id(),id,remove())).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->bindings.bind(tenant,otherDevice.id(),bind(otherList,"SERIES",project)))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        db.update("update team_device_job set expires_at=? where id=?",time(Instant.now().minusSeconds(10)),first);
+        assertThatThrownBy(()->bindings.bind(tenant,c.id(),bind(first,"OCCURRENCE",project)))
+                .isInstanceOf(IllegalStateException.class);
+        devices.revoke(tenant,c.id());
+        assertThat(queue.panel(tenant).bindings()).isEmpty();
+        assertThat(db.queryForList("select id from team_device_binding where device_id=?",c.id())).isEmpty();
+    }
+
+    @Test void lostProjectRightsHideTheExceptionWithoutFallingBackToTheSeries() {
+        String seriesProject=newProject(other), exceptionProject=newProject(other);
+        try (var ignored=ActorContext.bind(other)) {
+            var c=pair();
+            var list=seriesList(c);
+            var series=bindings.bind(tenant,c.id(),bind(list,"SERIES",seriesProject));
+            var once=bindings.bind(tenant,c.id(),bind(list,"OCCURRENCE",exceptionProject));
+            var id=queue.submit(tenant,c.id(),bound(list,"mtg-1",exceptionProject,once));
+            db.update("update team_project set owner='default' where tenant_id=? and id=?",tenant,exceptionProject);
+            assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain(once,exceptionProject);
+            var row=job(list).meetings().getFirst();
+            assertThat(row.bindingUnavailable()).isTrue();
+            assertThat(row.bindingId()).isNull();
+            assertThat(row.seriesBindingId()).isEqualTo(series);
+            assertThat(queue.claim(c.auth()).job()).isNull();
+            assertThat(job(id).state()).isEqualTo("CANCELLED");
+            assertThatThrownBy(()->queue.submit(tenant,c.id(),bound(list,"mtg-1",seriesProject,series)))
+                    .isInstanceOf(IllegalStateException.class);
+            var replacement=bindings.bind(tenant,c.id(),bind(list,"OCCURRENCE",seriesProject));
+            assertThat(job(list).meetings().getFirst().bindingId()).isEqualTo(replacement);
+            db.update("update team_project set status='PAUSED' where tenant_id=? and id=?",tenant,seriesProject);
+            assertThat(queue.panel(tenant).bindings()).isEmpty();
+            assertThat(job(list).meetings().getFirst().bindingUnavailable()).isTrue();
+            assertThatThrownBy(()->bindings.bind(tenant,c.id(),bind(list,"SERIES",seriesProject)))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test void optionalSeriesIdMustBeASafeOpaqueIdentifier() {
+        var c=pair();
+        queue.submit(tenant,c.id(),date());
+        var lease=queue.claim(c.auth()).job();
+        for (Object bad:Arrays.asList(null,1,"",".",".."," space","a/b","a".repeat(129))) {
+            var item=new HashMap<String,Object>(Map.of("id","m","title","周会","heldAt","2026-03-20T02:00:00Z"));
+            item.put("seriesId",bad);
+            assertThatThrownBy(()->results.submit(c.auth(),response(lease,Map.of("meetings",List.of(item)))))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(job(lease.id()).state()).isEqualTo("RUNNING");
     }
 
     @Test void staleReadLeaseCanBeRecoveredAndLateReplyRejected() {

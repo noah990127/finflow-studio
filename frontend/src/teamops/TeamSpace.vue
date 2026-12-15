@@ -10,6 +10,7 @@ import TeamNotices from './TeamNotices.vue'
 import TeamOrganization from './TeamOrganization.vue'
 import TeamProjects from './TeamProjects.vue'
 import MeetingsPanel from './MeetingsPanel.vue'
+import MeetingPrep from './MeetingPrep.vue'
 import TaskComposer from './TaskComposer.vue'
 import TaskDetailPanel from './TaskDetailPanel.vue'
 import TodayPanel from './TodayPanel.vue'
@@ -49,6 +50,10 @@ const taskFilter = ref('')
 const taskId = ref(props.initialTask)
 const meetingId = ref(props.initialMeeting)
 const assistant = ref(false)
+const briefProject = ref('')
+watch(directory, value => {
+  if (!value?.managedProjects.includes(briefProject.value)) briefProject.value = ''
+})
 const scope = ref<TaskScope>({})
 const compose = ref<(TaskScope & { parent?: Task; seed?: string; playbook?: PlaybookTask }) | null>(null)
 const issue = ref('')
@@ -218,7 +223,8 @@ function subtask(parent: Task) {
           </template>
         </nav>
         <TeamNotices :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
-          @meeting="meeting" @decision="decide" @org="navigate('org')" @project="navigate('projects'); projectId = $event"/>
+          @meeting="meeting" @decision="decide" @org="navigate('org')" @brief="briefProject = $event"
+          @progress="navigate('tasks', { projectId: $event }, 'WEEK')" @risk="navigate('tasks', { projectId: $event }, 'RISK')" @project="navigate('projects'); projectId = $event"/>
       </div>
     </div>
     <main class="frame">
@@ -250,6 +256,7 @@ function subtask(parent: Task) {
       <template v-else-if="tab === 'projects'">
         <p v-if="projectError" class="team-alert" role="alert">任务统计暂时不可用。{{ projectError }}</p>
         <TeamProjects :initial-objective="objectiveProject" :revision="snapshot" :directory="directory" :account="account" :groups="groups" :project-id="projectId" @clear="projectId = ''"
+          @task="inspect" @meeting="openDraft" @queued="navigate('meetings'); refresh()"
           @changed="refresh()" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       </template>
       <MeetingsPanel :key="tenant.id" v-else-if="tab === 'meetings'" :directory="directory" :tenant="tenant.id" :actor="account"
@@ -259,9 +266,11 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab + ':' + taskFilter + ':' + (scope.projectId ?? '')" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
+    <MeetingPrep v-if="briefProject && directory.managedProjects.includes(briefProject)" :directory="directory"
+      :project-id="briefProject" :revision="snapshot" @close="briefProject = ''" @task="briefProject = ''; inspect($event)"/>
     <WeLinkAssistant v-if="assistant" :directory="directory" :actor="account" @close="assistant = false" @meeting="openDraft"/>
     <el-dialog v-if="captureId" :model-value="true" title="整理为项目方法" width="min(720px, 96vw)"
       :close-on-click-modal="false" @close="captureId = ''">

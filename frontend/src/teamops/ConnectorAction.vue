@@ -106,7 +106,7 @@ async function confirm() {
   loading.value = false
   try {
     if (r.mode === 'link') {
-      progress.value = await write<ExternalProgress>(props.tenant, progressPath, linkCommand(externalId.value, r.version))
+      progress.value = await write<ExternalProgress>(props.tenant, progressPath, { ...linkCommand(externalId.value, r.version), projectKey: r.projectKey })
     } else {
       const command = deliveryCommand(r.preview, delivery.value, props.version)
       delivery.value = await write<Delivery>(props.tenant, deliveryPath, command)

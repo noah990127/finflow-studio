@@ -1,28 +1,43 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, CalendarDays, LockKeyhole, Send } from 'lucide-vue-next'
 import { message, toLocal } from './formSupport'
 import { dateTime } from './labels'
 import type { Directory } from './types'
 import {
-  canUse, importCommand, importProjects, pending, sendCommand, usableList,
-  type DesktopDevice, type DesktopJob, type MeetingSource, type MessagePreview,
+  bindingCommand, canUse, importCommand, importProjects, meetingOptions, pending, sendCommand, usableList,
+  type DesktopDevice, type DesktopJob, type MeetingBinding, type MeetingSource, type MessagePreview,
 } from './welink'
 
 // The parent keys this form by desktop. Draft text and consent never follow a device switch.
 const props = defineProps<{
   device: DesktopDevice; jobs: DesktopJob[]; directory: Directory; now: number
+  projectId?: string; bindings: MeetingBinding[]
   queue: (deviceId: string, command: object) => Promise<boolean>
+  bind: (deviceId: string, command: object) => Promise<boolean>
 }>()
 const date = ref(toLocal(new Date().toISOString()).slice(0, 10))
 const projects = computed(() => importProjects(props.directory))
+const pinned = computed(() => projects.value.find(p => p.id === props.projectId))
 const list = computed(() => props.jobs.find(job => job.date === date.value && usableList(job, props.device, props.now)))
+const rows = computed(() => list.value?.meetings.map(source => ({
+  source, ...meetingOptions(source, props.device.id, projects.value, props.bindings, props.projectId),
+})) ?? [])
 const fetching = computed(() => props.jobs.some(job => job.deviceId === props.device.id && job.kind === 'LIST'
   && job.date === date.value && pending(job)))
 const choice = shallowRef<{ listJobId: string; source: MeetingSource }>()
+const reviewed = computed(() => {
+  const saved = choice.value
+  if (!saved || list.value?.id !== saved.listJobId || !canUse(props.device, 'IMPORT')) return
+  const row = rows.value.find(r => r.source.id === saved.source.id)
+  if (row?.canImport && row.source.bindingId === saved.source.bindingId) return row
+})
 const project = ref('')
 const consent = ref(false)
 const allowModel = ref(false)
+watch(reviewed, current => {
+  if (!current) consent.value = allowModel.value = false
+})
 const composing = ref(!canUse(props.device, 'LIST'))
 const target = ref('')
 const text = ref('')
@@ -37,19 +52,30 @@ function viewList(day: string) {
 }
 defineExpose({ viewList })
 
-function selectMeeting(source: MeetingSource) {
-  if (!list.value) return
-  choice.value = { listJobId: list.value.id, source }
-  project.value = projects.value.length === 1 ? projects.value[0].id : ''
+async function bindMeeting(source: MeetingSource, scope: MeetingBinding['scope']) {
+  if (!list.value || !pinned.value) return
+  error.value = ''
+  try {
+    const command = bindingCommand(props.device, props.jobs, props.directory, list.value.id,
+      source.id, pinned.value.id, scope, props.bindings)
+    await props.bind(props.device.id, command)
+  } catch (e) { error.value = message(e) }
+}
+
+function selectMeeting(row: typeof rows.value[number]) {
+  if (!list.value || !row.canImport) return
+  choice.value = { listJobId: list.value.id, source: row.source }
+  project.value = row.project?.id ?? ''
   consent.value = allowModel.value = false
   error.value = ''
 }
 
 async function capture() {
-  if (!choice.value) return
+  if (!choice.value || !reviewed.value) return
   try {
     const command = importCommand(props.device, props.jobs, props.directory, choice.value.listJobId,
-      choice.value.source.id, project.value, consent.value, allowModel.value)
+      choice.value.source.id, props.projectId ?? project.value, consent.value, allowModel.value,
+      props.bindings, choice.value.source.bindingId ?? '')
     if (await props.queue(props.device.id, command)) viewList(date.value)
   } catch (e) { error.value = message(e) }
 }
@@ -67,7 +93,8 @@ async function confirmSend() {
 
 <template>
   <section class="tf-stack tf-section">
-    <template v-if="composing && canUse(device, 'SEND')">
+    <p v-if="projectId && !pinned" class="tf-alert" role="alert">项目已停用或管理权限已变更，请返回项目列表刷新后重试。</p>
+    <template v-else-if="!projectId && composing && canUse(device, 'SEND')">
       <div class="tf-row tf-between">
         <h3 class="ux-section-title">{{ preview ? '核对消息' : '发送消息' }}</h3>
         <button v-if="canUse(device, 'LIST')" class="tf-link" @click="viewList(date)"><ArrowLeft :size="15"/>会议列表</button>
@@ -109,27 +136,32 @@ async function confirmSend() {
         <strong>{{ choice.source.title }}</strong>
         <p class="ux-caption">{{ dateTime(choice.source.heldAt) }}</p>
       </div>
-      <label class="tf-field"><span>关联项目</span>
-        <select v-model="project">
-          <option disabled value="">选择你管理的项目</option>
-          <option v-for="item in projects" :key="item.id" :value="item.id">{{ item.name }}</option>
-        </select>
-      </label>
-      <p class="tf-hint"><LockKeyhole :size="14"/> 仅将这场会议的转写导入工作台。草稿仅你可见，发布和派单都需另行确认。排队最多 30 分钟。</p>
-      <label class="tf-check"><input v-model="consent" type="checkbox"/>我已获得转写内容的导入授权</label>
-      <label class="tf-check"><input v-model="allowModel" type="checkbox"/>允许使用组织配置的模型整理内容</label>
-      <div class="tf-buttons">
-        <button class="tf-btn primary" :disabled="!consent || !projects.some(p => p.id === project)" @click="capture">生成私密草稿</button>
-      </div>
+      <p v-if="!reviewed" class="tf-alert" role="alert">会议列表已过期或项目绑定已变更，请返回会议列表重新选择。</p>
+      <template v-else>
+        <p v-if="pinned || choice.source.bindingId" class="import-project">关联项目 · <strong>{{ reviewed.project?.name }}</strong></p>
+        <label v-else class="tf-field"><span>关联项目</span>
+          <select v-model="project" @change="consent = allowModel = false">
+            <option disabled value="">选择你管理的项目</option>
+            <option v-for="item in projects" :key="item.id" :value="item.id">{{ item.name }}</option>
+          </select>
+        </label>
+        <p class="tf-hint"><LockKeyhole :size="14"/> 仅将这场会议的转写导入工作台。草稿仅你可见，发布和派单都需另行确认。排队最多 30 分钟。</p>
+        <label class="tf-check"><input v-model="consent" type="checkbox"/>我已获得转写内容的导入授权</label>
+        <label class="tf-check"><input v-model="allowModel" type="checkbox"/>允许使用组织配置的模型整理内容</label>
+        <div class="tf-buttons">
+          <button class="tf-btn primary" :disabled="!consent || !projects.some(p => p.id === project)" @click="capture">生成私密草稿</button>
+        </div>
+      </template>
     </template>
     <template v-else-if="canUse(device, 'LIST')">
       <div class="tf-row tf-between">
         <h3 class="ux-section-title">WeLink 会议</h3>
-        <button v-if="canUse(device, 'SEND')" class="tf-link" @click="composing = true"><Send :size="15"/>发送消息</button>
+        <button v-if="!projectId && canUse(device, 'SEND')" class="tf-link" @click="composing = true"><Send :size="15"/>发送消息</button>
       </div>
+      <p v-if="pinned">绑定到「<strong>{{ pinned.name }}</strong>」。单次绑定优先于周期绑定。每场会议的转写都需你另行确认后才会导入。</p>
       <div class="tf-row list-query">
         <label class="tf-field"><span>会议日期</span>
-          <input v-model="date" type="date" min="1970-01-01" />
+          <input v-model="date" type="date" min="1970-01-01" @change="error = ''"/>
         </label>
         <button class="tf-btn primary" :disabled="!date || fetching" @click="queue(device.id, { kind: 'LIST', date, confirmed: true })">
           <CalendarDays :size="15"/>获取会议列表
@@ -140,18 +172,31 @@ async function confirmSend() {
         <p v-if="!list.meetings.length" class="tf-meta">当天没有可导入的会议。请切换日期或检查电脑上的 WeLink 数据源。</p>
         <template v-else>
           <p v-if="!projects.length" class="tf-alert">你还没有可管理的项目。请联系组织管理员分配项目后再导入转写。</p>
-          <div class="tf-stack results">
-            <div v-for="item in list.meetings" :key="item.id" class="tf-row tf-between source">
-              <div>
-                <strong>{{ item.title }}</strong>
-                <p class="ux-caption">{{ dateTime(item.heldAt) }}</p>
+          <div class="tf-stack results" :class="{ picker: pinned }">
+            <div v-for="row in rows" :key="row.source.id" class="tf-row tf-between source">
+              <div class="source-info">
+                <strong>{{ row.source.title }}</strong>
+                <p class="ux-caption">{{ dateTime(row.source.heldAt) }}<template v-if="row.source.seriesId"> · 周期会议</template></p>
+                <p v-if="row.occurrence" class="binding" role="status">已绑定本次 · {{ row.occurrence.name }}</p>
+                <p v-if="row.series" class="binding" role="status">已绑定整个周期 · {{ row.series.name }}</p>
+                <p v-if="row.unavailable" class="tf-alert">原项目已停用或你已无管理权限。请在可管理的项目中重新绑定本次会议。</p>
+                <p v-else-if="pinned && row.occurrence && row.occurrence.id !== pinned.id" class="tf-meta">如需更改本次绑定，请先到原项目解除。</p>
               </div>
-              <button v-if="projects.length && canUse(device, 'IMPORT')" class="tf-btn" @click="selectMeeting(item)">导入转写</button>
+              <div v-if="row.canBindOccurrence || row.canBindSeries || (row.canImport && canUse(device, 'IMPORT'))" class="tf-row">
+                <button v-if="row.canBindOccurrence" class="tf-btn" @click="bindMeeting(row.source, 'OCCURRENCE')">绑定本次</button>
+                <button v-if="row.canBindSeries" class="tf-btn" @click="bindMeeting(row.source, 'SERIES')">绑定整个周期</button>
+                <button v-if="row.canImport && canUse(device, 'IMPORT')" :class="pinned ? 'tf-link' : 'tf-btn'"
+                  @click="selectMeeting(row)">导入转写</button>
+              </div>
             </div>
           </div>
+          <details v-if="pinned && rows.some(row => !row.source.seriesId)">
+            <summary>为什么有些会议只能绑定本次？</summary>
+            <p>纯文本转写只支持单次绑定。要绑定整个周期，请确认同一周期的 JSON 转写文件包含相同的周期编号（<code>seriesId</code>），或请管理员核对 WeLink 接口返回的周期编号。</p>
+          </details>
         </template>
       </template>
-      <p v-else class="tf-meta">工作台只向你展示当天的会议主题和时间，列表最多保留 20 分钟。选中会议后再导入转写。</p>
+      <p v-else class="tf-meta">会议列表仅你可见，最多保留 20 分钟。选中会议后再导入转写。</p>
       <details v-if="!fetching && !list?.meetings.length">
         <summary>如何准备转写文件？</summary>
         <p>使用默认配置时，在电脑上的助手设置中查看转写文件夹，将获授权的 UTF-8 文本放入其中。按会议日期、时间和主题命名，例如 <code>2026-03-15_0930_产品周会.txt</code>，再查询对应日期。</p>
@@ -167,6 +212,12 @@ async function confirmSend() {
 .list-query label { flex: 1 1 144px; }
 .list-query button { min-height: 39px; }
 .results { max-height: max(180px, 40dvh); overflow-y: auto; padding: 4px; }
-.source > div { flex: 1 1 150px; min-width: 0; }
+.picker { container-type: inline-size; }
+.source-info { flex: 1 1 160px; min-width: 0; }
+.source > .tf-row { max-width: 100%; }
+.binding { color: var(--el-color-primary); }
+@container (max-width: 400px) {
+  .picker .source-info { flex-basis: 100%; }
+}
 .tf-pre { max-height: 32dvh; overflow: auto; }
 </style>

@@ -5,24 +5,33 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static com.finflow.studio.teamops.TeamSubscriptionScanner.*;
+
 /** A receipt is a pointer, not a grant. Reapply the current resource policy on every read and delivery. */
 @Service
 public class TeamNotices {
+    private static final Set<String> SUBSCRIPTIONS = Set.of(BRIEF, PROGRESS, RISK);
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final TaskService tasks;
     private final TeamMeetings meetings;
     private final TeamDecisions decisions;
     private final JdbcClient db;
+    private final TeamSubscriptionScanner subscriptions;
+    private final ObjectMapper json;
 
     public TeamNotices(TeamDirectory directory, TeamEvents events, TaskService tasks,
-                       TeamMeetings meetings, TeamDecisions decisions, JdbcClient db) {
+                       TeamMeetings meetings, TeamDecisions decisions, JdbcClient db,
+                       TeamSubscriptionScanner subscriptions, ObjectMapper json) {
+        this.subscriptions = subscriptions;
+        this.json = json;
         this.directory = directory;
         this.events = events;
         this.tasks = tasks;
@@ -83,6 +92,7 @@ public class TeamNotices {
             scan(directory.scope(tenant), noticeId, true, visible::addAll);
             // Decisions, coordination replies and private meeting appointments stay in-app.
             return visible.size() == 1 && !"decision".equals(visible.getFirst().kind())
+                    && !SUBSCRIPTIONS.contains(visible.getFirst().action())
                     && !Set.of("GUIDANCE","DEPUTY").contains(visible.getFirst().action());
         } catch (AccessDeniedException denied) {
             return false;
@@ -95,13 +105,14 @@ public class TeamNotices {
         Item last = null;
         for (;;) {
             var sql = """
-                    select n.id,n.created_at,n.read_at,e.actor,e.kind,e.aggregate_id,e.action,
+                    select n.id,n.created_at,n.read_at,e.actor,e.kind,e.aggregate_id,e.action,e.request_id,
+                           case when e.kind='notice' then e.details end as summary,
                            coalesce(t.title,m.title,p.name,d.question,'') as resource_title
                     from team_notice n
                     join team_event e on e.tenant_id=n.tenant_id and e.id=n.event_id
                     left join team_task t on e.kind='task' and e.tenant_id=t.tenant_id and e.aggregate_id=t.id
                     left join team_meeting m on e.kind='meeting' and e.tenant_id=m.tenant_id and e.aggregate_id=m.id
-                    left join team_project p on e.kind='project' and e.tenant_id=p.tenant_id and e.aggregate_id=p.id
+                    left join team_project p on e.kind in ('project','notice') and e.tenant_id=p.tenant_id and e.aggregate_id=p.id
                     left join team_decision d on e.kind='decision' and e.tenant_id=d.tenant_id and e.aggregate_id=d.id
                     where n.tenant_id=:tenant and n.recipient=:actor
                     """ + (id != null ? " and n.id=:id" : "") + (unreadOnly ? " and n.read_at is null" : "")
@@ -110,10 +121,24 @@ public class TeamNotices {
             var query = db.sql(sql).param("tenant", scope.tenant()).param("actor", scope.actor()).param("chunk", chunk);
             if (id != null) query.param("id", id);
             if (last != null) query.param("time", last.createdAt()).param("last", last.id());
-            var rows = query.query((r, i) -> new Item(r.getString("id"), r.getString("kind"),
-                    r.getString("aggregate_id"), r.getString("action"), r.getString("actor"),
-                    r.getTimestamp("created_at").toInstant(), r.getTimestamp("read_at") != null,
-                    title(r.getString("kind"), r.getString("action"), r.getString("resource_title")))).list();
+            var rows = query.query((r, i) -> {
+                String kind = r.getString("kind"), action = r.getString("action"), resource = r.getString("resource_title");
+                String label = title(kind,action,resource);
+                if ("notice".equals(kind) && SUBSCRIPTIONS.contains(action)) {
+                    var summary = json.readTree(r.getString("summary"));
+                    boolean visible = !BRIEF.equals(action)
+                            || subscriptions.mapped(scope,r.getString("request_id"),summary.path("grant").asString());
+                    if (visible) kind = "project";
+                    label = switch (action) {
+                        case BRIEF -> "会前简报可查看";
+                        case PROGRESS -> summary.path("count").asLong() + " 项任务有进展，其中 "
+                                + summary.path("accepted").asLong() + " 项已验收";
+                        default -> "新发现 " + summary.path("count").asLong() + " 项任务阻塞或逾期";
+                    } + " · " + resource;
+                }
+                return new Item(r.getString("id"),kind,r.getString("aggregate_id"),action,r.getString("actor"),
+                        r.getTimestamp("created_at").toInstant(),r.getTimestamp("read_at") != null,label);
+            }).list();
             var taskIds = rows.stream().filter(row -> row.kind().equals("task"))
                     .map(Item::aggregateId).collect(Collectors.toSet());
             var allowed = taskIds.isEmpty() ? Set.<String>of() : tasks.visibleIds(scope.tenant(), taskIds);
@@ -127,7 +152,8 @@ public class TeamNotices {
                 case "task" -> allowed.contains(row.aggregateId());
                 case "meeting" -> meetingAccess.contains(row.aggregateId());
                 case "decision" -> decisionAccess.contains(row.aggregateId());
-                case "project" -> scope.inProject(row.aggregateId());
+                case "project" -> SUBSCRIPTIONS.contains(row.action())
+                        ? scope.managedProjects().contains(row.aggregateId()) : scope.inProject(row.aggregateId());
                 case "member" -> scope.actor().equals(row.aggregateId());
                 default -> false;
             }).toList();

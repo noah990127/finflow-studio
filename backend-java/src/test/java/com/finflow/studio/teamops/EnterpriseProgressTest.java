@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 
 import static com.finflow.studio.teamops.TaskModels.*;
@@ -57,8 +58,11 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         Files.writeString(file,"""
                 {"tenants":{"alpha":{"wetaskToken":"%s","welinkToken":"%s",
                  "people":{"owner":{"employeeId":"E01"},"peer":{"employeeId":"E02"}},
-                 "projects":{"local":"P01","elsewhere":"P02"}},"beta":{"wetaskToken":"%s"}}}
-                """.formatted(TOKEN,WELINK,OTHER));
+                 "projects":{"local":"P01","elsewhere":"P02"},
+                 "wetaskProjects":{"A":"甲","B":"乙","C":"丙","D":"丁","E":"戊","RACE":"竞选"}},
+                 "beta":{"wetaskToken":"%s","wetaskProjects":{"OTHER":"其他组织","RACE":"另一组织"}},
+                 "empty":{"wetaskToken":"%s"}}}
+                """.formatted(TOKEN,WELINK,OTHER,key()));
         registry.add("finflow.teamops.connectors",file::toString);
     }
 
@@ -85,8 +89,12 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
     }
 
     private Task create() {
+        return create("local");
+    }
+
+    private Task create(String project) {
         try (var ignored = ActorContext.bind("default")) {
-            return tasks.create("alpha",new Input("核对结果","","","local",null,List.of(),"owner","default",
+            return tasks.create("alpha",new Input("核对结果","","",project,null,List.of(),"owner","default",
                     List.of(),"P2",Instant.now().plusSeconds(86400),"审核",null,null,key(),true)).task();
         }
     }
@@ -131,6 +139,171 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
     private void report(EnterpriseDelivery.Job job, String outcome, String external, boolean reconcile) {
         var receipt = new EnterpriseDelivery.Receipt(job.id(),job.lease(),outcome,external);
         delivery.complete("alpha","wetask",receipt,reconcile);
+    }
+
+    private String project(String id) {
+        db.update("""
+                insert into team_project(tenant_id,id,name,owner,goal,status,planned_progress,version)
+                values('alpha',?,'项目','peer','验收','ACTIVE',0,1)
+                """,id);
+        db.update("insert into team_project_member values('alpha',?,'owner'),('alpha',?,'peer')",id,id);
+        return "/api/teamops/alpha/projects/" + id + "/wetask-binding";
+    }
+
+    private ResultActions bind(String url, String user, String target, int version, String requestId) throws Exception {
+        var request = new EnterpriseProjectBindings.Edit(target,(long) version,requestId,true);
+        return mvc.perform(post(url).cookie(cookie(user)).contentType("application/json")
+                .content(json.writeValueAsBytes(request)));
+    }
+
+    @Test void missingConnectionsAndEmptyInventoriesAreReadOnly() throws Exception {
+        for (String tenant : List.of("offline", "empty")) {
+            String url = createTenantProject(tenant);
+            mvc.perform(get(url).cookie(cookie("default"))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.enabled").value(tenant.equals("empty")))
+                    .andExpect(jsonPath("$.options").isEmpty()).andExpect(jsonPath("$.editable").value(false))
+                    .andExpect(jsonPath("$.reason").isNotEmpty());
+            bind(url,"default","A",0,key()).andExpect(status().isForbidden());
+        }
+    }
+
+    private String createTenantProject(String tenant) {
+        db.update("""
+                insert into team_tenant(id,name,created_by,created_at,bootstrap_request)
+                values(?,'独立组织','default',current_timestamp,?)
+                """,tenant,key());
+        db.update("""
+                insert into team_member(tenant_id,username,display_name,role,position_name,enabled,version)
+                values(?,'default','管理员','ADMIN','',true,1)
+                """,tenant);
+        db.update("""
+                insert into team_project(tenant_id,id,name,owner,goal,status,planned_progress,version)
+                values(?,'one','独立项目','default','验收','ACTIVE',0,1)
+                """,tenant);
+        return "/api/teamops/" + tenant + "/projects/one/wetask-binding";
+    }
+
+    @Test void concurrentSelectionsOnlyReserveATargetOnceWithinEachTenant() throws Exception {
+        String first = project("one"), second = project("two");
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var jobs = List.of(first, second).stream().map(url -> (Callable<Integer>) () -> {
+                barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                return bind(url,"peer","RACE",0,key()).andReturn().getResponse().getStatus();
+            }).toList();
+            var results = pool.invokeAll(jobs);
+            assertThat(List.of(results.getFirst().get(),results.getLast().get())).containsExactlyInAnyOrder(200,409);
+        }
+        bind(createTenantProject("beta"),"default","RACE",0,key()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.projectName").value("另一组织"));
+    }
+
+    @Test void projectOwnersCanOnlyChooseDelegatedUnusedDestinationsAndClearWithCurrentVersion() throws Exception {
+        var url = project("selectable");
+        var another = project("second");
+        var fixed = "/api/teamops/alpha/projects/local/wetask-binding";
+        mvc.perform(get(url).header("Authorization",AUTH)).andExpect(status().isUnauthorized());
+        mvc.perform(get(url).cookie(cookie("owner"))).andExpect(status().isForbidden());
+        bind(url,"owner","A",0,key()).andExpect(status().isForbidden());
+        mvc.perform(get(fixed).cookie(cookie("default"))).andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.source").value("STATIC")).andExpect(jsonPath("$.projectKey").value("P01"));
+        bind(fixed,"default","",0,key()).andExpect(status().isForbidden());
+        var initial = mvc.perform(get(url).cookie(cookie("peer"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.editable").value(true)).andExpect(jsonPath("$.version").value(0))
+                .andExpect(jsonPath("$.source").value("NONE")).andReturn().getResponse().getContentAsString();
+        assertThat(initial).contains("\"projectKey\":\"A\"").doesNotContain(TOKEN,OTHER,"OTHER","P01","employeeId");
+        for (String id : List.of("P01","OTHER","arbitrary","A "))
+            bind(url,"peer",id,0,key()).andExpect(status().isForbidden());
+        for (String malformed : List.of("\"version\":0", "\"version\":0.1,\"confirmed\":true", "\"confirmed\":true")) {
+            mvc.perform(post(url).cookie(cookie("peer")).contentType("application/json")
+                    .content("{\"projectKey\":\"A\",\"requestId\":\"bad\"," + malformed + "}"))
+                    .andExpect(status().isBadRequest());
+        }
+        String request = key();
+        for (int retry = 0; retry < 2; retry++)
+            bind(url,"peer","A",0,request).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1))
+                    .andExpect(jsonPath("$.projectName").value("甲")).andExpect(jsonPath("$.source").value("SELECTED"));
+        bind(another,"peer","A",0,request).andExpect(status().isConflict());
+        bind(another,"peer","A",0,key()).andExpect(status().isConflict());
+        bind(url,"peer","",0,key()).andExpect(status().isConflict());
+        bind(url,"peer","",1,key()).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.source").value("NONE"));
+        bind(url,"peer","A",0,key()).andExpect(status().isConflict());
+        bind(another,"peer","A",0,key()).andExpect(status().isOk());
+        bind(another,"peer","",1,key()).andExpect(status().isOk());
+        assertThat(db.queryForList("""
+                select action from team_event where tenant_id='alpha' and kind='wetask_binding'
+                  and actor='peer' and aggregate_id='selectable'
+                """,String.class)).containsExactlyInAnyOrder("BIND","CLEAR");
+    }
+
+    @Test void projectSelectionControlsDispatchReceiptAndProgressAndProtectsInFlightJobs() throws Exception {
+        String url = project("outbound");
+        task = create("outbound");
+        try (var ignored = ActorContext.bind("default")) {
+            assertThat(delivery.preview("alpha","wetask",task.id).canSend()).isFalse();
+        }
+        bind(url,"peer","B",0,key()).andExpect(status().isOk());
+        EnterpriseDelivery.Preview old;
+        try (var ignored = ActorContext.bind("default")) {
+            old = delivery.preview("alpha","wetask",task.id);
+            assertThat(old.projectKey()).isEqualTo("B");
+        }
+        bind(url,"peer","C",1,key()).andExpect(status().isOk());
+        try (var ignored = ActorContext.bind("default")) {
+            var stale = new EnterpriseDelivery.Approval(key(),task.version,old.fingerprint(),true);
+            assertThatThrownBy(() -> delivery.approve("alpha","wetask",task.id,stale)).isInstanceOf(IllegalStateException.class);
+            var fresh = delivery.preview("alpha","wetask",task.id);
+            var approval = new EnterpriseDelivery.Approval(key(),task.version,fresh.fingerprint(),true);
+            delivery.approve("alpha","wetask",task.id,approval);
+        }
+        bind(url,"peer","",2,key()).andExpect(status().isConflict());
+        var job = delivery.claim("alpha","wetask");
+        assertThat(((EnterpriseDispatch.Assignment)job.payload()).projectKey()).isEqualTo("C");
+        bind(url,"peer","B",2,key()).andExpect(status().isConflict());
+        report(job,"UNCERTAIN",null,false);
+        bind(url,"peer","",2,key()).andExpect(status().isConflict());
+        report(job,"SENT",externalId,true);
+        bind(url,"peer","B",2,key()).andExpect(status().isConflict());
+        var change = event(1,"CLAIM");
+        change.put("projectKey","B");
+        send(change).andExpect(status().isForbidden());
+        change.put("projectKey","C");
+        send(change).andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("APPLIED"));
+        assertThat(currentLink().get("projectKey").stringValue()).isEqualTo("C");
+        assertThat(currentLink().get("needsReconciliation").booleanValue()).isFalse();
+        try (var ignored = ActorContext.bind("default")) {
+            var cancel = json.convertValue(Map.of("action","CANCEL","version",task.version+1,
+                    "requestId",key(),"reason","试点结束","confirmed",true),Command.class);
+            tasks.act("alpha",task.id,cancel);
+        }
+        bind(url,"peer","",2,key()).andExpect(status().isOk());
+        assertThat(currentLink().get("projectKey").stringValue()).isEqualTo("C");
+        try (var ignored = ActorContext.bind("default")) {
+            assertThat(delivery.preview("alpha","wetask",task.id).projectKey()).isEqualTo("C");
+        }
+    }
+
+    @Test void aManualLinkChecksTheDisplayedDestinationAndRechecksDeploymentAuthorization() throws Exception {
+        String url = project("manual");
+        task = create("manual");
+        ui = "/api/teamops/alpha/tasks/" + task.id + "/external-progress";
+        bind(url,"peer","D",0,key()).andExpect(status().isOk());
+        mvc.perform(get(ui).cookie(cookie("default"))).andExpect(jsonPath("$.projectKey").value("D"));
+        bind(url,"peer","E",1,key()).andExpect(status().isOk());
+        attach("default",key(),true).andExpect(status().isConflict());
+        for (String target : List.of("D","E")) {
+            var body = new EnterpriseProgress.Attach(externalId,task.version,key(),true,target);
+            mvc.perform(post(ui).cookie(cookie("default")).contentType("application/json")
+                    .content(json.writeValueAsBytes(body))).andExpect(status().is(target.equals("D") ? 409 : 200));
+        }
+        // Simulate a restart after removal of a previously allowed destination from deployment configuration.
+        db.update("update team_wetask_binding set project_key='removed' where tenant_id='alpha' and project_id='manual'");
+        db.update("update team_connector_link set project_key='removed' where tenant_id='alpha' and task_id=?",task.id);
+        assertThat(currentLink().get("needsReconciliation").booleanValue()).isTrue();
+        var change = event(1,"CLAIM");
+        change.put("projectKey","removed");
+        send(change).andExpect(status().isForbidden());
     }
 
     @Test void serviceAuthorizationIsIndependentOfSessionAndTenant() throws Exception {

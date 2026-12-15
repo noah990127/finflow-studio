@@ -28,6 +28,14 @@ create table if not exists team_connector_history (
 );
 create index if not exists team_connector_by_job on team_connector_history(tenant_id,job_id,created_at);
 
+-- Clearing a selection releases the target while retaining the version for older browser tabs.
+create table if not exists team_wetask_binding (
+    tenant_id varchar(64) not null, project_id varchar(64) not null, project_key varchar(256),
+    version bigint not null check (version > 0),
+    primary key(tenant_id,project_id), unique(tenant_id,project_key),
+    foreign key(tenant_id,project_id) references team_project(tenant_id,id)
+);
+
 -- One host, one exact scope. A new rule never authorizes historical imports.
 create table if not exists team_host_rule (
     tenant_id varchar(64) not null, host varchar(64) not null, unit_id varchar(64) not null,
