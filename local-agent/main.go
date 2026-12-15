@@ -26,6 +26,7 @@ var version = "dev"
 
 const usage = `用法
   local-agent start
+  local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD]
   local-agent pair --server https://host --config welink.json [--name 名称] [--ca root.pem]
   local-agent run
   local-agent status
@@ -43,7 +44,10 @@ func main() {
 	err := command(ctx, os.Args[1:])
 	cancelled := ctx.Err() != nil
 	stop()
-	if err != nil && !cancelled {
+	// Provisioning may rely on the exit status. An interrupted check never
+	// counts as a successful verification.
+	checking := len(os.Args) > 1 && os.Args[1] == "check-cli"
+	if err != nil && (!cancelled || checking) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -69,6 +73,9 @@ func command(ctx context.Context, args []string) error {
 		return nil
 	}
 	op := args[0]
+	if op == "check-cli" {
+		return checkCLI(ctx, args[1:], os.Stdout)
+	}
 	if len(args) == 1 {
 		switch op {
 		case "-h", "--help", "help":
@@ -253,13 +260,31 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		return err
 	}
 	defer api.client.CloseIdleConnections()
+	source := c.MeetingSource()
+	if source == "EXPORT" {
+		fmt.Fprintln(os.Stderr, "会议仅从本机专用文件夹导入，请使用网页「转写文件夹」的配对码。")
+	} else {
+		fmt.Fprintln(os.Stderr, "会议由本机 WeLink CLI 读取，请使用网页「本机 WeLink CLI」的配对码。")
+	}
 	code, err := readCode(ctx)
 	if err != nil {
 		return err
 	}
-	body := map[string]any{"code": code, "name": name, "secret": d.Secret, "capabilities": c.Capabilities(), "targets": c.Targets()}
+	if err := c.VerifyPairing(ctx); err != nil {
+		return err
+	}
+	// The user may have changed the configuration while entering the code.
+	current, err := welink.Load(config)
+	if err != nil || current.ConfigDigest() != d.ConfigDigest {
+		return errChanged
+	}
+	body := map[string]any{"code": code, "name": name, "secret": d.Secret, "capabilities": c.Capabilities(),
+		"targets": c.Targets(), "meetingSource": source}
 	var paired struct{ DeviceID, Fingerprint, Actor, TenantName string }
 	if err := api.post(ctx, "/pair", body, &paired); err != nil {
+		if errors.Is(err, errRefused) {
+			return errors.New("配对未成功。请核对网页与本机的会议来源是否一致、配对码是否有效，以及服务与助手版本是否匹配")
+		}
 		return err
 	}
 	if !uuid.MatchString(paired.DeviceID) || paired.Fingerprint != d.fingerprint() ||

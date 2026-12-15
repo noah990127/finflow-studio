@@ -140,6 +140,15 @@ func (c *Connector) validate() error {
 
 func (c *Connector) ConfigDigest() [32]byte { return c.digest }
 
+// MeetingSource follows the same validated LIST/IMPORT route as Execute.
+// A local SEND command never turns an export folder into a CLI meeting feed.
+func (c *Connector) MeetingSource() string {
+	if c.exportInfo != nil {
+		return "EXPORT"
+	}
+	return "CLI"
+}
+
 // LocalSettings returns private settings for display on this workstation only.
 // These fields must never be sent through the server API.
 func (c *Connector) LocalSettings() (executable, expectedAccount, exportDir string) {

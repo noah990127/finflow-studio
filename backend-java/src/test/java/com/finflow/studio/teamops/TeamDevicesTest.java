@@ -48,10 +48,10 @@ class TeamDevicesTest extends TeamDatabaseTest {
         byte[] bytes=new byte[32];
         new java.security.SecureRandom().nextBytes(bytes);
         return new Enrol(code,"工作电脑",Base64.getUrlEncoder().withoutPadding().encodeToString(bytes),
-                List.of("LIST","IMPORT","SEND"),List.of("core"));
+                List.of("LIST","IMPORT","SEND"),List.of("core"),"CLI");
     }
     Client pair() {
-        var req=enrol(devices.pairing(tenant).code());
+        var req=enrol(devices.pairing(tenant,null).code());
         var res=devices.pair(req);
         assertThat(res.actor()).isEqualTo(ActorContext.current());
         assertThat(res.tenantName()).isEqualTo("研发");
@@ -102,9 +102,51 @@ class TeamDevicesTest extends TeamDatabaseTest {
         db.update("update team_device_job set lease_until=? where id=?",time(Instant.now().minusSeconds(1)),job);
     }
 
+    @Test void webChoiceAndDesktopMeetingSourceMustMatchBeforeAnyGrant() {
+        var code=devices.pairing(tenant,null);
+        assertThat(code.meetingSource()).isEqualTo("CLI");
+        var cli=enrol(code.code());
+        for (String source : Arrays.asList(null,"","EXPORT","UNKNOWN","SERVER","cli")) {
+            // A sender with identical capabilities can still be using a folder for meetings.
+            var wrong=new Enrol(code.code(),cli.name(),cli.secret(),cli.capabilities(),cli.targets(),source);
+            assertThatThrownBy(()->devices.pair(wrong)).isInstanceOf(SecurityException.class);
+        }
+        assertThat(queue.panel(tenant).devices()).isEmpty();
+        assertThatThrownBy(()->devices.pairing(tenant,"SERVER")).isInstanceOf(IllegalArgumentException.class);
+        var paired=devices.pair(cli);
+        assertThat(queue.panel(tenant).devices()).singleElement().satisfies(item -> {
+            assertThat(item.meetingSource()).isEqualTo("CLI");
+            assertThat(item.state()).isEqualTo("PENDING");
+        });
+        devices.approve(tenant,paired.deviceId(),paired.fingerprint());
+        var export=devices.pairing(tenant,"EXPORT");
+        assertThat(export.meetingSource()).isEqualTo("EXPORT");
+        var other=enrol(export.code());
+        assertThatThrownBy(()->devices.pair(other)).isInstanceOf(SecurityException.class);
+        var folder=devices.pair(new Enrol(other.code(),other.name(),other.secret(),other.capabilities(),other.targets(),"EXPORT"));
+        devices.approve(tenant,folder.deviceId(),folder.fingerprint());
+        assertThat(queue.panel(tenant).devices()).extracting(Summary::meetingSource).containsExactlyInAnyOrder("CLI","EXPORT");
+        var job=queue.submit(tenant,paired.deviceId(),date());
+        assertThat(queue.claim("Bearer "+folder.deviceId()+"."+other.secret()).job()).isNull();
+        assertThat(job(job).state()).isEqualTo("QUEUED");
+        assertThat(queue.claim("Bearer "+paired.deviceId()+"."+cli.secret()).job().id()).isEqualTo(job);
+    }
+
+    @Test void legacyGrantsRemainVisibleButUnknownPendingGrantsCannotBeApproved() {
+        var active=pair();
+        var pending=devices.pair(enrol(devices.pairing(tenant,"CLI").code()));
+        db.update("update team_device set meeting_source='UNKNOWN' where tenant_id=?",tenant);
+        assertThatThrownBy(()->devices.approve(tenant,pending.deviceId(),pending.fingerprint()))
+                .isInstanceOf(IllegalArgumentException.class);
+        devices.revoke(tenant,pending.deviceId());
+        assertThat(devices.status(active.auth(),false)).isEqualTo("ACTIVE");
+        assertThat(queue.panel(tenant).devices()).filteredOn(d->d.id().equals(active.id()))
+                .extracting(Summary::meetingSource).containsExactly("UNKNOWN");
+    }
+
     @Test void singleUsePairingCannotDispatchBeforeFingerprintApproval() {
-        var old=enrol(devices.pairing(tenant).code());
-        var req=enrol(devices.pairing(tenant).code());
+        var old=enrol(devices.pairing(tenant,null).code());
+        var req=enrol(devices.pairing(tenant,null).code());
         assertThatThrownBy(()->devices.pair(old)).isInstanceOf(SecurityException.class);
         var pair=devices.pair(req);
         String auth="Bearer "+pair.deviceId()+"."+req.secret();

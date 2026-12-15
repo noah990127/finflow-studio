@@ -273,12 +273,16 @@ func TestMain(m *testing.M) {
 func runTestCLI(op, action string) int {
 	raw, err := io.ReadAll(os.Stdin)
 	var r request
-	if err != nil || !decode(raw, &r) || r.Op != op || r.JobID != testID || os.Getenv("ADAPTER_SENSITIVE") != "" {
+	if err != nil || !decode(raw, &r) || r.Op != op || !jobPattern.MatchString(r.JobID) || os.Getenv("ADAPTER_SENSITIVE") != "" {
 		return 2
 	}
 	if op == "IDENTITY" {
 		if r.ExpectedAccount != "" || r.Target != "" || r.Date != "" || r.MeetingID != "" || r.Text != "" {
 			return 7
+		}
+		if action == "identity-failed" {
+			fmt.Print(`{"account":"corp:alice"}`)
+			return 9
 		}
 		if action == "wrong-account" {
 			fmt.Print(`{"account":"corp:bob"}`)
@@ -328,6 +332,34 @@ func runTestCLI(op, action string) int {
 		}
 	}
 	return 0
+}
+
+func TestPairingSourceAndIdentity(t *testing.T) {
+	t.Setenv("ADAPTER_SENSITIVE", "must stay local")
+	exports := load(t, config{ExportDir: t.TempDir()})
+	if exports.MeetingSource() != "EXPORT" || exports.VerifyPairing(t.Context()) != nil {
+		t.Fatal("folder-only grant should work without a CLI")
+	}
+	for _, tc := range []struct {
+		action string
+		want   error
+	}{{"ok", nil}, {"wrong-account", identityMismatch}, {"identity-failed", failed}} {
+		cfg := cliConfig(t, tc.action)
+		for _, source := range []string{"CLI", "EXPORT"} {
+			if source == "EXPORT" {
+				cfg.ExportDir = t.TempDir()
+				delete(cfg.Commands, "LIST")
+				delete(cfg.Commands, "IMPORT")
+			}
+			c := load(t, cfg)
+			if c.MeetingSource() != source {
+				t.Fatal("incorrect meeting route for", source)
+			}
+			if err := c.VerifyPairing(t.Context()); err != tc.want {
+				t.Fatalf("%s %s: got %v, want %v", source, tc.action, err, tc.want)
+			}
+		}
+	}
 }
 
 func TestNativeCLI(t *testing.T) {

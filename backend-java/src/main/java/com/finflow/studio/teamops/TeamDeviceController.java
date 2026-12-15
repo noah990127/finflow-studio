@@ -17,6 +17,7 @@ import static com.finflow.studio.teamops.TeamDevices.*;
 @RestController
 @RequestMapping("/api/teamops/{tenant}/devices")
 class TeamDeviceController {
+    record PairRequest(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String meetingSource) {}
     record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint) {}
     private final TeamDevices devices;
     private final TeamDeviceQueue jobs;
@@ -36,9 +37,9 @@ class TeamDeviceController {
     TeamDeviceQueue.Panel list(@PathVariable String tenant) { return jobs.panel(tenant); }
 
     @PostMapping(value="/pairing",consumes="application/json")
-    Pairing code(@PathVariable String tenant,@RequestBody Approval body) {
+    Pairing code(@PathVariable String tenant,@RequestBody PairRequest body) {
         confirmed(body.confirmed());
-        return devices.pairing(tenant);
+        return devices.pairing(tenant,body.meetingSource());
     }
     @PostMapping(value="/{id}/approve",consumes="application/json")
     Map<String,Boolean> approve(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
@@ -106,8 +107,10 @@ class TeamDeviceTransport {
             if (request.getContentLengthLong()>limit) throw new IllegalArgumentException();
             var data=request.getInputStream().readNBytes(limit+1);
             if (data.length<=limit) {
-                T result=json.readerFor(type).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(data);
+                var reader=json.readerFor(type).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+                if (type==Enrol.class) reader=reader.with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                T result=reader.readValue(data);
                 if (result!=null) return result;
             }
         } catch(IOException | RuntimeException ignored) {

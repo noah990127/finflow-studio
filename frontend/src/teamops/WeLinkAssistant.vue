@@ -6,8 +6,9 @@ import { message } from './formSupport'
 import { dateTime } from './labels'
 import type { Directory } from './types'
 import {
-  operationNames, packageLinks, pairingApproval, pending, runtimeLabel, selectedDesktop, stateNames, usableList,
-  type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type Pairing,
+  desktopChoice, desktopPreferenceKey, operationNames, packageLinks, pairingApproval, pairingRequest, pending, runtimeLabel,
+  selectedDesktop, sourceLabel, stateNames, usableList, verifyPairing,
+  type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
 } from './welink'
 import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
@@ -22,8 +23,11 @@ const state = shallowRef<DesktopState>()
 const active = computed(() => state.value?.devices.filter(device => device.state === 'ACTIVE') ?? [])
 const waiting = computed(() => state.value?.devices.filter(device => device.state === 'PENDING') ?? [])
 const revoked = computed(() => state.value?.devices.filter(device => device.state === 'REVOKED') ?? [])
+const preference = desktopPreferenceKey(tenant, props.actor)
+let preferenceKey = ''
 const selected = ref('')
-const device = computed(() => active.value.find(item => item.id === selected.value))
+const device = computed(() => selectedDesktop(active.value, selected.value))
+const source = ref<MeetingSourceMode>('CLI')
 const mode = computed(() => device.value && runtimeLabel(device.value))
 const owner = ref<HTMLElement>()
 const pairing = shallowRef<Pairing>()
@@ -48,13 +52,32 @@ let timer: ReturnType<typeof setTimeout>
 let generation = 0
 let closed = false
 
+function restoreSelection() {
+  if (!preferenceKey) return
+  try { selected.value = localStorage.getItem(preferenceKey) ?? '' } catch { /* Manual selection remains available. */ }
+}
+
+function remember(item: DesktopDevice) {
+  selected.value = desktopChoice(item)
+  if (!preferenceKey || !selected.value) return
+  try { localStorage.setItem(preferenceKey, selected.value) } catch { /* This drawer still retains the choice. */ }
+}
+
+function choose(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  const item = active.value.find(d => d.id === id)
+  if (!item || busy.value) return
+  removing.value = ''
+  remember(item)
+}
+
 async function load() {
   clearTimeout(timer)
   if (closed || document.hidden) return
   const marker = ++generation
   loading.value = true
   try {
-    const result = await get<DesktopState>(tenant, '/devices')
+    const [result, key] = await Promise.all([get<DesktopState>(tenant, '/devices'), preference])
     if (marker !== generation) return
     now.value = Date.now()
     if (pairing.value && (Date.parse(pairing.value.expiresAt) <= now.value ||
@@ -62,10 +85,18 @@ async function load() {
       pairing.value = undefined
       adding.value = false
     }
-    const first = !state.value
+    if (!state.value) {
+      preferenceKey = key
+      restoreSelection()
+    }
     state.value = result
-    selected.value = selectedDesktop(active.value, selected.value, first)
-    if (!waiting.value.some(d => d.id === checked.value?.id && d.fingerprint === checked.value.fingerprint)) {
+    if (selected.value && !device.value) {
+      try {
+        if (preferenceKey && localStorage.getItem(preferenceKey) === selected.value) localStorage.removeItem(preferenceKey)
+      } catch { /* Storage can be disabled. */ }
+      selected.value = ''
+    }
+    if (!waiting.value.some(d => d.id === checked.value?.id && desktopChoice(d) === desktopChoice(checked.value))) {
       checked.value = undefined
     }
     readError.value = ''
@@ -122,10 +153,16 @@ async function mutate(action: () => Promise<unknown>) {
   }
 }
 
+function changeSource() {
+  pairing.value = undefined
+  copied.value = failure.value = ''
+}
 function pair() {
+  const requested = source.value
   return mutate(async () => {
     copied.value = ''
-    pairing.value = await post<Pairing>(tenant, '/devices/pairing', { confirmed: true })
+    const result = await post<Pairing>(tenant, '/devices/pairing', pairingRequest(requested))
+    pairing.value = verifyPairing(result, requested)
   })
 }
 async function copyCode() {
@@ -137,11 +174,11 @@ async function copyCode() {
 }
 const path = (id: string) => '/devices/' + encodeURIComponent(id)
 function approve(item: DesktopDevice) {
-  if (checked.value?.id !== item.id) return
+  if (!checked.value || desktopChoice(checked.value) !== desktopChoice(item)) return
   const fingerprint = checked.value.fingerprint
   return mutate(async () => {
     await post(tenant, path(item.id) + '/approve', pairingApproval(item, fingerprint))
-    selected.value = item.id
+    remember(item)
     justApproved.value = { id: item.id, until: Date.now() + 15000 }
     checked.value = undefined
     adding.value = false
@@ -171,6 +208,7 @@ function viewList(job: DesktopJob) {
   owner.value?.scrollIntoView({ block: 'start' })
 }
 async function addDevice() {
+  source.value = 'CLI'
   adding.value = true
   await nextTick()
   owner.value?.scrollIntoView({ block: 'start' })
@@ -195,11 +233,16 @@ async function addDevice() {
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
         <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
-          <p>配对时开启登录自启，以后登录电脑时助手会自动在后台运行。打开工作台即可使用。</p>
-          <p>默认从专用文件夹导入转写，生成私密纪要草稿，不读取聊天记录。</p>
+          <fieldset class="source-options tf-row">
+            <legend>会议来源</legend>
+            <label class="tf-check"><input v-model="source" type="radio" value="CLI" @change="changeSource"/>本机 WeLink CLI</label>
+            <label class="tf-check"><input v-model="source" type="radio" value="EXPORT" @change="changeSource"/>转写文件夹</label>
+          </fieldset>
+          <p v-if="source === 'CLI'">先在本人电脑上配置并登录 WeLink CLI，再启动桌面助手。助手核对账号后在该电脑调用 CLI，服务器不会启动 WeLink CLI。</p>
+          <p v-else>桌面助手从本人电脑的专用文件夹读取已导出的会议转写。请确认助手显示的是转写文件夹模式。</p>
           <div class="tf-stack tf-card">
             <WeLinkInstaller :packages="packages"/>
-            <p>在助手中输入工作台地址和设备名，再粘贴 20 位一次性配对码。请勿转发配对码。</p>
+            <p>在这台电脑的助手中输入工作台地址、设备名和一次性配对码。请勿转发配对码。开启登录自启后，登录电脑即可使用。</p>
             <strong v-if="origin.startsWith('https://')" class="address">{{ origin }}</strong>
             <p v-else class="tf-alert">桌面助手需要 HTTPS 地址。请向管理员获取本工作台的安全访问地址。</p>
             <template v-if="pairing">
@@ -208,7 +251,7 @@ async function addDevice() {
                 <button class="tf-btn" @click="copyCode"><Copy :size="15"/>复制配对码</button>
                 <span role="status">{{ copied }}</span>
               </div>
-              <p role="status">等待电脑连接，配对码于 {{ dateTime(pairing.expiresAt) }} 失效。</p>
+              <p role="status">仅用于「{{ sourceLabel(pairing.meetingSource) }}」，{{ dateTime(pairing.expiresAt) }} 失效。助手显示的来源不同时，请先核对本机配置。</p>
             </template>
             <div v-else class="tf-row">
               <button class="tf-btn primary" @click="pair">生成配对码</button>
@@ -218,27 +261,38 @@ async function addDevice() {
         </section>
         <section v-for="item in waiting" :key="item.id" class="tf-card tf-stack">
           <h3 class="ux-section-title">核对设备 · {{ item.name }}</h3>
+          <p>会议来源 · <strong>{{ sourceLabel(item.meetingSource) }}</strong></p>
           <p>允许{{ item.capabilities.map(kind => operationNames[kind]).join('、') }}。配对后授权有效期为 90 天，可随时撤销。</p>
           <p v-if="item.targets.length">接收对象 · {{ item.targets.join('、') }}</p>
-          <p>请核对助手显示的组织、账号、设备指纹和权限。如有差异，请拒绝配对。</p>
+          <p v-if="!item.meetingSource || item.meetingSource === 'UNKNOWN'" role="alert" class="tf-alert">无法核对会议来源，请拒绝配对并更新桌面助手。</p>
+          <p v-else>请核对这台电脑的助手显示的组织、账号、来源、设备指纹和权限。如有差异，请拒绝配对。</p>
           <code class="fingerprint">{{ item.fingerprint }}</code>
+          <template v-if="item.meetingSource === 'CLI' || item.meetingSource === 'EXPORT'">
           <p>核对无误后，在助手中输入 <strong>YES</strong> 授权并开启登录自启，再在此确认配对。助手提示已在后台运行后即可关闭窗口。</p>
           <p>也可输入 <strong>ONCE</strong>，仅本次在前台运行，使用期间请保持助手窗口打开。</p>
           <label class="tf-check">
             <input type="checkbox" :checked="checked?.id === item.id" @change="checked = checked?.id === item.id ? undefined : item"/>
             我已核对设备指纹
           </label>
+          </template>
           <div class="tf-buttons">
             <button class="tf-btn" @click="revoke(item.id)">拒绝配对</button>
-            <button class="tf-btn primary" :disabled="checked?.id !== item.id || checked.fingerprint !== item.fingerprint" @click="approve(item)">确认配对</button>
+            <button v-if="item.meetingSource === 'CLI' || item.meetingSource === 'EXPORT'" class="tf-btn primary"
+              :disabled="!checked || desktopChoice(checked) !== desktopChoice(item)" @click="approve(item)">确认配对</button>
           </div>
         </section>
-        <label v-if="active.length > 1 || (active.length && !device)" class="tf-field"><span>当前电脑</span>
-          <select v-model="selected" @change="removing = ''">
-            <option disabled value="">选择本次操作的电脑</option>
-            <option v-for="item in active" :key="item.id" :value="item.id">{{ item.online ? '在线' : '离线' }} · {{ item.fingerprint.slice(-8) }} · {{ item.name }}</option>
-          </select>
-        </label>
+        <template v-if="active.length > 1 || (active.length && !device)">
+          <label class="tf-field"><span>执行电脑</span>
+            <select :value="device?.id ?? ''" aria-label="执行电脑" @change="choose">
+              <option disabled value="">请核对设备名、指纹和会议来源</option>
+              <option v-for="item in active" :key="item.id" :value="item.id">{{ item.name }} · {{ item.fingerprint }} · {{ sourceLabel(item.meetingSource) }} · {{ item.online ? '在线' : '离线' }}</option>
+            </select>
+          </label>
+          <div v-if="!device && !adding && !pairing" class="tf-row">
+            <p>选择你已配对的电脑，本浏览器会记住选择。操作只交给选定的电脑。</p>
+            <button class="tf-btn" @click="addDevice">配对另一台电脑</button>
+          </div>
+        </template>
         <template v-if="device">
           <section class="tf-stack">
             <div class="tf-row" role="status">
@@ -247,8 +301,11 @@ async function addDevice() {
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
+            <p v-if="device.meetingSource === 'CLI'">会议由「{{ device.name }}」上的 WeLink CLI 读取。服务器不会启动 CLI。</p>
+            <p v-else-if="device.meetingSource === 'EXPORT'">会议来源 · 「{{ device.name }}」的转写文件夹</p>
+            <p v-else class="tf-alert">{{ sourceLabel(device.meetingSource) }}。请到这台电脑的助手设置核对，更新助手并重新配对后可显示来源。</p>
             <p v-if="connecting" class="tf-hint" role="status">配对已确认，正在等待助手连接。若已选择登录自启，请等助手提示已在后台运行后再关闭窗口。</p>
-            <p v-else-if="!device.online" class="tf-hint">请确认这台电脑已登录并联网。若已暂停，请按「设备管理」中的说明恢复。助手上线后会处理未过期的排队操作。</p>
+            <p v-else-if="!device.online" class="tf-hint">请确认这台电脑已登录并联网。若已暂停，请按「设备管理」中的说明恢复。离线请求会排队等待。只有这台电脑上线后才能处理未过期的请求。</p>
             <details v-if="!connecting && !adding && !pairing && (!device.online || device.runtimeMode !== 'LOGIN')" :key="'setup-' + device.id">
               <summary>如何开启登录自启？</summary>
               <div class="tf-stack">
@@ -315,6 +372,11 @@ async function addDevice() {
 
 <style scoped>
 .welink-assistant .tf-row > * { min-width: 0; }
+.source-options { margin: 0; padding: 0; border: 0; column-gap: 16px; }
+.source-options legend { padding: 0; font-weight: 580; }
+.source-options label { min-height: 36px; cursor: pointer; }
+.welink-assistant :is(.tf-check, .tf-field, .tf-alert, .tf-hint, .tf-error) { font-size: var(--font-body); }
+.source-options input:focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
 .identity > div { flex: 1; }
 .device-name { display: flex; gap: 8px; align-items: center; }
 .welink-assistant .team-icon { flex-shrink: 0; }

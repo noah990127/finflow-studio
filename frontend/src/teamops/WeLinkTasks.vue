@@ -104,7 +104,7 @@ async function confirmSend() {
           <p>通过 <strong>{{ device.name }}</strong> 发给 <strong>{{ preview.target }}</strong></p>
           <p class="tf-pre">{{ preview.text }}</p>
         </div>
-        <p>请在电脑上核实别名对应的联系人或群。确认后，工作台会将消息交给桌面助手发送，排队最多 10 分钟。</p>
+        <p>请在电脑上核实别名对应的联系人或群。确认后，仅由选定电脑的桌面助手通过本机 WeLink CLI 发送，排队最多 10 分钟。</p>
         <div class="tf-buttons">
           <button class="tf-btn" @click="preview = undefined; error = ''">返回修改</button>
           <button class="tf-btn primary" @click="confirmSend"><Send :size="15"/>确认发送</button>
@@ -192,14 +192,19 @@ async function confirmSend() {
           </div>
           <details v-if="pinned && rows.some(row => !row.source.seriesId)">
             <summary>为什么有些会议只能绑定本次？</summary>
-            <p>纯文本转写只支持单次绑定。要绑定整个周期，请确认同一周期的 JSON 转写文件包含相同的周期编号（<code>seriesId</code>），或请管理员核对 WeLink 接口返回的周期编号。</p>
+            <p v-if="device.meetingSource === 'CLI'">周期会议需要固定的周期编号，请让管理员核对本机 WeLink 连接器返回的 <code>seriesId</code>。</p>
+            <p v-else>纯文本转写只支持单次绑定。要绑定整个周期，请确认同一周期的 JSON 转写文件包含相同的周期编号（<code>seriesId</code>），或请管理员核对 WeLink 接口返回的周期编号。</p>
           </details>
         </template>
       </template>
       <p v-else class="tf-meta">会议列表仅你可见，最多保留 20 分钟。选中会议后再导入转写。</p>
-      <details v-if="!fetching && !list?.meetings.length">
+      <details v-if="!fetching && !list?.meetings.length && device.meetingSource === 'CLI'">
+        <summary>没有找到会议？</summary>
+        <p>请确认这台电脑上的 WeLink CLI 已登录配对时的账号，并核对会议日期及转写权限。</p>
+      </details>
+      <details v-else-if="!fetching && !list?.meetings.length && device.meetingSource === 'EXPORT'">
         <summary>如何准备转写文件？</summary>
-        <p>使用默认配置时，在电脑上的助手设置中查看转写文件夹，将获授权的 UTF-8 文本放入其中。按会议日期、时间和主题命名，例如 <code>2026-03-15_0930_产品周会.txt</code>，再查询对应日期。</p>
+        <p>在电脑上的助手设置中查看转写文件夹，将获授权的 UTF-8 文本放入其中。按会议日期、时间和主题命名，例如 <code>2026-03-15_0930_产品周会.txt</code>，再查询对应日期。</p>
       </details>
     </template>
     <p v-else class="tf-alert">当前设备未启用可用操作。请在电脑上检查助手配置。</p>

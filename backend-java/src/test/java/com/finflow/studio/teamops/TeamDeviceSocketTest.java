@@ -110,7 +110,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         var code = post(path + "/pairing", Map.of("confirmed", true)).get("code").asString();
         var secret = Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
         var paired = post("/device/teamops/pair", new TeamDevices.Enrol(code, "工作电脑", secret,
-                List.of("LIST", "IMPORT"), List.of()));
+                List.of("LIST", "IMPORT"), List.of(), "CLI"));
         var id = paired.get("deviceId").asString();
         var auth = "Bearer " + id + "." + secret;
         devicePost("status", null, "{}", 401);
@@ -154,7 +154,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(panel(path).has("bindings")).isFalse();
         var code=post(path+"/pairing",Map.of("confirmed",true)).get("code").asString();
         var secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
-        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"个人电脑",secret,List.of("LIST","IMPORT"),List.of()));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"个人电脑",secret,List.of("LIST","IMPORT"),List.of(),"CLI"));
         var device=paired.get("deviceId").asString();
         String auth="Bearer "+device+"."+secret, url=path+"/"+device;
         post(url+"/approve",Map.of("confirmed",true,"fingerprint",paired.get("fingerprint")));
@@ -198,7 +198,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         var code = post(path + "/pairing", Map.of("confirmed", true)).get("code").asString();
         var secret = Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
         var paired = post("/device/teamops/pair", new TeamDevices.Enrol(code, "测试设备", secret,
-                List.of("LIST", "IMPORT"), List.of()));
+                List.of("LIST", "IMPORT"), List.of(), "CLI"));
         var id = paired.get("deviceId").asString();
         var fingerprint = paired.get("fingerprint").asString();
         var auth = "Bearer " + id + "." + secret;

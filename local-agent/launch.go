@@ -46,7 +46,7 @@ func initialConfig(s store) (pairOptions, error) {
 		fmt.Println("检测到本人配置目录中的 welink-cli.json。配对时将登记以下操作和目标别名：")
 		showSettings(s, connector)
 	} else {
-		fmt.Println("将从专用文件夹导入转写，不发送消息。")
+		fmt.Println("未配置本机 WeLink CLI。若要连接 CLI，请先配置 welink-cli.json，再重新启动助手。")
 	}
 	digest := connector.ConfigDigest()
 	return pairOptions{config: path, interactive: true, previewDigest: &digest}, nil

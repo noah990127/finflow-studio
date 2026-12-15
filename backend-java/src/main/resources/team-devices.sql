@@ -25,6 +25,12 @@ create table if not exists team_device (
     expires_at timestamp with time zone not null,
     foreign key(tenant_id,username) references team_member(tenant_id,username)
 );
+-- Never infer CLI access from LIST/IMPORT/SEND. A folder connector can advertise the same capabilities.
+-- Unused codes from before this migration must be regenerated. Existing approved grants retain their identity.
+alter table team_device_code add column if not exists meeting_source varchar(8) default 'UNKNOWN' not null
+    check (meeting_source in ('CLI','EXPORT','UNKNOWN'));
+alter table team_device add column if not exists meeting_source varchar(8) default 'UNKNOWN' not null
+    check (meeting_source in ('CLI','EXPORT','UNKNOWN'));
 -- Existing clients poll manually. A clean stop clears the mode but keeps the last contact time.
 alter table team_device add column if not exists runtime_mode varchar(8) default 'MANUAL'
     check (runtime_mode in ('MANUAL','LOGIN'));

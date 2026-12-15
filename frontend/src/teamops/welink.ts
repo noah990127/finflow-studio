@@ -6,7 +6,9 @@ export const stateNames = {
   UNCERTAIN: '结果待核对', CANCELLED: '已取消', EXPIRED: '已过期',
 }
 type Operation = keyof typeof operationNames
+export type MeetingSourceMode = 'CLI' | 'EXPORT'
 export type DesktopDevice = {
+  meetingSource?: MeetingSourceMode | 'UNKNOWN'
   id: string; name: string; fingerprint: string; state: 'PENDING' | 'ACTIVE' | 'REVOKED'
   capabilities: Operation[]; targets: string[]; online: boolean; lastSeenAt: string | null; createdAt: string; expiresAt: string
   runtimeMode?: 'LOGIN' | 'MANUAL' | null
@@ -25,7 +27,7 @@ export type DesktopJob = {
   title: string; target: string; meetings: MeetingSource[]; receipt: string
 }
 export type DesktopState = { devices: DesktopDevice[]; jobs: DesktopJob[]; bindings?: MeetingBinding[] }
-export type Pairing = { code: string; expiresAt: string }
+export type Pairing = { code: string; expiresAt: string; meetingSource: MeetingSourceMode }
 export type MessagePreview = { deviceId: string; fingerprint: string; target: string; text: string }
 
 const packageLabels = {
@@ -57,11 +59,43 @@ export function packageGroups(packages: ReturnType<typeof packageLinks>, userAge
   return { primary, others: packages.filter(item => !primary.includes(item)) }
 }
 
-// Only the initial view with exactly one grant has an implicit selection.
-// A disconnected device remains selected, a lost grant leaves no target.
-export function selectedDesktop(active: DesktopDevice[], previous: string, first: boolean) {
-  if (previous) return active.some(d => d.id === previous) ? previous : ''
-  return first && active.length === 1 ? active[0].id : ''
+export function sourceLabel(mode: DesktopDevice['meetingSource']) {
+  if (mode === 'CLI') return '本机 WeLink CLI'
+  if (mode === 'EXPORT') return '转写文件夹'
+  return '旧版助手，会议来源未标明'
+}
+
+export function pairingRequest(meetingSource: MeetingSourceMode) {
+  if (meetingSource !== 'CLI' && meetingSource !== 'EXPORT') throw new Error('请选定会议来源。')
+  return { confirmed: true, meetingSource }
+}
+
+export function verifyPairing(code: Pairing, requested: MeetingSourceMode) {
+  if (code.meetingSource !== requested) {
+    throw new Error('无法核对配对码的会议来源，请联系管理员确认服务端已升级，再重新生成。')
+  }
+  return code
+}
+
+// This browser preference is only a hint. Never persist a code, credential, device name or account.
+export async function desktopPreferenceKey(tenant: string, actor: string) {
+  if (!tenant || !actor) return ''
+  try {
+    const encoded = new TextEncoder().encode(JSON.stringify([tenant, actor]))
+    const digest = await crypto.subtle.digest('SHA-256', encoded)
+    return 'teamops:welink-device:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+  } catch { return '' } // Without secure storage the user can still select a device each time.
+}
+
+export function desktopChoice(device: DesktopDevice) {
+  return device.id && device.fingerprint
+    ? JSON.stringify([device.id, device.fingerprint, device.meetingSource ?? 'UNKNOWN']) : ''
+}
+
+// No default based on count, network status, or a matching display name. Never switch after revocation.
+export function selectedDesktop(active: DesktopDevice[], choice: string) {
+  if (!choice) return
+  return active.find(d => d.state === 'ACTIVE' && desktopChoice(d) === choice)
 }
 
 export function runtimeLabel(device: DesktopDevice) {
@@ -77,6 +111,9 @@ export function canUse(device: DesktopDevice, kind: Operation) {
 }
 
 export function pairingApproval(device: DesktopDevice, checkedFingerprint: string) {
+  if (device.meetingSource !== 'CLI' && device.meetingSource !== 'EXPORT') {
+    throw new Error('无法核对会议来源，请更新桌面助手并重新配对。')
+  }
   if (device.state !== 'PENDING' || !checkedFingerprint || checkedFingerprint !== device.fingerprint) {
     throw new Error('请重新核对桌面助手显示的设备指纹。')
   }

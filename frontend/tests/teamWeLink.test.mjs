@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   canUse, importCommand, importProjects, packageGroups, packageLinks, pairingApproval, pending, runtimeLabel,
-  selectedDesktop, sendCommand, usableList,
+  desktopChoice, desktopPreferenceKey, pairingRequest, selectedDesktop, sendCommand, sourceLabel, usableList, verifyPairing,
 } from '../src/teamops/welink.ts'
 
 const device = {
-  id: 'pc', fingerprint: 'ABC123ABC123', state: 'ACTIVE', online: false,
+  id: 'pc', fingerprint: 'ABC123ABC123', state: 'ACTIVE', online: false, meetingSource: 'CLI',
   capabilities: ['LIST', 'IMPORT', 'SEND'], targets: ['finance'],
 }
 const directory = {
@@ -22,13 +22,46 @@ const list = {
   meetings: [{ id: 'meeting', title: '转写内容由助手单独读取', heldAt: '2026-04-30T00:00:00Z' }],
 }
 
-test('offline work stays pinned, removing a grant never redirects it to another computer', () => {
+test('new browsers require explicit selection, offline and revoked grants never redirect', () => {
   const other = { ...device, id: 'other', online: true }
-  assert.equal(selectedDesktop([device], '', true), 'pc')
-  assert.equal(selectedDesktop([device, other], '', true), '')
-  assert.equal(selectedDesktop([other, device], 'pc', false), 'pc')
-  assert.equal(selectedDesktop([other], 'pc', false), '')
-  assert.equal(selectedDesktop([other], '', false), '')
+  const chosen = desktopChoice(device)
+  assert.equal(selectedDesktop([device], ''), undefined)
+  assert.equal(selectedDesktop([device, other], ''), undefined)
+  assert.equal(selectedDesktop([other, device], chosen), device)
+  assert.equal(selectedDesktop([other], chosen), undefined)
+  for (const change of [{ state: 'REVOKED' }, { state: 'PENDING' }, { fingerprint: 'different' }, { meetingSource: 'EXPORT' }]) {
+    assert.equal(selectedDesktop([{ ...device, ...change }], chosen), undefined)
+  }
+  assert.equal(selectedDesktop([device], '{invalid'), undefined)
+  assert.equal(selectedDesktop([device], 'pc'), undefined)
+  assert.equal(desktopChoice({ ...device, fingerprint: '' }), '')
+  assert.equal(desktopChoice({ ...device, name: 'Office', targets: ['secret'] }), chosen)
+  assert.ok(!chosen.includes('finance'))
+})
+
+test('the browser preference never uses an account name as a key and is scoped to user and tenant', async () => {
+  const key = await desktopPreferenceKey('tenant-example', 'account-example')
+  assert.match(key, /^teamops:welink-device:[a-f0-9]{64}$/)
+  assert.equal(await desktopPreferenceKey('tenant-example', 'account-example'), key)
+  assert.notEqual(await desktopPreferenceKey('tenant-example', 'another'), key)
+  assert.notEqual(await desktopPreferenceKey('another', 'account-example'), key)
+  assert.equal(await desktopPreferenceKey('tenant', ''), '')
+})
+
+test('a pairing code must match the selected meeting source and never infers it from send access', () => {
+  for (const meetingSource of ['CLI', 'EXPORT']) {
+    const code = { code: 'one-time', meetingSource }
+    assert.deepEqual(pairingRequest(meetingSource), { confirmed: true, meetingSource })
+    assert.equal(verifyPairing(code, meetingSource), code)
+    assert.throws(() => verifyPairing(code, meetingSource === 'CLI' ? 'EXPORT' : 'CLI'))
+    assert.throws(() => verifyPairing({ code: 'old' }, meetingSource))
+    assert.throws(() => verifyPairing({ ...code, meetingSource: 'UNKNOWN' }, meetingSource))
+  }
+  assert.throws(() => pairingRequest('UNKNOWN'))
+  assert.equal(sourceLabel('CLI'), '本机 WeLink CLI')
+  assert.equal(sourceLabel('EXPORT'), '转写文件夹')
+  assert.equal(sourceLabel(undefined), sourceLabel('UNKNOWN'))
+  assert.equal(canUse({ ...device, meetingSource: 'EXPORT' }, 'SEND'), true)
 })
 
 test('only the current online session can report how the helper started', () => {
@@ -75,6 +108,9 @@ test('only a pending device matching the reviewed fingerprint can be approved', 
   assert.deepEqual(pairingApproval(candidate, device.fingerprint), { confirmed: true, fingerprint: device.fingerprint })
   assert.throws(() => pairingApproval(device, device.fingerprint))
   assert.throws(() => pairingApproval(candidate, 'stale'))
+  for (const meetingSource of ['UNKNOWN', undefined]) {
+    assert.throws(() => pairingApproval({ ...candidate, meetingSource }, device.fingerprint))
+  }
   assert.throws(() => pairingApproval({ ...candidate, fingerprint: '' }, ''))
 })
 

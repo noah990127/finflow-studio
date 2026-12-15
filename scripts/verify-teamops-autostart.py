@@ -123,6 +123,8 @@ class Desktop:
 
 
 def pair(page, drawer, devices, desktop, origin):
+    expect(drawer.get_by_role("radio", name="本机 WeLink CLI", exact=True)).to_be_checked()
+    drawer.get_by_role("radio", name="转写文件夹", exact=True).check()
     button(drawer, "生成配对码").click()
     code = drawer.locator(".pairing-code").inner_text().strip()
     state = desktop.profile / "device.dat"
@@ -145,6 +147,7 @@ def pair(page, drawer, devices, desktop, origin):
         prompt("YES")
         button(drawer, "刷新助手状态").click()
         pending, = page.request.get(devices).json()["devices"]
+        assert pending["meetingSource"] == "EXPORT"
         path = devices + "/" + pending["id"]
         fingerprint = pending["fingerprint"]
         expect(drawer.locator(".fingerprint")).to_have_text(fingerprint)
@@ -402,6 +405,11 @@ def verify(browser, origin, dist, password, desktop, member):
     wait_for(desktop.worker, "GIO to start the installed helper")
     page = sign_in()
     drawer = open_assistant(page)
+    # A fresh browser has no verified selection even when this account owns exactly one computer.
+    chooser = drawer.get_by_label("执行电脑", exact=True)
+    expect(chooser).to_have_value("")
+    expect(button(drawer, "获取会议列表")).to_have_count(0)
+    chooser.select_option(path.rsplit("/", 1)[-1])
     pid = presence("LOGIN", refresh=False)
     listing("2026-05-14", "登录后周会")
     print("PASS XDG launch via GIO, fresh web sign-in and meeting list without re-pairing or refresh", flush=True)

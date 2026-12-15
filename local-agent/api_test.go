@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -85,6 +86,19 @@ func TestOriginAndTLS(t *testing.T) {
 	}
 }
 
+func inputPairingCode(t *testing.T) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; r.Close() })
+	fmt.Fprintln(w, testCode)
+	w.Close()
+}
+
 func TestPairStatusForget(t *testing.T) {
 	state := store{dir: filepath.Join(t.TempDir(), "private")}
 	config, err := prepareExports(state)
@@ -96,10 +110,13 @@ func TestPairStatusForget(t *testing.T) {
 			t.Error("pair URL or auth")
 		}
 		var req struct {
-			Code, Secret, Name    string
-			Capabilities, Targets []string
+			Code, Secret, Name, MeetingSource string
+			Capabilities, Targets             []string
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Code != testCode || req.Name != "设备" || !slices.Equal(req.Capabilities, []string{"LIST", "IMPORT"}) || len(req.Targets) != 0 {
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if dec.Decode(&req) != nil || req.Code != testCode || req.Name != "设备" || req.MeetingSource != "EXPORT" ||
+			!slices.Equal(req.Capabilities, []string{"LIST", "IMPORT"}) || len(req.Targets) != 0 {
 			t.Error("unexpected pair request")
 		}
 		if b, err := base64.RawURLEncoding.Strict().DecodeString(req.Secret); err != nil || len(b) != 32 {
@@ -113,16 +130,7 @@ func TestPairStatusForget(t *testing.T) {
 	if err := os.WriteFile(ca, caPEM(s), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	old := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = old }()
-	fmt.Fprintln(w, testCode)
-	w.Close()
+	inputPairingCode(t)
 	args := []string{"pair", "--state-dir", state.dir, "--server", s.URL, "--ca", ca, "--config", config, "--name", "设备"}
 	if err := command(t.Context(), append(args, "--code", testCode)); err == nil || strings.Contains(err.Error(), testCode) {
 		t.Fatal("code accepted or leaked in argv")
@@ -166,6 +174,97 @@ func TestPairStatusForget(t *testing.T) {
 	}
 	if _, err := state.load(); err != errNotPaired {
 		t.Fatal("credential still available")
+	}
+}
+
+// Exercise the actual subprocess boundary. Only a local IDENTITY probe with
+// a fresh job ID and no account, grant or code can return a successful result.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "probe-list" {
+		var body map[string]string
+		if json.NewDecoder(os.Stdin).Decode(&body) != nil || len(body) != 4 ||
+			body["operation"] != "LIST" || body["expectedAccount"] != "local:alice" || !uuid.MatchString(body["jobId"]) {
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "private adapter diagnostics")
+		switch body["date"] {
+		case "2026-01-03":
+			fmt.Print(`{"account":"local:alice","meetings":[{"id":"hidden","title":"private","heldAt":"2026-01-03T04:00:00Z"}]}`)
+		case "2026-01-04":
+			fmt.Print(`{"account":"local:alice","meetings":[]}`)
+		case "2026-01-05":
+			fmt.Print(`{"account":"local:bob","meetings":[]}`)
+		default:
+			fmt.Print(`{"account":"local:alice","meetings":[],"token":"private"}`)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "probe-pairing" {
+		var body map[string]string
+		if json.NewDecoder(os.Stdin).Decode(&body) != nil || len(body) != 2 ||
+			body["operation"] != "IDENTITY" || !uuid.MatchString(body["jobId"]) {
+			os.Exit(1)
+		}
+		fmt.Print(`{"account":"local:alice"}`)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestPairChecksLocalIdentityBeforeAnyRegistration(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store{dir: filepath.Join(t.TempDir(), "device")}
+	config := filepath.Join(t.TempDir(), "private.json")
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body struct {
+			Code, Secret, Name, MeetingSource string
+			Capabilities, Targets             []string
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if r.URL.Path != apiPath+"/pair" || dec.Decode(&body) != nil || body.MeetingSource != "CLI" ||
+			body.Name != "Office" || body.Code != testCode || len(body.Targets) != 0 ||
+			!slices.Equal(body.Capabilities, []string{"LIST", "IMPORT"}) {
+			t.Error("unexpected fields or source at registration")
+		}
+		sum := sha256.Sum256([]byte(body.Secret))
+		fmt.Fprintf(w, `{"deviceId":%q,"fingerprint":"%X","actor":"alice","tenantName":"Example"}`, deviceID, sum[:6])
+	}))
+	defer server.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, caPEM(server), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pair := func(account string) error {
+		raw, err := json.Marshal(map[string]any{
+			"executable": exe, "expectedAccount": account,
+			"commands": map[string][]string{
+				"IDENTITY": {"probe-pairing"}, "LIST": {"unused"}, "IMPORT": {"unused"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		inputPairingCode(t)
+		return state.pair(t.Context(), pairOptions{server: server.URL, config: config, ca: ca, name: "Office"})
+	}
+	if err := pair("local:bob"); err == nil || !strings.Contains(err.Error(), "登录身份") ||
+		strings.Contains(err.Error(), "local:") || requests.Load() != 0 {
+		t.Fatal("wrong CLI account was exposed or registered")
+	}
+	if _, err := state.load(); err != errNotPaired {
+		t.Fatal("wrong account must not create a device")
+	}
+	if err := pair("local:alice"); err != nil || requests.Load() != 1 {
+		t.Fatal("verified local CLI registration failed", err)
 	}
 }
 

@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"time"
+
+	"databuddy/local-agent/internal/welink"
+)
+
+// checkCLI is intentionally independent of pairing, saved grants and the
+// workstation service. Output may be redirected into deployment logs.
+func checkCLI(ctx context.Context, args []string, out io.Writer) error {
+	var path, date string
+	usageError := errors.New("用法 local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD]")
+	configError := errors.New("请检查本人 WeLink CLI 配置、文件权限和本机程序")
+	flags := flag.NewFlagSet("check-cli", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Func("config", "", func(value string) error {
+		if path != "" || !filepath.IsAbs(value) {
+			return usageError
+		}
+		path = value
+		return nil
+	})
+	flags.Func("date", "", func(value string) error {
+		day, err := time.Parse(time.DateOnly, value)
+		if date != "" || err != nil || day.Year() < 1970 {
+			return usageError
+		}
+		date = value
+		return nil
+	})
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return usageError
+	}
+	if path == "" {
+		s, err := defaultStore()
+		if err != nil || !filepath.IsAbs(s.dir) || !private(s.dir, true) {
+			return configError
+		}
+		path = filepath.Join(s.dir, "welink-cli.json")
+	}
+	if !private(path, false) {
+		return configError
+	}
+	connector, err := welink.Load(path)
+	if err != nil {
+		return configError
+	}
+	if connector.MeetingSource() != "CLI" {
+		return errors.New("会议来源为转写文件夹，请使用本机 WeLink CLI 会议配置")
+	}
+	message := "本机 WeLink CLI 身份核验通过"
+	if date == "" {
+		if connector.VerifyPairing(ctx) != nil {
+			return errors.New("本机 WeLink CLI 身份核验失败，请检查登录状态和预期账号")
+		}
+	} else {
+		count, err := connector.CheckMeetingList(ctx, date)
+		if err != nil {
+			return errors.New("本机 WeLink CLI 自检失败，请检查登录状态、账号和会议列表协议")
+		}
+		message += fmt.Sprintf("，会议列表校验通过，共 %d 场", count)
+	}
+	if _, err := fmt.Fprintln(out, message); err != nil {
+		return errors.New("无法写入自检结果")
+	}
+	return nil
+}

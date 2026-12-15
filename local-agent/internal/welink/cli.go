@@ -3,7 +3,9 @@ package welink
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -77,20 +79,68 @@ func (o *output) Write(p []byte) (int, error) {
 	return o.data.Write(p)
 }
 
-func (c *Connector) invoke(ctx context.Context, r request) (json.RawMessage, error) {
+// VerifyPairing probes only the adapter selected by this workstation. Neither
+// the pairing code nor the device secret is ever a CLI input. Export-only
+// installations have no adapter; an export + SEND installation still has one.
+func (c *Connector) VerifyPairing(ctx context.Context) error {
+	if c.executableInfo == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.cfg.TimeoutSeconds)*time.Second)
+	defer cancel()
+	return c.verifyIdentity(ctx, probeID())
+}
+
+func probeID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+// CheckMeetingList uses the production LIST protocol, including validation of
+// the requested date and the IDENTITY probe. Never return meeting data here.
+func (c *Connector) CheckMeetingList(ctx context.Context, date string) (int, error) {
+	if c.MeetingSource() != "CLI" {
+		return 0, denied
+	}
+	payload, err := json.Marshal(map[string]string{"date": date})
+	if err != nil {
+		return 0, badInput
+	}
+	raw, err := c.Execute(ctx, probeID(), "LIST", payload)
+	if err != nil {
+		return 0, err
+	}
+	var list listing
+	if !decode(raw, &list) || list.Meetings == nil {
+		return 0, invalid
+	}
+	return len(list.Meetings), nil
+}
+
+func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
 	// Do not supply an expected value to the probe. Check the active identity
 	// independently, then require the adapter to bind the operation to that
 	// same account and attest it again in the result.
-	raw, err := c.run(ctx, request{JobID: r.JobID, Op: "IDENTITY"})
+	raw, err := c.run(ctx, request{JobID: jobID, Op: "IDENTITY"})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var active identity
 	if !decode(raw, &active) || active.Account != c.cfg.ExpectedAccount {
-		return nil, identityMismatch
+		return identityMismatch
 	}
-	r.ExpectedAccount = active.Account
-	raw, err = c.run(ctx, r)
+	return nil
+}
+
+func (c *Connector) invoke(ctx context.Context, r request) (json.RawMessage, error) {
+	if err := c.verifyIdentity(ctx, r.JobID); err != nil {
+		return nil, err
+	}
+	r.ExpectedAccount = c.cfg.ExpectedAccount
+	raw, err := c.run(ctx, r)
 	if err != nil {
 		return nil, err
 	}

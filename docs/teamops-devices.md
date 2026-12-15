@@ -2,6 +2,8 @@
 
 ## 用户登录后发生什么
 
+**企业内部接入请直接交给内网 Agent 这份[本机 CLI 适配任务书](teamops-welink-cli-intranet.md)。**
+
 登录 Web 只建立网页会话。第一次点击「WeLink 助手」，用户可从工作台下载管理员批准的安装包，也可从公司软件分发渠道取得。跟随[安装与配对步骤](teamops-device-install.md)，在本机和网页核对同一个账号、组织、电脑和指纹。每位用户有自己的设备列表。两台电脑即使重名也各有独立凭据。用户名不能由浏览器在操作参数里指定。
 
 ```text
@@ -12,6 +14,8 @@
 同一操作系统账号下的本地适配器 → 本机已登录的 WeLink CLI
 ```
 
+- 网页在「本机 WeLink CLI」与「转写文件夹」之间显式选择，默认前者。助手依据本机实际配置确定会议来源。两者必须匹配才可登记。若本机还启用了发送功能，配对时同样核验登录身份。使用文件夹读取会议并使用 CLI 发送的组合仍属于文件夹来源。
+- 当前浏览器按组织和账号记住最近一次确认配对或明确选择的电脑。只保存设备 ID、公开指纹与会议来源，服务器继续验证每一次请求。新浏览器需要手选执行电脑，即使只有一台在线。网页无法凭登录判断物理位置。手机可以选择本人已配对的办公电脑。设备离线或失效不会切换到别的设备。
 - Web 用户点击「获取会议列表」，只请求选中电脑返回指定日期的会议编号、标题、时间和可选的周期编号。浏览器不访问 localhost，不在服务器创建 WeLink 进程。
 - 用户选中一场会，选择自己管理的启用项目，确认已获准处理内容。只有这时才取该场转写。可单独决定是否允许组织批准的模型整理内容。服务端按原有会议流程生成用户的私人草稿，可继续核对、发布和派发。转写里的名字没有经过企业身份验证，设备路径不会据此自动派单。
 - 仅在本机配置了获准的目标和发送能力后，网页可预览本人输入的消息，确认具体电脑、收件别名和正文后发送。别名对应的真实地址、登录凭据、程序路径和 WeLink 账号校验信息留在本机。收到服务回执仅说明受理情况，不代表已读。
@@ -32,10 +36,12 @@
 
 ### 网页接口
 
-以下路径相对于 `/api/teamops/{tenant}/devices`，使用本人网页会话。每次写入以 JSON 提交新的 `requestId` 和布尔值 `confirmed: true`。重试同一次操作沿用原请求编号和内容。
+以下路径相对于 `/api/teamops/{tenant}/devices`，使用本人网页会话。任务和会议绑定写入以 JSON 提交新的 `requestId` 和布尔值 `confirmed: true`。重试同一次操作沿用原请求编号和内容。
 
 | 请求 | 参数和结果 |
 | --- | --- |
+| `POST /pairing` | 传 `confirmed: true` 和 `meetingSource: "CLI"` 或 `"EXPORT"`。未指定按 CLI 处理。返回 `code`、`expiresAt` 和 `meetingSource`。生成新的码会使本人在该组织的旧码失效 |
+| `POST /{deviceId}/approve` | 核对组织、账号、来源、权限和电脑后传 `confirmed: true` 与 `fingerprint`。配对及设备授权不需要任务请求编号 |
 | `GET` 根路径 | 返回 `devices`、`jobs` 和本人可见的 `bindings`。空绑定列表省略。每条绑定包含 `id`、`deviceId`、`projectId`、`unitId`、`scope`、`title`、`heldAt`、`createdAt`。周期绑定显示最初选中的那场会议的标题和时间 |
 | `POST /{deviceId}/jobs` 查询 | 传 `kind: "LIST"` 和 `date`（YYYY-MM-DD），返回操作 `id`。从上述 GET 结果找到对应的成功操作，在 `meetings` 中选择会议 |
 | `POST /{deviceId}/bindings` | 传 `listJobId`、`meetingId`、`projectId`、`unitId` 和 `scope`。本次用 `OCCURRENCE`，整个周期用 `SERIES`。服务端从这台设备尚未过期的成功列表读取会议及周期编号，返回绑定 `id` |
@@ -62,7 +68,7 @@ Linux 需支持 XDG 自动启动，若设置了 `XDG_CONFIG_HOME`，两处 `~/.c
 
 ## 服务器只需要 Databuddy
 
-1. **先升级服务端，再发布新的助手安装包。** 部署分支为 `codex/teamops`。备份数据库，同步更新 Java、前端和 Nginx。初始化清单中的 `team-devices.sql` 为已有 `team_device` 表添加 `runtime_mode`，并创建个人会议绑定表 `team_device_binding`。自行管理迁移时在现有 TeamOps 表后执行这份 SQL。可设置 `FINFLOW_TEAMOPS_DEVICES_ENABLED=false` 暂停设备通道，原有组织、会议和任务保持可用。默认允许已登录成员自愿配对。关闭开关不会删除授权或数据。回退前先清理在途操作、核对发件结果并撤销设备。
+1. **先升级服务端，再发布新的助手安装包。** 部署分支为 `codex/teamops`。备份数据库，同步更新 Java、前端和 Nginx。初始化清单中的 `team-devices.sql` 初始化设备、队列与会议绑定表，并为 `team_device_code`、`team_device` 添加 `meeting_source` 字段。升级前的配对码需重新生成，旧版未确认的登记请拒绝后重新配对。旧的有效授权标为 `UNKNOWN`，不推断为 CLI，仍可显式选择使用。更换来源或要重新验证 CLI 时，请先处理队列再撤销设备并重新配对，原会议绑定需要重建。自行管理迁移时在现有 TeamOps 表后执行这份 SQL。可设置 `FINFLOW_TEAMOPS_DEVICES_ENABLED=false` 暂停设备通道，原有组织、会议和任务保持可用。默认允许已登录成员自愿配对。关闭开关不会删除授权或数据。回退前先清理在途操作、核对发件结果并撤销设备。
 2. 生产入口使用公司信任的 HTTPS。代理保留 `Host`，在受控边界重设 `X-Forwarded-Proto` 为 `https`，转发 `Authorization`。前端及内网 Nginx 需转发 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`，并为 `wake` 支持 WebSocket Upgrade。网关应限制请求大小，回执上限 512 KiB，允许回执请求处理 370 秒，禁止记录报文、设备凭据和查询串。只开放规定的设备路径，继续隔离 `/internal/teamops/`。网关配置正常的请求频率限制，避免按共享 NAT 地址粗暴封禁。
 3. 用户操作系统必须能访问工作台 HTTPS 地址，电脑无需开放入站端口。WSS 只传固定的 `wake` 提示，不携带正文、命令或密钥。助手持自己的设备凭据领取请求，多副本部署时未命中持有连接的实例或 WSS 故障可由约 15 秒一次的 HTTPS 轮询补偿。
 4. 不配置通用任务 CLI 连接器，不需要在服务端部署任何 WeLink 客户端、企业账号、用户桌面、共享 WeLink 登录池或群监听服务。桌面助手没有执行任意远程命令、浏览本机目录或采集私聊的操作。
@@ -134,5 +140,5 @@ python3 -B scripts/verify-teamops-autostart.py --agent local-agent/local-agent
 
 - Linux 上运行 Java 21、生产 Vue 构建、Chromium 和从 ZIP 解压出的两个独立助手。两个员工的电脑同名，导出目录互不相同。浏览器真实走 HTTPS 与 WSS，验证了安装包访问控制和六份 SHA-256、一次性配对、离线取消、本人确认、列出 TXT 和 JSON 元数据、单独导入、重复回执、草稿可见范围、撤权及另一台设备继续工作。测试输入为临时会议文字。
 - 前端 247 项测试、类型检查和构建通过。H2 上与设备、会议、转写、聊天授权有关的 37 项测试通过。PostgreSQL 17 单独复验设备与 WSS 的 13 项通过。不同数据库重复覆盖部分行为。
-- 临时 Linux 用户目录下用 GIO 启动实际 XDG 登录项，移动原下载文件后仍能在新浏览器会话直接查询会议。通过两套 Nginx 配置验证 HTTPS 授权、自启连接、停止、WSS 唤醒和撤权，未在代理及服务端测试日志中检出配对码或凭据。
+- 临时 Linux 用户目录下用 GIO 启动实际 XDG 登录项，移动原下载文件后，在新浏览器手动选定电脑即可查询会议，无需重新配对。通过两套 Nginx 配置验证 HTTPS 授权、自启连接、停止、WSS 唤醒和撤权，未在代理及服务端测试日志中检出配对码或凭据。
 - Go 模块校验、静态检查和竞态测试通过。Windows、Linux 和 macOS 均构建了 x64、ARM64 两种安装包并验证摘要。Windows 和 macOS 尚未在原生环境运行。外部消息未发送，真实 WeLink 账号切换、命令和回执仍需内网联调。

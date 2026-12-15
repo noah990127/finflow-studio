@@ -16,7 +16,7 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 - 管理员从「团队工作台」进入 `#/team`，创建组织并添加同事。可按需设立部门、团队和项目，指定分层负责人。个人账号可加入多个组织。
 - 领导写一句安排或上传会议记录，核对行动建议再派发。管理概览优先展示待决策事项和风险，点开可以查任务、责任人和依据。
 - 成员从个人页「团队待办」认领、反馈、提交，也可让个人 Agent 准备工作。团队只收到本人确认的任务更新和成果副本。验收通过后，任务从个人待办移出。
-- WeLink 只允许在个人电脑上运行时，按[桌面助手部署说明](docs/teamops-devices.md)启用「WeLink 助手」。员工[配对自己的电脑](docs/teamops-device-install.md)时可选择登录桌面后自动在后台运行，或仅本次前台运行。服务器不启动 WeLink 或接收其登录凭据。详见[内网 CLI 协议](local-agent/CONNECTOR.md)。
+- WeLink CLI 仅在用户自己的电脑执行。内网 Agent 可按[本机 CLI 适配任务书](docs/teamops-welink-cli-intranet.md)接入公司客户端。按[桌面助手部署说明](docs/teamops-devices.md)启用「WeLink 助手」。员工[配对自己的电脑](docs/teamops-device-install.md)时可选择登录桌面后自动在后台运行，或仅本次前台运行。服务器不启动 WeLink 或接收其登录凭据。详见[内网 CLI 协议](local-agent/CONNECTOR.md)。
 - 负责人在「项目 → [项目连接](docs/teamops-project-connections.md)」绑定单次或周期会议、WeLink 群和 WeTask 项目，设置会后派单及个人提醒。请阅读[企业接入与隐私边界](docs/teamops-enterprise.md)和[内网 Agent 实施任务](docs/teamops-agent-handoff.md)。外部连接默认关闭。
 - 运维与开发请先读[审计与复用清单](docs/teamops-audit.md)、[协作设计、接口及验收记录](docs/teamops.md)、[会议与录音](docs/teamops-meetings.md)和[通知与督办](docs/teamops-notifications.md)。升级前备份，特别检查历史共享表及 hosted 模式下的数据源凭据。
 
@@ -114,7 +114,7 @@ CODEX_CLI_PATH=codex
 # OPENCODE_PROVIDER_CONFIG=/path/to/approved-provider.json
 ```
 
-CLI 必须预先安装并能由服务运行账号调用。公司环境须提供批准的 CLI、模型配置与依赖镜像；桌面登录态不会自动进入容器。CLI 不可用时排查具体错误，不依赖自动切回旧助手。工具内部生成任务仍需配置对应模型。
+这里指 Codex CLI 和 OpenCode CLI，必须预先安装并能由服务运行账号调用。WeLink CLI 只安装在员工电脑上。公司环境须提供批准的 CLI、模型配置与依赖镜像；桌面登录态不会自动进入容器。CLI 不可用时排查具体错误，不依赖自动切回旧助手。工具内部生成任务仍需配置对应模型。
 
 自定义模型设置、数据源凭据由后端管理。默认密钥文件包括 `backend-java/data/agent-model.key` 和 `backend-java/data/data-connection.key`；迁移时和数据库一起安全备份，不能推送 GitHub。默认账号和示例密码仅供本地演示。
 

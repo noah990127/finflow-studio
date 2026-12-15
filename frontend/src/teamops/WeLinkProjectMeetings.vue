@@ -5,7 +5,7 @@ import { get, write } from './api'
 import { message } from './formSupport'
 import { dateTime } from './labels'
 import type { Directory } from './types'
-import { importProjects, type DesktopState, type MeetingBinding } from './welink'
+import { importProjects, sourceLabel, type DesktopState, type MeetingBinding } from './welink'
 import './forms.css'
 
 const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue'))
@@ -31,7 +31,10 @@ async function refresh() {
     if (current !== generation) return
     items.value = (panel.bindings ?? [])
       .filter(item => item.projectId === selected.id && item.unitId === selected.unitId)
-      .map(item => ({ ...item, device: panel.devices.find(d => d.id === item.deviceId)?.name ?? '历史设备' }))
+      .map(item => {
+        const device = panel.devices.find(d => d.id === item.deviceId)
+        return { ...item, device: device ? device.name + ' · ' + sourceLabel(device.meetingSource) : '历史设备' }
+      })
     if (!items.value.some(item => item.id === removing.value)) removing.value = ''
   } catch (e) {
     if (current !== generation) return
@@ -79,7 +82,7 @@ async function remove(item: MeetingBinding) {
     <template v-else>
       <p v-if="error" class="tf-error" role="alert">{{ error }} <button class="tf-link" @click="refresh">刷新绑定</button></p>
       <p v-else-if="!items" role="status">正在读取会议绑定…</p>
-      <p v-else-if="!items.length" class="tf-meta">还没有绑定会议。可从你的桌面助手选择单次会议或整个周期。</p>
+      <p v-else-if="!items.length" class="tf-meta">通过本人电脑的桌面助手选择一次会议或整个周期。会议来源可选本机 WeLink CLI 或转写文件夹。</p>
       <p v-else class="tf-meta">绑定按电脑分别生效。导入转写仍需你逐场确认。</p>
       <div v-for="item in items?.slice(0, more ? undefined : 4)" :key="item.id" class="tf-stack bound">
         <div class="tf-row tf-between">

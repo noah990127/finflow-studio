@@ -3,7 +3,8 @@
 Build the backend, frontend and local-agent, then run with --agent /path/to/local-agent.
 For download checks, pass --packages pointing to the output of package-teamops-device.py.
 Requires Java 21, OpenSSL, Python 3.11+ and Playwright Chromium. Uses only a temporary
-H2 database, local accounts and disposable TXT and JSON meeting exports.
+H2 database, local accounts and disposable TXT and JSON meeting exports. A real
+export-only assistant must not be able to enroll with a local WeLink CLI code.
 """
 import argparse
 from base64 import b64encode
@@ -103,22 +104,33 @@ def check_packages(page, drawer, origin, path, packages):
     print("PASS authenticated Chromium downloads and SHA-256 for", len(items), "packages", flush=True)
 
 
-def connect(agent, work, cert, origin, code, actor):
+def enroll_export(agent, work, cert, origin, code, directory):
     config = work / "welink.json"
     config.write_text(json.dumps({"exportDir": str(work / "exports")}), encoding="utf-8")
     config.chmod(0o600)
 
-    def enroll(directory):
-        return subprocess.run([agent, "pair", "--server", origin, "--name", "办公电脑", "--ca", cert,
-                               "--config", config, "--state-dir", work / directory], cwd=work, timeout=20,
-                              input=code + "\n", encoding="utf-8", capture_output=True)
-
-    result = enroll("state")
-    result.check_returncode()
+    result = subprocess.run([agent, "pair", "--server", origin, "--name", "办公电脑", "--ca", cert,
+                             "--config", config, "--state-dir", work / directory], cwd=work, timeout=20,
+                            input=code + "\n", encoding="utf-8", capture_output=True)
     assert code not in result.stdout + result.stderr
+    return result
+
+
+def connect(agent, work, cert, origin, code, actor):
+    result = enroll_export(agent, work, cert, origin, code, "state")
+    result.check_returncode()
     assert TEAM in result.stdout and actor in result.stdout
-    assert enroll("second-device").returncode != 0
+    assert enroll_export(agent, work, cert, origin, code, "second-device").returncode != 0
     return re.search(r"[0-9A-F]{12}", result.stdout).group()
+
+
+def issue_code(page, drawer, devices, expected_source):
+    response = click_post(page, button(drawer, "生成配对码"), devices + "/pairing")
+    assert response.request.post_data_json["meetingSource"] == expected_source
+    assert response.json()["meetingSource"] == expected_source
+    code = drawer.locator(".pairing-code").inner_text().strip()
+    assert code == response.json()["code"] and re.fullmatch(r"[A-Z2-7]{20}", code)
+    return code
 
 
 def pair(page, drawer, member, devices, agent, work, cert, origin):
@@ -126,13 +138,25 @@ def pair(page, drawer, member, devices, agent, work, cert, origin):
     exports.mkdir(mode=0o700)
     (exports / "review.json").write_text(json.dumps(MEETING, ensure_ascii=False), encoding="utf-8")
     (exports / f"{MEETING['heldAt'][:10]}_1100_{OTHER_TITLE}.txt").write_text(OTHER_TEXT, encoding="utf-8")
-    button(drawer, "生成配对码").click()
-    code = drawer.locator(".pairing-code").inner_text().strip()
+    expect(drawer.get_by_role("radio", name="本机 WeLink CLI", exact=True)).to_be_checked()
+    cli_code = issue_code(page, drawer, devices, "CLI")
+    rejected = enroll_export(agent, work, cert, origin, cli_code, "state")
+    assert rejected.returncode != 0 and "会议来源" in rejected.stderr
+    assert not (work / "state" / "device.dat").exists()
+    panel = page.request.get(devices).json()
+    assert not panel["devices"] and not panel["jobs"]
+    print("PASS local CLI is the web default and the server refuses export-only enrollment", flush=True)
+
+    drawer.get_by_role("radio", name="转写文件夹", exact=True).check()
+    expect(drawer.locator(".pairing-code")).to_have_count(0)
+    code = issue_code(page, drawer, devices, "EXPORT")
+    assert code != cli_code
     fingerprint = connect(agent, work, cert, origin, code, "organizer")
     button(drawer, "刷新助手状态").click()
     expect(drawer).to_contain_text(fingerprint)
     pending, = page.request.get(devices).json()["devices"]
     assert pending["state"] == "PENDING" and pending["fingerprint"] == fingerprint
+    assert pending["meetingSource"] == "EXPORT"
     device = devices + "/" + pending["id"]
     assert member.post(device + "/approve", data=dict(confirmed=True, fingerprint=fingerprint)).status == 403
     confirm = button(drawer, "确认配对")
@@ -180,7 +204,7 @@ def member_desktop(member, devices, agent, work, cert, origin):
     folder.mkdir(mode=0o700, parents=True)
     day = MEETING["heldAt"][:10]
     (folder / f"{day}_1000_成员周会.txt").write_text("陈静：准备周报", encoding="utf-8")
-    code = post(member, devices + "/pairing", dict(confirmed=True))["code"]
+    code = post(member, devices + "/pairing", dict(confirmed=True, meetingSource="EXPORT"))["code"]
     fingerprint = connect(agent, work, cert, origin, code, "alice")
     pending, = member.get(devices).json()["devices"]
     device = devices + "/" + pending["id"]
@@ -231,7 +255,29 @@ def check_draft(page, member, drawer, base, project, device):
     print("PASS explicit consent, one private draft across retries, no tasks or project-member access", flush=True)
 
 
-def verify(page, member, agent, work, cert, origin, screenshots, packages):
+def check_fresh_browser(page, origin, dist, password, errors, tenant, device_id):
+    other = web["workbench"](page.context.browser, origin, dist, "organizer", password, 360, errors)
+    try:
+        other.goto("/#/team?tenant=" + tenant)
+        button(other, "WeLink 助手").click()
+        drawer = other.locator(".welink-assistant")
+        selector = drawer.get_by_label("执行电脑", exact=True)
+        expect(selector).to_have_value("")
+        expect(button(drawer, "获取会议列表")).to_have_count(0)
+        selector.select_option(device_id)
+        expect(button(drawer, "获取会议列表")).to_be_visible()
+        web["fits"](other)
+        other.reload()
+        button(other, "WeLink 助手").click()
+        expect(button(drawer, "获取会议列表")).to_be_visible()
+        assert not other.request.get("/api/teamops/" + tenant + "/devices").json()["jobs"]
+        print("PASS a fresh browser requires explicit selection even with a single paired computer", flush=True)
+    finally:
+        other.context.close()
+
+
+def verify(page, member, args, work, cert, origin, password, errors):
+    agent, packages, screenshots = args.agent.resolve(), args.packages, args.screenshots
     tenant, project = setup(page.request, member)
     base = "/api/teamops/" + tenant
     devices = base + "/devices"
@@ -241,6 +287,7 @@ def verify(page, member, agent, work, cert, origin, screenshots, packages):
     if packages:
         check_packages(page, drawer, origin, devices + "/packages", packages)
     device = pair(page, drawer, member, devices, agent, work, cert, origin)
+    check_fresh_browser(page, origin, args.dist.resolve(), password, errors, tenant, device.rsplit("/", 1)[1])
 
     # The paired agent has never started. Leave no opportunity for a claim to race cancellation.
     drawer.get_by_label("会议日期").fill(MEETING["heldAt"][:10])
@@ -311,7 +358,7 @@ def main():
                                     args=["--ignore-certificate-errors-spki-list=" + pin]) as browser:
                 page = web["workbench"](browser, origin, args.dist.resolve(), "organizer", password, 1280, errors)
                 member = browser.new_context(base_url=origin).request
-                verify(page, member, args.agent.resolve(), work, cert, origin, args.screenshots, args.packages)
+                verify(page, member, args, work, cert, origin, password, errors)
                 assert not errors, errors
 
 
