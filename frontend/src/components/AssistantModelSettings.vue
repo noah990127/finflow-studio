@@ -2,7 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { LoaderCircle, Settings2, X } from 'lucide-vue-next'
 import { api, type AgentModelSettings } from '../api/client'
-const props=defineProps<{sessionId:string;disabled:boolean}>()
+const props=defineProps<{sessionId:string;disabled:boolean;members?:boolean}>()
+const emit=defineEmits<{members:[];records:[]}>()
 const saved=ref<AgentModelSettings>({mode:'DEFAULT',baseUrl:'',model:'',hasKey:false})
 const dialog=ref<HTMLDialogElement|null>(null),mode=ref<'CODEX'|'OPENCODE'>('CODEX'),busy=ref(false),loading=ref(false),ready=ref(false),error=ref('')
 const label=computed(()=>!ready.value?'运行方式':saved.value.mode==='OPENCODE'?'OpenCode CLI':'Codex CLI')
@@ -19,11 +20,19 @@ async function save(){if(props.disabled||busy.value||!ready.value)return;const i
    <div class="agent-model-scope">当前工作对话 · 下次提交生效</div>
    <fieldset :disabled="busy||!ready"><div class="agent-model-modes"><label><input v-model="mode" type="radio" value="CODEX" name="agent-runtime"/>Codex CLI</label><label><input v-model="mode" type="radio" value="OPENCODE" name="agent-runtime"/>OpenCode CLI</label></div></fieldset>
    <p class="agent-model-notice">默认使用 Codex CLI。两种方式都保留当前工作对话，并通过平台工具处理需求。</p><p class="agent-model-notice">{{mode==='CODEX'?'使用服务端已登录的 Codex 及其模型配置。':'使用服务端已配置的 OpenCode 及其模型；未配置时会提示，不会自动改用其他方式。'}}</p>
+   <section v-if="members" class="member-settings ux-surface">
+    <p>在输入框键入 @，可以请一位或多位 AI 成员协作。成员使用管理员配置的文本模型。</p>
+    <button type="button" :disabled="busy" @click="dialog?.close();emit('members')">AI 成员</button>
+    <button type="button" :disabled="busy" @click="dialog?.close();emit('records')">协作记录</button>
+   </section>
    <p v-if="error" class="agent-model-error" role="alert">{{error}}</p><footer><span class="agent-model-spacer"></span><button class="primary-button" type="submit" :disabled="busy||!ready"><LoaderCircle v-if="busy" :size="14" class="assistant-spinner"/>{{busy?'保存中…':'保存'}}</button></footer>
   </form>
  </dialog>
 </template>
 <style scoped>
+.member-settings { border-top: 1px solid #dde3e9; margin-top: 16px; color: #43566c; }
+.member-settings p { margin: 12px 0 6px; }
+.member-settings button { color: #215fc8; background: transparent; margin-right: 20px; font: inherit; border: 0; padding: 0; min-height: 36px; cursor: pointer; }
 .agent-model-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 0; border: 0; background: transparent; color: #52616c; font: inherit; font-size: 12px; cursor: pointer; }
 .agent-model-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-model-trigger:disabled { opacity: .55; cursor: default; }

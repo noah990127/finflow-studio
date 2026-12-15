@@ -2,11 +2,25 @@
 import { nextTick, onMounted, ref, watch } from 'vue'
 import { ArrowUp, LoaderCircle, Square } from 'lucide-vue-next'
 import { createComposerKeyboard } from '../domain/composerKeyboard'
-const props = withDefaults(defineProps<{ modelValue: string; placeholder?: string; disabled?: boolean; running?: boolean; allowWhileRunning?: boolean; stopping?: boolean; readonly?: boolean; readonlyText?: string; maxLength?: number; contextLabel?: string; modeLabel?: string }>(), { maxLength: 60000, placeholder: '向 Agent 交代任务或继续追问', readonlyText: '当前工作流仅可查看' })
-const emit = defineEmits<{ 'update:modelValue': [value: string]; send: []; stop: [] }>()
+const props = withDefaults(defineProps<{ modelValue: string; placeholder?: string; disabled?: boolean; running?: boolean; allowWhileRunning?: boolean; stopping?: boolean; readonly?: boolean; readonlyText?: string; maxLength?: number; contextLabel?: string; modeLabel?: string; mentionable?: boolean }>(), { maxLength: 60000, placeholder: '向 Agent 交代任务或继续追问', readonlyText: '当前工作流仅可查看' })
+const emit = defineEmits<{ 'update:modelValue': [value: string]; send: []; stop: []; mention: [] }>()
 const input = ref<HTMLTextAreaElement | null>(null)
 function send() { if (!props.disabled && (!props.running || props.allowWhileRunning) && !props.stopping && !props.readonly && props.modelValue.trim()) emit('send') }
 const keyboard = createComposerKeyboard(send)
+function onInput(event: Event) {
+  const field = event.target as HTMLTextAreaElement
+  const typed = event as InputEvent
+  if (props.mentionable && !typed.isComposing && typed.inputType === 'insertText'
+    && (typed.data === '@' || typed.data === '＠') && field.selectionStart === field.value.length
+    && /(?:^|\s)[@＠]$/.test(field.value)) {
+    // Only deliberate standalone mentions. Do not intercept email addresses, pasted material or IME composition.
+    field.value = field.value.slice(0, -1)
+    emit('update:modelValue', field.value)
+    emit('mention')
+    return
+  }
+  emit('update:modelValue', field.value)
+}
 function resize() { if (input.value) { input.value.style.height = 'auto'; input.value.style.height = `${Math.min(160, Math.max(60, input.value.scrollHeight))}px` } }
 watch(() => props.modelValue, () => nextTick(resize))
 onMounted(resize)
@@ -19,7 +33,7 @@ defineExpose({ focus: () => input.value?.focus() })
     <div v-if="contextLabel" class="assistant-context-chip"><span></span>{{ contextLabel }}</div>
     <div v-if="$slots.attachments" class="agent-composer-attachments"><slot name="attachments"/></div>
     <div class="assistant-composer-box">
-      <textarea ref="input" :value="modelValue" :maxlength="maxLength" rows="1" aria-label="向 Agent 发送消息" :placeholder="placeholder" :disabled="disabled && !running" @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)" @keydown="keyboard.keydown" @compositionstart="keyboard.compositionStart" @compositionend="keyboard.compositionEnd" @blur="keyboard.blur"/>
+      <textarea ref="input" :value="modelValue" :maxlength="maxLength" rows="1" aria-label="向 Agent 发送消息" :placeholder="placeholder" :disabled="disabled && !running" @input="onInput" @keydown="keyboard.keydown" @compositionstart="keyboard.compositionStart" @compositionend="keyboard.compositionEnd" @blur="keyboard.blur"/>
       <button v-if="stopping || running && (!allowWhileRunning || !modelValue.trim())" class="send-button stop" type="button" :disabled="stopping" title="中止执行" aria-label="中止执行" @click="emit('stop')"><LoaderCircle v-if="stopping" :size="16" class="assistant-spinner"/><Square v-else :size="15"/></button><button v-else type="submit" class="send-button" title="发送" aria-label="发送" :disabled="disabled || !modelValue.trim()"><ArrowUp :size="18"/></button>
     </div>
     <div v-if="$slots.tools" class="agent-composer-tools"><slot name="tools"/></div>

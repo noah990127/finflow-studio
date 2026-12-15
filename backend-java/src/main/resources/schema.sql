@@ -832,6 +832,18 @@ create table if not exists user_account (
  role varchar(16) not null, enabled boolean not null default true,
  session_version integer not null default 0, created_at timestamp with time zone not null
 );
+
+create table if not exists assistant_crew (
+    id varchar(64) primary key,
+    owner_id varchar(64) not null references user_account(username),
+    name varchar(48) not null,
+    name_key varchar(144) not null,
+    roles_json text not null,
+    version integer not null check (version > 0),
+    updated_at timestamp with time zone not null,
+    unique (owner_id, name_key)
+);
+
 create table if not exists account_invitation (
  token_hash varchar(64) primary key, username varchar(64) not null, kind varchar(16) not null,
  expires_at timestamp with time zone not null, used boolean not null default false, created_by varchar(64) not null
@@ -1045,3 +1057,25 @@ create table if not exists business_projection_file (
     file_version integer not null,
     primary key (object_id, view_key)
 );
+
+-- Private text-only runs never join shared work history or team task tables.
+create table if not exists assistant_crew_run (
+    id varchar(64) primary key,
+    session_id varchar(64) not null references assistant_session(id) on delete cascade,
+    owner_id varchar(64) not null references user_account(username),
+    request_id varchar(64) not null,
+    request_hash varchar(80) not null,
+    name varchar(200) not null,
+    title varchar(160) not null,
+    members_json text not null,
+    crew_json text not null,
+    input_text text not null,
+    outputs_json text not null,
+    completed integer not null,
+    total integer not null,
+    status varchar(16) not null,
+    error varchar(300) not null default '',
+    created_at timestamp with time zone not null,
+    unique (session_id, owner_id, request_id)
+);
+create index if not exists idx_crew_run_history on assistant_crew_run(session_id, owner_id, created_at);

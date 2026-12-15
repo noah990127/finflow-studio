@@ -19,6 +19,7 @@ import BrowserAgentTasks from './BrowserAgentTasks.vue'
 import AssistantRichText from './AssistantRichText.vue'
 import AgentMessage from './AgentMessage.vue'
 import AgentComposer from './AgentComposer.vue'
+import AgentCrewDesk from './AgentCrewDesk.vue'
 import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
@@ -75,6 +76,25 @@ function focusShared() { void nextTick(() => composer.value?.focus()) }
 const assistant = useAssistantStore()
 useDraft(() => `assistant:${assistant.sessionProjectId}:${assistant.sessionId}`, toRef(assistant, 'input'))
 const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
+
+const crewDesk = ref<InstanceType<typeof AgentCrewDesk>>()
+const canMention = computed(() => !!(props.project && !props.shared && assistant.sessionId
+  && assistant.sessionProjectId === props.project.id && !assistant.canInterrupt && !browserAgentActive.value))
+async function mentionMembers() {
+  await nextTick()
+  if (canMention.value) crewDesk.value?.openMembers()
+}
+
+function appendCrew(text: string) {
+  if (props.shared || !props.project || assistant.sessionProjectId !== props.project.id || assistant.canInterrupt) return
+  const combined = assistant.input ? assistant.input + '\n\n' + text : text
+  if (combined.length > 60000) {
+    assistant.error = '合并后超过 60000 字，请精简草稿后再追加。'
+    return
+  }
+  assistant.input = combined
+  void nextTick(() => composer.value?.focus())
+}
 const creatingWork = ref(false)
 async function createWork() {
   if (!props.project || props.shared || creatingWork.value || controlsLocked.value || assistant.canInterrupt || assistant.stopping) return
@@ -300,7 +320,8 @@ onBeforeUnmount(() => {
           <button type="button" title="新建工作流（当前项目）" aria-label="新建工作流" :disabled="creatingWork || controlsLocked || assistant.canInterrupt || assistant.stopping || !project" @click="createWork"><MessageSquarePlus :size="15" /></button>
         </label>
         <slot name="team-actions" />
-        <AssistantModelSettings v-if="!shared" :session-id="assistant.sessionId" :disabled="controlsLocked || waitingConfirmation || assistant.stopping" />
+        <AssistantModelSettings v-if="!shared" :session-id="assistant.sessionId" :members="!!crewDesk"
+          @members="mentionMembers" @records="crewDesk?.openHistory()" :disabled="controlsLocked || waitingConfirmation || assistant.stopping" />
         <BrowserAuthorizations />
       </div>
     </header>
@@ -407,7 +428,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <RunTokenUsage turn v-if="!shared && project && assistant.sessionId && assistant.run" :project="project.id" :session="assistant.sessionId" :run="assistant.run.id" :live="assistant.canInterrupt"/>
-    <AgentComposer :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+    <AgentComposer :mentionable="canMention" @mention="mentionMembers"
+      :placeholder="canMention ? '交代任务，或输入 @ 选择 AI 成员' : undefined" :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+    <AgentCrewDesk v-if="!shared && project && assistant.sessionProjectId === project.id && assistant.sessionId"
+      ref="crewDesk" :key="assistant.sessionId" :session-id="assistant.sessionId" :draft="assistant.input"
+      :has-attachment="!!assistant.selection"
+      :disabled="creatingWork || controlsLocked || assistant.stopping || assistant.canInterrupt || browserAgentActive"
+      @append="appendCrew" @close="focusShared"/>
     </template>
   </aside>
 </template>
