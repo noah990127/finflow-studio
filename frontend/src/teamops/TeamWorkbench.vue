@@ -4,12 +4,13 @@ import { ArrowLeft, Building2, Check, ChevronDown, LogOut, Plus, UserRound, User
 import { ElMessageBox } from 'element-plus'
 import AccountSettings from '../components/AccountSettings.vue'
 import { clearWrites, get, write } from './api'
+import { landingTenant } from './teamShortcuts'
 import { roleLabels } from './labels'
 import type { Tenant } from './types'
 import TeamSpace from './TeamSpace.vue'
 import './team.css'
 
-defineProps<{ account: string; admin?: boolean }>()
+const props = defineProps<{ account: string; admin?: boolean }>()
 defineEmits<{ logout: [] }>()
 const link = new URLSearchParams(location.hash.split('?')[1])
 const activeId = ref(link.get('tenant') || '')
@@ -28,10 +29,20 @@ async function load() {
   loading.value = true
   issue.value = ''
   try {
-    tenants.value = await get<Tenant[]>('', '/tenants')
-    if (!current.value) {
-      if (activeId.value) issue.value = '无法访问这个组织。请确认登录账号或联系组织管理员。'
-      else activeId.value = tenants.value[0]?.id ?? ''
+    const visible = await get<Tenant[]>('', '/tenants')
+    if (!mounted) return
+    tenants.value = visible
+    // A task link can open a different team without changing the user's normal landing page.
+    const key = 'teamops:last-team:' + props.account
+    let previous = ''
+    try { previous = sessionStorage.getItem(key) || '' } catch { /* Storage is optional. */ }
+    const id = landingTenant(visible, activeId.value, previous)
+    if (!id && activeId.value) issue.value = '无法访问这个组织。请确认登录账号或联系组织管理员。'
+    else if (id) {
+      activeId.value = id
+      if (![...link.keys()].some(name => name !== 'tenant')) {
+        try { sessionStorage.setItem(key, id) } catch { /* Storage is optional. */ }
+      }
     }
   } catch (e) {
     issue.value = (e as Error).message
@@ -98,7 +109,7 @@ onBeforeUnmount(() => { mounted = false; clearWrites() })
       :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
       :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
       @accounts="accounts = true" @reload="load"/>
-    <main v-else class="welcome team-box">
+    <main v-else class="welcome team-box ux-surface">
       <Building2 :size="30" color="#215fc8"/>
       <template v-if="issue">
         <h1>无法打开团队工作台</h1>
@@ -107,12 +118,13 @@ onBeforeUnmount(() => { mounted = false; clearWrites() })
       </template>
       <template v-else-if="admin">
         <h1>创建第一个组织</h1>
-        <p>按部门和团队分配工作，跟进会议决议与任务验收。个人项目与资料仅保留在个人工作台。</p>
+        <p>先起一个团队名称，再添加同事或粘贴成员名单。部门和项目可以稍后再建。</p>
+        <p class="ux-caption">你的个人项目和资料继续保留在个人工作台。</p>
         <button class="team-btn primary" @click="creating = true"><Plus :size="16"/>新建组织</button>
       </template>
       <template v-else>
         <h1>尚未加入组织</h1>
-        <p>请联系组织管理员，将账号 <strong>{{ account }}</strong> 加入团队。加入后即可查看分派给你的任务、提交进展与交付物。</p>
+        <p>请把账号 <strong>{{ account }}</strong> 发给组织管理员。加入团队后，分给你的工作会出现在个人工作台的「团队待办」里。</p>
         <button class="team-btn" @click="load">刷新成员资格</button>
       </template>
     </main>

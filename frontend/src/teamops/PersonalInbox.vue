@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { ChevronRight, CircleAlert, RefreshCw } from 'lucide-vue-next'
+import { ChevronRight, CircleAlert, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import type { WorkspaceResource } from '../api/client'
 import { get, clearWrites } from './api'
 import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
-import { filters, personalDestination, type Filter, type InboxPage, type TaskRef } from './personal'
+import { filters, inboxFilters, inboxHint, inboxKey, inboxStep, nextInboxTask, personalDestination,
+  type Filter, type InboxItem, type InboxPage, type TaskRef } from './personal'
 import type { Directory, Task } from './types'
 import TeamPager from './TeamPager.vue'
 import './team.css'
@@ -16,7 +17,7 @@ const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[] }>()
 const emit = defineEmits<{
-  count: [value: number | null]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  count: [value: number | null, hint: string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -33,6 +34,17 @@ const decisionPage = ref(1)
 const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
 const pending = computed(() => taskTotal.value + decisionTotal.value)
+const expanded = ref(false)
+const options = computed(() => result.value && inboxFilters(result.value.counts, filter.value, expanded.value))
+// Drawer-local only. Never auto-open or perform an action on the next task.
+const handled = ref(new Set<string>())
+const waitingForSave = ref(false)
+const suggested = computed(() => open.value && result.value && !issue.value && !waitingForSave.value
+  ? nextInboxTask(result.value.items, handled.value) : undefined)
+const next = computed(() => target.value && handled.value.has(inboxKey(target.value)) ? suggested.value : undefined)
+function overdue(item: InboxItem) {
+  return item.role !== 'CREATOR' && !!item.dueAt && !!result.value && Date.parse(item.dueAt) < Date.parse(result.value.asOf)
+}
 
 async function refresh(force = false) {
   clearTimeout(timer)
@@ -51,7 +63,8 @@ async function refresh(force = false) {
       ? { page: page.value, size, filter: filter.value, decisionPage: decisionPage.value } : { size: 1 })
     if (round !== generation) return
     result.value = data
-    emit('count', pending.value)
+    emit('count', pending.value, inboxHint(data))
+    waitingForSave.value = false
     failures = 0
     issue.value = ''
     if (open.value && decisionPage.value > 1 && !data.decisions?.items.length) {
@@ -70,7 +83,7 @@ async function refresh(force = false) {
     if (round !== generation) return
     failures++
     issue.value = (e as Error).message
-    emit('count', null)
+    emit('count', null, '')
     if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
       result.value = undefined
       decision.value = undefined
@@ -88,6 +101,12 @@ function changePage(value: number) {
   page.value = value
   void refresh(true)
 }
+function selectFilter(value: Filter) {
+  if (value === filter.value) return
+  filter.value = value
+  expanded.value = false
+  changePage(1)
+}
 function changeDecisions(value: number) {
   decisionPage.value = value
   void refresh(true)
@@ -95,6 +114,8 @@ function changeDecisions(value: number) {
 function show() {
   decisionPage.value = 1
   open.value = true
+  handled.value.clear()
+  expanded.value = false
   filter.value = 'ALL'
   result.value = undefined
   changePage(1)
@@ -128,6 +149,10 @@ function inspect(item: TaskRef) {
 }
 function saved(id: string) {
   if (!target.value) return
+  if (open.value && target.value.id === id) {
+    handled.value.add(inboxKey(target.value))
+    waitingForSave.value = true
+  }
   parent.value = undefined
   target.value = { ...target.value, id }
   revision.value++
@@ -171,43 +196,57 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
   <el-drawer v-model="open" class="tf-drawer" append-to-body title="团队待办" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
       <header>
-        <span>{{ issue ? '待办同步中断' : result ? '各组织任务 ' + taskTotal + ' · 待处理决策 ' + decisionTotal : '团队待办' }}</span>
+        <span>{{ issue ? '待办同步中断' : result ? '任务 ' + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
       <section v-if="decisionTotal && !issue" aria-label="待处理决策" class="decision-list">
-        <button v-for="d in result?.decisions?.items" :key="d.tenantId + '/' + d.id" class="inbox-task decision-row"
+        <button v-for="(d, index) in result?.decisions?.items" :key="d.tenantId + '/' + d.id" class="inbox-task decision-row"
+          :class="{ suggested: index === 0 && decisionPage === 1 }"
           @click="decision = { tenantId: d.tenantId, id: d.id }">
-          <small>{{ d.tenantName }} · {{ dateTime(d.dueAt) }} 决策期限</small>
+          <small><b v-if="index === 0 && decisionPage === 1">建议先看 · </b>{{ d.tenantName }} · {{ dateTime(d.dueAt) }} 决策期限</small>
           <strong><b>{{ decisionLabel(d) }}</b>　{{ d.question }}</strong>
           <ChevronRight :size="17"/>
         </button>
         <TeamPager :page="decisionPage" :size="5" :total="decisionTotal" @change="changeDecisions"/>
       </section>
-      <div v-if="!issue && (taskTotal || filter !== 'ALL')" class="filters" aria-label="筛选待办">
-        <template v-for="(name, key) in filters" :key="key">
-        <button v-if="key === 'ALL' || filter === key || result?.counts[key]" type="button" :aria-pressed="filter === key"
-          @click="filter = key; changePage(1)">{{ name }} <span>{{ result?.counts[key] ?? '·' }}</span></button>
-        </template>
+      <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
+        <button v-for="key in options.visible" :key="key" type="button" :aria-pressed="filter === key"
+          @click="selectFilter(key)">{{ filters[key] }} <span>{{ result?.counts[key] }}</span></button>
+        <button v-if="options.canExpand" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
+          <SlidersHorizontal :size="15"/>{{ expanded ? '收起' : '更多筛选' }}
+        </button>
       </div>
       <p v-if="issue" role="alert" class="team-alert"><CircleAlert :size="16"/>{{ issue }}</p>
       <p v-else-if="!result" role="status" class="team-empty">正在读取待办…</p>
-      <p v-else-if="!result.items.length && (taskTotal || !decisionTotal)" class="team-empty">{{ taskTotal ? '当前筛选下没有任务' : '暂时没有待办。新分派的任务会自动出现在这里。' }}</p>
+      <div v-else-if="!result.items.length && (taskTotal || !decisionTotal)" class="team-empty">
+        <template v-if="taskTotal">
+          <p>当前筛选下没有任务。</p>
+          <button class="team-link" @click="selectFilter('ALL')">查看全部任务</button>
+        </template>
+        <p v-else>暂时没有待办。新分派的任务会自动出现在这里。</p>
+      </div>
       <template v-else>
-        <button v-for="item in result.items" :key="item.tenantId + '/' + item.id" type="button" class="inbox-task" @click="inspect(item)">
-          <small>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
+        <button v-for="item in result.items" :key="inboxKey(item)" type="button" class="inbox-task"
+          :class="{ suggested: !decisionTotal && item === suggested }" @click="inspect(item)">
+          <small><b v-if="!decisionTotal && item === suggested">建议先看 · </b>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
           <strong>{{ item.title }}</strong>
+          <span v-if="inboxStep(item)" class="step">{{ inboxStep(item) }}</span>
           <span>
-            <b>{{ item.role === 'REVIEWER' && item.status !== 'SUBMITTED' ? '阶段待核验' : statusLabels[item.status] || item.status }}</b>
+            <b>{{ (item.role === 'REVIEWER' || item.role === 'DEPUTY') && item.status !== 'SUBMITTED' ? '阶段待核验' : statusLabels[item.status] || item.status }}</b>
             <span>{{ roles[item.role] }} · {{ item.progress }}%</span>
-            <time v-if="item.dueAt" :class="{ late: Date.parse(item.dueAt) < Date.parse(result.asOf) }">
-              {{ dateTime(item.dueAt) }} 截止
+            <time v-if="item.dueAt" :class="{ late: overdue(item) }">
+              {{ overdue(item) ? '已逾期 · ' : '' }}{{ dateTime(item.dueAt) }} 截止
             </time>
           </span>
           <ChevronRight :size="17"/>
         </button>
         <TeamPager :page="page" :size="size" :total="result.total" @change="changePage"/>
       </template>
-      <p v-if="taskTotal" class="team-muted">进展、提交和验收会更新原任务。个人项目及对话不会随任务公开。选定成果并确认后，有权查看任务的人可下载该版本。</p>
+      <details v-if="taskTotal && !issue" class="guidance">
+        <summary>如何用个人 Agent 完成团队任务？</summary>
+        <p>认领任务后，点「交给个人 Agent」，核对草稿再发送。准备好成果后，点「回到团队任务」更新进展或提交验收。</p>
+        <p>进展、提交和验收会更新原任务。个人项目及对话不会随任务公开。选定成果并确认后，有权查看任务的人可下载该版本。</p>
+      </details>
     </div>
   </el-drawer>
   <InboxDecision v-if="decision" :key="decision.tenantId + '/' + decision.id" :selected="decision"
@@ -225,26 +264,39 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
     <TaskDetailPanel v-else :key="target.tenantId + '/' + target.id" :tenant="target.tenantId" :task-id="target.id"
       :actor="account" :directory="directory" :revision="revision" :personal-project-id="projectId" :personal-outputs="outputs"
       @close="dismiss" @saved="saved" @meeting="meeting" @decide="teamRoute('decisionTask', $event)" @capture="teamRoute('capture', $event)" @open="inspect({ tenantId: target.tenantId, id: $event })"
-      @create="parent = $event" @assist="emit('assist', target, $event)"/>
+      @create="parent = $event" @assist="emit('assist', target, $event)">
+      <template #next-item>
+        <button v-if="next" type="button" class="tf-link" :title="'下一项 · ' + next.tenantName + ' · ' + next.title"
+          :aria-description="next.tenantName + ' · ' + next.title" @click="inspect(next)">下一项<ChevronRight :size="15"/></button>
+      </template>
+    </TaskDetailPanel>
   </template>
 </template>
 
 <style scoped>
-.inbox { font-size: 14px; color: #556782; line-height: 1.6; }
+.inbox { color: #556782; }
+.inbox :is(button, summary):focus-visible { position: relative; outline: 2px solid #215fc8; outline-offset: 2px; z-index: 1; }
+.inbox .team-link { min-height: 36px; }
 .inbox header, .filters, .inbox-task > span { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .inbox header { justify-content: space-between; margin-bottom: 12px; }
 .filters { margin-bottom: 14px; }
-.filters button { border: 0; color: #526582; background: #f3f6fa; border-radius: 6px; padding: 5px 9px; font-size: 13px; }
+.filters button { display: inline-flex; align-items: center; gap: 5px; border: 0; color: #526582; background: #f3f6fa; border-radius: 6px; padding: 5px 9px; min-height: 36px; }
 .filters button[aria-pressed=true] { background: #e0ecff; color: #1849a4; font-weight: 600; }
 .filters span { font-variant-numeric: tabular-nums; }
-.inbox-task { position: relative; display: grid; width: 100%; text-align: left; padding: 15px 28px 15px 6px; gap: 5px; border: 0; background: white; border-top: 1px solid #e5eaf1; overflow-wrap: anywhere; }
+.inbox-task { position: relative; display: grid; grid-template-columns: minmax(0,1fr); width: 100%; text-align: left; padding: 16px 28px 16px 12px; gap: 6px; border: 0; background: white; border-top: 1px solid #e5eaf1; overflow-wrap: anywhere; }
+.inbox-task.suggested { background: #f3f7fe; border-top-color: transparent; border-radius: 10px; margin-bottom: 8px; }
+.suggested + .inbox-task { border-top-color: transparent; }
 .inbox-task:hover { background: #f5f9ff; }
-.inbox-task strong { font-size: 15px; color: #192b46; line-height: 1.5; }
+.inbox-task strong { font-size: var(--font-section); color: var(--text-strong); font-weight: 600; line-height: 1.4; }
 .inbox-task svg { position: absolute; right: 6px; top: 46%; color: #8494aa; }
-.inbox-task small, .inbox-task > span { font-size: 12px; color: #60738d; }
+.inbox-task small, .inbox-task > span { font-size: var(--font-caption); color: #586c85; }
+.inbox-task .step { font-size: var(--font-body); color: var(--text-body); }
 .decision-list { margin-bottom: 16px; }
 .decision-row strong { font-size: var(--font-body, 14px); font-weight: 500; overflow-wrap: anywhere; }
 .inbox-task b { color: #215fc8; font-weight: 550; }
 .inbox-task time { margin-left: auto; }
 .late { color: #b53a30; }
+.guidance { border-top: 1px solid var(--line); padding-top: 10px; }
+.guidance summary { cursor: pointer; min-height: 36px; padding: 7px 0; }
+.guidance p { margin: 8px 0; }
 </style>

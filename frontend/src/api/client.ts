@@ -181,6 +181,7 @@ export const api = {
   deleteExtract: (id: string) => request<void>(`/api/extract-jobs/${id}`, { method: 'DELETE' }),
   previewExtract: (id: string, cursor?: string) => request<CsvPreview>(`/api/extract-jobs/${id}/preview?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`),
   listFiles: (projectId: string) => request<FileResource[]>(`/api/projects/${projectId}/files`),
+  reparseFile: (id: string, version: number) => request<FileResource>(`/api/files/${encodeURIComponent(id)}/reparse?version=${version}`, { method: 'POST' }),
   deleteFile: (id: string) => request<void>(`/api/files/${id}`, { method: 'DELETE' }),
   uploadFile: (projectId: string, file: File, resourceId?: string, progress?: (percent: number) => void) => { const body = new FormData(); body.append('file', file); if (resourceId) body.append('resourceId', resourceId); return uploadWithProgress<FileResource>(`/api/projects/${projectId}/files`, body, progress) },
   previewPasteImport: (projectId: string, body: PasteImportRequest) => request<PasteImportPreview>(`/api/projects/${projectId}/paste-imports/preview`, { method: 'POST', body: JSON.stringify(body) }, 20_000),

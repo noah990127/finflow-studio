@@ -95,7 +95,28 @@ const suggestedLead = computed(() => {
   if (managers.length === 1 && managers[0].username !== edit.value.owner) return managers[0]
 })
 
+const compact = ref(false)
+const connectAfterCreate = ref(false)
+const created = ref('')
+defineExpose({
+  create(andConnect: boolean) {
+    if (!managedUnits.value.size) return
+    open()
+    compact.value = true
+    connectAfterCreate.value = andConnect
+  },
+  connect(id: string) {
+    if (managedProjects.value.has(id)) connectionId.value = id
+  },
+})
+watch(() => props.directory, directory => {
+  if (!created.value || !directory.projects.some(p => p.id === created.value)) return
+  if (connectAfterCreate.value && directory.managedProjects.includes(created.value)) connectionId.value = created.value
+  created.value = ''
+})
 function open(project?: Project) {
+  compact.value = connectAfterCreate.value = false
+  created.value = ''
   if (project) {
     edit.value = {
       ...project, plan: editablePlan(project.plan), memberIds: project.memberIds.filter(id => id !== project.owner),
@@ -154,12 +175,16 @@ function review() {
 }
 async function save() {
   const { id, version, startAt, dueAt, milestones, ...fields } = edit.value!
-  await write(props.directory.tenant.id, '/projects', {
+  const result = await write<{ id: string }>(props.directory.tenant.id, '/projects', {
     ...fields, ...(id ? { id, version } : {}), confirmed: true,
     startAt: toInstant(startAt || ''), dueAt: toInstant(dueAt || ''),
     memberIds: [...new Set([...fields.memberIds, fields.owner])],
     milestones: milestones.map(m => ({ ...m, dueAt: toInstant(m.dueAt) })),
   })
+  if (!id && connectAfterCreate.value) {
+    if (managedProjects.value.has(result.id)) connectionId.value = result.id
+    else created.value = result.id
+  }
 }
 function saved() {
   if (!edit.value?.id) {
@@ -287,6 +312,7 @@ function saved() {
       @task="connectionId = ''; emit('task', $event)" @tasks="emit('drill', { projectId: connectionId })" @changed="emit('changed')" />
     <DirectoryEditor v-if="edit" :title="edit.id ? '编辑项目' : '新建项目'" :submit-label="edit.id ? '保存' : '创建项目'"
       :review="review" :save="save" @close="edit = undefined" @saved="saved">
+      <p v-if="connectAfterCreate" class="full ux-caption">先创建一个项目。保存后将打开「项目连接」，可绑定会议、群和 WeTask。</p>
       <label class="full">项目名称<input v-model.trim="edit.name" class="team-input" maxlength="150" required autofocus /></label>
       <label>归属部门
         <select v-model="edit.unitId" class="team-input" :disabled="!!edit.id" @change="changeUnit">
@@ -313,6 +339,8 @@ function saved() {
         </div>
       </div>
       <label class="full">项目目标<textarea v-model.trim="edit.goal" rows="2" class="team-input" maxlength="2000" placeholder="要解决什么问题，如何衡量结果？" /></label>
+      <button v-if="compact" type="button" class="team-link full" @click="compact = false">设置计划、里程碑和验收说明（可选）</button>
+      <template v-else>
       <details class="full project-plan">
         <summary>项目类型、参与部门与验收说明（可选）</summary>
         <div class="plan-fields">
@@ -348,6 +376,7 @@ function saved() {
           <Plus :size="15" />添加里程碑
         </button>
       </div>
+      </template>
     </DirectoryEditor>
   </section>
 </template>

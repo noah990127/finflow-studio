@@ -185,11 +185,18 @@ public class TeamOrgService {
     }
 
     private Member validate(Scope scope, EditMember request, Map<String,Member> existing) {
+        return validate(scope, request, existing, null);
+    }
+
+    // Spreadsheet review reads only the submitted account names in one query.
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
+    Member validate(Scope scope, EditMember request, Map<String,Member> existing, Set<String> enabledAccounts) {
         var username = required(request.username(), 64, "账号");
         var previous = existing.get(username);
         current(request.version(), previous == null ? 0 : previous.version());
         boolean enabled = request.enabled() == null || request.enabled();
-        if (!accounts.exists(username)) throw new IllegalArgumentException("请先邀请并启用平台账号 " + username);
+        if (enabledAccounts == null ? !accounts.exists(username) : !enabledAccounts.contains(username))
+            throw new IllegalArgumentException("请先邀请并启用平台账号 " + username);
         var role = blank(request.role()).isEmpty() ? "MEMBER" : blank(request.role());
         if (!Set.of("ADMIN", "LEADER", "MANAGER", "MEMBER").contains(role)) throw new IllegalArgumentException("成员角色无效");
         if (username.equals(scope.actor()) && (!enabled || !role.equals("ADMIN")))
@@ -213,6 +220,14 @@ public class TeamOrgService {
         return new Member(username, display.isBlank() ? username : display, role, unit,
                 text(request.position(), 100, "岗位"), values(request.skills(), 30, 40, "技能"),
                 manager, enabled, teams, true, request.version() + 1);
+    }
+
+    void addReviewedMembers(String tenant, String requestId, List<Member> members) {
+        for (var member : members) {
+            if (member.version() != 1 || !"MEMBER".equals(member.role()) || !member.enabled()) throw denied();
+            saveMember(tenant, member);
+        }
+        events.emit(tenant, requestId, "tenant", tenant, "ENROLL", Map.of("count", members.size()), List.of());
     }
 
     private void saveMember(String tenant, Member member) {

@@ -49,7 +49,7 @@ async function submit() {
   <el-dialog :model-value="true" :title="title" width="min(610px, 94vw)" align-center
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy"
     @close="emit('close')">
-    <form class="org-editor" @submit.prevent="submit">
+    <form class="org-editor ux-surface" @submit.prevent="submit">
       <fieldset :disabled="busy"><slot /></fieldset>
       <div v-if="error" class="org-error" role="alert">{{ error }}</div>
       <footer>
@@ -64,7 +64,7 @@ async function submit() {
 .org-editor { color: var(--text-body); overflow-wrap: anywhere; }
 fieldset { border: 0; margin: 0; padding: 4px; min-width: 0; max-height: 62dvh; overflow: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 fieldset:disabled { pointer-events: none; opacity: .7; }
-fieldset :deep(label) { display: grid; align-content: start; gap: 6px; min-width: 0; font-size: 13px; }
+fieldset :deep(label) { display: grid; align-content: start; gap: 6px; min-width: 0; font-size: var(--font-body, 14px); }
 fieldset :deep(.team-input) { width: 100%; max-width: 100%; box-sizing: border-box; }
 fieldset :deep(textarea) { resize: vertical; }
 fieldset :deep(.full) { grid-column: 1 / -1; min-width: 0; }

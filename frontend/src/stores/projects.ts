@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, type Project } from '../api/client'
+import { startingProject } from '../domain/personalStart'
 
 export const useProjectsStore = defineStore('projects', {
   state: () => ({
@@ -10,7 +11,7 @@ export const useProjectsStore = defineStore('projects', {
     loadSequence: 0,
   }),
   actions: {
-    async initialize() {
+    async initialize(account = '') {
       const sequence = ++this.loadSequence
       this.loading = true
       this.error = ''
@@ -18,7 +19,7 @@ export const useProjectsStore = defineStore('projects', {
         const projects = await api.listProjects()
         if (sequence !== this.loadSequence) return
         this.projects = projects
-        this.current = this.projects[0] ?? null
+        this.current = startingProject(account, this.projects)
       } catch (error) {
         if (sequence !== this.loadSequence) return
         this.error = error instanceof Error ? error.message : '暂时无法打开工作空间'
@@ -46,7 +47,9 @@ export const useProjectsStore = defineStore('projects', {
       this.current = project
     },
     async create(name: string, description = '') {
+      const sequence = this.loadSequence
       const project = await api.createProject(name, description)
+      if (sequence !== this.loadSequence) throw new Error('工作空间已切换，请刷新后核对项目。')
       this.projects = [project, ...this.projects]
       this.current = project
       return project

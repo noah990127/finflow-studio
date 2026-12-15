@@ -8,11 +8,13 @@ import { dateTime, filterLabels } from './labels'
 import { executionProgress, progressTotals, type Directory, type TaskPage, type TaskScope } from './types'
 import TaskBreakdown from './TaskBreakdown.vue'
 import TaskCollection from './TaskCollection.vue'
+import TeamStart from './TeamStart.vue'
+import type { Destination } from './teamShortcuts'
 import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string }>()
-const emit = defineEmits<{ decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
+const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
+const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
 const manager = computed(() => !!(props.directory.managedUnits.length || props.directory.managedProjects.length))
 const dashboard = props.mode === 'overview'
 const mine = props.mode === 'mine'
@@ -28,8 +30,8 @@ const error = ref('')
 const scope = ref<TaskScope>({ ...props.scope })
 const params = computed(() => taskQuery(scope.value, mine))
 const filter = ref(props.initialFilter || (props.mode === 'tasks' ? 'ALL' : 'OPEN'))
-const search = ref('')
-const query = ref('')
+const search = ref(props.initialSearch || '')
+const query = ref(props.initialSearch || '')
 const units = computed(() => indexUnits(props.directory.units, []).rows)
 const people = computed(() => [
   { label: '待分派', value: '~' },
@@ -106,12 +108,12 @@ function create(seed = '', inferred: TaskScope = {}) {
   const projectId = scope.value.projectId === '~' ? '' : scope.value.projectId || inferred.projectId
   emit('create', {unitId, projectId, seed})
 }
-defineExpose({ create, dispatched: (seed: string) => assistant.value?.dispatched(seed) })
+defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (seed: string) => assistant.value?.dispatched(seed) })
 </script>
 
 <template>
   <div class="explorer ux-surface">
-    <TeamBrief ref="assistant" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
+    <TeamBrief ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')">
       <button v-if="!filtered" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel"
         @click="filterPanel = !filterPanel">
@@ -191,6 +193,7 @@ defineExpose({ create, dispatched: (seed: string) => assistant.value?.dispatched
             <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @open="emit('open', $event)"/>
             <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
           </template>
+          <TeamStart v-else-if="empty && dashboard && manager" :directory="directory" :admin="!!admin" @shortcut="emit('shortcut', $event)"/>
           <div v-else-if="empty" class="team-empty">
             <ClipboardCheck :size="30"/>
             <h3>{{ mine ? '暂无与你相关的任务' : '还没有任务' }}</h3>
@@ -204,7 +207,7 @@ defineExpose({ create, dispatched: (seed: string) => assistant.value?.dispatched
                 <button class="team-link" @click="emit('meetings')">记录会议</button>
               </div>
             </template>
-            <p v-else>收到分派后，可在这里认领任务、汇报进展、提交验收。</p>
+            <p v-else>分给你的工作也会出现在个人工作台的「团队待办」。打开任务即可认领、更新进展、求助和交付。</p>
           </div>
           <div v-else class="team-empty">
             <p>{{ filtered ? '没有符合筛选条件的任务' : '当前没有「' + filterLabels[filter] + '」的任务' }}</p>

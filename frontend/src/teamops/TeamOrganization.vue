@@ -7,11 +7,12 @@ import { api } from '../api/client'
 import { write } from './api'
 import type { Directory, Member, TaskScope, Unit } from './types'
 import { namesOf, roleLabels } from './labels'
-import { indexUnits, memberOptions, parseRoster, splitSkills } from './directory'
+import { indexUnits, memberOptions, splitSkills } from './directory'
 import StaffingPanel from './StaffingPanel.vue'
 import TeamGovernance from './TeamGovernance.vue'
 import OrgHistory from './OrgHistory.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
+import TeamRosterDialog from './TeamRosterDialog.vue'
 import AccountInvitations from './AccountInvitations.vue'
 
 const props = defineProps<{ directory: Directory, account: string, admin?: boolean, startAdding?: boolean }>()
@@ -53,17 +54,15 @@ const shown = computed(() => matches.value.slice((page.value - 1) * pageSize, pa
 watch([selected, role, search], () => { page.value = 1 })
 watch(maxPage, last => { page.value = Math.min(last, page.value) })
 
-type Editor = 'unit' | 'add' | 'edit' | 'batch' | 'profile'
+type Editor = 'unit' | 'add' | 'edit' | 'profile'
 const mode = ref<Editor>()
 const employee = ref<Member>()
 const skills = ref('')
-const sheet = ref('')
+const enrolling = ref(false)
 const draftUnit = ref<Unit>()
 const accounts = ref<{ label: string, value: string }[]>()
-const titles = { unit: '新增部门或团队', edit: '编辑成员', add: '添加成员', batch: '批量添加成员', profile: '编辑个人资料' }
+const titles = { unit: '新增部门或团队', edit: '编辑成员', add: '添加成员', profile: '编辑个人资料' }
 const title = computed(() => mode.value === 'unit' && draftUnit.value?.id ? '编辑部门或团队' : titles[mode.value!])
-const preview = computed(() => parseRoster(sheet.value, index.value, employee.value?.unitId || ''))
-let reviewedBatch = ''
 const allowedParents = computed(() => index.value.rows.filter(row =>
   row.id !== draftUnit.value?.id && !row.ancestors.includes(draftUnit.value?.id || '')))
 const managers = computed(() => memberOptions(props.directory.members.filter(m => m.username !== employee.value?.username && m.enabled)))
@@ -76,15 +75,14 @@ function openUnit(unit?: Unit) {
   }
   mode.value = 'unit'
 }
-async function openMember(member?: Member, batch = false) {
-  mode.value = member ? (canManage.value ? 'edit' : 'profile') : (batch ? 'batch' : 'add')
+async function openMember(member?: Member) {
+  mode.value = member ? (canManage.value ? 'edit' : 'profile') : 'add'
   employee.value = member
     ? { ...member, skills: [...member.skills], teamIds: [...member.teamIds] }
     : {
       username: '', version: 0, displayName: '', role: 'MEMBER', unitId: selected.value, manager: '',
       skills: [], position: '', enabled: true, teamIds: [],
     }
-  sheet.value = ''
   skills.value = member?.skills.join('、') || ''
   accounts.value = undefined
   if (mode.value === 'add' && props.admin) {
@@ -100,6 +98,16 @@ async function openMember(member?: Member, batch = false) {
     }
   }
 }
+function batch() {
+  if (!canManage.value) return
+  close()
+  enrolling.value = true
+}
+defineExpose({
+  add: () => { if (canManage.value) void openMember() },
+  batch,
+  invite: () => { if (canManage.value && props.admin) inviting.value = true },
+})
 onMounted(() => {
   if (props.startAdding && canManage.value) void openMember()
 })
@@ -107,16 +115,15 @@ function close() {
   mode.value = undefined
   employee.value = undefined
   draftUnit.value = undefined
-  sheet.value = reviewedBatch = ''
   accounts.value = undefined
 }
 watch(() => props.directory, directory => {
-  if (!canManage.value) inviting.value = false
+  if (!canManage.value) enrolling.value = inviting.value = false
   if (mode.value && mode.value !== 'profile' && !canManage.value) close()
   if (selected.value && !directory.units.some(unit => unit.id === selected.value)) selected.value = ''
 })
 watch(() => tenant.value.id, () => {
-  inviting.value = false
+  enrolling.value = inviting.value = false
   close()
   selected.value = search.value = treeSearch.value = role.value = ''
   collapsed.value.clear()
@@ -126,10 +133,6 @@ function review() {
     const u = draftUnit.value!
     return '将“' + u.name + '”设为“' + (index.value.labels.get(u.parentId) || tenant.value.name) + '”下的'
       + (u.kind === 'TEAM' ? '团队' : '部门') + '。上级负责人可管理其下属范围。'
-  }
-  if (mode.value === 'batch') {
-    reviewedBatch = JSON.stringify(preview.value.inputs)
-    return '向“' + tenant.value.name + '”添加 ' + preview.value.inputs.length + ' 名成员，按预览中的部门生效。'
   }
   if (mode.value === 'profile') return ''
   const m = employee.value!
@@ -146,12 +149,6 @@ async function save() {
     selected.value = result.id
     collapsed.value.clear()
     treeSearch.value = ''
-  } else if (mode.value === 'batch') {
-    // Polling may have changed a path or membership while the administrator reviewed it.
-    if (preview.value.errors.length || JSON.stringify(preview.value.inputs) !== reviewedBatch) {
-      throw new Error('组织成员或部门已变更，请重新核对导入名单。')
-    }
-    await write(org, '/members/batch', { members: preview.value.inputs, confirmed: true })
   } else {
     const { version, username, displayName, role, unitId, enabled, teamIds, position, manager } = employee.value!
     const profile = { displayName, skills: splitSkills(skills.value), confirmed: true }
@@ -206,7 +203,7 @@ async function save() {
         <div v-if="canManage" class="actions">
           <OrgHistory :directory="directory" />
           <button v-if="admin" class="team-link" @click="inviting = true">邀请账号</button>
-          <button class="team-btn" @click="openMember(undefined, true)">批量添加</button>
+          <button class="team-btn" @click="batch">批量添加</button>
           <button class="team-btn primary" @click="openMember()"><UserPlus :size="15" />添加成员</button>
         </div>
       </header>
@@ -250,10 +247,12 @@ async function save() {
       </footer>
     </section>
 
+    <TeamRosterDialog v-if="canManage && enrolling" :index="index" :tenant="tenant" :selected="selected"
+      @close="enrolling = false" @saved="enrolling = false; search = role = ''; page = 1; emit('changed')" />
     <AccountInvitations v-if="admin && canManage && inviting" @close="inviting = false" @accounts="emit('accounts')" />
     <DirectoryEditor v-if="mode" :title="title" :review="review" :save="save"
-      :submit-label="mode === 'batch' ? '添加 ' + preview.inputs.length + ' 人' : mode === 'add' ? '添加' : '保存'"
-      :disabled="mode === 'batch' ? !preview.inputs.length || !!preview.errors.length : mode === 'add' && !employee?.username"
+      :submit-label="mode === 'add' ? '添加' : '保存'"
+      :disabled="mode === 'add' && !employee?.username"
       @close="close" @saved="close(); emit('changed')">
       <template v-if="draftUnit">
         <label class="full">名称<input v-model.trim="draftUnit.name" class="team-input" required maxlength="100" autofocus /></label>
@@ -262,29 +261,11 @@ async function save() {
           <option value="">{{ tenant.name }}</option><option v-for="unit in allowedParents" :key="unit.id" :value="unit.id">{{ unit.path }}</option>
         </select></label>
       </template>
-      <template v-else-if="employee && mode === 'batch'">
-        <label class="full">默认部门
-          <select v-model="employee.unitId" class="team-input">
-            <option value="">{{ tenant.name }}</option><option v-for="unit in index.rows" :key="unit.id" :value="unit.id">{{ unit.path }}</option>
-          </select>
-        </label>
-        <label class="full">粘贴已开通的账号，每行一人
-          <textarea v-model="sheet" class="team-input" rows="5" maxlength="100000" placeholder="也可从表格复制六列：账号、姓名、岗位、部门、技能、上级账号" />
-          <small>限 100 人。仅账号必填，列间用制表符分隔，部门可填完整路径，技能用顿号分隔。全部按成员角色加入。</small>
-        </label>
-        <div v-if="preview.errors.length" role="alert" class="full warning">
-          <div v-for="err in preview.errors" :key="err">{{ err }}</div>
-          <small>请修正全部错误后再提交。</small>
-        </div>
-        <div v-if="preview.inputs.length" class="full">
-          <b>核对成员 · {{ preview.inputs.length }}</b>
-          <div v-for="row in preview.inputs" :key="row.username" class="preview">
-            <span>{{ row.displayName }} <small>{{ row.username }}</small></span>
-            <span>{{ index.labels.get(row.unitId) || tenant.name }} {{ row.position }}{{ row.manager ? ' · 汇报给 ' + row.manager : '' }}</span>
-          </div>
-        </div>
-      </template>
       <template v-else-if="employee">
+        <div v-if="mode === 'add'" class="full multiple">
+          <span>添加多位同事一起工作</span>
+          <button type="button" class="team-link" @click="batch">批量添加</button>
+        </div>
         <label>系统账号
           <el-select-v2 v-if="mode === 'add' && accounts?.length" v-model="employee.username" :options="accounts" filterable
             placeholder="查找已开通的账号" aria-label="系统账号" no-match-text="未找到账号" />
@@ -349,7 +330,8 @@ article small { display: block; margin-top: 3px; }
 article.inactive { color: var(--text-muted); }
 .avatar { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; color: #27569d; background: #edf4ff; font-weight: 600; }
 .actions { margin-left: auto; }
-.preview { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.multiple { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.multiple button { min-height: 36px; }
 .empty { margin: 20px; }
 .warning, article .warning { color: #ae352b; }
 footer { justify-content: flex-end; padding: 14px 20px; border-top: 1px solid #edf1f6; }

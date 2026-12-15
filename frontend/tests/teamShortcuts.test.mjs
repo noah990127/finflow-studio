@@ -1,0 +1,65 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { actionsFor, choicesFor, landingTenant, shortcutFor } from '../src/teamops/teamShortcuts.ts'
+
+const root = { id: 'org', name: '北区', role: 'ADMIN' }
+const member = { username: 'chen', displayName: '陈静', unitId: 'sales', enabled: true }
+const directory = {
+  tenant: root, managedProjects: ['one'], managedUnits: [''],
+  units: [{ id: 'sales', name: '销售组' }],
+  members: [member, { ...member, username: 'chen2' }, { ...member, username: 'archived', enabled: false }],
+  projects: [{ id: 'one', name: '一期预算', owner: 'chen', unitId: 'sales' },
+    { id: 'two', name: '二期预算', owner: 'chen2', unitId: 'sales' }],
+}
+
+test('short explicit navigation can open a form, but descriptions and questions remain work', () => {
+  const list = actionsFor(directory, true)
+  for (const text of ['请帮我绑定例会', '  绑定 WeTask ', '我要绑定周期会议', '绑定周期性会议', 'wetask', '打开项目连接', '绑定周会！'])
+    assert.equal(shortcutFor(text, list)?.action, 'connect')
+  assert.equal(shortcutFor('批量添加成员', list)?.action, 'batch')
+  for (const text of ['请陈静明天绑定会议', '能帮我绑定会议吗？', '周会情况怎么样', '不要绑定例会', '已经添加成员', ''])
+    assert.equal(shortcutFor(text, list), undefined)
+})
+
+test('manager and platform capabilities remain independent', () => {
+  const plain = { ...directory, tenant: { ...root, role: 'MEMBER' }, managedProjects: [], managedUnits: [] }
+  const actions = (d, platform = false) => actionsFor(d, platform).map(a => a.action)
+  for (const key of ['task', 'goal', 'connect', 'batch', 'invite', 'capture', 'project']) assert.ok(!actions(plain, true).includes(key))
+  assert.ok(actions(plain).includes('mine'))
+  assert.equal(choicesFor(plain, false, '我的周报')[0].target.action, 'myWeek')
+  assert.equal(choicesFor(plain, false, '团队周报')[0].target.action, 'tasks')
+  assert.equal(choicesFor(directory, false, '生成团队周报')[0].target.action, 'teamWeek')
+  assert.equal(choicesFor(directory, false, '生成我的周报')[0].target.action, 'myWeek')
+  assert.equal(shortcutFor('生成周报', actionsFor(directory, false)), undefined)
+  assert.ok(actions({ ...plain, managedProjects: ['one'] }).includes('connect'))
+  assert.ok(!actions({ ...plain, managedProjects: ['one'] }).includes('project'))
+  assert.ok(actions(directory).includes('batch'))
+  assert.ok(!actions(directory).includes('invite'))
+  assert.ok(actions(directory, true).includes('invite'))
+})
+
+test('project picker never lists an unmanaged project. Matching names do not cause implicit selection', () => {
+  const options = choicesFor(directory, true, '预算', true)
+  assert.deepEqual(options.map(o => o.target), [{ action: 'connectProject', id: 'one' }])
+  const users = choicesFor(directory, false, '陈静').filter(o => o.type === 'person')
+  assert.deepEqual(users.map(u => u.target.scope.owner), ['chen','chen2'])
+  assert.match(users[1].label, /chen2/)
+  assert.equal(choicesFor(directory, true, '销售组').find(r => r.type === 'unit').target.scope.unitId, 'sales')
+  assert.equal(choicesFor(directory, true, '绑定WeTask')[0].target.action, 'connect')
+  assert.equal(choicesFor(directory, true, '预算')[0].target.query, '预算')
+})
+
+test('a starter team can create a project on the way to connecting a recurring meeting', () => {
+  const fresh = { ...directory, members: [member], projects: [], managedProjects: [] }
+  assert.equal(choicesFor(fresh, true, '')[0].target.action, 'member')
+  assert.equal(choicesFor(fresh, true, '绑定例会')[0].target.action, 'connect')
+})
+
+test('implicit landing revalidates the last tenant, explicit denied links never fall through to another tenant', () => {
+  const teams = [root, { ...root, id: 'other' }]
+  assert.equal(landingTenant(teams, '', 'other'), 'other')
+  assert.equal(landingTenant(teams, '', 'deleted'), 'org')
+  assert.equal(landingTenant(teams, 'org', 'other'), 'org')
+  assert.equal(landingTenant(teams, 'deleted', 'org'), '')
+  assert.equal(landingTenant([], '', 'other'), '')
+})

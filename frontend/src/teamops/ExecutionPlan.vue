@@ -148,6 +148,7 @@ async function dispatch() {
   } catch (e) { issue.value = message(e) }
   finally { busy.value = false }
 }
+defineExpose({ start })
 const link = (id: string, capture = false) => '#/team?tenant=' + encodeURIComponent(tenant) + (capture ? '&capture=' : '&task=') + encodeURIComponent(id)
 </script>
 

@@ -220,7 +220,7 @@ function readable(text: string) {
       <ExecutionReceipt @saved="reviewSaved" v-if="!shared && browserRun && baseWork" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" :runs="resultState?.runs"/>
     </template>
     <template v-else-if="awaitingActiveWork"><header class="agent-work-heading"><h1>正在执行</h1></header><div class="work-start-empty" role="status"><LoaderCircle class="pending-work-spinner" :size="20"/>正在同步当前工作进展，成果将在这里展示。</div></template>
-    <template v-else><header class="agent-work-heading"><h1>开始一项工作</h1></header><div class="work-start-empty"><button class="text-button" @click="talk"><MessageSquare :size="18"/>与 Agent 对话</button><button class="text-button" @click="emit('addInput')"><Paperclip :size="16"/>添加资料</button></div></template>
+    <slot v-else-if="!shared" name="start"/>
   </section>
 </template>
 

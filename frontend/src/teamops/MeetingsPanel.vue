@@ -27,6 +27,7 @@ const total = ref(0)
 const loading = ref(true)
 const failure = ref('')
 const capturing = ref(false)
+defineExpose({ capture() { if (canCreate.value) capturing.value = true } })
 const submitted = ref('')
 function queued(id: string) {
   submitted.value = id

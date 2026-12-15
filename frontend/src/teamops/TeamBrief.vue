@@ -2,17 +2,21 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
 import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
+import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
 import TeamPublications from './TeamPublications.vue'
 import { post } from './api'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
-const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; revision: number }>()
-const emit = defineEmits<{ decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
+const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; admin?: boolean; revision: number }>()
+const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
 const mode = ref<BriefMode>('auto')
-const draft = computed(() => isDraftRequest(prompt.value, mode.value, props.canCreate))
+const shortcuts = computed(() => actionsFor(props.directory, !!props.admin))
+const shortcut = computed(() => mode.value === 'auto' && !props.scope.projectId && !props.scope.owner && !props.scope.unitId
+  ? shortcutFor(prompt.value, shortcuts.value) : undefined)
+const draft = computed(() => !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
 const inferred = computed(() => draft.value ? draftScope(props.directory, prompt.value, props.scope) : {})
 const copyMessage = ref('')
 const manualText = ref('')
@@ -21,6 +25,8 @@ const asking = ref(false)
 const question = ref('')
 const answer = shallowRef<Brief>()
 const issue = ref('')
+const reportScope = computed(() => props.directory.tenant.name + (props.scope.mine === 'true' ? ' · 与我相关的任务' : ' · 我可见的团队任务'))
+const response = ref<HTMLElement>()
 const names = computed(() => namesOf(props.directory))
 let sequence = 0
 function clear() {
@@ -30,6 +36,11 @@ function clear() {
   answer.value = undefined
 }
 defineExpose({
+  async weekly() {
+    await run('生成周报', true)
+    await nextTick()
+    response.value?.scrollIntoView({ block: 'nearest' })
+  },
   dispatched(seed: string) {
     if (prompt.value.trim() === seed) {
       prompt.value = ''
@@ -47,7 +58,7 @@ watch(answer, () => { copyMessage.value = manualText.value = '' })
 async function copyReport() {
   const report = answer.value
   if (!report) return
-  const text = briefText(report, props.directory.tenant.id, location.href)
+  const text = reportScope.value + '\n' + briefText(report, props.directory.tenant.id, location.href)
   try {
     await navigator.clipboard.writeText(text)
     if (answer.value === report) {
@@ -63,12 +74,26 @@ async function copyReport() {
     copyField.value?.select()
   }
 }
+function submit() {
+  if (!shortcut.value) return run(prompt.value)
+  emit('shortcut', { action: shortcut.value.action })
+  clear()
+  prompt.value = ''
+}
 async function run(input: string, query = !draft.value, refresh = false) {
   const text = input.trim()
   if (!text || asking.value) return
   if (!query) {
     emit('create', text, inferred.value)
     return
+  }
+  if (!refresh) {
+    const action = shortcutFor(text, shortcuts.value)?.action
+    if ((action === 'myWeek' && !props.scope.mine) || (action === 'teamWeek' && props.scope.mine)) {
+      clear()
+      issue.value = '周报范围与当前视图不同。请从「快速查找」打开对应的周报，或切换视图后再按条件筛选。'
+      return
+    }
   }
   const report = reportRequest(text)
   if (!refresh && report && publications.value) {
@@ -106,7 +131,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
 
 <template>
   <div class="brief">
-    <form @submit.prevent="run(prompt)" :aria-busy="asking">
+    <form @submit.prevent="submit" :aria-busy="asking">
       <Sparkles :size="19" aria-hidden="true"/>
       <select v-if="canCreate" v-model="mode" aria-label="工作助手模式" @change="clear">
         <option value="auto">自动识别</option>
@@ -115,15 +140,22 @@ async function run(input: string, query = !draft.value, refresh = false) {
       </select>
       <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问进展，或直接交办' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
+        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问进展、直接交办，或输入「绑定例会」' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
       <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
         <X :size="15"/>
       </button>
-      <button type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || !prompt.trim()">
+      <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking">
+        <ArrowRight :size="17"/>
+      </button>
+      <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || !prompt.trim()">
         <ArrowRight :size="17"/>
       </button>
     </form>
-    <div v-if="draft" id="draft-scope" class="suggest" role="status">
+    <div v-if="shortcut" class="suggest" role="status">
+      <button type="button" class="team-link" @click="submit"><strong>{{ shortcut.label }}</strong><ArrowUpRight :size="14"/></button>
+      {{ shortcut.detail }}
+    </div>
+    <div v-else-if="draft" id="draft-scope" class="suggest" role="status">
       <strong>将生成任务草稿{{ inferred.projectId ? ' · ' + names.project(inferred.projectId) : inferred.unitId ? ' · ' + names.unit(inferred.unitId) : '' }}</strong>
       可能调用组织配置的模型，核对后才能派发。
     </div>
@@ -135,11 +167,12 @@ async function run(input: string, query = !draft.value, refresh = false) {
     </div>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>
     <div v-if="asking && !answer" class="team-box team-empty" role="status">正在汇总已授权的任务数据…</div>
-    <section v-if="answer" class="team-box response" aria-live="polite">
+    <section v-if="answer" ref="response" class="team-box response" aria-live="polite">
       <header>
         <h2 class="team-heading">{{ question }}</h2>
         <button class="team-icon" title="关闭回答" aria-label="关闭回答" @click="clear"><X :size="17"/></button>
       </header>
+      <strong v-if="['WEEK', 'DAILY'].includes(answer.filter)">{{ reportScope }}</strong>
       <p>{{ answer.answer }}</p>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
@@ -172,7 +205,7 @@ input { flex: 1; min-width: 0; padding: 5px 8px; outline: 0; font: inherit; bord
 input::placeholder { color: #728198; }
 .send { background: #215fc8; color: white; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; }
 .send:disabled { background: #e6eefb; color: #6485b8; }
-.suggest { flex-wrap: wrap; gap: 4px 18px; padding: 4px 3px 0; color: #6e809b; font-size: 12px; }
+.suggest { flex-wrap: wrap; gap: 4px 18px; padding: 4px 3px 0; color: #556b88; font-size: var(--font-body, 14px); }
 .suggest button { gap: 2px; padding: 1px 0; border: 0; background: transparent; font-size: var(--font-body, 14px); min-height: 36px; color: #526b90; }
 .suggest button:hover { color: #215fc8; }
 .response { margin-top: 12px; padding: 18px 22px; overflow-wrap: anywhere; }

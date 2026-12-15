@@ -23,7 +23,7 @@ import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
-const props = defineProps<{ project: Project | null; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
+const props = defineProps<{ project: Project | null; deferSession?: boolean; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
 const emit = defineEmits<{ workCreated: [sessionId: string]; workSelected: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string]; openBrowserView: [taskId: string]; browserViewEnded: [taskId: string] }>()
 const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
 const sharedTurns = ref<WorkConversationTurn[]>([])
@@ -227,6 +227,11 @@ function activityStatus(item: (typeof assistant.timeline)[number]) {
 }
 function lastAssistant(turn: HistoryTurn) { return turn.assistant.at(-1) }
 function earlierAssistant(turn: HistoryTurn) { return turn.assistant.slice(0, -1) }
+function insertPrompt(text: string) {
+  if (!props.project || assistant.input || assistant.canInterrupt || assistant.sessionProjectId !== props.project.id) return
+  assistant.input = text
+  focusShared()
+}
 function send() {
   if (!props.project || controlsLocked.value || assistant.stopping) return
   const text = assistant.input.trim()
@@ -254,7 +259,7 @@ function toggleActivities() { showEvents.value = !showEvents.value }
 watch(() => assistant.open, open => { if (open) void conversation.value?.latest(true) })
 watch(() => assistant.currentRequest, () => { showEvents.value = false })
 watch(() => props.shared ? undefined : props.project?.id, projectId => {
-  if (projectId && !assistant.canInterrupt) void assistant.ensureSession(projectId).catch(e => { assistant.error = e instanceof Error ? e.message : '对话未能打开' })
+  if (projectId && !props.deferSession && !assistant.canInterrupt) void assistant.ensureSession(projectId).catch(e => { assistant.error = e instanceof Error ? e.message : '对话未能打开' })
 }, { immediate: true })
 onMounted(() => {
   window.addEventListener('finflow:focus-shared-input', focusShared)
@@ -322,12 +327,16 @@ onBeforeUnmount(() => {
     <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, workflowReceipt?.message, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
       <section v-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
         <span><Sparkles :size="21"/></span>
-        <strong>今天想完成什么？</strong><p class="first-work-guide">先在项目中添加资料，再说明希望得到的结果。提交后可查看工作进展，成果会保存在工作区。</p>
-        <div class="prompt-suggestions">
-          <button type="button" @click="assistant.input = '梳理当前项目的内容，列出已有资料、缺失信息和可以开始的任务。先不要执行外部操作。'">梳理项目资料</button>
-          <button type="button" @click="assistant.input = '根据我上传的资料生成一页摘要，注明关键结论的来源；资料不足时先说明缺什么。'">生成资料摘要</button>
-          <button type="button" @click="assistant.input = '根据当前项目的业务资料进行完整的业务知识建模，识别业务对象、角色职责、业务规则、状态、数据关系和流程分支，输出业务流程图、业务缺口报告、业务梳理报告三个 Markdown 文件。所有结论须有原文依据，未明确的业务规则标记为待确认，不自行假设。'">业务知识建模</button>
-        </div>
+        <strong>{{ assistant.input ? '发送前可以继续修改' : '今天想完成什么？' }}</strong>
+        <p class="first-work-guide">{{ assistant.input ? '核对目标和引用的资料，点发送后开始处理。' : '说清想要的结果。需要使用资料时，可以先在项目中添加。' }}</p>
+        <details v-if="!assistant.input && assistant.sessionProjectId === project?.id && assistant.sessionId" class="ux-surface more-prompts">
+          <summary>更多提问示例</summary>
+          <div class="prompt-suggestions">
+          <button type="button" @click="insertPrompt('梳理当前项目的内容，列出已有资料、缺失信息和可以开始的任务。先不要执行外部操作。')">梳理项目资料</button>
+          <button type="button" @click="insertPrompt('根据我上传的资料生成一页摘要，注明关键结论的来源；资料不足时先说明缺什么。')">生成资料摘要</button>
+          <button type="button" @click="insertPrompt('根据当前项目的业务资料进行完整的业务知识建模，识别业务对象、角色职责、业务规则、状态、数据关系和流程分支，输出业务流程图、业务缺口报告、业务梳理报告三个 Markdown 文件。所有结论须有原文依据，未明确的业务规则标记为待确认，不自行假设。')">业务知识建模</button>
+          </div>
+        </details>
       </section>
 
       <button v-if="historyTurns.length > 2" class="text-button" @click="historyExpanded = !historyExpanded">{{ historyExpanded ? '收起较早对话' : `查看较早的 ${historyTurns.length - 2} 轮对话` }}</button>
@@ -402,3 +411,12 @@ onBeforeUnmount(() => {
     </template>
   </aside>
 </template>
+
+<style scoped>
+.assistant-empty > p.first-work-guide { font-size: var(--font-body); line-height: 1.5; }
+.more-prompts { margin-top: 10px; width: 100%; }
+.more-prompts summary { cursor: pointer; min-height: 36px; padding-block: 8px; color: #215fc8; }
+.more-prompts .prompt-suggestions { margin-top: 4px; }
+.more-prompts .prompt-suggestions button { font-size: var(--font-control); line-height: 1.5; }
+.more-prompts :is(button,summary):focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
+</style>

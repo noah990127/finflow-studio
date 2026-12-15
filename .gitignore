@@ -38,6 +38,7 @@ docs/*
 !docs/browser-human-teaching.md
 !docs/browser-execution-recovery.md
 !docs/teamops*.md
+!docs/workbench-quickstart.md
 
 /data/
 *.log

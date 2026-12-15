@@ -2,27 +2,17 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowUpRight, CalendarClock, ChevronDown, CircleCheck, History, SunMedium } from 'lucide-vue-next'
 import { get, write } from './api'
-import { dateTime, filterLabels, namesOf, statusLabels } from './labels'
-import { decisionLabel, type DecisionSummary } from './decisions'
+import { dateTime, namesOf, statusLabels } from './labels'
+import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
-import { remaining, states, type Objective } from './objectives'
-import type { Directory, Task } from './types'
+import { remaining, states } from './objectives'
+import type { Directory } from './types'
+import { explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 
-type Focus = Pick<Task, 'id' | 'title' | 'priority' | 'owner' | 'status' | 'dueAt'> & { reason: string }
-type Changes = { items: { id: string; title: string; action: string; actor: string; at: string }[]; total: number }
-type Digest = {
-  signals?: {id: string; title: string; owner: string; reason: string}[]; signalCount?: number; signalsTruncated?: boolean
-  revision: number; lastReview?: string; since: number; changes: Changes; asOf: string
-  queue: { total: number; assigned: number; risks: number; items: Focus[] }
-  decisions: DecisionSummary[]; decisionCount: number
-  objectives: { items: (Pick<Objective,'id'|'projectId'|'name'|'state'|'unit'|'baseline'|'target'|'gap'> & { projectName: string })[]
-    activeCount: number; metCount: number; behindCount: number; overdueCount: number }
-}
-type Agenda = { upcoming: {title: string; startsAt: string}[]; imports: {title: string; status: string; meetingId: string}[] }
 const props = defineProps<{ directory: Directory; actor: string; revision: number }>()
 const emit = defineEmits<{ open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
-  meetings: []; meeting: [id: string] }>()
+  meetings: []; meeting: [id: string]; brief: [id: string] }>()
 const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
 const agenda = shallowRef<Agenda>()
@@ -32,10 +22,22 @@ const agendaIssue = ref('')
 const retry = ref(0)
 const names = computed(() => namesOf(props.directory))
 const drafts = computed(() => agenda.value?.imports.filter(m => m.status === 'DRAFT') || [])
-const next = computed(() => agenda.value?.upcoming[0])
-const first = computed(() => digest.value?.queue.items[0])
-const pending = computed(() => digest.value?.decisions[0])
-const risk = computed(() => digest.value?.objectives.items[0])
+const calendar = computed(() => digest.value && agenda.value
+  ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
+const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
+  id => id === props.actor ? '我负责' : names.value.person(id)) : [])
+function follow(item: TodayAction) {
+  switch (item.target) {
+    case 'decision': return emit('decision', item.id)
+    case 'task': return emit('open', item.id)
+    case 'project': return emit('project', item.id)
+    case 'meeting': return emit('meeting', item.id)
+    case 'brief':
+      if (props.directory.managedProjects.includes(item.id)) return emit('brief', item.id)
+      return emit('meetings')
+    case 'agenda': return emit('meetings')
+  }
+}
 const extra: Record<string, string> = {
   DEPENDENCY_READY: '前置任务已全部验收', STAGE_PLAN: '确认执行计划', STAGE_SUBMIT: '提交阶段证据',
   STAGE_VERIFY: '阶段核验通过', STAGE_RETURN: '退回阶段证据',
@@ -46,10 +48,6 @@ const page = ref(1)
 const marking = ref(false)
 const reviewIssue = ref('')
 const reviewOpen = ref(false)
-function explain(t: Focus) {
-  if (t.reason === 'MY_NEXT') return t.status === 'PENDING_CLAIM' ? '请认领' : t.status === 'RETURNED_FOR_REVISION' ? '需修改' : '可推进'
-  return filterLabels[t.reason]
-}
 watch([() => props.revision, retry], async (_, __, invalidate) => {
   let stale = false
   invalidate(() => { stale = true })
@@ -115,27 +113,23 @@ async function mark() {
   <section v-if="digest" class="today team-box ux-surface" aria-label="今日重点">
     <div class="headline">
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
-      <button class="lead" v-if="pending" @click="emit('decision',pending.id)">
-        <b>{{ decisionLabel(pending) }}</b><span>{{ pending.question }}</span><ArrowUpRight :size="15"/>
-      </button>
-      <button class="lead" v-else-if="risk" @click="emit('project',risk.projectId)">
-        <b>{{ states[risk.state] }}</b><span>{{ risk.projectName }} · {{ risk.name }} · {{ remaining(risk) }}</span><ArrowUpRight :size="15"/>
-      </button>
-      <button class="lead" v-else-if="digest.signals?.[0] && !first" @click="emit('open', digest.signals[0].id)">
-        <b>需协调</b><span>{{ digest.signals[0].title }} · {{ digest.signals[0].reason }}</span><ArrowUpRight :size="15"/>
-      </button>
-      <button class="lead" v-else-if="first" @click="emit('open',first.id)">
-        <b>{{ explain(first) }}</b><span>{{ first.title }}</span><ArrowUpRight :size="15"/>
-      </button>
-      <button class="lead" v-else-if="drafts.length" @click="emit('meeting',drafts[0]!.meetingId)">待确认纪要 · {{ drafts[0]!.title }}</button>
-      <button class="lead" v-else-if="next" @click="emit('meetings')">下一场 · {{ next.title }}</button>
-      <button v-else-if="agendaIssue" class="team-link" @click="retry++">日程未同步，重试</button>
-      <span v-else-if="!agenda" class="lead" role="status">正在读取日程…</span>
-      <span v-else class="lead"><CircleCheck :size="16"/>当前没有优先事项</span>
+      <template v-if="!focus.length">
+        <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
+        <span v-else class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+      </template>
       <button class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
-    <div class="facts" v-if="digest.signalCount || digest.signalsTruncated || digest.decisionCount || digest.queue.assigned || digest.objectives.activeCount || drafts.length">
+    <div v-if="focus.length" class="priorities">
+      <button v-for="(item, index) in (expanded ? focus.slice(0, 1) : focus)" :key="item.target + ':' + item.id"
+        type="button" :class="{ lead: index === 0 }" :title="[item.label, item.title, item.detail].join(' · ')" @click="follow(item)">
+        <span class="action"><b>{{ item.label }}</b><span>{{ item.title }}</span></span>
+        <small v-if="item.detail" class="ux-caption">{{ item.detail }}</small>
+        <ArrowUpRight :size="16" aria-hidden="true"/>
+      </button>
+    </div>
+    <div class="facts" v-if="agendaIssue || digest.signalCount || digest.signalsTruncated || digest.decisionCount || digest.queue.assigned || digest.objectives.activeCount || drafts.length">
+      <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
       <button v-if="digest.decisionCount" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
       <button v-if="digest.signalCount || digest.signalsTruncated" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
@@ -176,9 +170,11 @@ async function mark() {
         </button>
         <button type="button" class="team-link" @click="emit('project','')">查看项目目标</button>
         <h3 class="ux-section-title"><CalendarClock :size="16"/>会议准备</h3>
-        <button v-if="next" class="row" @click="emit('meetings')">{{ dateTime(next.startsAt) }} · {{ next.title }}</button>
+        <button v-if="calendar" class="row" @click="follow(calendar.action)">
+          <span>{{ calendar.action.label }} · {{ calendar.action.title }}</span>
+          <small class="ux-caption">{{ calendar.action.detail }}</small>
+        </button>
         <button v-for="m in drafts.slice(0,3)" :key="m.meetingId" class="row" @click="emit('meeting',m.meetingId)">待确认纪要 · {{ m.title }}</button>
-        <button v-if="agendaIssue" class="team-link" @click="retry++">{{ agendaIssue }}，重试</button>
         <button class="team-link" @click="emit('meetings')">进入会议</button>
       </div>
     </div>
@@ -205,17 +201,27 @@ async function mark() {
 
 <style scoped>
 .today { padding: 10px 16px; margin-bottom: 16px; }
-.headline, h2, h3, .facts, .lead { display: flex; align-items: center; gap: 8px; }
+.headline, h2, h3, .facts, .quiet { display: flex; align-items: center; gap: 8px; }
 h2, h3 { margin: 0; }
 h2 svg { color: #c47717; }
 .headline { gap: 16px; }
+.headline h2 { margin-right: auto; }
 .today button, .review button { min-height: 36px; line-height: 1.5; overflow-wrap: anywhere; }
-.lead, .facts button, .row { border: none; padding: 0; background: none; color: var(--text-body); text-align: left; }
-.lead { flex: 1; min-width: 0; }
-.lead b { color: #215fc8; font-weight: 500; flex: none; }
-.lead span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lead svg { flex: none; }
-button.lead:hover, .facts button:hover, .row:hover { color: #215fc8; }
+.quiet { flex: 1; min-width: 0; color: var(--text-muted); }
+.priorities { display: flex; gap: 8px; margin: 4px 0 6px; }
+.priorities button, .facts button, .row { border: none; padding: 0; background: none; color: var(--text-body); text-align: left; }
+.priorities button {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px;
+  border-radius: 8px; padding: 8px 12px; flex: 1; min-width: 0; background: var(--surface-subtle);
+}
+.priorities .lead { flex-grow: 1.2; background: #eef5ff; }
+.priorities .action { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.priorities .action b { font-weight: 600; flex: none; }
+.priorities .action span, .priorities small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.priorities svg { grid-column: 2; grid-row: 1 / 3; color: #63758e; }
+.priorities .lead :is(svg, b), .priorities button:hover, .facts button:hover, .row:hover { color: #215fc8; }
+.priorities button:hover { background: #e6f0ff; }
+.today button:focus-visible, .review button:focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
 .facts { gap: 0 22px; flex-wrap: wrap; }
 .facts button { color: #54657a; }
 .facts button.warn, .warn { color: #ad481b; }
@@ -227,8 +233,11 @@ button.lead:hover, .facts button:hover, .row:hover { color: #215fc8; }
 .review .primary { margin-top: 16px; }
 @media(max-width: 790px) {
   .headline { flex-wrap: wrap; gap: 4px 12px; }
-  .lead { flex-basis: 100%; order: 2; }
-  .headline h2 { margin-right: auto; }
+  .quiet { flex-basis: 100%; order: 2; }
+  .priorities { flex-direction: column; gap: 0; }
+  .priorities button { flex: auto; }
+  .priorities button:not(.lead) { padding: 6px 12px; background: transparent; }
+  .priorities button:not(.lead) small { display: none; }
   .briefing { grid-template-columns: minmax(0, 1fr); }
   .today { padding-inline: 12px; }
   .facts { gap: 0 12px; }

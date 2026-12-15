@@ -108,6 +108,7 @@ erDiagram
 | GET /inbox、/inbox/revision | filter、page、size、decisionPage，返回 items、total、counts、asOf、revision、decisions。任务和待处理决策分开计数和翻页，详见[试点清单](teamops-review.md)。仅本人跨组织事项。revision 是包含成员关系、组织版本与分钟的摘要 |
 | GET T/revision、T/directory | 返回 revision、directoryRevision 或授权后的部门、团队、成员、项目及管理范围 |
 | POST T/units、T/members、T/members/batch、T/profile、T/projects | 组织编辑、批量入组、自身档案、项目里程碑。具体字段见 TeamOrgService 的请求 record。已有账号每批至多 100 人，平台新邀请界面每批至多 50 人 |
+| POST T/members/batch/preview、T/members/batch/confirm | 组织管理员批量添加已有账号。核对时提交 members，每行含 username，可选 displayName、position、unitId、skills、manager。返回 issues、departments、fingerprint。确认时提交原名单、fingerprint、confirmed=true、requestId，事务内重新核对，整批按普通成员加入，返回 count。名单或相关状态变化时重新核对。原批量接口保留 |
 | GET T/tasks | 可选 unitId、projectId、owner、filter、q、mine、page、size。页号从 1 开始，每页 1–100 项。响应含 items、total、counts、groups、asOf |
 | GET T/tasks/{id} | task、history、父子与前置关系、可见来源。actions 给出当前人可用动作 |
 | POST T/tasks | title、unitId、可选 projectId、owner、reviewer、collaborators、priority、description、dueAt、criteria、parentId、dependencyIds、meetingId 与 segmentId。未确认保存草稿，正式任务须有期限和标准 |

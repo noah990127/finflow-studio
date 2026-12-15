@@ -22,7 +22,7 @@ const resolvingSession = ref(true)
 async function resolveSession() {
   try {
     user.value = await api.me()
-    await projects.initialize()
+    await projects.initialize(user.value.username)
   } catch {
     user.value = null
     projects.reset()
@@ -34,7 +34,7 @@ async function resolveSession() {
 function login(authenticatedUser: AuthUser) {
   if (invitation.value) { history.replaceState(null, '', location.pathname + location.search + '#/'); invitation.value = false }
   user.value = authenticatedUser
-  void projects.initialize()
+  void projects.initialize(authenticatedUser.username)
 }
 
 async function logout() {

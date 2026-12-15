@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw } from 'lucide-vue-next'
+import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { actionsFor, canLead, type Destination } from './teamShortcuts'
 import { get } from './api'
 import { roleLabels } from './labels'
 import type { Directory, Group, Task, TaskPage, TaskScope, Tenant } from './types'
@@ -16,6 +17,7 @@ import TaskDetailPanel from './TaskDetailPanel.vue'
 import TodayPanel from './TodayPanel.vue'
 
 import ExecutionPlan from './ExecutionPlan.vue'
+const QuickFind = defineAsyncComponent(() => import('./QuickFind.vue'))
 const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue'))
 const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
 const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue'))
@@ -35,7 +37,14 @@ const tabs = {
 type Tab = keyof typeof tabs
 const directory = shallowRef<Directory>()
 const explorer = ref<InstanceType<typeof TaskExplorer>>()
-const manager = computed(() => directory.value && (directory.value.tenant.role !== 'MEMBER' || directory.value.managedProjects.length > 0))
+const manager = computed(() => directory.value && canLead(directory.value))
+const organization = ref<InstanceType<typeof TeamOrganization>>()
+const projects = ref<InstanceType<typeof TeamProjects>>()
+const meetings = ref<InstanceType<typeof MeetingsPanel>>()
+const plan = ref<InstanceType<typeof ExecutionPlan>>()
+const finding = ref<'menu' | 'connections'>()
+const taskSearch = ref('')
+const taskView = ref(0)
 const tab = ref<Tab>('mine')
 const groups = shallowRef<Group[]>()
 const projectError = ref('')
@@ -109,6 +118,7 @@ async function refresh(force = true) {
     const code = (e as {status?: number}).status
     if (code === 403 || code === 404) {
       assistant.value = false
+      finding.value = undefined
       directory.value = undefined
       objectiveProject.value = projectId.value = ''
       decisionId.value = decisionTaskId.value = captureId.value = taskId.value = meetingId.value = ''
@@ -131,11 +141,21 @@ function visibility() {
   else void refresh(false)
 }
 
+function shortcutKey(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)
+      || e.key.toLowerCase() !== 'k' || !directory.value || finding.value) return
+  if (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable=true]')) return
+  if (Array.from(document.querySelectorAll<HTMLElement>('[role=dialog],[role=alertdialog],.el-overlay')).some(n => n.getClientRects().length)) return
+  e.preventDefault()
+  finding.value = 'menu'
+}
 onMounted(() => {
+  window.addEventListener('keydown', shortcutKey)
   document.addEventListener('visibilitychange', visibility)
   void refresh()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', shortcutKey)
   closed = true
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', visibility)
@@ -159,12 +179,85 @@ function navigate(next: Tab, filter: TaskScope = {}, status = '') {
   objectiveProject.value = ''
   pendingOnly.value = false
   taskFilter.value = status
+  taskSearch.value = ''
+  taskView.value++
   decisionId.value = decisionTaskId.value = captureId.value = ''
   meetingId.value = ''
   projectId.value = ''
   tab.value = next
   scope.value = filter
   window.scrollTo({ top: 0 })
+}
+// Shortcuts only navigate or open existing forms. Authorization, review and writes stay with those forms.
+async function choose(target: Destination) {
+  const current = directory.value
+  if (!current) return
+  const permit = (action: string) => actionsFor(current, props.admin).some(a => a.action === action)
+  if (target.action === 'connect' && current.managedProjects.length > 1 && permit('connect')) {
+    finding.value = 'connections'
+    return
+  }
+  finding.value = undefined
+  switch (target.action) {
+    case 'tasks':
+      if (target.scope.owner && !current.members.some(m => m.username === target.scope.owner && m.enabled && m.accountEnabled !== false)) return
+      if (target.scope.unitId && !current.units.some(u => u.id === target.scope.unitId)) return
+      navigate('tasks', target.scope, 'ALL')
+      taskSearch.value = target.query || ''
+      return
+    case 'openProject':
+      if (current.projects.some(p => p.id === target.id)) {
+        navigate('projects')
+        projectId.value = target.id
+      }
+      return
+    case 'connectProject':
+      if (!current.managedProjects.includes(target.id)) return
+      navigate('projects')
+      await nextTick()
+      projects.value?.connect(target.id)
+      return
+  }
+  const action = target.action
+  if (!permit(action)) return
+  switch (action) {
+    case 'batch': case 'member': case 'invite':
+      navigate('org')
+      await nextTick()
+      organization.value?.[action === 'member' ? 'add' : action]()
+      break
+    case 'goal':
+      if (tab.value !== 'overview') navigate('overview')
+      await nextTick()
+      plan.value?.start()
+      break
+    case 'task': compose.value = {}; break
+    case 'project': case 'connect':
+      navigate('projects')
+      await nextTick()
+      if (action === 'connect' && current.managedProjects[0]) projects.value?.connect(current.managedProjects[0])
+      else projects.value?.create(action === 'connect')
+      break
+    case 'device': assistant.value = true; break
+    case 'capture':
+      navigate('meetings')
+      await nextTick()
+      meetings.value?.capture()
+      break
+    case 'meetings': navigate('meetings'); break
+    case 'decide': decide(); break
+    case 'methods': navigate('library'); break
+    case 'myWeek': case 'teamWeek':
+      navigate(action === 'myWeek' ? 'mine' : 'overview')
+      await nextTick()
+      explorer.value?.weekly()
+      break
+    case 'review': navigate('tasks', {}, 'MY_REVIEW'); break
+    case 'risk': navigate('tasks', {}, 'RISK'); break
+    case 'help': navigate('tasks', {}, 'NEEDS_HELP'); break
+    case 'claim': navigate('mine', { owner: props.account }, 'PENDING_CLAIM'); break
+    case 'mine': navigate('mine', { owner: props.account }, 'OPEN'); break
+  }
 }
 function decide(id = '', fromTask = '') {
   taskId.value = ''
@@ -222,11 +315,17 @@ function subtask(parent: Task) {
             </button>
           </template>
         </nav>
+        <button type="button" class="find team-btn" aria-label="快速查找" title="快速查找（Ctrl / ⌘ + K）" aria-haspopup="dialog"
+          aria-keyshortcuts="Control+k Meta+k" @click="finding = 'menu'">
+          <Search :size="16"/><span>快速查找</span>
+        </button>
         <TeamNotices :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
           @meeting="meeting" @decision="decide" @org="navigate('org')" @brief="briefProject = $event"
           @progress="navigate('tasks', { projectId: $event }, 'WEEK')" @risk="navigate('tasks', { projectId: $event }, 'RISK')" @project="navigate('projects'); projectId = $event"/>
       </div>
     </div>
+    <QuickFind v-if="finding" :directory="directory" :admin="admin" :connections="finding === 'connections'"
+      @choose="choose" @back="finding = 'menu'" @close="finding = undefined"/>
     <main class="frame">
       <header class="title">
         <div class="heading">
@@ -238,7 +337,7 @@ function subtask(parent: Task) {
             aria-label="刷新团队数据" :disabled="syncing" @click="refresh()">
             <RefreshCw :size="14"/><span>{{ issue ? '同步中断' : asOf + ' 同步' }}</span>
           </button>
-          <ExecutionPlan v-if="manager && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
+          <ExecutionPlan ref="plan" v-if="manager && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
           <button v-if="['overview','mine','tasks','meetings'].includes(tab)" type="button" class="team-btn assistant"
             aria-haspopup="dialog" @click="assistant = true">
             <Laptop :size="16"/>{{ tab === 'meetings' ? '从 WeLink 导入' : 'WeLink 助手' }}
@@ -250,23 +349,23 @@ function subtask(parent: Task) {
       </header>
       <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
         :revision="snapshot" @open="inspect" @decision="decide" @drill="navigate('tasks', {}, $event)"
-        @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
-      <TeamOrganization v-if="tab === 'org'" :start-adding="addingMember" :directory="directory" :account="account" :admin="admin"
+        @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
+      <TeamOrganization ref="organization" v-if="tab === 'org'" :start-adding="addingMember" :directory="directory" :account="account" :admin="admin"
         @changed="refresh()" @accounts="emit('accounts')" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       <template v-else-if="tab === 'projects'">
         <p v-if="projectError" class="team-alert" role="alert">任务统计暂时不可用。{{ projectError }}</p>
-        <TeamProjects :initial-objective="objectiveProject" :revision="snapshot" :directory="directory" :account="account" :groups="groups" :project-id="projectId" @clear="projectId = ''"
+        <TeamProjects ref="projects" :initial-objective="objectiveProject" :revision="snapshot" :directory="directory" :account="account" :groups="groups" :project-id="projectId" @clear="projectId = ''"
           @task="inspect" @meeting="openDraft" @queued="navigate('meetings'); refresh()"
           @changed="refresh()" @drill="navigate('tasks', $event)" @create="compose = $event"/>
       </template>
-      <MeetingsPanel :key="tenant.id" v-else-if="tab === 'meetings'" :directory="directory" :tenant="tenant.id" :actor="account"
+      <MeetingsPanel ref="meetings" :key="tenant.id" v-else-if="tab === 'meetings'" :directory="directory" :tenant="tenant.id" :actor="account"
         :meeting-id="meetingId" :revision="snapshot" @changed="refresh()" @open="inspect" @saved="saved"/>
       <DecisionCenter v-else-if="tab === 'decisions'" :key="decisionId + '/' + decisionTaskId + '/' + pendingOnly" :pending-only="pendingOnly"
         :initial-id="decisionId" :task-id="decisionTaskId" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :initial-filter="taskFilter" ref="explorer" :key="tab + ':' + taskFilter + ':' + (scope.projectId ?? '')" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
     <MeetingPrep v-if="briefProject && directory.managedProjects.includes(briefProject)" :directory="directory"
@@ -290,7 +389,8 @@ main.frame { padding-bottom: 60px; }
 .nav-wrap { background: #fff; border-bottom: 1px solid #dfe5ed; }
 .nav-bar, nav, nav button, .title, .heading, .actions, .sync { display: flex; align-items: center; }
 .nav-bar, .title { justify-content: space-between; gap: 12px; }
-nav { gap: clamp(10px, 1.8vw, 26px); overflow-x: auto; scrollbar-width: none; }
+.find { flex: none; border: 0; padding: 6px 8px; box-shadow: none; margin-left: auto; color: #526782; }
+nav { min-width: 0; gap: clamp(10px, 1.8vw, 26px); overflow-x: auto; scrollbar-width: none; }
 nav button { color: #58697e; gap: 7px; padding: 0 2px; height: 52px; background: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; }
 nav button[aria-current], nav button:hover { color: #215fc8; }
 nav button[aria-current] { border-color: currentColor; font-weight: 650; }
@@ -304,7 +404,8 @@ nav button:focus-visible { outline-offset: -2px; }
 .sync { font-size: 12px; padding: 8px 0; gap: 7px; color: #637589; background: transparent; border: none; font-variant-numeric: tabular-nums; }
 .sync:hover { color: #215fc8; }
 @media (max-width: 950px) {
-  .heading span, .sync span, nav svg { display: none; }
+  .find { padding: 8px; width: 36px; }
+  .heading span, .sync span, .find span, nav svg { display: none; }
   .actions { gap: 10px; }
   .sync { padding: 8px; }
   nav { gap: 15px; }
@@ -319,6 +420,7 @@ nav button:focus-visible { outline-offset: -2px; }
 }
 @media (max-width: 485px) {
   .suffix { display: none; }
+  .find { padding: 0; }
   nav { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 4px; }
   nav button { justify-content: center; height: 38px; }
   .nav-bar { gap: 6px; }

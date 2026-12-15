@@ -1,0 +1,282 @@
+"""Check first login, personal drafts and switching between personal and team work.
+
+Run after building the Spring Boot JAR and frontend with Java 21 and Playwright Chromium.
+Only the disposable loopback app and H2 database are used. No model or vendor is required.
+"""
+import argparse
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+import re
+import runpy
+import secrets
+import tempfile
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+web = runpy.run_path(str(HERE / "verify-teamops-handoff.py"))
+helper = web["helpers"]
+upload = runpy.run_path(str(HERE / "verify-teamops-personal.py"))["upload"]
+button, approved = web["button"], helper["approved"]
+MARKER = "unsubmitted-" + secrets.token_hex(8)
+
+
+def layout(page, name, shots):
+    web["fits"](page)
+    overflow = page.evaluate("""() => [...document.querySelectorAll(
+        '.project-manager-panel, .project-groups, .personal-start, .inbox, .inbox-task, .personal-draft, .assistant-drawer'
+    )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => el.className)""")
+    assert not overflow, (name, overflow)
+    if shots:
+        page.screenshot(path=shots / (name + ".png"), animations="disabled")
+
+
+def get(page, path):
+    resp = page.request.get("/api/" + path)
+    assert resp.ok, (path, resp.status)
+    return resp.json()
+
+
+def unsent(page, project_id):
+    history = page.get_by_label("历史对话", exact=True)
+    expect(history).to_have_value(re.compile(".+"))
+    session = history.input_value()
+    assert get(page, f"assistant/sessions/{session}")["projectId"] == project_id
+    assert get(page, f"assistant/sessions/{session}/messages") == []
+    return session
+
+
+def first_personal(page, password, shots):
+    # The shared loader normally authenticates through the API. Cover the real login screen too.
+    page.context.clear_cookies()
+    page.goto("/#/")
+    page.get_by_placeholder("请输入账号").fill("organizer")
+    page.get_by_placeholder("请输入密码").fill(password)
+    button(page, "登录").click()
+    start = page.locator(".project-manager-panel")
+    goal = start.get_by_label("个人工作目标", exact=True)
+    prepare = button(start, "准备草稿")
+    expect(goal).to_be_visible(timeout=15000)
+    expect(prepare).to_be_disabled()
+    expect(button(start, "团队待办")).not_to_be_visible()
+    assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
+    layout(page, "personal-first", shots)
+    button(start, "写周报").click()
+    expect(goal).not_to_have_value("")
+    goal.fill("整理我的调研结论 " + MARKER)
+    button(start, "追加制定计划").click()
+    expect(goal).to_have_value(re.compile(MARKER))
+    draft = goal.input_value()
+    assert len(draft) > len("整理我的调研结论 " + MARKER)
+    assert not get(page, "projects")
+    prepare.focus()
+    expect(prepare).to_be_focused()
+    prepare.press("Enter")
+    composer = page.get_by_label("向 Agent 发送消息", exact=True)
+    expect(composer).to_have_value(draft, timeout=15000)
+    expect(composer).to_be_visible()
+    project, = get(page, "projects")
+    session = unsent(page, project["id"])
+    expect(button(page, "业务知识建模")).not_to_be_visible()
+    layout(page, "private-draft", shots)
+    print("PASS login, free text plus template, one project and an editable unsent draft", flush=True)
+
+    # A project created elsewhere should not displace the work selected in this tab.
+    other = page.request.post("/api/projects", data=dict(name="稍后再看的项目", description=""))
+    assert other.ok
+    page.reload()
+    expect(composer).to_have_value(draft, timeout=15000)
+    button(page.locator(".project-topbar"), "团队工作台").click()
+    page.get_by_role("link", name="个人工作台", exact=True).click()
+    expect(composer).to_have_value(draft, timeout=15000)
+    assert unsent(page, project["id"]) == session
+    composer.fill("")
+    button(page, "整理会议").click()
+    expect(composer).not_to_have_value("")
+    expect(button(page, "继续草稿")).to_be_visible()
+    button(page, "继续草稿").click()
+    expect(composer).to_be_focused()
+    assert unsent(page, project["id"]) == session
+    assert len(get(page, "projects")) == 2
+    print("PASS draft survived reload and switching workbenches, template reused the private session", flush=True)
+
+    # Import a real versioned document. The quick action should refer only to the current project's version.
+    title = "本月采购汇总"
+    first = upload(page.context, project["id"], title, b"category,amount\nhardware,42\n")
+    upload(page.context, other.json()["id"], "另一项目的材料", b"category,amount\nsoftware,43\n")
+    composer.fill("")
+    page.reload()
+    materials = page.locator(".personal-start .materials")
+    expect(materials).to_contain_text(title, timeout=15000)
+    expect(materials).not_to_contain_text("另一项目的材料")
+    layout(page, "recent-files", shots)
+    materials.get_by_role("button").filter(has_text=title).click()
+    expect(composer).to_have_value(re.compile(title + ".*第 1 版"))
+    unsent(page, project["id"])
+    # A stale tile must not silently attach a newer file to an existing private draft.
+    edited = "请用选中的资料核对数字 " + MARKER
+    composer.fill(edited)
+    upload(page.context, project["id"], title, b"category,amount\nhardware,43\n", first["id"])
+    material = materials.get_by_role("button").filter(has_text=title)
+    material.click()
+    expect(page.locator(".personal-start")).to_contain_text("资料已变化")
+    expect(composer).to_have_value(edited)
+    expect(material).to_contain_text("第 2 版")
+    material.click()
+    expect(composer).to_have_value(re.compile(MARKER + r".*" + title + ".*第 2 版", re.S))
+    print("PASS current project and recent file version selected, other project excluded", flush=True)
+
+
+def mobile_member(page, lead, tenant, project, shots):
+    base = "/api/teamops/" + tenant
+    page.goto("/#/")
+    start = page.locator(".project-manager-panel")
+    expect(start.get_by_label("个人工作目标", exact=True)).to_be_visible(timeout=15000)
+    expect(button(start, "团队待办")).not_to_be_visible()
+    layout(page, "mobile-first", shots)
+    due = datetime.now(UTC) + timedelta(days=3)
+
+    def create(title, priority):
+        return lead.call(base + "/tasks", approved(title=title, criteria="列出核对差异并注明依据",
+                         owner="alice", unitId="", projectId=project, priority=priority,
+                         description="内部沟通备注不引用", dueAt=due.isoformat()))["task"]
+
+    low = create("整理下月预算核对清单", "P2")
+    high = create("核对本月采购计划" + "与第一季度预算差异" * 4, "P1")
+    entry = button(start, "团队待办")
+    expect(entry).to_contain_text("2 项待认领", timeout=15000)
+    entry.click()
+    inbox = page.get_by_role("dialog", name="团队待办", exact=True)
+    cards = inbox.locator("button.inbox-task")
+    expect(cards).to_have_count(2, timeout=15000)
+    expect(cards.first).to_contain_text("建议先看")
+    expect(cards.first).to_contain_text("核对要求后认领")
+    expect(cards.first).to_contain_text(high["title"])
+    inbox.locator(".guidance > summary").click()
+    layout(page, "mobile-inbox", shots)
+    cards.first.click()
+    detail = page.get_by_role("dialog", name="任务详情", exact=True)
+    expect(detail).to_contain_text(high["title"])
+    button(detail, "认领任务").click()
+    next_item = button(detail, "下一项")
+    expect(next_item).to_be_visible()
+    expect(detail.locator(".task-receipt")).to_contain_text("已认领")
+    layout(page, "mobile-next", shots)
+    next_item.click()
+    expect(detail).to_contain_text(low["title"])
+    expect(detail.locator(".task-receipt")).not_to_be_visible()
+    assert lead.call(base + "/tasks/" + high["id"])["task"]["status"] == "IN_PROGRESS"
+    assert lead.call(base + "/tasks/" + low["id"])["task"]["status"] == "PENDING_CLAIM"
+    assert not get(page, "projects")
+    print("PASS live mobile suggestions, priority order, claim and explicit next task without auto-claim", flush=True)
+
+    button(detail, "认领任务").click()
+    button(detail, "交给个人 Agent").click()
+    draft = page.get_by_label("个人草稿内容", exact=True)
+    expect(draft).to_be_visible()
+    prompt = draft.input_value()
+    assert low["title"] in prompt and low["criteria"] in prompt and "内部沟通备注" not in prompt
+    draft.fill(prompt + "\n" + MARKER)
+    button(page, "创建个人草稿").click()
+    composer = page.get_by_label("向 Agent 发送消息", exact=True)
+    expect(composer).to_have_value(prompt + "\n" + MARKER, timeout=15000)
+    personal, = get(page, "projects")
+    unsent(page, personal["id"])
+    layout(page, "mobile-private", shots)
+    assert page.locator(".mobile-inbox button:visible").evaluate_all("""buttons => buttons.length >= 2 &&
+        buttons.every(button => getComputedStyle(button).fontSize === '14px' && button.offsetHeight >= 36)""")
+    button(page, "回到团队任务").click()
+    expect(detail).to_contain_text(low["title"])
+    assert lead.call(base + "/tasks/" + low["id"])["task"]["status"] == "IN_PROGRESS"
+    print("PASS member reviewed a private draft and returned to the original team task without a model call", flush=True)
+
+
+def mobile_upload(page, shots):
+    page.goto("/#/")
+    start = page.locator(".project-manager-panel")
+    goal = start.get_by_label("个人工作目标", exact=True)
+    text = "统计采购计划 " + MARKER
+    goal.fill(text)
+    attach = button(start, "先添加资料")
+    sample = {"name": "costs.csv", "mimeType": "text/csv", "buffer": b"period,total\nQ1,80\n"}
+    with page.expect_file_chooser() as picker:
+        attach.click()
+    picker.value.set_files([dict(sample, name=f"source-{i}.csv") for i in range(21)])
+    expect(start.get_by_role("alert")).to_contain_text("一次最多上传")
+    expect(goal).to_have_value(text)
+    assert get(page, "projects") == []
+    # Only check real file intake. Parsing is asynchronous and requires the optional worker.
+    with page.expect_file_chooser() as picker:
+        attach.click()
+    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/files")) as sent:
+        picker.value.set_files(sample)
+    assert sent.value.status == 202
+    project, = get(page, "projects")
+    files = get(page, f"projects/{project['id']}/files")
+    assert len(files) == 1 and files[0]["id"] == sent.value.json()["id"]
+    resume = button(page, "继续草稿")
+    expect(resume).to_be_enabled(timeout=15000)
+    tile = page.locator(".personal-start .materials button").filter(has_text=sample["name"])
+    expect(tile).to_contain_text(re.compile("刷新状态|重试解析|加入草稿"))
+    layout(page, "mobile-upload", shots)
+    resume.click()
+    expect(page.get_by_label("向 Agent 发送消息", exact=True)).to_have_value(text)
+    unsent(page, project["id"])
+    print("PASS mobile file picker, oversized batch refused, one private upload and draft retained", flush=True)
+
+
+def verify(browser, args, port, passwords):
+    origin, errors = f"http://127.0.0.1:{port}", []
+
+    def observe(request):
+        path = urlsplit(request.url).path
+        if request.method == "POST" and re.fullmatch(r"/api/assistant/sessions/[^/]+/messages", path):
+            errors.append("unexpected Agent submission")
+        if MARKER in request.url or MARKER.encode() in (request.post_data_buffer or b""):
+            errors.append("unsent text left the browser")
+
+    def open_page(account, password, width):
+        tab = web["workbench"](browser, origin, args.dist.resolve(), account, password, width, errors)
+        tab.on("request", observe)
+        return tab
+
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+    organizer = open_page("organizer", passwords[0], 1360)
+    first_personal(organizer, passwords[0], args.screenshots)
+    organizer.context.close()
+    tenant, project = helper["bootstrap"](port, *passwords)
+    lead = helper["Client"](port).login("organizer", passwords[0])
+    employee = open_page("alice", passwords[1], 360)
+    mobile_member(employee, lead, tenant, project, args.screenshots)
+    employee.context.close()
+    invite = lead.call("/api/auth/invitations", dict(username="reporter", reset=False))
+    password = secrets.token_urlsafe(32)
+    helper["Client"](port).call("/api/auth/accept-invite", dict(token=invite["token"], password=password))
+    reporter = open_page("reporter", password, 360)
+    mobile_upload(reporter, args.screenshots)
+    reporter.context.close()
+    assert not errors, errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--java", default="java")
+    parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
+    parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
+    parser.add_argument("--chromium")
+    parser.add_argument("--screenshots", type=Path, help="Optional directory for screenshots of the disposable accounts")
+    args = parser.parse_args()
+    if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
+        parser.error("Build the backend and frontend first and run without -O")
+    expect.set_options(timeout=12000)
+    passwords = [secrets.token_urlsafe(32) for _ in range(2)]
+    with tempfile.TemporaryDirectory(prefix="workbench-quickstart-") as tmp:
+        with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0]) as port, sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=args.chromium) as browser:
+                verify(browser, args, port, passwords)
+
+
+if __name__ == "__main__":
+    main()

@@ -31,6 +31,54 @@ export interface InboxPage {
   revision: string
 }
 
+// Keep titles and membership details inside the private drawer.
+export function inboxHint({ counts, decisions }: Pick<InboxPage, 'counts' | 'decisions'>) {
+  if (decisions?.total) return decisions.total + ' 项决策'
+  if (counts.REVIEW) return counts.REVIEW + ' 项待核验'
+  if (counts.CLAIM) return counts.CLAIM + ' 项待认领'
+  if (counts.OVERDUE) return counts.OVERDUE + ' 项已逾期'
+  if (counts.BLOCKED) return counts.BLOCKED + ' 项已阻塞'
+  if (counts.TODAY) return counts.TODAY + ' 项今天到期'
+  return ''
+}
+
+const filterOrder: Filter[] = ['ALL', 'REVIEW', 'CLAIM', 'OVERDUE', 'TODAY', 'BLOCKED', 'IN_PROGRESS',
+  'DUE', 'SUBMITTED', 'OWNED', 'COLLABORATING', 'DRAFT']
+
+// Keep the selected filter accessible even after its last item has been processed.
+export function inboxFilters(counts: InboxPage['counts'], active: Filter, expanded: boolean) {
+  const keys = filterOrder.filter(k => k === 'ALL' || k === active || counts[k])
+  const visible = keys.length > 4 && !expanded ? keys.filter((k, i) => i < 3 || k === active) : keys
+  return { visible, canExpand: keys.length > 4 }
+}
+
+// Never infer permission to write from a list row. Detail reloads the actual allowed actions.
+export function inboxStep(item: Pick<InboxItem, 'role' | 'status'>) {
+  const { role, status } = item
+  if (role === 'REVIEWER' || role === 'DEPUTY') return status === 'SUBMITTED' ? '对照验收标准核对成果' : '核验已提交的阶段'
+  if (role === 'CREATOR') return '核对草稿和分工'
+  if (role === 'COLLABORATOR')
+    return ['IN_PROGRESS', 'RETURNED_FOR_REVISION'].includes(status) ? '补充你的协作进展' : ''
+  if (role !== 'OWNER') return ''
+  switch (status) {
+    case 'PENDING_CLAIM': return '核对要求后认领'
+    case 'RETURNED_FOR_REVISION': return '查看退回意见，修改后再提交'
+    case 'BLOCKED': return '查看协调意见，解决后解除阻塞'
+    case 'IN_PROGRESS': return '更新进展或提交验收'
+    default: return ''
+  }
+}
+
+export function inboxKey(item: TaskRef) {
+  return JSON.stringify([item.tenantId, item.id])
+}
+
+// Keep the server's cross-organization priority order. Work only from the refreshed page
+// so reassigned or no longer visible tasks can never be offered from a cached queue.
+export function nextInboxTask(items: InboxItem[], handled: ReadonlySet<string>) {
+  return items.find(item => !handled.has(inboxKey(item)) && inboxStep(item))
+}
+
 export function personalDestination(hash: string): TaskRef | undefined {
   if (!hash.startsWith('#/personal?')) return
   const args = new URLSearchParams(hash.slice('#/personal?'.length))

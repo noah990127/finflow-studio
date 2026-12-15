@@ -106,11 +106,17 @@ def verify(playwright):
             expect(page.locator(".tree-node[aria-pressed=true]")).to_contain_text(name)
 
         button(page, "批量添加").click()
-        form.locator("textarea").fill(
+        roster = page.get_by_role("dialog", name="批量添加成员", exact=True)
+        roster.get_by_label("成员名单").fill(
             f"{staff}\t陈同学\t工程师\t产品 / 平台\t数据、架构\t{lead}\n"
             f"{lead}\t张经理\t产品经理\t产品"
         )
-        save(page, "添加 2 人")
+        button(roster, "核对名单").click()
+        expect(roster).to_contain_text("汇报给 " + lead)
+        expect(roster).to_contain_text("产品 / 平台")
+        assert len(client.get(f"/api/teamops/{tenant}/directory").json()["members"]) == 1
+        button(roster, "确认添加 2 人").click()
+        expect(roster).not_to_be_visible()
         expect(page.locator(".people")).to_contain_text("汇报给 张经理")
         button(page, "添加成员").click()
         picker = form.locator(".el-select").first
