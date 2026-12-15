@@ -19,7 +19,7 @@ import static com.finflow.studio.teamops.TeamDeviceQueue.*;
 @Service
 class TeamDeviceResults {
     record Receipt(String id,String lease,String outcome,JsonNode result) {}
-    private record Import(Device device, Work work, TeamMeetings.Request request) {}
+    private record Import(Device device, Work work, TeamMeetings.Request request,TeamSeriesProof.Proof proof) {}
     private final TeamDevices devices;
     private final TeamDeviceQueue queue;
     private final TeamMeetings meetings;
@@ -27,9 +27,14 @@ class TeamDeviceResults {
     private final ObjectMapper json;
     private final TransactionTemplate tx;
     private final String zone;
+    private final TeamSeriesAutomation series;
+    private final EnterpriseAutoAssign assignments;
 
     TeamDeviceResults(TeamDevices devices,TeamDeviceQueue queue,TeamMeetings meetings,JdbcTemplate db,
-                      ObjectMapper json,TransactionTemplate tx,@Value("${finflow.teamops.zone:Asia/Shanghai}") String zone) {
+                      ObjectMapper json,TransactionTemplate tx,TeamSeriesAutomation series,EnterpriseAutoAssign assignments,
+                      @Value("${finflow.teamops.zone:Asia/Shanghai}") String zone) {
+        this.series=series;
+        this.assignments=assignments;
         this.devices=devices;
         this.queue=queue;
         this.meetings=meetings;
@@ -54,6 +59,17 @@ class TeamDeviceResults {
                     var w=locked(device,receipt);
                     requireLease(w,digest);
                     if (!queue.permitted(device,w)) throw stale();
+                    if (w.automatic()) {
+                        var rule=series.current(device,w);
+                        int assigned=0;
+                        if (rule.autoAssign() && task.proof()!=null) {
+                            String tenant=device.owner().tenant();
+                            assigned=assignments.routeSeries(tenant,meetings.detail(tenant,meetingId),task.request().text(),
+                                    task.proof().lines(),zone,rule.days(),rule.criteria(),rule.version(),rule.since());
+                        }
+                        db.update("update team_device_job set auto_result=?,assigned=? where id=?",
+                                assigned>0 ? "ASSIGNED" : rule.autoAssign() ? "REVIEW" : "DRAFT",assigned,w.id());
+                    }
                     finish(w,"SUCCEEDED",digest,"[]","",meetingId);
                 });
             } catch (RuntimeException error) {
@@ -102,7 +118,8 @@ class TeamDeviceResults {
                 finish(w,receipt.outcome(),digest,"[]","","");
                 return null;
             }
-            check(node.size()==1,"回执字段不受支持");
+            boolean withProof=w.automatic() && "IMPORT".equals(w.kind()) && node.path("attestation").isString();
+            check(node.size()==(withProof ? 2 : 1),"回执字段不受支持");
             switch (w.kind()) {
                 case "LIST" -> {
                     var date=LocalDate.parse(json.readValue(w.payload(),Info.class).date());
@@ -116,11 +133,13 @@ class TeamDeviceResults {
                 case "IMPORT" -> {
                     var info=json.readValue(w.payload(),Info.class);
                     String text=field(node,"text",60000);
+                    var verified=withProof ? series.evidence(device,w,info.source(),text,node.get("attestation").asString()) : null;
                     var request=new TeamMeetings.Request("device-import:"+w.id(),w.unit(),w.project(),text,
-                            info.allowModel(),zone,info.source().title(),"",List.of(),true,info.source().heldAt());
+                            info.allowModel(),zone,info.source().title(),"",verified==null ? List.of() : verified.participants(),
+                            true,info.source().heldAt());
                     db.update("update team_device_job set result_hash=?,lease_until=? where id=?",
                             digest,time(Instant.now().plusSeconds(600)),w.id());
-                    return new Import(device,w,request);
+                    return new Import(device,w,request,verified);
                 }
                 default -> throw stale();
             }

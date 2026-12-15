@@ -336,7 +336,8 @@ async function addDevice() {
             </details>
           </section>
           <WeLinkTasks ref="tasks" :key="device.id" :directory="directory" :jobs="state.jobs" :device="device" :now="now" :queue="queue"
-            :project-id="projectId" :bindings="state.bindings ?? []" :bind="bind"/>
+            :project-id="projectId" :bindings="state.bindings ?? []" :bind="bind"
+            @refresh="visibility" @meeting="emit('meeting', $event)"/>
         </template>
         <section v-if="jobs.length" class="tf-stack tf-section">
           <h3 class="ux-section-title">最近操作</h3>

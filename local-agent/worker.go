@@ -45,6 +45,7 @@ func (w *worker) run(parent context.Context) error {
 		return errChanged
 	}
 	var retry backoff
+	var series seriesScan
 	last := ""
 	for ctx.Err() == nil {
 		var next claim
@@ -71,6 +72,15 @@ func (w *worker) run(parent context.Context) error {
 			}
 		}
 		if next.Job == nil {
+			if next.State == "ACTIVE" && c.MeetingSource() == "CLI" {
+				more, err := series.step(ctx, w, c)
+				if err != nil {
+					return err
+				}
+				if more {
+					continue
+				}
+			}
 			wait(ctx, 13*time.Second+rand.N(4*time.Second), wake)
 			continue
 		}
@@ -93,13 +103,17 @@ type connector interface {
 	Execute(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
 }
 
+func (w *worker) configMatches() bool {
+	current, err := welink.Load(w.d.ConfigPath)
+	return err == nil && current.ConfigDigest() == w.d.ConfigDigest
+}
+
 func (w *worker) process(ctx context.Context, c connector, j *job) error {
 	if !uuid.MatchString(j.ID) || !uuid.MatchString(j.Lease) || !slices.Contains(c.Capabilities(), j.Kind) {
 		return errProtocol
 	}
 	// Use the original connector, and stop if the local grant was changed.
-	current, err := welink.Load(w.d.ConfigPath)
-	if err != nil || current.ConfigDigest() != w.d.ConfigDigest {
+	if !w.configMatches() {
 		return errChanged
 	}
 	if err := context.Cause(ctx); err != nil {

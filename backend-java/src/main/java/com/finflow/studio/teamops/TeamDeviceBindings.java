@@ -21,7 +21,8 @@ class TeamDeviceBindings {
                 String listJobId,String meetingId,String scope,String projectId,String unitId) {}
     record Remove(String requestId,@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed) {}
     record Binding(String id,String deviceId,String projectId,String unitId,String scope,
-                   String title,Instant heldAt,Instant createdAt) {}
+                   String title,Instant heldAt,Instant createdAt,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) TeamSeriesAutomation.Status automation) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Listed(String id,String title,Instant heldAt,String seriesId,String bindingId,
                   String seriesBindingId,Boolean bindingUnavailable) {}
@@ -33,7 +34,7 @@ class TeamDeviceBindings {
     private static String occurrence(Item item) {
         return hash("OCCURRENCE\n"+item.id()+"\n"+item.heldAt());
     }
-    private static String series(Item item) {
+    static String series(Item item) {
         return item.seriesId()==null ? "" : hash("SERIES\n"+item.seriesId());
     }
 
@@ -42,6 +43,10 @@ class TeamDeviceBindings {
     record Index(Map<Key,Link> entries) {
         List<Binding> visible() {
             return entries.values().stream().filter(Link::available).map(Link::binding).toList();
+        }
+        Binding binding(String id) {
+            return entries.values().stream().filter(Link::available).map(Link::binding)
+                    .filter(b->b.id().equals(id)).findFirst().orElse(null);
         }
         private static String visibleId(Link link) {
             return link!=null && link.available() ? link.binding().id() : null;
@@ -68,8 +73,10 @@ class TeamDeviceBindings {
     private final TeamDevices devices;
     private final TeamDirectory directory;
     private final TeamEvents events;
+    private final TeamSeriesProof proof;
 
-    TeamDeviceBindings(JdbcTemplate db,ObjectMapper json,TeamDevices devices,TeamDirectory directory,TeamEvents events) {
+    TeamDeviceBindings(JdbcTemplate db,ObjectMapper json,TeamDevices devices,TeamDirectory directory,TeamEvents events,TeamSeriesProof proof) {
+        this.proof=proof;
         this.db=db;
         this.json=json;
         this.devices=devices;
@@ -97,15 +104,18 @@ class TeamDeviceBindings {
         }
         var entries=new LinkedHashMap<Key,Link>();
         db.query("""
-                select b.*,p.status from team_device_binding b
+                select b.*,p.status,d.meeting_source,j.state as last_state,j.meeting_id,j.assigned,
+                       j.created_at as job_at,j.auto_result from team_device_binding b
                 join team_device d on d.tenant_id=b.tenant_id and d.id=b.device_id
                 join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
+                left join team_device_job j on j.id=b.last_job and j.device_id=b.device_id and j.series_binding=b.id
                 where d.tenant_id=? and d.username=? and d.member_version=? and d.session_version=?
                 and d.state='ACTIVE' and d.expires_at>?
                 """+filter+" order by b.created_at desc,b.id",r->{
             var b=new Binding(r.getString("id"),r.getString("device_id"),r.getString("project_id"),
                     r.getString("unit_id"),r.getString("binding_scope"),r.getString("title"),
-                    r.getTimestamp("held_at").toInstant(),r.getTimestamp("created_at").toInstant());
+                    r.getTimestamp("held_at").toInstant(),r.getTimestamp("created_at").toInstant(),
+                    TeamSeriesAutomation.status(r,proof.enabled()));
             boolean available="ACTIVE".equals(r.getString("status")) && scope.manages(b.unitId(),b.projectId());
             entries.put(new Key(b.deviceId(),r.getString("source_hash")),new Link(b,available));
         },args.toArray());
@@ -137,6 +147,7 @@ class TeamDeviceBindings {
         var previous=index(owner,scope,deviceId,item).entries().get(key);
         if (previous!=null) {
             if (previous.available()) throw new IllegalStateException("已有项目绑定，请先解除原绑定");
+            TeamSeriesAutomation.cancel(db,previous.binding().id());
             db.update("delete from team_device_binding where device_id=? and id=?",deviceId,previous.binding().id());
         }
         var id=uuid();
@@ -157,6 +168,7 @@ class TeamDeviceBindings {
         if (prior!=null) return;
         if (db.update("delete from team_device_binding where tenant_id=? and device_id=? and id=?",tenant,deviceId,id)!=1)
             throw TeamDirectory.denied();
+        TeamSeriesAutomation.cancel(db,id);
         events.emit(tenant,request.requestId(),"device",id,"MEETING_UNBOUND",Map.of("device",deviceId),List.of());
     }
 }

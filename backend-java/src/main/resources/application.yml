@@ -31,6 +31,7 @@ finflow:
   teamops:
     device-package-path: ${FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH:}
     device-manifest-sha256: ${FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256:}
+    series-public-key: ${FINFLOW_TEAMOPS_SERIES_PUBLIC_KEY:}
     devices-enabled: ${FINFLOW_TEAMOPS_DEVICES_ENABLED:true}
     connectors: ${FINFLOW_TEAMOPS_CONNECTORS:}
     execution-model-base-url: ${FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL:}

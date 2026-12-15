@@ -18,7 +18,7 @@ import java.util.*;
 import static com.finflow.studio.teamops.TeamDevices.*;
 import static com.finflow.studio.teamops.TeamDirectory.blank;
 
-/** Persistent outbox. Only the web principal can enqueue. A device can claim only its own typed inputs. */
+/** A user command or a versioned series grant can enqueue. Only its own device can claim typed inputs. */
 @Service
 class TeamDeviceQueue {
     record Command(String requestId,@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,
@@ -40,7 +40,9 @@ class TeamDeviceQueue {
     record Lease(String id,String kind,String lease,Map<String,String> input) {}
     record Claim(String state,Lease job) {}
     record Work(String id,String kind,String state,String lease,Instant leaseUntil,Instant expiresAt,String project,
-                String unit,int projectVersion,String payload,String target,String resultHash) {}
+                String unit,int projectVersion,String payload,String target,String resultHash,String ruleId,int ruleVersion) {
+        boolean automatic() { return ruleId!=null; }
+    }
     private final TeamDevices devices;
     private final TeamDeviceBindings bindings;
     private final TeamDirectory directory;
@@ -64,7 +66,8 @@ class TeamDeviceQueue {
     static Work work(ResultSet r) throws SQLException {
         return new Work(r.getString("id"),r.getString("kind"),r.getString("state"),r.getString("lease"),
                 instant(r,"lease_until"),instant(r,"expires_at"),r.getString("project_id"),r.getString("unit_id"),
-                r.getInt("project_version"),r.getString("payload"),r.getString("send_target"),r.getString("result_hash"));
+                r.getInt("project_version"),r.getString("payload"),r.getString("send_target"),r.getString("result_hash"),
+                r.getString("series_binding"),r.getInt("series_version"));
     }
     @Transactional(readOnly=true)
     public Panel panel(String tenant) {
@@ -177,10 +180,16 @@ class TeamDeviceQueue {
         var tenant=device.owner().tenant();
         var scope=directory.scope(tenant);
         var info=json.readValue(work.payload(),Info.class);
-        return bindings.projectVersion(tenant,work.project())==work.projectVersion()
-                && scope.manages(work.unit(),work.project())
-                && bindings.index(device.owner(),scope,device.id(),info.source())
-                    .permits(device.id(),info.source(),info.bindingId(),work.project(),work.unit());
+        var index=bindings.index(device.owner(),scope,device.id(),info.source());
+        if (bindings.projectVersion(tenant,work.project())!=work.projectVersion()
+                || !scope.manages(work.unit(),work.project())
+                || !index.permits(device.id(),info.source(),info.bindingId(),work.project(),work.unit())) return false;
+        if (!work.automatic()) return true;
+        var binding=index.binding(work.ruleId());
+        var rule=binding==null ? null : binding.automation();
+        return rule!=null && rule.enabled() && rule.version()==work.ruleVersion()
+                && work.ruleId().equals(info.bindingId()) && rule.allowModel()==info.allowModel()
+                && !info.source().heldAt().isBefore(rule.since());
     }
 
     @Transactional
@@ -258,7 +267,11 @@ class TeamDeviceQueue {
                 var info=json.readValue(w.payload(),Info.class);
                 var input=switch(w.kind()) {
                     case "LIST" -> Map.of("date",info.date());
-                    case "IMPORT" -> Map.of("meetingId",info.source().id());
+                    // Only request a host assertion when this version explicitly allows assignment.
+                    case "IMPORT" -> w.automatic() && Boolean.TRUE.equals(db.queryForObject(
+                            "select auto_assign from team_device_binding where id=? and auto_version=?",
+                            Boolean.class,w.ruleId(),w.ruleVersion())) ? Map.of("meetingId",info.source().id(),"automatic","1")
+                            : Map.of("meetingId",info.source().id());
                     case "SEND" -> Map.of("target",w.target(),"text",info.text());
                     default -> throw new IllegalStateException("设备操作不受支持");
                 };

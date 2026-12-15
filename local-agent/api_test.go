@@ -190,6 +190,10 @@ func TestMain(m *testing.M) {
 		switch body["date"] {
 		case "2026-01-03":
 			fmt.Print(`{"account":"local:alice","meetings":[{"id":"hidden","title":"private","heldAt":"2026-01-03T04:00:00Z"}]}`)
+		case "2026-01-07":
+			fmt.Print(`{"account":"local:alice","meetings":[
+				{"id":"hidden","title":"private","heldAt":"2026-01-07T04:00:00Z","seriesId":"secret","endedAt":"2026-01-07T05:00:00Z","transcriptReady":true},
+				{"id":"weekly-m1","title":"周会","heldAt":"2026-01-07T03:00:00Z","seriesId":"weekly","endedAt":"2026-01-07T04:00:00Z","transcriptReady":true}]}`)
 		case "2026-01-04":
 			fmt.Print(`{"account":"local:alice","meetings":[]}`)
 		case "2026-01-05":
@@ -197,6 +201,15 @@ func TestMain(m *testing.M) {
 		default:
 			fmt.Print(`{"account":"local:alice","meetings":[],"token":"private"}`)
 		}
+		os.Exit(0)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "probe-import" {
+		var body map[string]any
+		if json.NewDecoder(os.Stdin).Decode(&body) != nil || len(body) != 5 || body["requestAttestation"] != true ||
+			body["operation"] != "IMPORT" || body["expectedAccount"] != "local:alice" || body["meetingId"] != "weekly-m1" || body["jobId"] != jobID {
+			os.Exit(1)
+		}
+		fmt.Print(`{"account":"local:alice","text":"已获授权的转写"}`)
 		os.Exit(0)
 	}
 	if len(os.Args) == 2 && os.Args[1] == "probe-pairing" {

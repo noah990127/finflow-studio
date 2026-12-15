@@ -48,15 +48,17 @@ public class EnterpriseAutoAssign {
     private final EnterprisePolicy policy;
     private final TaskService tasks;
     private final TeamStaffing staffing;
+    private final TeamMeetingMatches matches;
     private final JdbcTemplate db;
 
     public EnterpriseAutoAssign(TeamDirectory directory, TeamEvents events, EnterprisePolicy policy,
-                                TaskService tasks, JdbcTemplate db, TeamStaffing staffing) {
+                                TaskService tasks, JdbcTemplate db, TeamStaffing staffing, TeamMeetingMatches matches) {
         this.directory = directory;
         this.events = events;
         this.policy = policy;
         this.tasks = tasks;
         this.staffing = staffing;
+        this.matches = matches;
         this.db = db;
     }
 
@@ -115,33 +117,63 @@ public class EnterpriseAutoAssign {
     public void route(String tenant, TeamMeetings.Meeting meeting, String text, List<Integer> verified, String zone) {
         if (verified == null || verified.isEmpty() || !meeting.canEdit || !meeting.host.equals(directory.actor())
                 || !"DRAFT".equals(meeting.status) || !policy.enabled(tenant,"welink")) return;
-        var settings = stored(tenant,meeting.unitId,meeting.projectId);
+        assign(tenant,meeting,text,verified,zone,stored(tenant,meeting.unitId,meeting.projectId),false);
+    }
+
+    // The caller rechecks the exact device, binding, version and signed source in the import transaction.
+    // The permission is local to this series. It cannot grant /internal imports any new authority.
+    @Transactional(propagation = Propagation.MANDATORY)
+    int routeSeries(String tenant, TeamMeetings.Meeting meeting, String text, List<Integer> verified, String zone,
+                    int days, String criteria, int version, Instant since) {
+        if (verified == null || verified.isEmpty() || !meeting.canEdit || !meeting.host.equals(directory.actor())
+                || !"DRAFT".equals(meeting.status) || blank(meeting.projectId).isEmpty()
+                || !directory.scope(tenant).manages(meeting.unitId,meeting.projectId)
+                || since==null || version<1 || days<1 || days>30 || blank(criteria).isEmpty()
+                || criteria.length()>240 || criteria.indexOf(0)>=0) return 0;
+        return assign(tenant,meeting,text,verified,zone,new Stored(new Rule(true,days,criteria,version),since),true);
+    }
+
+    private int assign(String tenant, TeamMeetings.Meeting meeting, String text, List<Integer> verified, String zone,
+                       Stored settings, boolean series) {
         var rule = settings.rule();
         var now = Instant.now();
-        if (!rule.enabled() || meeting.heldAt.isBefore(settings.since()) || meeting.heldAt.isAfter(now)) return;
+        if (!rule.enabled() || meeting.heldAt.isBefore(settings.since()) || meeting.heldAt.isAfter(now)) return 0;
         var people = new HashMap<String,String>();
         var eligible = directory.eligibleMembers(tenant, meeting.unitId, meeting.projectId);
-        for (var person : directory.directory(tenant).members()) {
-            if (person.enabled() && person.accountEnabled()) people.put(person.username(),person.displayName());
+        if (series && (!eligible.contains(meeting.host) || !eligible.containsAll(meeting.participants))) return 0;
+        if (series) {
+            // A name may be shared by somebody outside the manager's directory view. Keep this
+            // tenant-wide ambiguity check internal. Only eligible, attested attendees can receive tasks.
+            db.query("select username,display_name from team_member where tenant_id=?", r -> {
+                people.put(r.getString(1),r.getString(2));
+            },tenant);
+        } else {
+            for (var person : directory.directory(tenant).members()) {
+                if (person.enabled() && person.accountEnabled()) people.put(person.username(),person.displayName());
+            }
         }
         var scoped = new HashMap<>(people);
         scoped.keySet().retainAll(eligible);
         var lines = new ArrayList<Integer>();
         var parsed = TeamMeetingTranscript.parse(text,false,lines).splitDirectives(scoped, lines);
-        if (parsed.segments().size() != meeting.segments.size()) return;
+        if (parsed.segments().size() != meeting.segments.size()) return 0;
         var hostLines = new HashSet<>(verified);
         var raw = text.replaceFirst("^\ufeff","").split("\\R");
         for (var line : hostLines) {
-            if (line < 1 || line > raw.length || CORRECTION.matcher(raw[line-1]).find()) return;
+            if (line < 1 || line > raw.length || CORRECTION.matcher(raw[line-1]).find()) return 0;
         }
         // Splitting a line or dropping an apparent speaker prefix can change the meaning of a sentence.
         var split = new HashSet<Integer>();
         for (int i = 1; i < lines.size(); i++)
             if (lines.get(i).equals(lines.get(i-1))) split.add(lines.get(i));
+        // Model-generated titles and criteria may include information outside the verified utterance.
+        // For an AI summary, reconstruct directives and duplicate matches from the actual transcript.
+        var evidence = series && "MODEL".equals(meeting.mode)
+                ? originalDirectives(tenant,meeting,scoped,zone) : meeting;
         var suggestions = new HashMap<String, TeamIntake.Suggestion>();
-        meeting.items.forEach(item -> suggestions.put(item.segmentId(),item));
+        evidence.items.forEach(item -> suggestions.put(item.segmentId(),item));
         // The import holds TeamEvents' tenant write lock, so matching and assignment share a snapshot.
-        if (meeting.matchesLimited) return;
+        if (meeting.matchesLimited || evidence.matchesLimited) return 0;
         var unavailable = staffing.unavailable(tenant, now);
         var seen = new ArrayList<TeamMeetingMatches.Signature>();
         var attendees = new HashSet<>(meeting.participants);
@@ -150,6 +182,8 @@ public class EnterpriseAutoAssign {
             int line = lines.get(i);
             if (!hostLines.contains(line) || split.contains(line) || !parsed.segments().get(i).text().equals(segment.text())
                     || CAUTION.matcher(raw[line-1].strip()).find()) continue;
+            if (series && (meeting.linkedTasks.containsKey(segment.id()) || evidence.matches.containsKey(segment.id())
+                    || !parsed.segments().get(i).speaker().equals(segment.speaker()))) continue;
             var speaker = segment.speaker();
             if (!speaker.isEmpty() && !speaker.equals("主持人") && !speaker.equals(meeting.host)
                     && !speaker.equals(people.get(meeting.host))) continue;
@@ -175,6 +209,22 @@ public class EnterpriseAutoAssign {
                     meeting.id,segment.id(),"welink-assignment:"+segment.id(),true);
             tasks.assignDirective(tenant,input,new Directive(segment,item.owner(),rule.version(),defaultDue,defaultCriteria));
         }
+        return seen.size();
+    }
+
+    private TeamMeetings.Meeting originalDirectives(String tenant, TeamMeetings.Meeting meeting,
+                                                     Map<String,String> people, String zone) {
+        var source = new TeamMeetings.Meeting();
+        source.unitId = meeting.unitId;
+        source.projectId = meeting.projectId;
+        source.title = meeting.title;
+        source.canEdit = meeting.canEdit;
+        var base = meeting.heldAt.atZone(ZoneId.of(zone));
+        source.items = TeamIntakeRules.extract(meeting.segments,true).items().stream()
+                .map(item -> TeamIntakeRules.suggest(meeting.segments.get(item.segmentNo()-1),item,people,base))
+                .toList();
+        matches.annotate(tenant,source);
+        return source;
     }
 
     static boolean explicit(String text, String owner, Map<String,String> people) {

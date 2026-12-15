@@ -2,6 +2,7 @@ package welink
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -82,13 +83,14 @@ func uniqueValues(d *json.Decoder, depth int) bool {
 }
 
 type request struct {
-	JobID           string `json:"jobId"`
-	ExpectedAccount string `json:"expectedAccount,omitempty"`
-	Op              string `json:"operation"`
-	Date            string `json:"date,omitempty"`
-	MeetingID       string `json:"meetingId,omitempty"`
-	Target          string `json:"target,omitempty"`
-	Text            string `json:"text,omitempty"`
+	RequestAttestation bool   `json:"requestAttestation,omitempty"` // Only the explicitly authorized series path.
+	JobID              string `json:"jobId"`
+	ExpectedAccount    string `json:"expectedAccount,omitempty"`
+	Op                 string `json:"operation"`
+	Date               string `json:"date,omitempty"`
+	MeetingID          string `json:"meetingId,omitempty"`
+	Target             string `json:"target,omitempty"`
+	Text               string `json:"text,omitempty"`
 }
 
 func (c *Connector) request(jobID, op string, raw []byte) (request, error) {
@@ -105,7 +107,9 @@ func (c *Connector) request(jobID, op string, raw []byte) (request, error) {
 		}
 	case "IMPORT":
 		r.MeetingID = fields["meetingId"]
-		if !validID(r.MeetingID) || len(fields) != 1 {
+		_, r.RequestAttestation = fields["automatic"]
+		if !validID(r.MeetingID) || (!r.RequestAttestation && len(fields) != 1) ||
+			(r.RequestAttestation && (fields["automatic"] != "1" || len(fields) != 2 || c.MeetingSource() != "CLI")) {
 			return r, badInput
 		}
 	case "SEND":
@@ -152,34 +156,33 @@ func (m meeting) valid() bool {
 func result(r request, raw []byte) (json.RawMessage, error) {
 	switch r.Op {
 	case "LIST":
-		var list struct {
-			identity
-			listing
+		items, err := parseList(r, raw)
+		if err != nil {
+			return nil, err
 		}
-		if !decode(raw, &list) || list.Meetings == nil || len(list.Meetings) > 100 {
-			return nil, invalid
+		// Manual list responses contain only the original metadata fields.
+		list := listing{Meetings: make([]meeting, 0, len(items))}
+		for _, item := range items {
+			list.Meetings = append(list.Meetings, item.meeting)
 		}
-		if list.Account != r.ExpectedAccount {
-			return nil, identityMismatch
-		}
-		seen := map[string]bool{}
-		for _, m := range list.Meetings {
-			if !m.valid() || !strings.HasPrefix(m.HeldAt, r.Date+"T") || seen[m.ID] {
-				return nil, invalid
-			}
-			seen[m.ID] = true
-		}
-		return json.Marshal(list.listing)
+		return json.Marshal(list)
 	case "IMPORT":
 		var t struct {
 			identity
 			transcript
+			Attestation string `json:"attestation"`
 		}
 		if !decode(raw, &t) || !validText(t.Text, 60000) {
 			return nil, invalid
 		}
 		if t.Account != r.ExpectedAccount {
 			return nil, identityMismatch
+		}
+		if r.RequestAttestation && validEnvelope(t.Attestation) {
+			return json.Marshal(struct {
+				transcript
+				Attestation string `json:"attestation"`
+			}{t.transcript, t.Attestation})
 		}
 		return json.Marshal(t.transcript)
 	case "SEND":
@@ -193,4 +196,23 @@ func result(r request, raw []byte) (json.RawMessage, error) {
 		return json.Marshal(d.delivery)
 	}
 	return nil, denied
+}
+
+// The trusted enterprise service signs the finalized transcript. The desktop
+// never signs or interprets claims. An absent or malformed envelope leaves
+// only a private draft; the server verifies authority before any assignment.
+func validEnvelope(value string) bool {
+	if len(value) > 65536 || strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	body, sig, ok := strings.Cut(value, ".")
+	if !ok || body == "" || len(sig) != 86 {
+		return false
+	}
+	encoding := base64.RawURLEncoding.Strict()
+	if _, err := encoding.DecodeString(body); err != nil {
+		return false
+	}
+	key, err := encoding.DecodeString(sig)
+	return err == nil && len(key) == 64
 }

@@ -135,12 +135,16 @@ func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
 	return nil
 }
 
-func (c *Connector) invoke(ctx context.Context, r request) (json.RawMessage, error) {
+func (c *Connector) authorizedCall(ctx context.Context, r *request) ([]byte, error) {
 	if err := c.verifyIdentity(ctx, r.JobID); err != nil {
 		return nil, err
 	}
 	r.ExpectedAccount = c.cfg.ExpectedAccount
-	raw, err := c.run(ctx, r)
+	return c.run(ctx, *r)
+}
+
+func (c *Connector) invoke(ctx context.Context, r request) (json.RawMessage, error) {
+	raw, err := c.authorizedCall(ctx, &r)
 	if err != nil {
 		return nil, err
 	}

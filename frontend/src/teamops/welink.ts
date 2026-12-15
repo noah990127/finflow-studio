@@ -17,7 +17,14 @@ export type MeetingSource = {
   id: string; title: string; heldAt: string; seriesId?: string
   bindingId?: string; seriesBindingId?: string; bindingUnavailable?: boolean
 }
+export type SeriesSettings = { allowModel: boolean; autoAssign: boolean; days: number; criteria: string }
+export type SeriesAutomation = SeriesSettings & {
+  version: number; enabled: boolean; assignmentAvailable: boolean
+  since?: string; lastCheckAt?: string; lastAt?: string; meetingId?: string; assigned: number
+  lastState?: '' | 'QUEUED' | 'RUNNING' | 'DRAFT' | 'REVIEW' | 'ASSIGNED' | 'FAILED' | 'CANCELLED' | 'EXPIRED'
+}
 export type MeetingBinding = {
+  automation?: SeriesAutomation | null
   id: string; deviceId: string; projectId: string; unitId: string; scope: 'OCCURRENCE' | 'SERIES'
   title: string; heldAt: string; createdAt: string
 }
@@ -141,7 +148,7 @@ export function meetingOptions(source: MeetingSource, deviceId: string, projects
     const binding = id && bindings.find(b => b.deviceId === deviceId && b.id === id)
     if (!binding) return
     const project = projects.find(p => p.id === binding.projectId && p.unitId === binding.unitId)
-    if (project) return { scope: binding.scope, project }
+    if (project) return { binding, scope: binding.scope, project }
   }
   const current = lookup(source.bindingId)
   const series = current?.scope === 'SERIES' ? current : lookup(source.seriesBindingId)
@@ -152,10 +159,56 @@ export function meetingOptions(source: MeetingSource, deviceId: string, projects
   return {
     occurrence: current?.scope === 'OCCURRENCE' ? current.project : undefined,
     series: series?.scope === 'SERIES' ? series.project : undefined,
+    seriesBinding: series?.scope === 'SERIES' && (!projectId || series.project.id === pinned?.id)
+      && !!source.seriesId && !unavailable ? series.binding : undefined,
     canBindOccurrence: !!pinned && (!source.bindingId || current?.scope === 'SERIES'),
     canBindSeries: !!pinned && !!source.seriesId && !source.seriesBindingId && !series,
     unavailable, canImport,
     project: canImport ? current?.project ?? pinned ?? (projects.length === 1 ? projects[0] : undefined) : undefined,
+  }
+}
+
+export function seriesGrant(device: DesktopDevice | undefined, binding: MeetingBinding) {
+  if (device?.meetingSource === 'CLI' && device.id === binding.deviceId && binding.scope === 'SERIES'
+      && canUse(device, 'LIST') && canUse(device, 'IMPORT')) return binding.automation ?? undefined
+}
+
+export function seriesDraft(grant: SeriesAutomation): SeriesSettings {
+  return {
+    allowModel: grant.enabled && grant.allowModel,
+    autoAssign: grant.enabled && grant.autoAssign && grant.assignmentAvailable,
+    days: grant.days || 7,
+    criteria: grant.criteria || '反馈跟进结果，提交交付物或说明处理结论',
+  }
+}
+
+// Pausing always uses the saved settings, even if a field in an unsaved edit is invalid.
+export function automationCommand(device: DesktopDevice | undefined, binding: MeetingBinding, version: number,
+  enabled: boolean, draft: SeriesSettings) {
+  const grant = seriesGrant(device, binding)
+  if (!grant || !Number.isSafeInteger(version) || version < 0 || version !== grant.version) {
+    throw new Error('授权已变化，请刷新后核对周期会议和执行电脑。')
+  }
+  const autoAssign = enabled && draft.autoAssign
+  if (autoAssign && !grant.assignmentAvailable) throw new Error('请先让管理员配置可信签名，再开启自动派单。')
+  const { days, criteria } = autoAssign ? draft : seriesDraft(grant)
+  if (!Number.isInteger(days) || days < 1 || days > 30) throw new Error('默认期限应为 1 至 30 个自然日。')
+  if (!criteria.trim() || criteria.trim().length > 240) throw new Error('请填写 1 至 240 字的默认验收标准。')
+  return { confirmed: true, version, enabled, allowModel: enabled && draft.allowModel, autoAssign,
+    days, criteria: criteria.trim() }
+}
+
+export function seriesResult(rule: SeriesAutomation) {
+  switch (rule.lastState) {
+    case 'QUEUED': return '排队中'
+    case 'RUNNING': return '正在生成纪要'
+    case 'DRAFT': return '纪要已生成'
+    case 'REVIEW': return '纪要已生成，未自动派单，待核对'
+    case 'ASSIGNED': return '已派发 ' + rule.assigned + ' 项任务'
+    case 'FAILED': return '处理失败，请检查本机登录和转写权限'
+    case 'CANCELLED': return '本场处理已取消'
+    case 'EXPIRED': return '本场请求已过期，请核对电脑连接'
+    default: return ''
   }
 }
 

@@ -86,7 +86,7 @@ watch([connectors, () => props.revision, retry], ([services], _, invalidate) => 
         @changed="emit('changed')" @tasks="emit('tasks')"/>
       <section v-if="connectors?.welink" class="tf-stack">
         <div class="tf-row tf-between">
-          <h3 class="ux-section-title tf-row"><Settings2 :size="17"/>会后自动化</h3>
+          <h3 class="ux-section-title tf-row"><Settings2 :size="17"/>企业会议自动化</h3>
           <button class="tf-link" @click="overlay = 'rule'">会后自动派单</button>
         </div>
         <p class="tf-meta">企业 WeLink 送达获准的转写后，自动生成私密纪要草稿。发布需要你确认。</p>
@@ -102,7 +102,7 @@ watch([connectors, () => props.revision, retry], ([services], _, invalidate) => 
         <ul>
           <li v-if="!connectors.outlook">Outlook 日程与周期会议。请管理员配置本人工号和日历同步。</li>
           <li v-if="!connectors.wetask">WeTask 项目与进度回传。请管理员配置可选项目清单。</li>
-          <li v-if="!connectors.welink">WeLink 会后自动整理与派单</li>
+          <li v-if="!connectors.welink">企业 WeLink 直接推送转写并按项目规则派单</li>
           <li v-if="!connectors.chat">WeLink 沟通群</li>
         </ul>
       </details>

@@ -22,8 +22,10 @@ class TeamDeviceController {
     private final TeamDevices devices;
     private final TeamDeviceQueue jobs;
     private final TeamDeviceBindings bindings;
+    private final TeamSeriesAutomation series;
 
-    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings) {
+    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings,TeamSeriesAutomation series) {
+        this.series=series;
         this.devices=devices;
         this.jobs=jobs;
         this.bindings=bindings;
@@ -61,6 +63,12 @@ class TeamDeviceController {
     Map<String,String> bind(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceBindings.Bind body) {
         return Map.of("id",bindings.bind(tenant,id,body));
     }
+    @PostMapping(value="/{id}/bindings/{bindingId}/automation",consumes="application/json")
+    Map<String,Boolean> automate(@PathVariable String tenant,@PathVariable String id,@PathVariable String bindingId,
+                                 @RequestBody TeamSeriesAutomation.Edit body) {
+        series.edit(tenant,id,bindingId,body);
+        return Map.of("ok",true);
+    }
     @PostMapping(value="/{id}/bindings/{bindingId}/remove",consumes="application/json")
     Map<String,Boolean> remove(@PathVariable String tenant,@PathVariable String id,@PathVariable String bindingId,
                                @RequestBody TeamDeviceBindings.Remove body) {
@@ -81,8 +89,10 @@ class TeamDeviceTransport {
     private final TeamDevices devices;
     private final TeamDeviceQueue jobs;
     private final TeamDeviceResults results;
+    private final TeamSeriesAutomation series;
     private final ObjectMapper json;
-    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json) {
+    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,TeamSeriesAutomation series) {
+        this.series=series;
         this.devices=devices;
         this.jobs=jobs;
         this.results=results;
@@ -109,7 +119,7 @@ class TeamDeviceTransport {
             if (data.length<=limit) {
                 var reader=json.readerFor(type).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-                if (type==Enrol.class) reader=reader.with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                if (type==Enrol.class || type==TeamSeriesAutomation.Ready.class) reader=reader.with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
                 T result=reader.readValue(data);
                 if (result!=null) return result;
             }
@@ -137,6 +147,16 @@ class TeamDeviceTransport {
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {
         var auth=bearer(request);
         return jobs.claim(auth,requestedMode(request,"LOGIN"));
+    }
+    @PostMapping("/series")
+    TeamSeriesAutomation.Plan plan(HttpServletRequest request) {
+        check(read(request,Map.class,1024).isEmpty(),"周期请求不接收其他参数");
+        return series.plan(bearer(request));
+    }
+    @PostMapping("/series/ready")
+    Map<String,Boolean> ready(HttpServletRequest request) {
+        series.ready(bearer(request),read(request,TeamSeriesAutomation.Ready.class,4096));
+        return Map.of("accepted",true);
     }
     @PostMapping("/receipt")
     Map<String,Boolean> receipt(HttpServletRequest request) {

@@ -78,3 +78,23 @@ create table if not exists team_device_binding (
     foreign key(device_id) references team_device(id),
     foreign key(tenant_id,project_id) references team_project(tenant_id,id)
 );
+
+-- Automation is a separate, versioned consent on one CLI series. Old bindings remain manual.
+alter table team_device_binding add column if not exists auto_enabled boolean default false not null;
+alter table team_device_binding add column if not exists auto_version integer default 0 not null;
+alter table team_device_binding add column if not exists auto_model boolean default false not null;
+alter table team_device_binding add column if not exists auto_assign boolean default false not null;
+alter table team_device_binding add column if not exists auto_days integer default 7 not null;
+alter table team_device_binding add column if not exists auto_criteria varchar(240) default '反馈跟进结果，提交交付物或说明处理结论' not null;
+alter table team_device_binding add column if not exists auto_since timestamp with time zone;
+alter table team_device_binding add column if not exists last_check timestamp with time zone;
+alter table team_device_binding add column if not exists last_job varchar(36);
+
+-- Keep the user's cancellation and bounded retries separate from ordinary manual deduplication.
+alter table team_device_job add column if not exists series_binding varchar(36);
+alter table team_device_job add column if not exists series_version integer default 0 not null;
+alter table team_device_job add column if not exists auto_source varchar(64);
+alter table team_device_job add column if not exists auto_result varchar(16);
+alter table team_device_job add column if not exists assigned integer default 0 not null;
+create index if not exists team_series_attempt on team_device_job(auto_source,created_at);
+create index if not exists team_series_binding_jobs on team_device_job(series_binding,state);

@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, CalendarDays, LockKeyhole, Send } from 'lucide-vue-next'
 import { message, toLocal } from './formSupport'
 import { dateTime } from './labels'
+import WeLinkSeriesAutomation from './WeLinkSeriesAutomation.vue'
 import type { Directory } from './types'
 import {
   bindingCommand, canUse, importCommand, importProjects, meetingOptions, pending, sendCommand, usableList,
@@ -16,6 +17,7 @@ const props = defineProps<{
   queue: (deviceId: string, command: object) => Promise<boolean>
   bind: (deviceId: string, command: object) => Promise<boolean>
 }>()
+const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const date = ref(toLocal(new Date().toISOString()).slice(0, 10))
 const projects = computed(() => importProjects(props.directory))
 const pinned = computed(() => projects.value.find(p => p.id === props.projectId))
@@ -158,7 +160,7 @@ async function confirmSend() {
         <h3 class="ux-section-title">WeLink 会议</h3>
         <button v-if="!projectId && canUse(device, 'SEND')" class="tf-link" @click="composing = true"><Send :size="15"/>发送消息</button>
       </div>
-      <p v-if="pinned">绑定到「<strong>{{ pinned.name }}</strong>」。单次绑定优先于周期绑定。每场会议的转写都需你另行确认后才会导入。</p>
+      <p v-if="pinned">绑定到「<strong>{{ pinned.name }}</strong>」。单次绑定优先于周期绑定。<template v-if="device.meetingSource === 'CLI'">绑定整个周期后，可展开「会后自动处理」授权导入转写。</template><template v-else>每场会议的转写都需你另行确认后才会导入。</template></p>
       <div class="tf-row list-query">
         <label class="tf-field"><span>会议日期</span>
           <input v-model="date" type="date" min="1970-01-01" @change="error = ''"/>
@@ -188,6 +190,9 @@ async function confirmSend() {
                 <button v-if="row.canImport && canUse(device, 'IMPORT')" :class="pinned ? 'tf-link' : 'tf-btn'"
                   @click="selectMeeting(row)">导入转写</button>
               </div>
+              <WeLinkSeriesAutomation v-if="row.seriesBinding?.automation" :key="row.seriesBinding.id"
+                :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding"
+                @refresh="emit('refresh')" @meeting="emit('meeting', $event)"/>
             </div>
           </div>
           <details v-if="pinned && rows.some(row => !row.source.seriesId)">
@@ -216,6 +221,7 @@ async function confirmSend() {
 .list-query { align-items: end; }
 .list-query label { flex: 1 1 144px; }
 .list-query button { min-height: 39px; }
+.results:has(.series-automation[open]) { max-height: none; }
 .results { max-height: max(180px, 40dvh); overflow-y: auto; padding: 4px; }
 .picker { container-type: inline-size; }
 .source-info { flex: 1 1 160px; min-width: 0; }

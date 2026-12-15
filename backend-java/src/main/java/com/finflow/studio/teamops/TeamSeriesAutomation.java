@@ -1,0 +1,235 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.auth.RateLimitException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.annotation.JsonDeserialize;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.*;
+import java.util.*;
+
+import static com.finflow.studio.teamops.TeamDevices.*;
+import static com.finflow.studio.teamops.TeamDeviceQueue.*;
+import static com.finflow.studio.teamops.TeamDirectory.blank;
+
+/** Standing consent is scoped to one owner, one device, one series and one project.
+ * The workstation discovers occurrences. Only the server can turn one into an IMPORT lease. */
+@Service
+class TeamSeriesAutomation {
+    record Edit(String requestId,
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed, int version,
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean enabled,
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean allowModel,
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean autoAssign, int days, String criteria) {}
+    record Status(boolean enabled,int version,boolean allowModel,boolean autoAssign,int days,String criteria,
+                  Instant since,Instant lastCheckAt,Instant lastAt,String lastState,String meetingId,
+                  int assigned,boolean assignmentAvailable) {}
+    record Rule(String id,int version,String seriesHash,Instant since) {}
+    record Plan(List<Rule> rules,List<String> dates) {}
+    record Ready(String bindingId,int version,String meetingId,String seriesId,String title,Instant heldAt,Instant endedAt) {}
+    private record Change(String device,String binding,Edit edit) {}
+    private record Queued(String device,String binding,int version,String source) {}
+    private record Attempt(String state,Instant created) {}
+    private final TeamDevices devices;
+    private final TeamDeviceBindings bindings;
+    private final TeamDirectory directory;
+    private final TeamEvents events;
+    private final TeamSeriesProof proof;
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final ZoneId zone;
+
+    TeamSeriesAutomation(TeamDevices devices,TeamDeviceBindings bindings,TeamDirectory directory,TeamEvents events,
+                         TeamSeriesProof proof,JdbcTemplate db,ObjectMapper json,
+                         @Value("${finflow.teamops.zone:Asia/Shanghai}") String zone) {
+        this.devices=devices;
+        this.bindings=bindings;
+        this.directory=directory;
+        this.events=events;
+        this.proof=proof;
+        this.db=db;
+        this.json=json;
+        this.zone=ZoneId.of(zone);
+    }
+
+    private static Instant stamp(ResultSet row,String field) throws SQLException {
+        var value=row.getTimestamp(field);
+        return value==null ? null : value.toInstant();
+    }
+    static Status status(ResultSet row,boolean canAssign) throws SQLException {
+        if (!"CLI".equals(row.getString("meeting_source")) || !"SERIES".equals(row.getString("binding_scope"))) return null;
+        String state=blank(row.getString("last_state"));
+        return new Status(row.getBoolean("auto_enabled"),row.getInt("auto_version"),
+                row.getBoolean("auto_model"),row.getBoolean("auto_assign"),row.getInt("auto_days"),
+                row.getString("auto_criteria"),stamp(row,"auto_since"),stamp(row,"last_check"),stamp(row,"job_at"),
+                "SUCCEEDED".equals(state) ? blank(row.getString("auto_result")) : state,
+                blank(row.getString("meeting_id")),row.getInt("assigned"),canAssign);
+    }
+
+    static void cancel(JdbcTemplate db,String binding) {
+        db.update("""
+                update team_device_job set state='CANCELLED',payload='{}',source_hash=null,lease_until=null
+                where series_binding=? and state in ('QUEUED','RUNNING')
+                """,binding);
+    }
+
+    private static void cli(Device d) {
+        if (!d.active() || !"CLI".equals(d.meetingSource()) || !d.capabilities().containsAll(List.of("LIST","IMPORT")))
+            throw TeamDirectory.denied();
+    }
+
+    @Transactional
+    public void edit(String tenant,String deviceId,String bindingId,Edit edit) {
+        confirmed(edit.confirmed());
+        var prior=events.begin(tenant,edit.requestId(),new Change(deviceId,bindingId,edit));
+        var user=devices.owner(tenant);
+        cli(devices.owned(user,deviceId));
+        var b=bindings.index(user,directory.scope(tenant),deviceId,null).binding(bindingId);
+        if (b==null || !b.deviceId().equals(deviceId) || b.automation()==null) throw TeamDirectory.denied();
+        if (prior!=null) return;
+        var rule=b.automation();
+        if (edit.version()!=rule.version()) throw new IllegalStateException("周期授权已变更，请刷新后重试");
+        boolean on=edit.enabled();
+        boolean assign=on && edit.autoAssign();
+        check(!assign || proof.enabled(),"管理员尚未配置企业会议签名公钥，可先开启自动纪要");
+        int days=on ? edit.days() : rule.days();
+        String criteria=on ? blank(edit.criteria()) : rule.criteria();
+        if (!assign && criteria.isEmpty()) criteria=rule.criteria();
+        if (!assign && days==0) days=rule.days();
+        check(days>=1 && days<=30 && !criteria.isEmpty() && criteria.length()<=240 && criteria.indexOf(0)<0,
+                "请核对默认期限（1 至 30 天）与验收标准（最多 240 字）");
+        if (on && !rule.enabled() && db.queryForObject("""
+                select count(*) from team_device_binding where device_id=? and auto_enabled=true
+                """,Integer.class,deviceId)>=100) throw new RateLimitException("每台电脑最多启用 100 个周期");
+        cancel(db,bindingId);
+        db.update("""
+                update team_device_binding set auto_enabled=?,auto_version=auto_version+1,auto_model=?,auto_assign=?,
+                  auto_days=?,auto_criteria=?,auto_since=?,last_check=null
+                where id=? and device_id=? and tenant_id=?
+                """,on,on && edit.allowModel(),assign,days,criteria,time(Instant.now()),bindingId,deviceId,tenant);
+        events.emit(tenant,edit.requestId(),"device",bindingId,on?"SERIES_ENABLED":"SERIES_PAUSED",
+                Map.of("device",deviceId,"version",rule.version()+1,"allowModel",on && edit.allowModel(),
+                        "autoAssign",assign,"days",days),List.of());
+        devices.signal(deviceId,false);
+    }
+
+    // No titles, attendees, usernames, project names or other unbound meetings are needed to discover a match.
+    @Transactional
+    public Plan plan(String auth) {
+        var device=devices.authenticate(auth,true);
+        cli(device);
+        var owner=device.owner();
+        try (var actor=ActorContext.bind(owner.actor())) {
+            var scope=directory.scope(owner.tenant());
+            var rules=db.query("""
+                    select b.id,b.auto_version,b.source_hash,b.auto_since,b.unit_id,b.project_id
+                    from team_device_binding b join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
+                    where b.tenant_id=? and b.device_id=? and b.binding_scope='SERIES' and b.auto_enabled=true
+                      and p.status='ACTIVE' order by b.id
+                    """,(r,i)->scope.manages(r.getString(5),r.getString(6))
+                    ? new Rule(r.getString(1),r.getInt(2),r.getString(3),r.getTimestamp(4).toInstant()) : null,
+                    owner.tenant(),device.id()).stream().filter(Objects::nonNull).toList();
+            if (rules.isEmpty()) return new Plan(List.of(),List.of());
+            var now=Instant.now();
+            var today=now.atZone(zone).toLocalDate();
+            var earliest=rules.stream().map(Rule::since).min(Instant::compareTo).orElseThrow().atZone(zone).toLocalDate();
+            var dates=new ArrayList<String>();
+            for (int i=0;i<3 && !today.minusDays(i).isBefore(earliest);i++) dates.add(today.minusDays(i).toString());
+            db.batchUpdate("update team_device_binding set last_check=? where id=?",rules,100,(ps,rule)->{
+                ps.setTimestamp(1,time(now));
+                ps.setString(2,rule.id());
+            });
+            return new Plan(rules,dates);
+        }
+    }
+
+    private static boolean identifier(String id) {
+        return id!=null && id.matches("[A-Za-z0-9_.:@-]{1,128}") && !id.equals(".") && !id.equals("..");
+    }
+
+    @Transactional
+    public void ready(String auth,Ready ready) {
+        var user=devices.authenticate(auth,false).owner();
+        String tenant=user.tenant();
+        var now=Instant.now();
+        check(identifier(ready.meetingId()) && identifier(ready.seriesId())
+                && !blank(ready.title()).isEmpty() && ready.title().length()<=200
+                && ready.title().chars().noneMatch(Character::isISOControl),"无效的周期会议");
+        check(ready.heldAt()!=null && ready.endedAt()!=null && ready.endedAt().isAfter(ready.heldAt())
+                && !ready.endedAt().isAfter(now)
+                && !ready.heldAt().atZone(zone).toLocalDate().isBefore(now.atZone(zone).toLocalDate().minusDays(2)),
+                "仅处理最近三天已结束的会议");
+        var item=new Item(ready.meetingId(),ready.title(),ready.heldAt(),ready.seriesId());
+        String key=hash(tenant+"\n"+user.actor()+"\n"+item.id()+"\n"+item.heldAt());
+        // Match the lock order used by manual imports, rule changes and revocation.
+        try (var actor=ActorContext.bind(user.actor())) {
+            db.queryForObject("select revision from team_tenant where id=? for update",Long.class,tenant);
+            var d=devices.authenticate(auth,true);
+            cli(d);
+            var index=bindings.index(user,directory.scope(tenant),d.id(),item);
+            var b=index.binding(ready.bindingId());
+            if (b==null || b.automation()==null) throw TeamDirectory.denied();
+            var rule=b.automation();
+            if (!rule.enabled() || rule.version()!=ready.version() || item.heldAt().isBefore(rule.since()))
+                throw new IllegalStateException("周期授权已变化或尚未生效");
+            // An occurrence exception, including one that became inaccessible, always wins.
+            if (!index.permits(d.id(),item,b.id(),b.projectId(),b.unitId())) return;
+            if (!db.queryForList("select 1 from team_device_job where source_hash=?",key).isEmpty()) return;
+            var attempts=db.query("""
+                    select state,created_at from team_device_job where auto_source=? order by created_at desc limit 3
+                    """,(r,i)->new Attempt(r.getString(1),r.getTimestamp(2).toInstant()),key);
+            if (!attempts.isEmpty()) {
+                // Explicit cancellation is final for automation. Manual import remains available.
+                if (attempts.size()>=3 || attempts.stream().anyMatch(a->"CANCELLED".equals(a.state()))
+                        || attempts.getFirst().created().plusSeconds(180).isAfter(now)) return;
+            }
+            if (db.queryForObject("""
+                    select count(*) from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
+                    """,Integer.class,d.id())>=12) return; // the next local scan will find it again
+            int version=bindings.projectVersion(tenant,b.projectId());
+            if (version<1) throw TeamDirectory.denied();
+            var id=uuid();
+            var request="series:"+id;
+            events.begin(tenant,request,new Queued(d.id(),b.id(),rule.version(),key));
+            var payload=json.writeValueAsString(new Info("",item,rule.allowModel(),"",b.id()));
+            db.update("""
+                    insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
+                      send_target,created_at,expires_at,series_binding,series_version,auto_source)
+                    values(?,?,'IMPORT','QUEUED',?,?,?,?,?,'',?,?,?,?,?)
+                    """,id,d.id(),payload,key,b.projectId(),b.unitId(),version,time(now),time(now.plusSeconds(1800)),
+                    b.id(),rule.version(),key);
+            db.update("update team_device_binding set last_job=? where id=?",id,b.id());
+            events.emit(tenant,request,"device",id,"SERIES_IMPORT",
+                    Map.of("device",d.id(),"binding",b.id(),"version",rule.version(),"allowModel",rule.allowModel(),
+                            "autoAssign",rule.autoAssign()),List.of());
+            devices.signal(d.id(),false);
+        }
+    }
+
+    // Verify the complete source, not speaker labels in plain text. Never store the relay assertion.
+    TeamSeriesProof.Proof evidence(Device device,Work work,Item item,String text,String attestation) {
+        String tenant=device.owner().tenant();
+        if (!work.automatic() || attestation==null || !Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from team_device_binding where id=? and device_id=? and auto_enabled=true
+                    and auto_version=? and auto_assign=true)
+                """,Boolean.class,work.ruleId(),device.id(),work.ruleVersion()))) return null;
+        var verified=proof.verify(attestation,tenant,device.owner().actor(),work.id(),item.id(),item.seriesId(),
+                item.heldAt(),item.title(),text);
+        if (verified==null || !directory.eligibleMembers(tenant,work.unit(),work.project()).containsAll(verified.participants()))
+            return null;
+        return verified;
+    }
+
+    Status current(Device device,Work work) {
+        var b=bindings.index(device.owner(),directory.scope(device.owner().tenant()),device.id(),null).binding(work.ruleId());
+        if (b==null || b.automation()==null || !b.automation().enabled()
+                || b.automation().version()!=work.ruleVersion()) throw TeamDirectory.denied();
+        return b.automation();
+    }
+}

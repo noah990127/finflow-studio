@@ -24,6 +24,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
     @Autowired TeamDevices devices;
     @Autowired TeamDeviceQueue queue;
     @Autowired TeamDeviceBindings bindings;
+    @Autowired TeamSeriesAutomation series;
     @Autowired TeamDeviceResults results;
     @Autowired TeamMeetings meetings;
     @Autowired FixedAccountService accounts;
@@ -88,6 +89,24 @@ class TeamDevicesTest extends TeamDatabaseTest {
         return new TeamDeviceBindings.Bind(uuid(),true,list,"mtg-1",scope,target,"");
     }
     TeamDeviceBindings.Remove remove() { return new TeamDeviceBindings.Remove(uuid(),true); }
+    TeamSeriesAutomation.Edit automate(int version,boolean enabled) {
+        return new TeamSeriesAutomation.Edit(uuid(),true,version,enabled,false,false,7,"提交核对结果");
+    }
+    String enableSeries(Client c) {
+        String id=bindings.bind(tenant,c.id(),bind(seriesList(c),"SERIES",project));
+        var edit=automate(0,true);
+        series.edit(tenant,c.id(),id,edit);
+        series.edit(tenant,c.id(),id,edit);
+        // The meeting started after authorization. Move the grant back rather than sleeping in a test.
+        db.update("update team_device_binding set auto_since=? where id=?",time(Instant.now().minusSeconds(3600)),id);
+        return id;
+    }
+    TeamSeriesAutomation.Ready finished(String id,Instant held) {
+        return new TeamSeriesAutomation.Ready(id,1,"mtg-1","Series-1","周期复盘",held,held.plusSeconds(60));
+    }
+    List<Job> imports() {
+        return queue.panel(tenant).jobs().stream().filter(j->"IMPORT".equals(j.kind())).toList();
+    }
     Command bound(String list,String id,String target,String binding) {
         return new Command(uuid(),true,"IMPORT",null,list,id,target,"",true,false,null,null,binding);
     }
@@ -276,6 +295,152 @@ class TeamDevicesTest extends TeamDatabaseTest {
         assertThat(queue.panel(tenant).bindings()).isEmpty();
         assertThat(db.queryForList("select details from team_event where tenant_id=? and kind='device'",String.class,tenant)
                 .toString()).doesNotContain("季度复盘","mtg-1","Series-1");
+    }
+
+    @Test void automaticSeriesNeedsAnExplicitOwnerGrantOnThatCliAndSeries() {
+        var c=pair();
+        var spare=pair();
+        var listing=seriesList(c);
+        var id=bindings.bind(tenant,c.id(),bind(listing,"SERIES",project));
+        var state=queue.panel(tenant).bindings().getFirst().automation();
+        assertThat(state.enabled()).isFalse();
+        assertThat(state.version()).isZero();
+        assertThat(series.plan(c.auth()).rules()).isEmpty();
+        var once=bindings.bind(tenant,c.id(),bind(listing,"OCCURRENCE",project));
+        assertThatThrownBy(()->series.edit(tenant,c.id(),once,automate(0,true)))
+                .isInstanceOfAny(IllegalArgumentException.class,AccessDeniedException.class,IllegalStateException.class);
+        assertThatThrownBy(()->series.edit(tenant,c.id(),id,
+                new TeamSeriesAutomation.Edit(uuid(),false,0,true,false,false,7,"提交结果")))
+                .isInstanceOf(IllegalArgumentException.class);
+        try (var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->series.edit(tenant,c.id(),id,automate(0,true))).isInstanceOf(AccessDeniedException.class);
+            assertThat(queue.panel(tenant).bindings()).isEmpty();
+        }
+        series.edit(tenant,c.id(),id,automate(0,true));
+        assertThatThrownBy(()->series.edit(tenant,c.id(),id,automate(0,false))).isInstanceOf(IllegalStateException.class);
+        var plan=series.plan(c.auth());
+        assertThat(plan.rules()).singleElement().satisfies(rule->{
+            assertThat(rule.id()).isEqualTo(id);
+            assertThat(rule.version()).isOne();
+            assertThat(rule.seriesHash()).isEqualTo(hash("SERIES\nSeries-1"));
+        });
+        assertThat(json.writeValueAsString(plan)).doesNotContain("Series-1","季度复盘",project,other);
+        assertThat(series.plan(spare.auth()).rules()).isEmpty();
+        assertThatThrownBy(()->series.ready(spare.auth(),finished(id,Instant.now().minusSeconds(120))))
+                .isInstanceOfAny(IllegalStateException.class,AccessDeniedException.class,IllegalArgumentException.class);
+        devices.revoke(tenant,c.id());
+        assertThatThrownBy(()->series.plan(c.auth())).isInstanceOf(SecurityException.class);
+    }
+
+    @Test void folderMeetingsCannotBeEnabledForAutomaticImportEvenWithSendCapability() {
+        var req=enrol(devices.pairing(tenant,"EXPORT").code());
+        var paired=devices.pair(new Enrol(req.code(),req.name(),req.secret(),req.capabilities(),req.targets(),"EXPORT"));
+        devices.approve(tenant,paired.deviceId(),paired.fingerprint());
+        var c=new Client(paired.deviceId(),"Bearer "+paired.deviceId()+"."+req.secret());
+        var id=bindings.bind(tenant,c.id(),bind(seriesList(c),"SERIES",project));
+        assertThat(queue.panel(tenant).bindings().getFirst().automation()).isNull();
+        assertThatThrownBy(()->series.edit(tenant,c.id(),id,automate(0,true)))
+                .isInstanceOfAny(IllegalStateException.class,AccessDeniedException.class,IllegalArgumentException.class);
+    }
+
+    @Test void automaticImportRechecksTimeSeriesAndSingleMeetingOverrides() {
+        var c=pair();
+        var id=enableSeries(c);
+        var now=Instant.now();
+        var held=now.minusSeconds(120);
+        var wrongSeries=new TeamSeriesAutomation.Ready(id,1,"mtg-1","series-1","周期复盘",held,now.minusSeconds(1));
+        for (var bad : List.of(wrongSeries,finished(id,now.minusSeconds(7200)),finished(id,now.minusSeconds(1)))) {
+            assertThatThrownBy(()->series.ready(c.auth(),bad))
+                    .isInstanceOfAny(IllegalArgumentException.class,IllegalStateException.class,AccessDeniedException.class);
+        }
+        String day=held.atOffset(java.time.ZoneOffset.UTC).toLocalDate().toString();
+        String list=queue.submit(tenant,c.id(),new Command(uuid(),true,"LIST",day,null,null,null,null,false,false,null,null,null));
+        results.submit(c.auth(),response(queue.claim(c.auth()).job(),Map.of("meetings",List.of(
+                Map.of("id","mtg-1","title","周期复盘","heldAt",held.toString(),"seriesId","Series-1")))));
+        bindings.bind(tenant,c.id(),bind(list,"OCCURRENCE",newProject("default")));
+        series.ready(c.auth(),finished(id,held));
+        assertThat(imports()).isEmpty();
+        assertThat(queue.claim(c.auth()).job()).isNull();
+    }
+
+    @Test void automaticMeetingMakesOnePrivateDraftWithMinutesAndSuggestionsAcrossRepeatedReports() {
+        var c=pair();
+        var id=enableSeries(c);
+        var ready=finished(id,Instant.now().minusSeconds(120));
+        series.ready(c.auth(),ready);
+        series.ready(c.auth(),ready);
+        var lease=queue.claim(c.auth()).job();
+        assertThat(lease.kind()).isEqualTo("IMPORT");
+        assertThat(lease.input()).containsExactlyInAnyOrderEntriesOf(Map.of("meetingId","mtg-1"));
+        var receipt=response(lease,Map.of("text","决定：重新核对报价。\n主持人：员工跟进报价复核。"));
+        results.submit(c.auth(),receipt);
+        results.submit(c.auth(),receipt);
+        series.ready(c.auth(),ready);
+        assertThat(imports()).singleElement().satisfies(j->assertThat(j.state()).isEqualTo("SUCCEEDED"));
+        var state=queue.panel(tenant).bindings().getFirst().automation();
+        assertThat(state.lastState()).isEqualTo("DRAFT");
+        assertThat(state.assigned()).isZero();
+        var meeting=meetings.detail(tenant,state.meetingId());
+        assertThat(meeting.status).isEqualTo("DRAFT");
+        assertThat(meeting.projectId).isEqualTo(project);
+        assertThat(meeting.minutes.decisions()).containsExactly("决定：重新核对报价。");
+        assertThat(meeting.items).extracting(TeamIntake.Suggestion::owner).containsExactly(other);
+        assertThat(meeting.linkedTasks).isEmpty();
+        assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain("报价");
+        try (var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->meetings.detail(tenant,meeting.id)).isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
+    @Test void cancellingAutomaticImportPreventsTheNextPollFromResubmittingIt() {
+        var c=pair();
+        var id=enableSeries(c);
+        var ready=finished(id,Instant.now().minusSeconds(120));
+        series.ready(c.auth(),ready);
+        queue.cancel(tenant,imports().getFirst().id());
+        series.ready(c.auth(),ready);
+        assertThat(imports()).extracting(Job::state).containsExactly("CANCELLED");
+        assertThat(queue.claim(c.auth()).job()).isNull();
+    }
+
+    @Test void twoComputersCannotDuplicateDraftsButTheNextOccurrenceStillRuns() {
+        var first=pair();
+        var spare=pair();
+        var firstId=enableSeries(first);
+        var spareId=enableSeries(spare);
+        var now=Instant.now();
+        // The provider may reuse a meeting ID for different instances of the same series.
+        for (var held : List.of(now.minusSeconds(1800),now.minusSeconds(120))) {
+            series.ready(first.auth(),finished(firstId,held));
+            series.ready(spare.auth(),finished(spareId,held));
+            assertThat(queue.claim(spare.auth()).job()).isNull();
+            var lease=queue.claim(first.auth()).job();
+            results.submit(first.auth(),response(lease,Map.of("text","议题：工程进度复盘。")));
+            series.ready(spare.auth(),finished(spareId,held));
+            assertThat(queue.claim(spare.auth()).job()).isNull();
+        }
+        assertThat(imports()).hasSize(2).extracting(Job::meetingId).doesNotHaveDuplicates();
+        assertThat(imports()).extracting(Job::state).containsOnly("SUCCEEDED");
+    }
+
+    @Test void pausingOrRemovingAnAutomaticRuleInvalidatesEvenALeasedTranscript() {
+        for (boolean pause : List.of(true,false)) {
+            var c=pair();
+            var id=enableSeries(c);
+            var ready=finished(id,Instant.now().minusSeconds(120));
+            series.ready(c.auth(),ready);
+            var lease=queue.claim(c.auth()).job();
+            if (pause) series.edit(tenant,c.id(),id,automate(1,false));
+            else bindings.remove(tenant,c.id(),id,remove());
+            assertThat(series.plan(c.auth()).rules()).isEmpty();
+            var receipt=response(lease,Map.of("text","主持人：员工跟进报价复核。"));
+            if ("RUNNING".equals(job(lease.id()).state())) results.submit(c.auth(),receipt);
+            else assertThatThrownBy(()->results.submit(c.auth(),receipt)).isInstanceOf(IllegalStateException.class);
+            assertThat(job(lease.id()).state()).isEqualTo("CANCELLED");
+            assertThatThrownBy(()->series.ready(c.auth(),ready))
+                    .isInstanceOfAny(IllegalStateException.class,AccessDeniedException.class,IllegalArgumentException.class);
+            assertThat(db.queryForObject("select count(*) from team_meeting where tenant_id=?",Long.class,tenant)).isZero();
+        }
     }
 
     @Test void bindingDoesNotAuthorizeImportAndCannotBeChangedWhileAnImportIsInFlight() {
