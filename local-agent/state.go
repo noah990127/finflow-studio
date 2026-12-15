@@ -29,6 +29,9 @@ type device struct {
 	Actor        string   `json:"actor"`
 	TenantName   string   `json:"tenantName"`
 	Approved     bool     `json:"approved"`
+	AutoStart    bool     `json:"autoStart,omitempty"`
+	LoginDigest  string   `json:"loginDigest,omitempty"`
+	LoginIssue   string   `json:"loginIssue,omitempty"`
 	Server       string   `json:"server"`
 	CA           []byte   `json:"ca,omitempty"`
 	ConfigPath   string   `json:"configPath"`
@@ -68,6 +71,11 @@ func (s store) lock() (*os.File, error) {
 	if tryLock(f) != nil {
 		f.Close()
 		return nil, errLocked
+	}
+	// Acquiring this lock proves any old background marker is stale.
+	if err := os.Remove(s.marker()); err != nil && !os.IsNotExist(err) {
+		f.Close()
+		return nil, errState
 	}
 	// A power loss between write and rename may leave a private scratch file.
 	if err := os.Remove(s.path() + ".tmp"); err != nil && !os.IsNotExist(err) {

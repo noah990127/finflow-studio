@@ -30,7 +30,7 @@ public class TeamDevices {
     public record Enrol(String code, String name, String secret, List<String> capabilities, List<String> targets) {}
     public record Paired(String deviceId, String fingerprint, String actor, String tenantName) {}
     record Summary(String id, String name, String state, String fingerprint, List<String> capabilities,
-                   List<String> targets, boolean online, Instant lastSeenAt, Instant createdAt, Instant expiresAt) {}
+                   List<String> targets, boolean online, String runtimeMode, Instant lastSeenAt, Instant createdAt, Instant expiresAt) {}
     record Owner(String tenant, String actor, int member, int session) {}
     record Device(String id, Owner owner, String state, String digest, List<String> capabilities,
                   List<String> targets, Instant expiresAt) {
@@ -150,9 +150,11 @@ public class TeamDevices {
             String state=d.fresh() && d.owner().equals(owner) ? d.state() : "REVOKED";
             var seen=r.getTimestamp("last_seen");
             boolean removed="REVOKED".equals(state);
+            String mode=r.getString("runtime_mode");
+            boolean online=!removed && mode!=null && seen!=null && seen.toInstant().isAfter(Instant.now().minusSeconds(60));
             return new Summary(d.id(),r.getString("device_name"),state,removed ? "" : d.fingerprint(),
                     removed ? List.of() : d.capabilities(), removed ? List.of() : d.targets(),
-                    !removed && seen!=null && seen.toInstant().isAfter(Instant.now().minusSeconds(60)),
+                    online,online ? mode : null,
                     seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt());
         },owner.tenant(),owner.actor());
     }
@@ -173,6 +175,13 @@ public class TeamDevices {
         if (lock) d=lookup(d.id(),true);
         if (d==null || !d.fresh() || !valid(d.owner())) throw invalid();
         return d;
+    }
+    /** Checking a grant must never refresh a heartbeat or take work from the queue. */
+    @Transactional
+    public String status(String authorization,boolean stopped) {
+        var d=authenticate(authorization,stopped);
+        if (stopped) db.update("update team_device set runtime_mode=null where id=?",d.id());
+        return d.state();
     }
     public String socketId(String header) { return authenticate(header,false).id(); }
     void signal(String id, boolean close) {

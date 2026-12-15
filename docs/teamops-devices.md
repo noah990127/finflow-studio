@@ -15,14 +15,36 @@
 - Web 用户点击「获取会议列表」，只请求选中电脑返回指定日期的会议编号、标题和时间。浏览器不访问 localhost，不在服务器创建 WeLink 进程。
 - 用户选中一场会，选择自己管理的启用项目，确认已获准处理内容。只有这时才取该场转写。可单独决定是否允许组织批准的模型整理内容。服务端按原有会议流程生成用户的私人草稿，可继续核对、发布和派发。转写里的名字没有经过企业身份验证，设备路径不会据此自动派单。
 - 仅在本机配置了获准的目标和发送能力后，网页可预览本人输入的消息，确认具体电脑、收件别名和正文后发送。别名对应的真实地址、登录凭据、程序路径和 WeLink 账号校验信息留在本机。收到服务回执仅说明受理情况，不代表已读。
-- 没有安装助手的员工仍可用 Web 接收任务、反馈、交付和验收。其他人的电脑无法代为执行设备操作。离线时留在原设备队列，用户可以撤销未领取的操作。关闭网页不会关闭已获授权的本机助手。关闭助手即暂停本机处理。
+- 没有安装助手的员工仍可用 Web 接收任务、反馈、交付和验收。其他人的电脑无法代为执行设备操作。离线时请求留在原设备队列，用户可以撤销未领取的操作。关闭网页不会停止本机助手。
+
+## 本人授权的登录自启
+
+Windows 双击 `Start.cmd`，macOS 或 Linux 运行 `./local-agent start`。核对组织、账号、设备指纹和权限后，本人在电脑输入 `YES`，并在网页确认配对，顺序不限。两项确认都完成后才写入启动项并立即在后台运行。旧版有效配对可退出旧进程，打开一次新版并选择 `YES`。输入 `ONCE` 或手动执行 `run` 只在前台运行，按 Ctrl+C 停止。
+
+后台程序仅在当前用户登录系统桌面时自动启动，无需管理员权限。无人登录时不运行，不安装系统服务，也不在意外退出后反复拉起。系统策略和个人登录项开关仍然有效。
+
+| 系统 | 本人登录启动项 | 安装的程序副本 |
+| --- | --- | --- |
+| Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Databuddy Assistant` 值 | `%LOCALAPPDATA%\Databuddy\Assistant\Databuddy-Assistant.exe` |
+| macOS | `~/Library/LaunchAgents/com.databuddy.local-agent.plist` | `~/Library/Application Support/Databuddy/local-agent/bin/databuddy-assistant` |
+| Linux 桌面 | `~/.config/autostart/com.databuddy.local-agent.desktop` | `~/.config/Databuddy/local-agent/bin/databuddy-assistant` |
+
+Linux 需支持 XDG 自动启动，若设置了 `XDG_CONFIG_HOME`，两处 `~/.config` 都用该目录替换。启动项只指向已安装的程序副本并传入 `background`，不含配对码或设备密钥。
+
+用 `Settings.cmd` 或 `./local-agent settings` 查看状态。暂停保留启动项，可手动恢复或等到下次登录。关闭自启会停止后台助手并移除启动项，保留配对。停用时先在网页撤销，再在本机清除配对，详见[命令说明](../local-agent/README.md)。若系统中有同名但内容不同的启动项，助手不会覆盖或删除，请交由 IT 核对。
 
 ## 服务器只需要 Databuddy
 
-1. 部署分支为 `codex/teamops`。备份数据库，升级 Java、前端和代理配置。新增 `team-devices.sql` 已纳入 `application.yml` 的初始化清单。自行管理迁移时在现有 TeamOps 表后执行这份 SQL。可设置 `FINFLOW_TEAMOPS_DEVICES_ENABLED=false` 暂停设备通道，原有组织、会议和任务保持可用。默认允许已登录成员自愿配对。关闭开关不会删除授权或数据。回退前先清理在途操作、核对发件结果并撤销设备。
-2. 生产入口使用公司信任的 HTTPS。代理保留 `Host`，在受控边界重设 `X-Forwarded-Proto` 为 `https`，转发 `Authorization`，支持 WebSocket Upgrade。已有前端 Nginx 配置和内网配置都转发 `/device/teamops/`。网关应限制请求大小，回执上限 512 KiB，允许回执请求处理 370 秒，禁止记录报文、设备凭据和查询串。只开放规定的设备路径，继续隔离 `/internal/teamops/`。网关配置正常的请求频率限制，避免按共享 NAT 地址粗暴封禁。
-3. 用户操作系统必须能访问工作台 HTTPS 地址，电脑无需开放入站端口。WSS 只传固定的 `wake` 提示，不携带正文、命令或密钥。助手持自己的设备凭据领取请求，多副本部署时未命中持有连接的实例或 WSS 故障可由约 15 秒一次的 HTTPS 轮询补偿。设备在线标志依据最近一分钟的领取请求，长时间运行的 CLI 或模型操作可能暂时显示离线。
+1. **先升级服务端，再发布新的助手安装包。** 部署分支为 `codex/teamops`。备份数据库，同步更新 Java、前端和 Nginx。初始化清单中的 `team-devices.sql` 为已有 `team_device` 表添加 `runtime_mode`。自行管理迁移时在现有 TeamOps 表后执行这份 SQL。可设置 `FINFLOW_TEAMOPS_DEVICES_ENABLED=false` 暂停设备通道，原有组织、会议和任务保持可用。默认允许已登录成员自愿配对。关闭开关不会删除授权或数据。回退前先清理在途操作、核对发件结果并撤销设备。
+2. 生产入口使用公司信任的 HTTPS。代理保留 `Host`，在受控边界重设 `X-Forwarded-Proto` 为 `https`，转发 `Authorization`。前端及内网 Nginx 需转发 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`，并为 `wake` 支持 WebSocket Upgrade。网关应限制请求大小，回执上限 512 KiB，允许回执请求处理 370 秒，禁止记录报文、设备凭据和查询串。只开放规定的设备路径，继续隔离 `/internal/teamops/`。网关配置正常的请求频率限制，避免按共享 NAT 地址粗暴封禁。
+3. 用户操作系统必须能访问工作台 HTTPS 地址，电脑无需开放入站端口。WSS 只传固定的 `wake` 提示，不携带正文、命令或密钥。助手持自己的设备凭据领取请求，多副本部署时未命中持有连接的实例或 WSS 故障可由约 15 秒一次的 HTTPS 轮询补偿。
 4. 不配置通用任务 CLI 连接器，不需要在服务端部署任何 WeLink 客户端、企业账号、用户桌面、共享 WeLink 登录池或群监听服务。桌面助手没有执行任意远程命令、浏览本机目录或采集私聊的操作。
+
+### 如何判断设备是否在线
+
+- `POST /device/teamops/status` 携带设备凭据和 `{}` 检查授权，不领取工作或刷新心跳。开启自启需要返回 `ACTIVE`。`PENDING` 时等待网页确认。
+- `POST /device/teamops/claim` 领取任务并更新心跳。后台助手提交 `{"mode":"LOGIN"}`，前台和旧版助手提交 `{}`。网页从在线设备的 `runtimeMode` 显示「登录自启」或「手动启动」（`LOGIN` 或 `MANUAL`）。该字段仅反映连接方式，无法证明系统允许下次登录自启。
+- 正常停止时助手尝试向 `status` 提交 `{"mode":"STOPPED"}`，清除在线标志。断网、睡眠或异常退出导致心跳中断时，最后一次领取满 60 秒后显示离线，网页不再展示运行方式。耗时较长的 CLI 或模型操作也可能造成短暂离线。
 
 ### 让用户在工作台直接下载
 
@@ -63,12 +85,26 @@ docker compose -f docker-compose.internal.yml -f docker-compose.devices.yml up -
 (cd local-agent && go mod verify && go test ./... && go vet ./... && go build .)
 python3 scripts/package-teamops-device.py
 python3 -B scripts/verify-teamops-device.py --agent local-agent/local-agent --packages artifacts/teamops-device
+# Linux 桌面验收需要 gio 和 /proc 文件系统
+python3 -B scripts/verify-teamops-autostart.py --agent local-agent/local-agent
 ```
 
 浏览器验收需要 Java 21、Go 1.26+、Python 3.11+、OpenSSL、Playwright 和 Chromium。脚本在临时 HTTPS 环境启动两个独立的 Go 进程，配对不同 Web 账号下同名的电脑，用各自的授权导出文件验证隔离、设备唤醒、选取会议、私密草稿、重复请求、取消与撤权。可用 `--java` 和 `--chromium` 指定可执行文件。这项验证不依赖真实企业账号。生产试点需用获准的本机 CLI 另测登录切换、权限拒绝、客户端升级、真实回执、防重和目标机系统策略。
 
-### 本轮验收记录
+登录自启脚本用临时用户目录和 GIO 加载实际的 XDG 启动项，模拟注销与再次登录，验证双重确认、单进程、设置菜单、暂停恢复、关闭自启、保留配对升级和撤权。关闭首次浏览器会话并重新登录后，直接查询第二天的新会议。真机重启及各系统的安全策略需要另外验收。
 
-- Linux 上运行 Java 21、生产 Vue 构建、Chromium 和从 ZIP 解压出的两个独立助手。两个员工的电脑同名，导出目录互不相同。浏览器真实走 HTTPS 与 WSS，验证了安装包访问控制和四份 SHA-256、一次性配对、离线取消、本人确认、列出 TXT 和 JSON 元数据、单独导入、重复回执、草稿可见范围、撤权及另一台设备继续工作。测试输入为临时会议文字。
-- 前端 245 项测试、类型检查和构建通过。H2 上与设备、会议、转写、聊天授权有关的 35 项测试通过。PostgreSQL 17 单独复验设备与 WSS 的 11 项通过。不同数据库重复覆盖部分行为。
-- Go 模块校验、静态检查和竞态测试通过。Windows x64、Linux x64、macOS Intel 和 Apple 芯片的安装包已构建并验证摘要。Windows 和 macOS 尚未在原生环境运行。外部消息未发送，真实 WeLink 账号切换、命令和回执仍需内网联调。
+### 真机重启验收清单
+
+对每种拟发布的系统和处理器组合，使用最终 ZIP、独立测试账号和虚构转写。记录系统版本、包版本和各项结果，勿记录配对码、设备凭据或真实会议内容。
+
+1. 首次配对时先在本机输入 `YES`，网页暂不确认。检查系统中没有新增启动项或后台进程。确认网页指纹后等助手提示成功，关闭启动窗口，验证仅一个后台进程、网页显示在线且可查询测试会议。
+2. **重启电脑**，停在系统登录界面。从另一台获准设备观察工作台，超过一分钟后应离线。登录原系统账号，不打开启动程序，不运行 `start`。待联网后确认无终端弹出，仍是同一设备指纹，只有一个后台进程，网页显示「登录自启」。新增不同日期的测试文件并查询新标题，排除旧结果。
+3. 在设置中暂停，确认助手停止，启动项仍在。恢复后再暂停并注销，重新登录应自动恢复。关闭自启后重启并登录，确认无启动项、进程或心跳，配对仍有效。使用 `ONCE` 验证「手动启动」，按 Ctrl+C 停止后不应再自动启动。
+4. 重新开启登录自启，无需重新配对。在网页撤销测试设备，确认助手联网收到失效响应后停止并移除启动项。在本机清除配对，检查已安装的程序副本和凭据已删除，导出文件仍在。
+
+### 登录自启、配对和导入验收记录
+
+- Linux 上运行 Java 21、生产 Vue 构建、Chromium 和从 ZIP 解压出的两个独立助手。两个员工的电脑同名，导出目录互不相同。浏览器真实走 HTTPS 与 WSS，验证了安装包访问控制和六份 SHA-256、一次性配对、离线取消、本人确认、列出 TXT 和 JSON 元数据、单独导入、重复回执、草稿可见范围、撤权及另一台设备继续工作。测试输入为临时会议文字。
+- 前端 247 项测试、类型检查和构建通过。H2 上与设备、会议、转写、聊天授权有关的 37 项测试通过。PostgreSQL 17 单独复验设备与 WSS 的 13 项通过。不同数据库重复覆盖部分行为。
+- 临时 Linux 用户目录下用 GIO 启动实际 XDG 登录项，移动原下载文件后仍能在新浏览器会话直接查询会议。通过两套 Nginx 配置验证 HTTPS 授权、自启连接、停止、WSS 唤醒和撤权，未在代理及服务端测试日志中检出配对码或凭据。
+- Go 模块校验、静态检查和竞态测试通过。Windows、Linux 和 macOS 均构建了 x64、ARM64 两种安装包并验证摘要。Windows 和 macOS 尚未在原生环境运行。外部消息未发送，真实 WeLink 账号切换、命令和回执仍需内网联调。

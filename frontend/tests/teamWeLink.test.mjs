@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  canUse, importCommand, importProjects, packageLinks, pairingApproval, pending, selectedDesktop, sendCommand, usableList,
+  canUse, importCommand, importProjects, packageGroups, packageLinks, pairingApproval, pending, runtimeLabel,
+  selectedDesktop, sendCommand, usableList,
 } from '../src/teamops/welink.ts'
 
 const device = {
@@ -30,6 +31,17 @@ test('offline work stays pinned, removing a grant never redirects it to another 
   assert.equal(selectedDesktop([other], '', false), '')
 })
 
+test('only the current online session can report how the helper started', () => {
+  const online = { ...device, online: true }
+  assert.equal(runtimeLabel({ ...online, runtimeMode: 'LOGIN' }), '登录自启')
+  assert.equal(runtimeLabel({ ...online, runtimeMode: 'MANUAL' }), '手动启动')
+  assert.equal(runtimeLabel(online), '')
+  for (const runtimeMode of [null, 'UNKNOWN']) assert.equal(runtimeLabel({ ...online, runtimeMode }), '')
+  for (const change of [{ online: false }, { state: 'REVOKED' }, { state: 'PENDING' }]) {
+    assert.equal(runtimeLabel({ ...online, runtimeMode: 'LOGIN', ...change }), '')
+  }
+})
+
 test('agent downloads use only known platforms, valid checksums and the current tenant origin', () => {
   const sha256 = 'a1'.repeat(32)
   assert.deepEqual(packageLinks('a/b', [
@@ -38,7 +50,24 @@ test('agent downloads use only known platforms, valid checksums and the current 
     { target: 'linux-amd64', sha256: 'bad' },
     { target: '../../bad', sha256 },
     { target: 'https://example.invalid', sha256 },
-  ]), [{ label: 'Windows x64', href: '/api/teamops/a%2Fb/devices/packages/windows-amd64', sha256 }])
+  ]), [{ target: 'windows-amd64', label: 'Windows x64', href: '/api/teamops/a%2Fb/devices/packages/windows-amd64', sha256 }])
+})
+
+test('desktop downloads show all architectures for the current OS and keep other systems accessible', () => {
+  const systems = ['windows', 'linux', 'darwin']
+  const links = packageLinks('team', systems.flatMap(os => ['amd64', 'arm64'].map(arch =>
+    ({ target: os + '-' + arch, sha256: 'ab'.repeat(32) }))))
+  for (const [index, hint] of ['Windows NT 10.0; Win64; x64', 'X11; Linux x86_64', 'Macintosh; Intel Mac OS X'].entries()) {
+    const start = index * 2
+    const primary = links.slice(start, start + 2)
+    const others = [...links.slice(0, start), ...links.slice(start + 2)]
+    assert.deepEqual(packageGroups(links, hint), { primary, others })
+    assert.deepEqual(packageGroups(primary, hint), { primary, others: [] })
+    assert.deepEqual(packageGroups(others, hint), { primary: others, others: [] })
+  }
+  for (const hint of ['', 'unknown', 'Linux; Android 12', 'iPhone; CPU iPhone OS', 'Macintosh; Mobile/15E148', 'CrOS']) {
+    assert.deepEqual(packageGroups(links, hint), { primary: links, others: [] })
+  }
 })
 
 test('only a pending device matching the reviewed fingerprint can be approved', () => {

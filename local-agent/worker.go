@@ -14,10 +14,11 @@ import (
 )
 
 type worker struct {
-	s   store
-	d   *device
-	api *API
-	log io.Writer
+	s     store
+	d     *device
+	api   *API
+	log   io.Writer
+	login bool
 }
 
 func (w *worker) run(parent context.Context) error {
@@ -47,7 +48,7 @@ func (w *worker) run(parent context.Context) error {
 	last := ""
 	for ctx.Err() == nil {
 		var next claim
-		if err := w.api.post(ctx, "/claim", struct{}{}, &next); err != nil {
+		if err := w.api.post(ctx, "/claim", w.presence(), &next); err != nil {
 			if err != errRetry {
 				return err
 			}
@@ -78,6 +79,13 @@ func (w *worker) run(parent context.Context) error {
 		}
 	}
 	return context.Cause(ctx)
+}
+
+func (w *worker) presence() map[string]string {
+	if w.login {
+		return map[string]string{"mode": "LOGIN"}
+	}
+	return map[string]string{}
 }
 
 type connector interface {

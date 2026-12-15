@@ -218,9 +218,14 @@ class TeamDeviceQueue {
 
     @Transactional
     public Claim claim(String authorization) {
+        return claim(authorization,false);
+    }
+
+    @Transactional
+    public Claim claim(String authorization,boolean login) {
         var d=devices.authenticate(authorization,true);
         var now=Instant.now();
-        db.update("update team_device set last_seen=? where id=?",time(now),d.id());
+        db.update("update team_device set last_seen=?,runtime_mode=? where id=?",time(now),login?"LOGIN":"MANUAL",d.id());
         if (!d.active()) return new Claim("PENDING",null);
         recover(now,d.id());
         var idle=new Claim("ACTIVE",null);

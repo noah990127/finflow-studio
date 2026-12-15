@@ -81,6 +81,9 @@ def check_packages(page, drawer, origin, path, packages):
     assert files
     items = page.request.get(path).json()["items"]
     drawer.get_by_text("核对安装包 SHA-256", exact=True).click()
+    other = drawer.get_by_text("其他系统", exact=True)
+    if other.count():
+        other.click()
     with page.context.browser.new_context(base_url=origin) as anonymous:
         assert anonymous.request.get(path).status == 401
         for item in items:

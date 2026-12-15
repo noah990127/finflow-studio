@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "local-agent"
 DEFAULT = ("windows-amd64", "linux-amd64")
 TARGETS = (*DEFAULT, "linux-arm64", "windows-arm64", "darwin-amd64", "darwin-arm64")
+WINDOWS_HELPER = "Databuddy-Assistant.exe"
 
 
 def go(env, *args):
@@ -44,29 +45,46 @@ def notices(env):
     return "\n\n".join(parts).encode()
 
 
+def executable(env, output, flags):
+    go(env, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+       f"-ldflags={flags}", "-o", str(output), ".")
+    # Enterprise builds must sign and timestamp each EXE here, before hashing it.
+    return output.read_bytes()
+
+
 def build(directory, target, version):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
     binary = "local-agent.exe" if system == "windows" else "local-agent"
-    go(env, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-       f"-ldflags=-s -w -X main.version={version}", "-o", str(directory / binary), ".")
+    flags = f"-s -w -X main.version={version}"
+    files = {}
+    helper_digest = None
+    if system == "windows":
+        # The interactive installer only accepts its own release's GUI helper.
+        helper = executable(env, directory / WINDOWS_HELPER, flags + " -H windowsgui")
+        files[WINDOWS_HELPER] = helper
+        helper_digest = hashlib.sha256(helper).hexdigest()
+        flags += f" -X main.helperSHA256={helper_digest}"
+        for name in ("Start.cmd", "Settings.cmd"):
+            launcher = (ROOT / "deploy/desktop" / name).read_text(encoding="ascii")
+            files[name] = launcher.replace("\n", "\r\n").encode("ascii")
 
     # Explicit allowlist only. Never archive a working directory or a paired device.
     guide = (ROOT / "docs/teamops-device-install.md").read_text(encoding="utf-8")
     sample = json.loads((AGENT / "welink.example.json").read_text(encoding="utf-8"))
     if sample != {"exportDir": "/absolute/path/to/private/welink-exports"}:
         raise SystemExit("Restore the clean, export-only welink.example.json before packaging")
-    files = {
-        binary: (directory / binary).read_bytes(),
+    files[binary] = executable(env, directory / binary, flags)
+    # Go's -X ignores missing symbols. Catch a stale linker variable before release.
+    if helper_digest and helper_digest.encode("ascii") not in files[binary]:
+        raise SystemExit("Windows installer is missing the packaged helper's SHA-256")
+    files.update({
         "README.md": guide.replace("](../local-agent/CONNECTOR.md)", "](CONNECTOR.md)").encode(),
         "CONNECTOR.md": (AGENT / "CONNECTOR.md").read_bytes(),
         "welink.example.json": (json.dumps(sample, indent=2) + "\n").encode(),
         "THIRD-PARTY-NOTICES.txt": notices(env),
-    }
-    if system == "windows":
-        launcher = (ROOT / "deploy/desktop/Start.cmd").read_text(encoding="ascii")
-        files["Start.cmd"] = launcher.replace("\n", "\r\n").encode("ascii")
+    })
 
     archive = directory / f"databuddy-local-agent-{target}.zip"
     with zipfile.ZipFile(archive, "w") as package:
@@ -74,7 +92,7 @@ def build(directory, target, version):
             # Fixed metadata keeps independent builds comparable.
             item = zipfile.ZipInfo(name)
             item.create_system = 3
-            item.external_attr = (0o100755 if name == binary else 0o100644) << 16
+            item.external_attr = (0o100755 if name in (binary, WINDOWS_HELPER) else 0o100644) << 16
             package.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
     return archive
 

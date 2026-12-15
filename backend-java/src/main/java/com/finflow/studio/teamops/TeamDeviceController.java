@@ -3,6 +3,8 @@ package com.finflow.studio.teamops;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.*;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -92,7 +94,8 @@ class TeamDeviceTransport {
             if (request.getContentLengthLong()>limit) throw new IllegalArgumentException();
             var data=request.getInputStream().readNBytes(limit+1);
             if (data.length<=limit) {
-                var result=json.readValue(data,type);
+                T result=json.readerFor(type).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(data);
                 if (result!=null) return result;
             }
         } catch(IOException | RuntimeException ignored) {
@@ -100,15 +103,25 @@ class TeamDeviceTransport {
         }
         throw new IllegalArgumentException("设备请求过大或格式不正确");
     }
+    private boolean requestedMode(HttpServletRequest request,String allowed) {
+        var body=read(request,Map.class,1024);
+        if (body.isEmpty()) return false;
+        check(Map.of("mode",allowed).equals(body),"设备运行模式或请求参数不正确");
+        return true;
+    }
     @PostMapping("/pair")
     Paired pair(HttpServletRequest request) {
         return devices.pair(read(request,Enrol.class,4096));
     }
+    @PostMapping("/status")
+    Map<String,String> status(HttpServletRequest request) {
+        var auth=bearer(request);
+        return Map.of("state",devices.status(auth,requestedMode(request,"STOPPED")));
+    }
     @PostMapping("/claim")
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {
         var auth=bearer(request);
-        check(read(request,Map.class,1024).isEmpty(),"无需指定操作范围");
-        return jobs.claim(auth);
+        return jobs.claim(auth,requestedMode(request,"LOGIN"));
     }
     @PostMapping("/receipt")
     Map<String,Boolean> receipt(HttpServletRequest request) {

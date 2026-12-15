@@ -154,7 +154,7 @@ async function confirmSend() {
       <p v-else class="tf-meta">工作台只向你展示当天的会议主题和时间，列表最多保留 20 分钟。选中会议后再导入转写。</p>
       <details v-if="!fetching && !list?.meetings.length">
         <summary>如何准备转写文件？</summary>
-        <p>使用默认配置时，将获授权的 UTF-8 文本放入助手窗口标明的转写文件夹。按会议日期、时间和主题命名，例如 <code>2026-03-15_0930_产品周会.txt</code>，再查询对应日期。</p>
+        <p>使用默认配置时，在电脑上的助手设置中查看转写文件夹，将获授权的 UTF-8 文本放入其中。按会议日期、时间和主题命名，例如 <code>2026-03-15_0930_产品周会.txt</code>，再查询对应日期。</p>
       </details>
     </template>
     <p v-else class="tf-alert">当前设备未启用可用操作。请在电脑上检查助手配置。</p>

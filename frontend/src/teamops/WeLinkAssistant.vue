@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { Copy, Download, Laptop, RefreshCw } from 'lucide-vue-next'
+import { Copy, Laptop, RefreshCw } from 'lucide-vue-next'
 import { get, post, write } from './api'
 import { message } from './formSupport'
 import { dateTime } from './labels'
 import type { Directory } from './types'
 import {
-  operationNames, packageLinks, pairingApproval, pending, selectedDesktop, stateNames, usableList,
+  operationNames, packageLinks, pairingApproval, pending, runtimeLabel, selectedDesktop, stateNames, usableList,
   type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type Pairing,
 } from './welink'
+import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
 import './forms.css'
 
@@ -23,6 +24,7 @@ const waiting = computed(() => state.value?.devices.filter(device => device.stat
 const revoked = computed(() => state.value?.devices.filter(device => device.state === 'REVOKED') ?? [])
 const selected = ref('')
 const device = computed(() => active.value.find(item => item.id === selected.value))
+const mode = computed(() => device.value && runtimeLabel(device.value))
 const owner = ref<HTMLElement>()
 const pairing = shallowRef<Pairing>()
 const copied = ref('')
@@ -30,6 +32,9 @@ const adding = ref(false)
 const checked = shallowRef<DesktopDevice>()
 const removing = ref('')
 const now = ref(Date.now())
+const justApproved = shallowRef<{ id: string; until: number }>()
+const connecting = computed(() => device.value && !device.value.online && !device.value.lastSeenAt
+  && justApproved.value?.id === device.value.id && now.value < justApproved.value.until)
 const busy = ref(false)
 const loading = ref(false)
 const readError = ref('')
@@ -135,6 +140,7 @@ function approve(item: DesktopDevice) {
   return mutate(async () => {
     await post(tenant, path(item.id) + '/approve', pairingApproval(item, fingerprint))
     selected.value = item.id
+    justApproved.value = { id: item.id, until: Date.now() + 15000 }
     checked.value = undefined
     adding.value = false
   })
@@ -183,21 +189,11 @@ async function addDevice() {
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
         <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
-          <p>从你的电脑选择 WeLink 会议，生成仅自己可见的纪要草稿。默认从专用文件夹导入转写，不读取聊天记录。</p>
+          <p>配对时开启登录自启，以后登录电脑时助手会自动在后台运行。打开工作台即可使用。</p>
+          <p>默认从专用文件夹导入转写，生成私密纪要草稿，不读取聊天记录。</p>
           <div class="tf-stack tf-card">
-            <template v-if="packages.length">
-              <div class="tf-row">
-                <a v-for="item in packages" :key="item.href" class="tf-btn" :href="item.href" download>
-                  <Download :size="15"/>下载 {{ item.label }}
-                </a>
-              </div>
-              <details>
-                <summary>核对安装包 SHA-256</summary>
-                <p v-for="item in packages" :key="item.href">{{ item.label }} · <code>{{ item.sha256 }}</code></p>
-              </details>
-            </template>
-            <p>解压{{ packages.length ? '下载' : '公司分发' }}的桌面助手。Windows 双击 <code>Start.cmd</code>，Linux 和 macOS 运行 <code>./local-agent start</code>。</p>
-            <p>在助手中输入工作台地址和设备名，再粘贴一次性配对码。请勿把配对码发给他人。</p>
+            <WeLinkInstaller :packages="packages"/>
+            <p>在助手中输入工作台地址和设备名，再粘贴 20 位一次性配对码。请勿转发配对码。</p>
             <strong v-if="origin.startsWith('https://')" class="address">{{ origin }}</strong>
             <p v-else class="tf-alert">桌面助手需要 HTTPS 地址。请向管理员获取本工作台的安全访问地址。</p>
             <template v-if="pairing">
@@ -218,8 +214,10 @@ async function addDevice() {
           <h3 class="ux-section-title">核对设备 · {{ item.name }}</h3>
           <p>允许{{ item.capabilities.map(kind => operationNames[kind]).join('、') }}。配对后授权有效期为 90 天，可随时撤销。</p>
           <p v-if="item.targets.length">接收对象 · {{ item.targets.join('、') }}</p>
-          <p>请核对电脑上的组织、账号、指纹和权限。两处一致时，在助手中输入 YES，再确认配对。如有差异，请拒绝配对。</p>
+          <p>请核对助手显示的组织、账号、设备指纹和权限。如有差异，请拒绝配对。</p>
           <code class="fingerprint">{{ item.fingerprint }}</code>
+          <p>核对无误后，在助手中输入 <strong>YES</strong> 授权并开启登录自启，再在此确认配对。助手提示已在后台运行后即可关闭窗口。</p>
+          <p>也可输入 <strong>ONCE</strong>，仅本次在前台运行，使用期间请保持助手窗口打开。</p>
           <label class="tf-check">
             <input type="checkbox" :checked="checked?.id === item.id" @change="checked = checked?.id === item.id ? undefined : item"/>
             我已核对设备指纹
@@ -240,12 +238,23 @@ async function addDevice() {
             <div class="tf-row" role="status">
               <strong class="device-name"><Laptop :size="18"/>{{ device.name }}</strong>
               <span class="tf-chip" :class="device.online ? 'done' : 'warn'">{{ device.online ? '在线' : '离线' }}</span>
+              <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
-            <p v-if="!device.online" class="tf-hint">可先排队。请在电脑上启动助手并保持窗口打开，助手上线后会处理未过期的操作。</p>
+            <p v-if="connecting" class="tf-hint" role="status">配对已确认，正在等待助手连接。若已选择登录自启，请等助手提示已在后台运行后再关闭窗口。</p>
+            <p v-else-if="!device.online" class="tf-hint">请确认这台电脑已登录并联网。若已暂停，请按「设备管理」中的说明恢复。助手上线后会处理未过期的排队操作。</p>
+            <details v-if="!connecting && !adding && !pairing && (!device.online || device.runtimeMode !== 'LOGIN')" :key="'setup-' + device.id">
+              <summary>如何开启登录自启？</summary>
+              <div class="tf-stack">
+                <p>在这台电脑上启动一次新版助手。若助手正在前台运行，请先退出。授权有效期内无需重新配对。</p>
+                <WeLinkInstaller :packages="packages"/>
+                <p>核对组织、账号、设备指纹和权限后，在助手中输入 <strong>YES</strong>。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
+              </div>
+            </details>
             <details :key="device.id">
               <summary>设备管理</summary>
               <div class="tf-stack">
+                <p>在电脑上打开助手设置，可查看转写文件夹、暂停或恢复助手、关闭登录自启。Windows 双击 <code>Settings.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./local-agent settings</code>。</p>
                 <p>已授权 · {{ device.capabilities.map(kind => operationNames[kind]).join('、') }}</p>
                 <p class="ux-caption">授权有效期至 {{ dateTime(device.expiresAt) }}</p>
                 <code class="fingerprint">{{ device.fingerprint }}</code>
@@ -300,7 +309,6 @@ async function addDevice() {
 <style scoped>
 .welink-assistant .tf-row > * { min-width: 0; }
 .identity > div { flex: 1; }
-.welink-assistant a.tf-btn { text-decoration: none; }
 .device-name { display: flex; gap: 8px; align-items: center; }
 .welink-assistant .team-icon { flex-shrink: 0; }
 .address, .pairing-code, .fingerprint { user-select: all; }

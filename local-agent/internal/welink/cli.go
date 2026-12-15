@@ -114,6 +114,7 @@ func (c *Connector) run(ctx context.Context, r request) ([]byte, error) {
 	defer cancel()
 	out := &output{cancel: cancel}
 	cmd := exec.CommandContext(ctx, c.cfg.Executable, args...)
+	configureConsole(cmd)
 	cmd.Env = loginEnvironment()
 	cmd.Dir = filepath.Dir(c.cfg.Executable)
 	cmd.Stdin = bytes.NewReader(append(body, '\n'))

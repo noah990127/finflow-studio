@@ -85,6 +85,66 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         return json.readTree(response.body());
     }
 
+    private JsonNode devicePost(String route, String auth, String body, int expected) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + "/device/teamops/" + route))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (auth != null) request.header("Authorization", auth);
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(route).isEqualTo(expected);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        return json.readTree(response.body());
+    }
+
+    private JsonNode panel(String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("https://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10)).header("Cookie", AuthController.COOKIE_NAME + "=" + tokens.issue("default"));
+        var response = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body());
+    }
+
+    @Test void statusCannotClaimWorkOrRefreshPresenceAndStopKeepsTheGrant() throws Exception {
+        var tenant = post("/api/teamops/tenants", new TeamOrgService.CreateTenant("设备", "presence", true)).get("id").asString();
+        var path = "/api/teamops/" + tenant + "/devices";
+        var code = post(path + "/pairing", Map.of("confirmed", true)).get("code").asString();
+        var secret = Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired = post("/device/teamops/pair", new TeamDevices.Enrol(code, "工作电脑", secret,
+                List.of("LIST", "IMPORT"), List.of()));
+        var id = paired.get("deviceId").asString();
+        var auth = "Bearer " + id + "." + secret;
+        devicePost("status", null, "{}", 401);
+        devicePost("status", auth + "x", "{}", 401);
+        assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"PENDING\"}"));
+        post(path + "/" + id + "/approve", Map.of("confirmed", true, "fingerprint", paired.get("fingerprint")));
+        var job = post(path + "/" + id + "/jobs", Map.of("requestId", "presence-list", "confirmed", true,
+                "kind", "LIST", "date", "2026-12-14")).get("id");
+        devicePost("claim", auth, "{\"mode\":\"STOPPED\"}", 400);
+        devicePost("claim", auth, "{\"mode\":\"LOGIN\",\"actor\":\"other\"}", 400);
+        devicePost("claim", auth, "{\"mode\":\"STOPPED\",\"mode\":\"LOGIN\"}", 400);
+        devicePost("status", auth, "{\"mode\":\"LOGIN\"}", 400);
+        assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"ACTIVE\"}"));
+        var before = panel(path);
+        assertThat(before.at("/devices/0/lastSeenAt").isNull()).isTrue();
+        assertThat(before.at("/jobs/0/state").asString()).isEqualTo("QUEUED");
+        assertThat(devicePost("claim", auth, "{\"mode\":\"LOGIN\"}", 200).at("/job/id")).isEqualTo(job);
+        var running = panel(path).at("/devices/0");
+        assertThat(running.get("online").asBoolean()).isTrue();
+        assertThat(running.get("runtimeMode").asString()).isEqualTo("LOGIN");
+        devicePost("status", auth, "{}", 200);
+        assertThat(panel(path).at("/devices/0")).isEqualTo(running);
+        devicePost("status", auth, "{\"mode\":\"STOPPED\"}", 200);
+        var stopped = panel(path);
+        assertThat(stopped.at("/devices/0/online").asBoolean()).isFalse();
+        assertThat(stopped.at("/devices/0/runtimeMode").isNull()).isTrue();
+        assertThat(stopped.at("/devices/0/lastSeenAt")).isEqualTo(running.get("lastSeenAt"));
+        assertThat(stopped.at("/jobs/0/state").asString()).isEqualTo("RUNNING");
+        assertThat(devicePost("claim", auth, "{}", 200).get("job").isNull()).isTrue();
+        assertThat(panel(path).at("/devices/0/runtimeMode").asString()).isEqualTo("MANUAL");
+        post(path + "/" + id + "/revoke", Map.of("confirmed", true));
+        devicePost("status", auth, "{}", 401);
+    }
+
     private URI wake() { return URI.create("wss://127.0.0.1:" + port + "/device/teamops/wake"); }
 
     private void denied(WebSocket.Builder builder, URI uri, int status) {

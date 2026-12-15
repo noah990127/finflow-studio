@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+const (
+	helperName  = "Databuddy-Assistant.exe"
+	startupName = "Databuddy Assistant"
+	runKey      = `Software\Microsoft\Windows\CurrentVersion\Run`
+)
+
+// Set only in the console executable by package-teamops-device.py.
+var helperSHA256 string
+
+func verifyLoginDigest(digest string) bool {
+	return len(digest) == sha256.Size*2 && digest == helperSHA256
+}
+
+func loginSource() (string, error) {
+	self, err := os.Executable()
+	if err != nil || !filepath.IsAbs(self) {
+		return "", errState
+	}
+	path := filepath.Join(filepath.Dir(self), helperName)
+	digest, err := fileDigest(path)
+	if err != nil || !verifyLoginDigest(digest) {
+		return "", errors.New("无法验证 Databuddy-Assistant.exe，请核对安装包并重新完整解压")
+	}
+	return path, nil
+}
+
+func loginDestination(_ store) (string, error) {
+	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil || !filepath.IsAbs(base) || len(filepath.VolumeName(base)) != 2 {
+		return "", errState
+	}
+	return filepath.Join(base, "Databuddy", "Assistant", helperName), nil
+}
+
+func loginCommand(exe string) (string, error) {
+	dest, err := loginDestination(store{})
+	if err != nil || exe != dest || strings.ContainsRune(exe, '"') {
+		return "", errState
+	}
+	command := `"` + exe + `" background`
+	// Windows limits a Run value to 260 characters.
+	if line, err := windows.UTF16FromString(command); err != nil || len(line) > windows.MAX_PATH {
+		return "", errors.New("当前用户目录路径过长，无法设置登录启动")
+	}
+	return command, nil
+}
+
+type startupKey interface {
+	GetValue(string, []byte) (int, uint32, error)
+	SetStringValue(string, string) error
+	DeleteValue(string) error
+}
+
+func startupRegistered(key startupKey, command string) (bool, error) {
+	// Compare the entire bounded REG_SZ, including its terminator. A string
+	// lookup would silently ignore any bytes after the first NUL.
+	line, err := windows.UTF16FromString(command)
+	if err != nil {
+		return false, err
+	}
+	want, err := binary.Append(nil, binary.LittleEndian, line)
+	if err != nil {
+		return false, err
+	}
+	value := make([]byte, len(want))
+	n, kind, err := key.GetValue(startupName, value)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, registry.ErrShortBuffer) {
+		return false, err
+	}
+	if err != nil || kind != registry.SZ || n != len(want) || !bytes.Equal(value, want) {
+		return false, errors.New("发现同名的其他 Windows 启动项，未更改，请联系管理员")
+	}
+	return true, nil
+}
+
+// Only report our registration. Windows controls whether a registered app
+// runs at sign-in. Never change the user's separate Startup Apps switch.
+func loginRegistered(exe string) (bool, error) {
+	command, err := loginCommand(exe)
+	if err != nil {
+		return false, err
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer key.Close()
+	return startupRegistered(key, command)
+}
+
+func loginRegister(exe string) error   { return changeLogin(exe, true) }
+func loginUnregister(exe string) error { return changeLogin(exe, false) }
+
+func changeLogin(exe string, enable bool) error {
+	command, err := loginCommand(exe)
+	if err != nil {
+		return err
+	}
+	const access = registry.QUERY_VALUE | registry.SET_VALUE
+	var key registry.Key
+	if enable {
+		key, _, err = registry.CreateKey(registry.CURRENT_USER, runKey, access)
+	} else {
+		key, err = registry.OpenKey(registry.CURRENT_USER, runKey, access)
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	return changeStartupEntry(key, command, enable)
+}
+
+func changeStartupEntry(key startupKey, command string, enable bool) error {
+	present, err := startupRegistered(key, command)
+	if err != nil || present == enable {
+		return err
+	}
+	if enable {
+		return key.SetStringValue(startupName, command)
+	}
+	return key.DeleteValue(startupName)
+}
+
+func launchBackground(exe string) error {
+	if _, err := loginCommand(exe); err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "background")
+	cmd.Dir = filepath.Dir(exe)
+	if err := cmd.Start(); err != nil {
+		return errors.New("无法启动 Databuddy 桌面助手，请检查安装和系统设置")
+	}
+	return cmd.Process.Release()
+}
+
+func removeHelper(path string) error {
+	return changeHelperFile(path, func() error { return os.Remove(path) })
+}
+
+func replaceHelper(tmp, dest string) error {
+	return changeHelperFile(dest, func() error { return replace(tmp, dest) })
+}
+
+// A stopped worker releases device.lock just before Windows unmaps its EXE.
+// Wait up to 400 ms for that file, aborting if the destination changes.
+func changeHelperFile(path string, change func() error) error {
+	before, statErr := os.Lstat(path)
+	if os.IsNotExist(statErr) {
+		return change() // First install has no previous worker to wait for.
+	}
+	if statErr != nil || !before.Mode().IsRegular() {
+		return errInstallation
+	}
+	for attempts := 0; ; attempts++ {
+		err := change()
+		if attempts == 8 || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+		current, err := os.Lstat(path)
+		if err != nil || !current.Mode().IsRegular() || current.Size() != before.Size() ||
+			!current.ModTime().Equal(before.ModTime()) || !os.SameFile(before, current) {
+			return errInstallation
+		}
+	}
+}

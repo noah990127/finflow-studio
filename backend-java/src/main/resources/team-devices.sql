@@ -25,6 +25,9 @@ create table if not exists team_device (
     expires_at timestamp with time zone not null,
     foreign key(tenant_id,username) references team_member(tenant_id,username)
 );
+-- Existing clients poll manually. A clean stop clears the mode but keeps the last contact time.
+alter table team_device add column if not exists runtime_mode varchar(8) default 'MANUAL'
+    check (runtime_mode in ('MANUAL','LOGIN'));
 create index if not exists team_device_owner on team_device(tenant_id,username,state);
 create table if not exists team_device_job (
     id varchar(36) primary key,

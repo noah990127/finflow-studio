@@ -29,6 +29,9 @@ const usage = `用法
   local-agent pair --server https://host --config welink.json [--name 名称] [--ca root.pem]
   local-agent run
   local-agent status
+  local-agent settings
+  local-agent pause | resume
+  local-agent autostart enable | disable
   local-agent forget
   local-agent --version
 
@@ -82,6 +85,18 @@ func command(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 {
+		switch op {
+		case "settings":
+			return s.settings(ctx)
+		case "pause", "resume", "background":
+			return s.manage(ctx, op)
+		}
+	}
+	if op == "autostart" && len(args) == 2 && (args[1] == "enable" || args[1] == "disable") {
+		return s.manage(ctx, args[1])
+	}
+	home := s
 	flags := flag.NewFlagSet("local-agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Never echo unexpected arguments, including a pasted code.
 	var opts pairOptions
@@ -99,26 +114,16 @@ func command(ctx context.Context, args []string) error {
 		return errors.New(usage)
 	}
 	if op == "status" {
-		d, err := s.load()
-		if errors.Is(err, errNotPaired) {
-			fmt.Println(errNotPaired)
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		fmt.Println("本机已保存配对")
-		d.showOwner()
-		if d.Pending != nil {
-			fmt.Println("有待确认的外发回执，请运行代理并在网页核对")
-		}
-		return nil
+		return s.status()
+	}
+	if op == "forget" && filepath.Clean(s.dir) == home.dir {
+		return s.manage(ctx, "forget")
 	}
 	if op == "pair" {
 		return s.pair(ctx, opts)
 	}
 	if op == "run" {
-		return s.run(ctx, opts.loopback, false)
+		return s.run(ctx, opts.loopback)
 	}
 	if op != "forget" {
 		return errors.New(usage)
@@ -135,7 +140,7 @@ func command(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (s store) run(ctx context.Context, loopback, interactive bool) error {
+func (s store) run(ctx context.Context, loopback bool) error {
 	lock, err := s.lock()
 	if err != nil {
 		return err
@@ -145,17 +150,10 @@ func (s store) run(ctx context.Context, loopback, interactive bool) error {
 	if err != nil {
 		return err
 	}
-	if interactive {
-		d.showOwner()
-		if err := showConnector(s, d); err != nil {
-			return err
-		}
-		if !d.Approved {
-			if err := confirmDevice(ctx); err != nil {
-				return err
-			}
-		}
-	}
+	return s.foreground(ctx, d, loopback)
+}
+
+func (s store) foreground(ctx context.Context, d *device, loopback bool) error {
 	api, err := newAPI(d, loopback)
 	if err != nil {
 		return err
@@ -170,7 +168,11 @@ func (s store) run(ctx context.Context, loopback, interactive bool) error {
 		}
 	}
 	w := worker{s: s, d: d, api: api, log: os.Stderr}
-	return w.run(ctx)
+	err = w.run(ctx)
+	if !errors.Is(err, errRevoked) {
+		api.stopped()
+	}
+	return err
 }
 
 var codePattern = regexp.MustCompile(`^[A-Z2-7]{20}$`)

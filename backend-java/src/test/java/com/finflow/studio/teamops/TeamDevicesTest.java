@@ -102,6 +102,25 @@ class TeamDevicesTest extends TeamDatabaseTest {
         assertThatThrownBy(()->queue.claim(auth)).isInstanceOf(SecurityException.class);
     }
 
+    @Test void expiredHeartbeatIsHiddenUntilAnotherClaimAndOnlyTheCallingDeviceCanStop() {
+        var first=pair();
+        var second=pair();
+        queue.claim(first.auth(),true);
+        queue.claim(second.auth());
+        db.update("update team_device set last_seen=? where id=?",time(Instant.now().minusSeconds(61)),first.id());
+        assertThat(devices.status(first.auth(),false)).isEqualTo("ACTIVE");
+        var stale=queue.panel(tenant).devices().stream().filter(d->d.id().equals(first.id())).findFirst().orElseThrow();
+        assertThat(stale.online()).isFalse();
+        assertThat(stale.runtimeMode()).isNull();
+        queue.claim(first.auth(),true);
+        devices.status(second.auth(),true);
+        assertThat(queue.panel(tenant).devices()).filteredOn(Summary::online)
+                .extracting(Summary::id,Summary::runtimeMode).containsExactly(tuple(first.id(),"LOGIN"));
+        devices.revoke(tenant,first.id());
+        assertThat(queue.panel(tenant).devices()).allMatch(d->!d.online() && d.runtimeMode()==null);
+        assertThatThrownBy(()->devices.status(first.auth(),true)).isInstanceOf(SecurityException.class);
+    }
+
     @Test void concurrentAccountsAndTwoPersonalDevicesNeverSubstituteOrShareResults() throws Exception {
         var alice=pair();
         var spare=pair();

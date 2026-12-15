@@ -145,18 +145,7 @@ func start(ctx context.Context) error {
 	case err != nil:
 		return err
 	}
-	fmt.Println("请保持此窗口打开。按 Ctrl+C 停止助手。")
-	return s.run(ctx, false, true)
-}
-
-// The caller holds the device lock while showing the current owner, prompting
-// and persisting this decision. Never approve from redirected input.
-func confirmDevice(ctx context.Context) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return errors.New("首次确认请在终端中操作")
-	}
-	fmt.Print("请核对网页上的组织、账号、设备指纹和权限。全部一致并同意连接请输入 YES，其他输入退出：")
-	return readApproval(ctx, bufio.NewReader(os.Stdin))
+	return s.manage(ctx, "start")
 }
 
 func readApproval(ctx context.Context, input *bufio.Reader) error {

@@ -9,6 +9,7 @@ type Operation = keyof typeof operationNames
 export type DesktopDevice = {
   id: string; name: string; fingerprint: string; state: 'PENDING' | 'ACTIVE' | 'REVOKED'
   capabilities: Operation[]; targets: string[]; online: boolean; lastSeenAt: string | null; createdAt: string; expiresAt: string
+  runtimeMode?: 'LOGIN' | 'MANUAL' | null
 }
 export type MeetingSource = { id: string; title: string; heldAt: string }
 export type DesktopJob = {
@@ -32,8 +33,21 @@ export function packageLinks(tenant: string, items: AgentPackage[]) {
     const item = items.find(i => i.target === target && /^[0-9a-f]{64}$/i.test(i.sha256))
     if (!item) return []
     const href = '/api/teamops/' + encodeURIComponent(tenant) + '/devices/packages/' + target
-    return [{ label, href, sha256: item.sha256 }]
+    return [{ target, label, href, sha256: item.sha256 }]
   })
+}
+
+// Use the browser's OS only as a display hint. Keep every approved architecture available.
+export function packageGroups(packages: ReturnType<typeof packageLinks>, userAgent: string) {
+  const all = { primary: packages, others: [] }
+  if (/\b(Android|Mobile|iPhone|iPad|iPod|CrOS|Windows Phone)\b/i.test(userAgent)) return all
+  const system = /Windows NT/i.test(userAgent) ? 'windows'
+    : /Macintosh/i.test(userAgent) ? 'darwin'
+    : /\bLinux\b/i.test(userAgent) ? 'linux' : ''
+  if (!system) return all
+  const primary = packages.filter(item => item.target.startsWith(system + '-'))
+  if (!primary.length) return all
+  return { primary, others: packages.filter(item => !primary.includes(item)) }
 }
 
 // Only the initial view with exactly one grant has an implicit selection.
@@ -41,6 +55,13 @@ export function packageLinks(tenant: string, items: AgentPackage[]) {
 export function selectedDesktop(active: DesktopDevice[], previous: string, first: boolean) {
   if (previous) return active.some(d => d.id === previous) ? previous : ''
   return first && active.length === 1 ? active[0].id : ''
+}
+
+export function runtimeLabel(device: DesktopDevice) {
+  if (device.state !== 'ACTIVE' || !device.online) return ''
+  if (device.runtimeMode === 'LOGIN') return '登录自启'
+  if (device.runtimeMode === 'MANUAL') return '手动启动'
+  return ''
 }
 
 export function canUse(device: DesktopDevice, kind: Operation) {
