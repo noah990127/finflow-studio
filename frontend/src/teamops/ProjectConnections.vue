@@ -9,6 +9,7 @@ import type { MeetingRule } from './connectors'
 import MeetingCapture from './MeetingCapture.vue'
 import MeetingPrep from './MeetingPrep.vue'
 import MeetingRuleDialog from './MeetingRuleDialog.vue'
+import MeetingSpeakers from './MeetingSpeakers.vue'
 import ProjectCalendar from './ProjectCalendar.vue'
 import ProjectWeTask from './ProjectWeTask.vue'
 import ProjectGroups from './ProjectGroups.vue'
@@ -72,6 +73,8 @@ watch([connectors, () => props.revision, retry], ([services], _, invalidate) => 
       </p>
       <WeLinkProjectMeetings :directory="directory" :actor="actor" :project-id="project.id"
         :revision="revision" @meeting="emit('meeting', $event)"/>
+      <MeetingSpeakers v-if="directory.managedProjects.includes(project.id)" :key="tenant + '/' + project.id + '/' + actor"
+        :directory="directory" :actor="actor" :project-id="project.id" :revision="revision" @changed="emit('changed')"/>
       <ProjectCalendar v-if="connectors?.outlook" :tenant="tenant" :project="project" :revision="revision" @changed="emit('changed')"/>
       <section v-if="connectors?.chat" class="tf-stack">
         <div class="tf-row tf-between">

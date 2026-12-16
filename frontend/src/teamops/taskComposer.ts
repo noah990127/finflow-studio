@@ -43,7 +43,7 @@ export function deadlineOptions(now = new Date()) {
 }
 
 const provenance: Record<string, string> = {
-  project: '项目安排', manager: '负责人交办', manual: '手动创建', email: '邮件编号（手工登记）',
+  project: '项目安排', playbook: '项目方法', manager: '负责人交办', manual: '手动创建', email: '邮件编号（手工登记）',
   integration: '外部工单（手工登记）', meeting: '会议纪要', agent: 'Agent 草稿', welink_auto: '已授权会议指令',
 }
 

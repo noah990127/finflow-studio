@@ -65,7 +65,7 @@ class TeamDeviceResults {
                         if (rule.autoAssign() && task.proof()!=null) {
                             String tenant=device.owner().tenant();
                             assigned=assignments.routeSeries(tenant,meetings.detail(tenant,meetingId),task.request().text(),
-                                    task.proof().lines(),zone,rule.days(),rule.criteria(),rule.version(),rule.since());
+                                    task.proof().lines(),task.proof().speakers(),zone,rule.days(),rule.criteria(),rule.version(),rule.since());
                         }
                         db.update("update team_device_job set auto_result=?,assigned=? where id=?",
                                 assigned>0 ? "ASSIGNED" : rule.autoAssign() ? "REVIEW" : "DRAFT",assigned,w.id());

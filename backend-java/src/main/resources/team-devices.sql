@@ -90,6 +90,15 @@ alter table team_device_binding add column if not exists auto_since timestamp wi
 alter table team_device_binding add column if not exists last_check timestamp with time zone;
 alter table team_device_binding add column if not exists last_job varchar(36);
 
+-- Only the currently issued scan may advance a binding's private history cursor.
+alter table team_device_binding add column if not exists auto_recover boolean default false not null;
+alter table team_device_binding add column if not exists scan_id varchar(36);
+alter table team_device_binding add column if not exists scan_day date;
+alter table team_device_binding add column if not exists scan_ok timestamp with time zone;
+alter table team_device_binding add column if not exists scan_failed timestamp with time zone;
+alter table team_device_binding add column if not exists history_done date;
+alter table team_device_binding add column if not exists history_round date;
+
 -- Keep the user's cancellation and bounded retries separate from ordinary manual deduplication.
 alter table team_device_job add column if not exists series_binding varchar(36);
 alter table team_device_job add column if not exists series_version integer default 0 not null;

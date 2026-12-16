@@ -17,9 +17,10 @@ export type MeetingSource = {
   id: string; title: string; heldAt: string; seriesId?: string
   bindingId?: string; seriesBindingId?: string; bindingUnavailable?: boolean
 }
-export type SeriesSettings = { allowModel: boolean; autoAssign: boolean; days: number; criteria: string }
+export type SeriesSettings = { recover: boolean; allowModel: boolean; autoAssign: boolean; days: number; criteria: string }
 export type SeriesAutomation = SeriesSettings & {
   version: number; enabled: boolean; assignmentAvailable: boolean
+  checkedAt?: string; checkFailedAt?: string; historyThrough?: string; reporting?: boolean
   since?: string; lastCheckAt?: string; lastAt?: string; meetingId?: string; assigned: number
   lastState?: '' | 'QUEUED' | 'RUNNING' | 'DRAFT' | 'REVIEW' | 'ASSIGNED' | 'FAILED' | 'CANCELLED' | 'EXPIRED'
 }
@@ -175,6 +176,7 @@ export function seriesGrant(device: DesktopDevice | undefined, binding: MeetingB
 
 export function seriesDraft(grant: SeriesAutomation): SeriesSettings {
   return {
+    recover: grant.enabled && grant.recover === true,
     allowModel: grant.enabled && grant.allowModel,
     autoAssign: grant.enabled && grant.autoAssign && grant.assignmentAvailable,
     days: grant.days || 7,
@@ -194,7 +196,7 @@ export function automationCommand(device: DesktopDevice | undefined, binding: Me
   const { days, criteria } = autoAssign ? draft : seriesDraft(grant)
   if (!Number.isInteger(days) || days < 1 || days > 30) throw new Error('默认期限应为 1 至 30 个自然日。')
   if (!criteria.trim() || criteria.trim().length > 240) throw new Error('请填写 1 至 240 字的默认验收标准。')
-  return { confirmed: true, version, enabled, allowModel: enabled && draft.allowModel, autoAssign,
+  return { confirmed: true, version, enabled, recover: enabled && draft.recover === true, allowModel: enabled && draft.allowModel, autoAssign,
     days, criteria: criteria.trim() }
 }
 

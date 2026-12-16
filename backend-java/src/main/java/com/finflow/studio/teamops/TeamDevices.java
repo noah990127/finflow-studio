@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.OidcAccounts;
 import com.finflow.studio.auth.RateLimitException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,15 +49,18 @@ public class TeamDevices {
     private final TeamDeviceSocket socket;
     private final TeamEvents events;
     private final boolean enabled;
+    private final OidcAccounts accounts;
 
     public TeamDevices(JdbcTemplate db, ObjectMapper json, TeamDirectory directory, TeamDeviceSocket socket,
-                       TeamEvents events, @Value("${finflow.teamops.devices-enabled:true}") boolean enabled) {
+                       TeamEvents events, @Value("${finflow.teamops.devices-enabled:true}") boolean enabled,
+                       OidcAccounts accounts) {
         this.db=db;
         this.json=json;
         this.directory=directory;
         this.socket=socket;
         this.events=events;
         this.enabled=enabled;
+        this.accounts=accounts;
     }
 
     static String hash(String value) {
@@ -81,6 +85,7 @@ public class TeamDevices {
                 row.getString("meeting_source"));
     }
     private Optional<Owner> identity(String tenant, String actor) {
+        if (!accounts.allowsEmployee(actor)) return Optional.empty();
         return db.query("""
                 select m.tenant_id,m.username,m.version member_version,u.session_version
                 from team_member m join user_account u on u.username=m.username
@@ -89,6 +94,7 @@ public class TeamDevices {
     }
     Owner owner(String tenant) {
         if (!enabled) throw new AccessDeniedException("本部署已暂停本地助手");
+        if (!accounts.allowsEmployee(directory.actor())) throw new AccessDeniedException("请使用本人公司账号登录后配对");
         return identity(tenant,directory.actor()).orElseThrow(TeamDirectory::denied);
     }
     private boolean valid(Owner owner) {

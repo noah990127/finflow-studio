@@ -167,6 +167,22 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(bridge.import_meeting(event)["assignedCount"], 2)
         self.assertEqual(self.calls, [("POST", PREFIX + "welink/meetings", event)])
 
+    def test_delegated_speakers_need_project_attendance_and_unique_lines(self):
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "welink"
+        bridge = Bridge.from_env()
+        event = {**MEETING, "projectId": "p1", "participantEmployeeIds": ["E2", "E3"],
+                 **transcript_fields("E1", [("E1", "开始"), ("E2", "\r\n请陈静跟进预算。")],
+                                     speaker_employee_ids=["E2"])}
+        self.assertEqual(event["verifiedSpeakerLines"], {"E2": [3]})
+        for bad in ({"projectId": ""}, {"participantEmployeeIds": ["E3"]}, {"verifiedHostLines": [3]},
+                    {"verifiedSpeakerLines": {"E1": [3]}}, {"verifiedSpeakerLines": {"E2": [3], "E3": [3]}},
+                    {"verifiedSpeakerLines": {"E2": [2]}}, {"verifiedSpeakerLines": {"E2": [3.0]}}):
+            with self.assertRaises(BridgeError):
+                bridge.import_meeting({**event, **bad})
+        self.replies.append((200, {"meetingId": "m1", "status": "DRAFT", "replayed": False, "assignedCount": 1}))
+        self.assertEqual(bridge.import_meeting(event)["assignedCount"], 1)
+        self.assertEqual(self.calls, [("POST", PREFIX + "welink/meetings", event)])
+
     def test_chat_requires_explicit_share_and_valid_sender_and_size(self):
         with self.assertRaises(BridgeError):
             Bridge.from_env().share_chat("E1", "selected", explicit_share=True)

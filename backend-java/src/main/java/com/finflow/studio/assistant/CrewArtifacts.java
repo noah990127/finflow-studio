@@ -119,8 +119,11 @@ public class CrewArtifacts {
         return new Material(name,material);
     }
 
-    @Transactional
     public Output publish(String projectId, String runId, String title, String text) {
+        return save(render(projectId, runId, title, text));
+    }
+
+    DeliverableService.Rendered render(String projectId, String runId, String title, String text) {
         requireProject(projectId);
         if (runId == null || runId.isBlank() || runId.length() > 64)
             throw new IllegalArgumentException("缺少协作记录");
@@ -130,9 +133,13 @@ public class CrewArtifacts {
         if (name.isBlank()) name = "工作成果";
         if (name.length() > 120) name = name.substring(0, Character.isHighSurrogate(name.charAt(119)) ? 119 : 120);
         String subtitle = "由 AI 成员生成 · " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " · 请对照原始材料核对";
-        var result = deliverables.create(new CreateRequest(projectId,null,name,subtitle,
+        return deliverables.render(new CreateRequest(projectId,null,name,subtitle,
                 "docx",null,false,"IEEE",sections(text),"fixed",Map.of("crewRun",runId)));
-        return new Output(projectId,result.id(),result.currentVersion(),result.checksum(),result.name());
+    }
+
+    Output save(DeliverableService.Rendered rendered) {
+        var result = deliverables.saveRendered(rendered);
+        return new Output(result.projectId(),result.id(),result.currentVersion(),result.checksum(),result.name());
     }
 
     // Only headings and plain paragraphs. The response cannot set links, charts or template options.

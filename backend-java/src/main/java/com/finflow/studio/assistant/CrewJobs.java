@@ -1,5 +1,6 @@
 package com.finflow.studio.assistant;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.assistant.CrewArtifacts.Output;
 import com.finflow.studio.assistant.CrewArtifacts.Source;
 import com.finflow.studio.auth.AccessDeniedException;
@@ -7,6 +8,9 @@ import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.teamops.TeamCrewTasks;
 import com.finflow.studio.teamops.TeamCrewTasks.Target;
+import com.finflow.studio.teamops.TeamCrewReports;
+import com.finflow.studio.teamops.TeamCrewReports.Grant;
+import com.finflow.studio.teamops.TeamCrewReports.Receipt;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,24 +23,34 @@ import java.util.List;
 /** A delegation is a capability for one account, one conversation and one reviewed task revision. */
 @Service
 public class CrewJobs {
-    public record Request(Source source, Target target) {}
+    public record Request(Source source, Target target, @JsonInclude(JsonInclude.Include.NON_NULL) Grant report) {
+        public Request(Source source, Target target) { this(source,target,null); }
+    }
     public record Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
-                       String sourceText, String context) {
+                       String sourceText, String context, Grant report, Receipt receipt) {
+        public Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
+                    String sourceText, String context) {
+            this(source,target,phase,log,output,submitted,sourceText,context,null,null);
+        }
+        Work withReceipt(Receipt result) {
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result)
+                    .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
+        }
         static Work requested(Request request) {
-            return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","");
+            return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null);
         }
         Work step(String label, String entry) {
             var history = new ArrayList<>(log);
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt);
         }
         Work artifact(Output saved) {
-            return new Work(source,target,phase,log,saved,false,sourceText,context);
+            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt);
         }
         Long targetVersion() { return target == null ? null : target.version(); }
         String handoff() {
@@ -46,7 +60,7 @@ public class CrewJobs {
             return "SUBMIT".equals(target.mode()) ? "SUBMIT_FAILED" : "REVIEW";
         }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt)
                     .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
         }
     }
@@ -61,15 +75,17 @@ public class CrewJobs {
     private final ProjectService projects;
     private final TeamCrewTasks tasks;
     private final CrewArtifacts files;
+    private final TeamCrewReports reports;
 
     public CrewJobs(JdbcTemplate db, JsonMapper json, AssistantService assistant, ProjectService projects,
-                    TeamCrewTasks tasks, CrewArtifacts files) {
+                    TeamCrewTasks tasks, CrewArtifacts files, TeamCrewReports reports) {
         this.db=db;
         this.json=json;
         this.assistant=assistant;
         this.projects=projects;
         this.tasks=tasks;
         this.files=files;
+        this.reports=reports;
     }
 
     // Upgrade only legacy task delegations. Bound the batch and leave unrelated personal jobs untouched.
@@ -181,7 +197,19 @@ public class CrewJobs {
                 "select exists(select 1 from assistant_crew_task_session where session_id=?)",Boolean.class,session))) {
             throw new IllegalArgumentException("请从任务详情委派，独立工作请新建个人对话");
         }
+        if (work.report()!=null) reports.check(work.report(),target);
         if (work.source()!=null) files.verify(project(session),work.source());
+    }
+
+    TeamCrewReports.Options projectTools(String session,String actor) {
+        var bindings=db.query("select tenant_id,task_id from assistant_crew_task_session where session_id=? and owner_id=?",
+                (r,n)->List.of(r.getString(1),r.getString(2)),session,actor);
+        return bindings.isEmpty() ? reports.options(null,null) :
+                reports.options(bindings.getFirst().getFirst(),bindings.getFirst().getLast());
+    }
+
+    Receipt readReport(Work work) {
+        return reports.read(work.report(),work.target());
     }
 
     void access(String session,String actor) {

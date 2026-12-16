@@ -3,6 +3,7 @@
 Requires JDK 21, Maven, initdb and pg_ctl on PATH. Run as an unprivileged user.
 Uses a new password, data directory, port and per-context schema on each invocation.
 """
+import argparse
 import os
 from pathlib import Path
 import secrets
@@ -17,6 +18,10 @@ def run(*args, **options):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--collaboration", action="store_true",
+                        help="Limit the run to enterprise login, meetings, member execution, inbox and playbooks")
+    args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit("Run as an unprivileged user so PostgreSQL can initialize safely.")
     for name in ("initdb", "pg_ctl", "mvn"):
@@ -38,11 +43,16 @@ def main():
         run(*command, "-l", root / "server.log", "-o", f"-p {port} -h 127.0.0.1 -k ''", "start")
         try:
             env = dict(os.environ, TEAMOPS_TEST_PG_PORT=port, TEAMOPS_TEST_PG_PASSWORD=password,
-                       FINFLOW_STORAGE_PROVIDER="local", FINFLOW_RELEASE_MODE="local",
+                       FINFLOW_STORAGE_PROVIDER="local", FINFLOW_RELEASE_MODE="local", FINFLOW_AUTH_SSO_FILE="",
                        FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="",
                        FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="",
                        FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
-            tests = "Team*Test,Enterprise*Test,!TeamS3CacheTest"
+            tests = "Team*Test,Enterprise*Test,OidcLoginTest,!TeamS3CacheTest"
+            if args.collaboration:
+                tests = ("OidcLoginTest,EnterprisePolicyTest,TeamCrewLeaseTest,TeamCrewReportsTest,"
+                         "TeamAgentCrewRunTest,TeamCrewTasksTest,TeamInboxTest,TeamDevicesTest,"
+                         "TeamSeriesProofTest,TeamSeriesDirectivesTest,EnterpriseAgendaTest,"
+                         "TeamPlaybooksTest,TeamExecutionTest")
             run("mvn", "-Dtest=" + tests, "test", env=env,
                 cwd=Path(__file__).resolve().parents[1] / "backend-java")
         finally:

@@ -340,9 +340,12 @@ function historyLabel(entry: Activity) {
         </details>
         <p v-if="task.sourceType && task.sourceType !== 'manual' && !source?.text" class="tf-meta">来源 · {{ showSource(task) }}</p>
         <details v-if="source?.text">
-          <summary>会议依据 · {{ source.speaker || '发言人未标注' }} {{ source.at }}</summary>
+          <summary>会议依据 · {{ source.verifiedSpeaker ? accountLabel(source.verifiedSpeaker) : source.speaker || '发言人未标注' }} {{ source.at }}</summary>
           <blockquote>{{ source.text }}</blockquote>
-          <p v-if="task.sourceType === 'welink_auto'" class="tf-meta">已根据主持人授权自动派发。此处仅展示相关发言。</p>
+          <p v-if="task.sourceType === 'welink_auto' && source.verifiedSpeaker && source.authorizingHost" class="tf-meta">
+            由已核验的参会人交办，主持人 {{ accountLabel(source.authorizingHost) }} 授权并负责初始验收。原文第 {{ source.speakerLine }} 行 · 授权版本 {{ source.grantVersion }}
+          </p>
+          <p v-else-if="task.sourceType === 'welink_auto'" class="tf-meta">已根据主持人授权自动派发。此处仅展示相关发言。</p>
           <button v-else class="tf-link" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
         </details>
         <div class="tf-stack task-progress">

@@ -78,6 +78,10 @@ class TeamInboxTest extends TeamDatabaseTest {
             create(second,"","",staff,"default",List.of(),soon,true);
         }
         var cookie = new Cookie(AuthController.COOKIE_NAME, tokens.issue(staff));
+        mvc.perform(get("/api/teamops/inbox").cookie(cookie).param("countsOnly","true").param("decisionPage","1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.total").value(2)).andExpect(jsonPath("$.counts.ALL").value(2))
+                .andExpect(jsonPath("$.items.length()").value(0)).andExpect(jsonPath("$.decisions.items.length()").value(0));
         mvc.perform(get("/api/teamops/inbox").cookie(cookie).param("size","1").param("username","default"))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.total").value(2)).andExpect(jsonPath("$.items.length()").value(1))

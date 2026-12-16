@@ -8,7 +8,7 @@ import java.sql.SQLException;
 import java.util.UUID;
 
 /** Default to each test's H2 configuration. The PostgreSQL verifier starts a fresh local cluster. */
-abstract class TeamDatabaseTest {
+public abstract class TeamDatabaseTest {
     @DynamicPropertySource
     static void testDatabase(DynamicPropertyRegistry properties) throws SQLException {
         var port = System.getenv("TEAMOPS_TEST_PG_PORT");

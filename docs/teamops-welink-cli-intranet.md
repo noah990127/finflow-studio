@@ -68,7 +68,7 @@
 
 1. 升级 Web、后端、数据库脚本、反向代理、桌面助手和企业适配器。确认 `team_device_binding` 有 `auto_enabled` 等字段，`team_device_job` 有 `series_binding`、`series_version`、`auto_source`。旧绑定默认关闭。仅来源为 CLI 的有效授权可用。无需配置 SEND、WeTask 或模型即可生成工作台私人纪要草稿。
 2. 在原 `LIST` 的每个周期会议实例中保留 `id`、`seriesId`、`title`、`heldAt`。增加真实结束时间 `endedAt`（RFC 3339）和最终转写是否就绪 `transcriptReady`（布尔）。不支持的字段省略。禁止用预约结束时间、标题相似度、等待固定分钟数或中间转写推断完成。转写生成延迟时下次检查再返回就绪。
-3. 在项目连接中绑定整个周期，展开「会后自动处理」，点击「授权并开启」。要用组织模型时单独授权。助手空闲时约每 3 分钟取得本人授权的周期摘要及日期，按工作台时区补查今天和前两天。只处理授权保存后开始的场次，单场绑定例外优先。电脑需在线且用户已登录。没有规则时不调用 CLI 查会。
+3. 在项目连接中绑定整个周期，展开「会后自动处理」，点击「授权并开启」。要用组织模型时单独授权。助手空闲时约每 3 分钟取得本人授权的周期摘要及日期，按工作台时区补查今天和前两天。新版助手带上 `X-Databuddy-Series: 2` 并提供成功或失败回执。按需授权后，每轮额外补查一天，最远至 30 日窗口的首日，延长部分只生成私密草稿。见[检查计划与回执](teamops-devices.md#如何判断设备是否在线)。只处理授权保存后开始的场次，单场绑定例外优先。电脑需在线且用户已登录。没有规则时不调用 CLI 查会。
 4. 助手本地匹配后仅上报命中的场次信息。服务器复核授权、版本、项目权限和重复记录，再通过原队列下发单次 `IMPORT`。适配器读取完整最终文本并验证账号，保持原始换行。未授权派单的请求维持原接口，禁止附加参会人员或发言人信息。单场处理失败、过期或超出补查期后可用原手动入口核对。
 
 ### 第二阶段，让主持人的明确交办进入个人待办
@@ -148,7 +148,7 @@ Linux 或 macOS
 ## 6. 发布并配对
 
 1. 从 `codex/teamops` 取得同一版本的后端、网页、数据库脚本和助手。先在隔离环境备份数据库并发布 Web。检查 `team-devices.sql` 中两张表的 `meeting_source` 已生效。启用用户登录和 `FINFLOW_TEAMOPS_DEVICES_ENABLED=true`。服务器不得配置员工 WeLink 账号、桌面、CLI 路径或凭据池。
-2. 公司网关向员工电脑提供受信的 HTTPS 域名。允许 `/device/teamops/{pair,status,claim,receipt,series,series/ready}` 的 POST 请求以及 `/device/teamops/wake` 的 WSS 升级。保留授权头，关闭敏感报文日志。禁止在个人电脑开放入站监听端口。WSS 仅负责唤醒，失败后使用 HTTPS 轮询。
+2. 公司网关向员工电脑提供受信的 HTTPS 域名。允许 `/device/teamops/{pair,status,claim,receipt,series,series/ready,series/checked}` 的 POST 请求以及 `/device/teamops/wake` 的 WSS 升级。保留授权头，关闭敏感报文日志。禁止在个人电脑开放入站监听端口。WSS 仅负责唤醒，失败后使用 HTTPS 轮询。
 3. 在受控构建机使用 Go 1.26+、Python 3.11+ 以及经批准的依赖源。下面从仓库根目录执行，以 Windows x64 为例。macOS 和 Linux 可按实际架构选择 `darwin-arm64`、`linux-amd64` 等目标。
 
 ```sh

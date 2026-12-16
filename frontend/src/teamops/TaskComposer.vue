@@ -8,7 +8,7 @@ import { defaultScope, inScope, message, person, reviewersInScope, timeZone } fr
 import { deadlineOptions, dispatchMissing, draftCommand, planningFields, showSource, taskForm } from './taskComposer'
 import { dateTime } from './labels'
 import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
-import type { PlaybookTask } from './playbooks'
+import { methodSource, type PlaybookTask } from './playbooks'
 import type { Directory, Task, TaskDetail, TaskInput, TaskPage } from './types'
 import AssigneeField from './AssigneeField.vue'
 import ScopeFields from './ScopeFields.vue'
@@ -149,6 +149,7 @@ function input(confirmed: boolean): TaskInput {
   if (f.title.length > 240 || f.description.length > 8000 || f.criteria.length > 2000) throw new Error('名称、说明或验收标准过长，请精简后重试')
   return {
     ...planningFields(f,projectId.value,props.draft),
+    ...(props.playbook ? methodSource(props.playbook, projectId.value) : {}),
     title: f.title.trim(), description: f.description.trim(), criteria: f.criteria.trim(), priority: f.priority,
     unitId: unitId.value, projectId: projectId.value, owner: f.owner, reviewer: f.reviewer,
     parentId: props.parent?.id || props.draft?.parentId, dependencyIds: f.dependencyIds,
@@ -171,7 +172,8 @@ async function save(confirmed: boolean) {
           h('strong', body.title),
           h('p', who),
           body.plannedStartAt && h('p', '计划开始　' + dateTime(body.plannedStartAt)),
-          body.referenceId && h('p', '来源编号　' + body.referenceId),
+          props.playbook ? h('p', '来源　项目方法第 ' + props.playbook.version + ' 版')
+            : body.referenceId && h('p', '来源编号　' + body.referenceId),
           props.draft && ['integration','email'].includes(props.draft.sourceType) && h('p', showSource(props.draft)),
           h('p', `截止时间　${dateTime(body.dueAt)}（${timeZone}）`),
           h('p', `验收人　${person(props.directory, body.reviewer)}（${body.reviewer}）`),
@@ -279,6 +281,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
                 <input v-model="form.start" type="datetime-local" :max="form.due" :title="timeZone" />
               </label>
               <p v-if="draft" class="tf-meta">来源 · {{ showSource(draft) }}</p>
+              <p v-else-if="playbook" class="tf-meta">来源 · 项目方法第 {{ playbook.version }} 版</p>
               <label v-else-if="!meeting" class="tf-field"><span>任务来源</span>
                 <select v-model="form.referenceType" @change="form.referenceId = ''">
                   <option value="">手动创建</option><option value="manager">负责人交办</option>

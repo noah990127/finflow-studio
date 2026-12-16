@@ -56,6 +56,11 @@ public class AgentCrewRunController {
         return privateResponse(runs.cancel(sessionId, id));
     }
 
+    @GetMapping("/project-tools")
+    public ResponseEntity<com.finflow.studio.teamops.TeamCrewReports.Options> projectTools(@PathVariable String sessionId) {
+        return privateResponse(runs.projectTools(sessionId));
+    }
+
     @GetMapping("/sources")
     public ResponseEntity<List<CrewArtifacts.Choice>> sources(@PathVariable String sessionId) {
         return privateResponse(runs.sources(sessionId,files));

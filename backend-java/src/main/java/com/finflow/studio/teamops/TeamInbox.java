@@ -25,7 +25,7 @@ public class TeamInbox {
                        String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
                        TeamDecisions.PersonalPage decisions) {}
-    private record Membership(String tenant, String role, String unit, int version, long revision) {}
+    private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations) {}
 
     private final TeamDirectory directory;
     private final NamedParameterJdbcTemplate db;
@@ -42,11 +42,12 @@ public class TeamInbox {
 
     private List<Membership> memberships(String actor) {
         return db.query("""
-                select m.tenant_id,m.role,m.unit_id,m.version,t.revision
+                select m.tenant_id,m.role,m.unit_id,m.version,t.revision,
+                       exists(select 1 from assistant_crew_task_session x where x.owner_id=:actor and x.tenant_id=m.tenant_id)
                 from team_member m join team_tenant t on t.id=m.tenant_id
                 where m.username=:actor and m.enabled=true order by m.tenant_id
                 """, Map.of("actor", actor), (rs,i) -> new Membership(rs.getString(1), rs.getString(2),
-                blank(rs.getString(3)), rs.getInt(4), rs.getLong(5)));
+                blank(rs.getString(3)), rs.getInt(4), rs.getLong(5), rs.getBoolean(6)));
     }
 
     public String revision() {
@@ -61,7 +62,7 @@ public class TeamInbox {
             value.append('/').append(m.tenant()).append(':').append(m.version()).append(':').append(m.revision());
         // The owner can leave the dialog and still see a failed run or a new deliverable. A private
         // handoff changes this digest only, without generating a team event or touching task activity.
-        if (!memberships.isEmpty())
+        if (memberships.stream().anyMatch(Membership::hasDelegations))
             db.query("select d.run_id,d.delegation from (" + DELEGATION +
                             ") d where d.delegation is not null order by d.run_id",
                     Map.of("actor",actor), rs -> {
@@ -119,6 +120,11 @@ public class TeamInbox {
 
     // Each branch uses a person/tenant lookup. Owner, collaborator and reviewer are mutually
     // exclusive on a formal task; drafts are deliberately visible only through the creator branch.
+    // Keep the common path free of joins to the private assistant history. The indexed
+    // membership probe and the task list use the same repeatable-read snapshot.
+    private static final String WITH_RUNS = " left join (" + DELEGATION +
+            ") d on i.relation='OWNER' and d.tenant_id=i.tenant_id and d.task_id=i.id ";
+    private static final String NO_RUNS = " cross join (select cast(null as varchar(20)) as delegation) d ";
     private static final String FROM = """
             from (
                 select tenant_id,id,'OWNER' as relation from team_task
@@ -147,9 +153,7 @@ public class TeamInbox {
             left join team_unit u on u.tenant_id=t.tenant_id and u.id=t.unit_id
             left join team_project p on p.tenant_id=t.tenant_id and p.id=t.project_id and coalesce(p.unit_id,'')=t.unit_id
             left join team_project_member pm on pm.tenant_id=p.tenant_id and pm.project_id=p.id and pm.username=:actor
-            left join (
-            """ + DELEGATION + """
-            ) d on i.relation='OWNER' and d.tenant_id=i.tenant_id and d.task_id=i.id
+            %s
             where t.status not in ('ACCEPTED','CANCELLED')
             and (i.relation='CREATOR' or t.status not in ('DRAFT','PENDING_CONFIRMATION'))
             and (t.unit_id='' or u.id is not null)
@@ -221,6 +225,10 @@ public class TeamInbox {
     }
 
     public Page list(String filter, int page, int size, int decisionPage) {
+        return list(filter,page,size,decisionPage,false);
+    }
+
+    public Page list(String filter, int page, int size, int decisionPage, boolean countsOnly) {
         if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("每页应为 1 至 100 条，页码从 1 开始");
         Filter selected;
         try { selected = Filter.valueOf(blank(filter)); }
@@ -232,7 +240,7 @@ public class TeamInbox {
         var counts = new LinkedHashMap<String,Long>();
         for (var f : Filter.values()) counts.put(f.name(), 0L);
         var tenants = memberships.stream().map(Membership::tenant).toList();
-        var pending = decisions.personal(actor, tenants, decisionPage);
+        var pending = decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage);
         if (memberships.isEmpty()) return new Page(List.of(), 0, counts, now, revision, pending);
 
         var args = new HashMap<String,Object>();
@@ -244,7 +252,8 @@ public class TeamInbox {
         args.put("startTomorrow", Timestamp.from(today.plusDays(1).atStartOfDay(policy.zone()).toInstant()));
         var limit = today.plusDays(1L + policy.dueDays()).atStartOfDay(policy.zone());
         args.put("dueLimit", Timestamp.from(limit.toInstant()));
-        var where = FROM + scope(memberships, args);
+        var where = FROM.formatted(memberships.stream().anyMatch(Membership::hasDelegations) ? WITH_RUNS : NO_RUNS)
+                + scope(memberships, args);
         var aggregates = Arrays.stream(Filter.values()).map(f -> "count(case when " + f.condition + " then 1 end)")
                 .collect(Collectors.joining(","));
         db.query("select " + aggregates + " " + where, args, rs -> {
@@ -253,7 +262,7 @@ public class TeamInbox {
         });
         long total = counts.get(selected.name());
         long offset = (page - 1L) * size;
-        if (offset >= total) return new Page(List.of(), total, counts, now, revision, pending);
+        if (countsOnly || offset >= total) return new Page(List.of(), total, counts, now, revision, pending);
         args.put("size", size);
         args.put("offset", offset);
         var rows = db.query("""

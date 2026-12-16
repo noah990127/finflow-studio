@@ -16,6 +16,7 @@ class Meeting(TypedDict):
     agenda: NotRequired[str]
     calendarId: NotRequired[str]
     verifiedHostLines: NotRequired[list[int]]
+    verifiedSpeakerLines: NotRequired[dict[str, list[int]]]
 
 
 class CalendarEvent(TypedDict):

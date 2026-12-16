@@ -5,7 +5,7 @@ import { request } from '../api/client'
 import { requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
-  canSubmitWord, sameTaskVersion, type WorkSource, type WorkTarget, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
+  canSubmitWord, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 
@@ -32,6 +32,7 @@ const issue = ref('')
 const confirming = ref<'delete' | 'submit' | 'retry'>()
 const tools = ref(false)
 const source = shallowRef<WorkSource>()
+const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
 const draftTarget = shallowRef<WorkTarget>()
 const working = computed(() => !!props.target || tools.value)
@@ -44,10 +45,16 @@ const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED
 
 function resetWork() {
   source.value = undefined
+  report.value = undefined
   autoSubmit.value = tools.value = false
   draftTarget.value = props.target ? { ...props.target } : undefined
 }
-watch(tools, enabled => { if (!enabled) source.value = undefined })
+watch(tools, enabled => {
+  if (!enabled) {
+    source.value = undefined
+    report.value = undefined
+  }
+})
 watch([() => props.deliveryBlock, readOnly, stale], () => { autoSubmit.value = false })
 watch([maySubmit, mayRetry], () => {
   if (confirming.value !== 'delete') confirming.value = undefined
@@ -55,13 +62,14 @@ watch([maySubmit, mayRetry], () => {
 const copied = ref('')
 const output = computed(() => finalOutput(run.value))
 const review = computed(() => run.value && output.value ? compareFigures(
-  [run.value.input, run.value.work?.context].join('\n'), output.value, run.value.work?.sourceText,
+  [run.value.input, run.value.work?.context].join('\n'), output.value,
+  [run.value.work?.sourceText, run.value.work?.receipt?.summary].join('\n'),
 ) : undefined)
 const appendBlock = computed(() => appendIssue(props.draft, output.value))
 const prepared = computed(() => {
   if (stale.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
-    source: source.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+    report: report.value, source: source.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
@@ -340,9 +348,9 @@ function append() {
             <span>生成 Word 成果</span>
           </label>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewWorkOptions v-if="working" v-model:source="source" v-model:auto-submit="autoSubmit"
+          <CrewWorkOptions v-if="working" v-model:report="report" v-model:source="source" v-model:auto-submit="autoSubmit"
             :team="!!target" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
-          <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
+          <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与统计、前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
           <p v-else :id="id + '-scope'">服务器模型只接收本次任务文字、成员职责和前序结果。不会读取对话历史或附件、调用工具、发送消息或提交团队任务。</p>
         </template>
         <template v-else-if="view === 'history'">
@@ -389,6 +397,12 @@ function append() {
           <details v-if="run.work?.context">
             <summary>核对团队任务要求</summary>
             <p class="crew-result">{{ run.work.context }}</p>
+          </details>
+          <details v-if="run.work?.receipt">
+            <summary>核对项目统计 · {{ run.work.receipt.label }}</summary>
+            <p class="crew-result">{{ run.work.receipt.projectName }} · {{ run.work.report?.access === 'MANAGE' ? '管理范围' : '成员可见范围' }}</p>
+            <p class="crew-result">{{ run.work.receipt.summary }}</p>
+            <p class="ux-caption crew-result">工具回执 {{ run.work.receipt.traceId }}</p>
           </details>
           <details v-if="run.work?.sourceText">
             <summary>核对授权资料摘要和统计</summary>

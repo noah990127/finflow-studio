@@ -34,14 +34,34 @@ def _fields(event, schema):
            "事件字段不匹配，请仅提交标准化后的字段。")
 
 
-def transcript_fields(host_employee_id: str, segments: Iterable[tuple[str | None, str]]) -> dict:
+def _check_speakers(groups, project, host, participants, host_lines, raw):
+    _check(_text(project) and len(project) <= 64 and project == project.strip()
+           and isinstance(groups, dict) and 1 <= len(groups) <= 1000 and isinstance(participants, list)
+           and isinstance(host_lines, list), "请提供准确的项目、参会人和主持人行号。")
+    occupied = set(host_lines)
+    for person, indexes in groups.items():
+        _check(_text(person) and person != host and person in participants and type(indexes) is list
+               and 0 < len(indexes) <= 5000 - len(occupied), "请核对指令人身份和在场记录。")
+        for i in indexes:
+            _check(_positive(i) and i <= len(raw) and raw[i - 1].strip() and i not in occupied,
+                   "指令人行号无效或与其他发言重叠。")
+            occupied.add(i)
+
+
+def transcript_fields(host_employee_id: str, segments: Iterable[tuple[str | None, str]], *,
+                      speaker_employee_ids: Iterable[str] = ()) -> dict:
     """Build transcript and one-based host lines together, from verified speaker IDs only.
 
     Pass None for a segment without a trustworthy, single speaker. No speaker names
-    or commands in the text are consulted. Keep the three returned fields together.
+    or commands in the text are consulted. Keep the returned fields together.
+    Opt in to additional verified speakers with their authoritative employee IDs.
     """
     _check(_text(host_employee_id), "请提供已核实的主持人工号。")
-    lines, verified = [], []
+    _check(not isinstance(speaker_employee_ids, str), "请提供指令人工号列表。")
+    approved = list(speaker_employee_ids)
+    _check(len(approved) <= 1000 and all(_text(x) and x != host_employee_id for x in approved)
+           and len(set(approved)) == len(approved), "指令人工号无效或重复。")
+    lines, verified, speakers = [], [], {}
     for segment in segments:
         _check(isinstance(segment, (tuple, list)) and len(segment) == 2, "请提供逐段发言人工号和原文。")
         employee_id, text = segment
@@ -50,7 +70,12 @@ def transcript_fields(host_employee_id: str, segments: Iterable[tuple[str | None
             lines.append(line)
             if employee_id == host_employee_id and line.removeprefix("\ufeff").strip():
                 verified.append(len(lines))
-    return {"hostEmployeeId": host_employee_id, "transcript": "\n".join(lines), "verifiedHostLines": verified}
+            elif employee_id in approved and line.removeprefix("\ufeff").strip():
+                speakers.setdefault(employee_id, []).append(len(lines))
+    result = {"hostEmployeeId": host_employee_id, "transcript": "\n".join(lines), "verifiedHostLines": verified}
+    if speakers:
+        result["verifiedSpeakerLines"] = speakers
+    return result
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -155,6 +180,10 @@ class Bridge:
             _check(isinstance(indexes, list) and len(indexes) <= 5000
                    and all(_positive(i) and i <= len(lines) and lines[i - 1].strip() for i in indexes)
                    and len(set(indexes)) == len(indexes), "已核验的主持人发言行号无效。")
+        if "verifiedSpeakerLines" in event:
+            _check("verifiedHostLines" in event, "请提供主持人行号，没有时使用空列表。")
+            _check_speakers(event["verifiedSpeakerLines"], event.get("projectId"), event["hostEmployeeId"],
+                            event["participantEmployeeIds"], event["verifiedHostLines"], lines)
         result = self._http.request("meetings", event)
         _check(_text(result.get("meetingId")) and type(result.get("replayed")) is bool
                and type(result.get("assignedCount")) is int and result["assignedCount"] >= 0)

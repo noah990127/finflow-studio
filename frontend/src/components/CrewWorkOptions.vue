@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId } from 'vue'
 import { request } from '../api/client'
-import type { WorkSource } from '../domain/agentCrewRun'
+import type { WorkSource, TeamReport } from '../domain/agentCrewRun'
+import CrewProjectTool from './CrewProjectTool.vue'
 
 const props = defineProps<{ root: string; team: boolean; disabled: boolean; deliveryBlock?: string; projectName?: string }>()
 const fileId = useId()
 const source = defineModel<WorkSource>('source')
+const report = defineModel<TeamReport>('report')
 const autoSubmit = defineModel<boolean>('autoSubmit')
 const choices = shallowRef<WorkSource[]>([])
 const loading = ref(false)
@@ -47,7 +49,7 @@ onBeforeUnmount(() => controller.abort())
       <label :for="fileId">授权资料（可选）</label>
       <select :id="fileId" aria-label="选择授权资料" :value="selected" :disabled="loading || disabled"
         @change="pick">
-        <option :value="-1">{{ loading ? '正在读取…' : '仅用任务文字' }}</option>
+        <option :value="-1">{{ loading ? '正在读取…' : report ? '不读取文件' : '仅用任务文字' }}</option>
         <option v-for="(item, index) in choices" :key="item.id" :value="index">
           {{ item.name }} · 第 {{ item.version }} 版
         </option>
@@ -58,7 +60,9 @@ onBeforeUnmount(() => controller.abort())
     </p>
     <p v-if="source">授权读取「{{ source.name }}」第 {{ source.version }} 版，分析内容会发给模型并可能写入成果。</p>
     <p v-else-if="!loading && !issue && !choices.length">本项目暂无可用资料，可直接根据任务文字生成。</p>
+    <CrewProjectTool v-model="report" :root="root" :team="team" :disabled="disabled" @update:model-value="autoSubmit = false"/>
     <p v-if="team && deliveryBlock">{{ deliveryBlock }}</p>
+    <p v-else-if="team && report">使用项目统计时，请先核对成果，再提交给团队。</p>
     <template v-else-if="team">
       <label class="auto">
         <input v-model="autoSubmit" type="checkbox" aria-label="自动提交验收" :disabled="disabled"/>

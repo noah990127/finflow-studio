@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallo
 import { ChevronRight, CircleAlert, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import type { WorkspaceResource } from '../api/client'
 import { get, clearWrites } from './api'
+import { pollDelay } from './polling'
 import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
 import { filters, inboxFilters, inboxHint, inboxKey, inboxStep, nextInboxTask, personalDestination,
@@ -63,7 +64,7 @@ async function refresh(force = false) {
     // Closed drawers need only a count. Fetch full pages on demand.
     const selected = open.value ? filter.value : 'ALL'
     const data = await get<InboxPage>('', '/inbox', open.value
-      ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { size: 1 })
+      ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { countsOnly: 'true' })
     if (round !== generation) return
     result.value = data
     loadedFilter.value = selected
@@ -96,7 +97,7 @@ async function refresh(force = false) {
   } finally {
     if (!disposed && round === generation) {
       loading.value = false
-      if (!document.hidden) timer = setTimeout(refresh, Math.min(30000, 3000 * 2 ** failures))
+      if (!document.hidden) timer = setTimeout(refresh, pollDelay(failures, open.value || !!target.value, document.hasFocus()))
     }
   }
 }

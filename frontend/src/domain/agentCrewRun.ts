@@ -12,14 +12,22 @@ export type RunSummary = {
 
 export type WorkTarget = { tenantId: string; taskId: string; version: number; title: string }
 export type WorkSource = { id: string; version: number; name: string }
-export type WorkOptions = { source?: WorkSource; target?: WorkTarget; autoSubmit?: boolean }
+export type TeamReportProject = {
+  tenantId: string; tenantName: string; projectId: string; projectName: string; version: number; access: 'MEMBER' | 'MANAGE'
+}
+export const teamReportTools = ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks'] as const
+export type TeamReportTool = typeof teamReportTools[number]
+export type TeamReport = Omit<TeamReportProject, 'tenantName' | 'projectName'> & { tool: TeamReportTool }
+export type WorkOptions = { source?: WorkSource; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
 type WorkRequest = {
   source?: Pick<WorkSource, 'id' | 'version'>
+  report?: TeamReport
   target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT' }
 }
 export type WorkReport = WorkRequest & {
   context?: string
   sourceText?: string
+  receipt?: { projectName: string; label: string; summary: string; traceId: string }
   phase: string
   log: string[]
   output?: { name: string; resourceId: string; projectId: string; version: number; checksum: string }
@@ -52,8 +60,15 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
     || members.some(m => !m.id || !Number.isSafeInteger(m.version) || m.version < 1)) return
   const command = { members: members.map(({ id, version }) => ({ id, version })), input }
   if (!options) return command
-  const { source, target, autoSubmit } = options
+  const { source, target, autoSubmit, report } = options
   const work: WorkRequest = {}
+  if (report) {
+    const { tenantId, projectId, version, access, tool } = report
+    if (autoSubmit || !tenantId || !projectId || projectId === '~' || !validVersion(version)
+      || !['MEMBER', 'MANAGE'].includes(access) || !teamReportTools.includes(tool)
+      || (target && target.tenantId !== tenantId)) return
+    work.report = { tenantId, projectId, version, access, tool }
+  }
   if (source) {
     if (!source.id || !validVersion(source.version)) return
     work.source = { id: source.id, version: source.version }

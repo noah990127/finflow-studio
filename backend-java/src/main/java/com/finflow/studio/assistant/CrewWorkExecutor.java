@@ -26,19 +26,19 @@ public class CrewWorkExecutor {
     private final TeamCrewTasks tasks;
     private final CrewToolbox tools;
     private final WorkerClient worker;
-    private final ExecutionCapacity capacity;
+    private final CrewLeases leases;
     private final JdbcTemplate db;
     private final JsonMapper json;
     private final TransactionTemplate tx;
 
     public CrewWorkExecutor(CrewJobs jobs,CrewArtifacts files,TeamCrewTasks tasks,CrewToolbox tools,WorkerClient worker,
-                            ExecutionCapacity capacity,JdbcTemplate db,JsonMapper json,TransactionTemplate tx) {
+                            CrewLeases leases,JdbcTemplate db,JsonMapper json,TransactionTemplate tx) {
         this.jobs=jobs;
         this.files=files;
         this.tasks=tasks;
         this.tools=tools;
         this.worker=worker;
-        this.capacity=capacity;
+        this.leases=leases;
         this.db=db;
         this.json=json;
         this.tx=tx;
@@ -50,17 +50,23 @@ public class CrewWorkExecutor {
         return Objects.requireNonNull(tx.execute(status -> {
             var state=db.query("""
                     select work_json from assistant_crew_run where session_id=? and id=? and owner_id=?
-                    and status=? and work_json is not null for update
-                    """,(r,n)->jobs.decode(r.getString(1)),session,id,ActorContext.current(),expected);
+                    and status=? and work_json is not null
+                    and (status='SUCCEEDED' or (lease_owner=? and lease_until>current_timestamp))
+                    for update
+                    """,(r,n)->jobs.decode(r.getString(1)),session,id,ActorContext.current(),expected,leases.node());
             if (state.isEmpty()) throw new CancellationException("协作状态已变化");
             var updated=change.apply(state.getFirst());
             if (answers!=null) {
                 db.update("update assistant_crew_run set outputs_json=?,completed=? where id=?",
                         json.writeValueAsString(answers),answers.size(),id);
             }
-            db.update("update assistant_crew_run set work_json=?,status=?,error=?,target_version=?,handoff=? where id=?",
+            db.update("""
+                    update assistant_crew_run set work_json=?,status=?,error=?,target_version=?,handoff=?,
+                    lease_owner=case when ? then null else lease_owner end,
+                    lease_until=case when ? then null else lease_until end where id=?
+                    """,
                     json.writeValueAsString(updated),finish?"SUCCEEDED":expected,warning,
-                    updated.targetVersion(),updated.handoff(),id);
+                    updated.targetVersion(),updated.handoff(),finish,finish,id);
             return updated;
         }));
     }
@@ -112,8 +118,9 @@ public class CrewWorkExecutor {
                     join project p on p.id=s.project_id and p.owner_id=r.owner_id
                     join user_account u on u.username=r.owner_id
                     where r.session_id=? and r.id=? and r.owner_id=? and r.status='RUNNING'
+                    and r.lease_owner=? and r.lease_until>current_timestamp
                     and p.id=? and p.deleted=false and s.status='ACTIVE' and u.enabled)
-                    """,Boolean.class,session,run.id(),ActorContext.current(),project)))
+                    """,Boolean.class,session,run.id(),ActorContext.current(),leases.node(),project)))
                 throw new CancellationException();
             jobs.verify(session,work);
         }
@@ -125,6 +132,12 @@ public class CrewWorkExecutor {
                 check();
                 checkpoint(w->w.prepared(w.target(),w.context(),source.text())
                         .step("已读取资料","读取「" + source.name() + "」第 " + w.source().version() + " 版"));
+            }
+            if (work.report()!=null && work.receipt()==null) {
+                checkpoint(w->w.step("正在读取授权项目统计",null));
+                var receipt=jobs.readReport(work);
+                check();
+                checkpoint(w->w.withReceipt(receipt));
             }
             if (work.target()!=null && work.context().isEmpty()) {
                 var context=tasks.context(work.target());
@@ -144,11 +157,11 @@ public class CrewWorkExecutor {
             String phase="正在执行 · " + role.name();
             for (int round=0;round<=1;round++) {
                 check();
-                capacity.admit(ActorContext.current());
-                try (var permit=work.target()==null ? null : tasks.authorize(work.target(),snapshot)) {
+                leases.admit(run.id(),ActorContext.current());
+                try (var permit=tasks.authorize(work.target(),work.report(),snapshot)) {
                     if (round==0) {
                         prepare();
-                        if (work.target()==null && work.source()==null && run.total()==1) {
+                        if (work.target()==null && work.source()==null && work.report()==null && run.total()==1) {
                             var precise=tools.direct(run.input());
                             if (precise.isPresent()) {
                                 var exact=precise.get();
@@ -159,6 +172,8 @@ public class CrewWorkExecutor {
                         }
                         if (!work.context().isBlank()) fields.put("授权的任务要求",work.context());
                         if (!work.sourceText().isBlank()) fields.put("授权资料",work.sourceText());
+                        if (work.receipt()!=null)
+                            fields.put("授权项目统计 · " + work.receipt().label(),work.receipt().summary());
                         for (int i=0;i<index;i++)
                             fields.put("上游结果 " + (i+1) + " " + run.crew().roles().get(i).name(),answers.get(i));
                         checkpoint(w->w.step(phase,null));
@@ -201,17 +216,15 @@ public class CrewWorkExecutor {
         private void publish() {
             checkpoint(w->w.step("正在生成 Word 成果",null));
             check();
-            var output=files.publish(project,run.id(),"工作成果 " + run.id().substring(0,8),answers.getLast());
-            try {
-                check();
-                checkpoint(w->w.artifact(output).step("已生成 Word","已保存「" + output.name() + "」第 " + output.version() + " 版"));
-            } catch (RuntimeException interrupted) {
-                // Do not remove a newer edit or a committed output on a racing cancellation.
-                boolean restore=Thread.interrupted();
-                try { files.discard(output); }
-                finally { if (restore) Thread.currentThread().interrupt(); }
-                throw interrupted;
-            }
+            var rendered=files.render(project,run.id(),"工作成果 " + run.id().substring(0,8),answers.getLast());
+            check();
+            // Publication and the checkpoint share one transaction. A late renderer cannot leave a
+            // second visible document if a peer canceled, expired or resumed this run.
+            checkpoint(w->{
+                jobs.verify(session,w);
+                var output=files.save(rendered);
+                return w.artifact(output).step("已生成 Word","已保存「" + output.name() + "」第 " + output.version() + " 版");
+            });
         }
 
         void execute() {

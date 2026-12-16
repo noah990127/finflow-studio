@@ -119,7 +119,7 @@ class TeamDeviceTransport {
             if (data.length<=limit) {
                 var reader=json.readerFor(type).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                         .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-                if (type==Enrol.class || type==TeamSeriesAutomation.Ready.class) reader=reader.with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                if (type==Enrol.class || type==TeamSeriesAutomation.Ready.class || type==TeamSeriesAutomation.Checked.class) reader=reader.with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
                 T result=reader.readValue(data);
                 if (result!=null) return result;
             }
@@ -151,7 +151,12 @@ class TeamDeviceTransport {
     @PostMapping("/series")
     TeamSeriesAutomation.Plan plan(HttpServletRequest request) {
         check(read(request,Map.class,1024).isEmpty(),"周期请求不接收其他参数");
-        return series.plan(bearer(request));
+        return series.plan(bearer(request),"2".equals(request.getHeader("X-Databuddy-Series")));
+    }
+    @PostMapping("/series/checked")
+    Map<String,Boolean> checked(HttpServletRequest request) {
+        series.checked(bearer(request),read(request,TeamSeriesAutomation.Checked.class,1024));
+        return Map.of("accepted",true);
     }
     @PostMapping("/series/ready")
     Map<String,Boolean> ready(HttpServletRequest request) {

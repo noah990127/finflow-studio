@@ -112,14 +112,22 @@ public class TeamCrewTasks {
 
     /** Reserve one call for each role. TeamGovernance uses an independent transaction, not an inference lock. */
     public Permit authorize(Target target, Map<String, Object> snapshot) {
-        current(target, true);
+        return authorize(target,null,snapshot);
+    }
+
+    /** Personal project reports incur the same organization model limits as a delegated task. */
+    public Permit authorize(Target target, TeamCrewReports.Grant report, Map<String, Object> snapshot) {
+        if (target==null && report==null) return null;
+        if (target!=null) current(target, true);
+        String tenant = target!=null ? target.tenantId() : report.tenantId();
+        if (report!=null && !tenant.equals(report.tenantId())) throw TeamDirectory.denied();
         if (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
                 || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty())
             throw new IllegalStateException("AI 成员推理配置无效");
-        var run = governance.start(target.tenantId(), TeamGovernance.PROGRESS, "owner_delegation");
+        var run = governance.start(tenant, TeamGovernance.PROGRESS, target==null ? "crew_report" : "owner_delegation");
         try {
             run.model(snapshot);
-            current(target, true);
+            if (target!=null) current(target, true);
             return new Permit(run);
         } catch (RuntimeException e) {
             run.close();

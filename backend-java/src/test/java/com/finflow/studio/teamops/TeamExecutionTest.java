@@ -137,7 +137,9 @@ class TeamExecutionTest extends TeamDatabaseTest {
         var reuse=propose(again);
         assertThat(reuse.steps()).hasSize(2);
         execution.dispatch(tenant,dispatch(again,reuse.steps()));
-        assertThat(books.list(tenant,project,"LIBRARY","",1).getBody().items().getFirst().uses()).isEqualTo(1);
+        var page=books.list(tenant,project,"LIBRARY","",1).getBody();
+        assertThat(page.items().getFirst().uses()).isEqualTo(1);
+        assertThat(page.outcomes().get(method.id())).isEqualTo(new TeamPlaybooks.Outcomes(2,2,0,0,0,0,0,null));
     }
 
     @Test void reviewRejectsCyclesAndRollsBackPartiallyWrittenStepsAndEvents() {

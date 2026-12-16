@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, write } from './api'
 import { message } from './formSupport'
 import { dateTime, namesOf } from './labels'
-import { canDocument, playbookStates, playbookTask, reuseText, type Playbook, type PlaybookAction, type PlaybookTask } from './playbooks'
+import { canDocument, cycleTime, firstPassRate, playbookStates, playbookSeed, reuseText, type MethodOutcomes, type Playbook, type PlaybookAction, type PlaybookTask } from './playbooks'
 import PlaybookEditor from './PlaybookEditor.vue'
 import type { Directory, Task, TaskPage } from './types'
 import './forms.css'
@@ -27,6 +27,7 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const entries = ref<Playbook[]>([])
+const outcomes = ref<Record<string, MethodOutcomes>>({})
 const sources = ref<Task[]>([])
 const retry = ref(0)
 const editing = ref('')
@@ -63,6 +64,7 @@ watch([tenant, () => props.actor, active, projectId, view, page, q, retry], asyn
   if (active.value) return
   loading.value = true
   entries.value = []
+  outcomes.value = {}
   sources.value = []
   more.value = false
   const params = { projectId: projectId.value, page: page.value, q: q.value }
@@ -73,9 +75,10 @@ watch([tenant, () => props.actor, active, projectId, view, page, q, retry], asyn
       sources.value = response.items.filter(t => canDocument(t, props.directory, props.actor))
       more.value = response.total > page.value * 20
     } else {
-      const response = await get<{ items: Playbook[]; more: boolean }>(tenant.value, '/playbooks', { ...params, view: view.value })
+      const response = await get<{ items: Playbook[]; more: boolean; outcomes?: Record<string, MethodOutcomes> }>(tenant.value, '/playbooks', { ...params, view: view.value })
       if (ticket !== generation) return
       entries.value = response.items
+      outcomes.value = response.outcomes ?? {}
       more.value = response.more
       const expiry = Math.min(...entries.value.filter(i => i.state === 'PUBLISHED' && i.expiresAt)
         .map(i => Date.parse(i.expiresAt!)))
@@ -123,7 +126,7 @@ async function act(item: Playbook, action: PlaybookAction) {
       if (action === 'TASK') {
         const project = props.directory.projects.find(p => p.id === updated.projectId)
         if (!project || !canManage(project.id)) throw new Error('项目权限已变化，请刷新')
-        emit('create', { seed: text, projectId: project.id, unitId: project.unitId, playbook: playbookTask(updated) })
+        emit('create', { seed: text, projectId: project.id, unitId: project.unitId, playbook: playbookSeed(updated) })
       } else {
         try {
           await navigator.clipboard.writeText(text)
@@ -189,9 +192,21 @@ async function act(item: Playbook, action: PlaybookAction) {
           <div class="tf-row">
             <h3 class="ux-section-title">{{ entry.content.title }}</h3>
             <span class="tf-chip" :class="{ done: entry.state === 'PUBLISHED' }">{{ playbookStates[entry.state] }}</span>
-            <span class="ux-caption">{{ names.project(entry.projectId) }} · 第 {{ entry.version }} 版 · 复用 {{ entry.uses }} 次</span>
+            <span class="ux-caption">{{ names.project(entry.projectId) }} · 第 {{ entry.version }} 版 · 复用请求 {{ entry.uses }} 次<template v-if="outcomes[entry.id]?.tasks === 0"> · 暂无关联任务</template></span>
           </div>
           <p>{{ entry.content.scenario }}</p>
+          <details v-if="outcomes[entry.id]?.tasks">
+            <summary>本版关联 {{ outcomes[entry.id].tasks }} 项 · 已验收 {{ outcomes[entry.id].accepted }} 项 · 返工 {{ outcomes[entry.id].reworked }} 项</summary>
+            <div class="tf-stack body">
+              <p>预填建单 {{ outcomes[entry.id].tasks - outcomes[entry.id].planned }} 项，计划下发 {{ outcomes[entry.id].planned }} 项。合计含取消 {{ outcomes[entry.id].cancelled }} 项。</p>
+              <p v-if="outcomes[entry.id].accepted">
+                已验收中 {{ outcomes[entry.id].firstPass }} 项一次通过<template v-if="firstPassRate(outcomes[entry.id])">，一次通过率 {{ firstPassRate(outcomes[entry.id]) }}</template>，平均从正式下发到验收用时 {{ cycleTime(outcomes[entry.id].averageSeconds) }}。
+              </p>
+              <p v-else>尚无已验收任务，暂时无法计算一次通过率和平均交付周期。</p>
+              <p v-if="outcomes[entry.id].returns">全部关联任务共被退回 {{ outcomes[entry.id].returns }} 次，修订时可先核对步骤和验收标准。</p>
+              <p class="ux-caption"><template v-if="outcomes[entry.id].accepted < 5">验收样本少于 5 项。</template>只统计可追溯的正式任务，任务难度和人员安排都会影响结果。</p>
+            </div>
+          </details>
           <details :open="view === 'REVIEW'">
             <summary>步骤与验收标准</summary>
             <div class="tf-stack body">

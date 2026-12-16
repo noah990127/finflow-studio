@@ -154,6 +154,86 @@ func TestNoSeriesLookupWithoutActiveSchedule(t *testing.T) {
 	}
 }
 
+func TestExtendedPassReportsOnlyOptedInOccurrencesAndAcknowledgesResults(t *testing.T) {
+	w, c := seriesFixture(t)
+	makeRule := func(id, name string) welink.SeriesRule {
+		return welink.SeriesRule{ID: id, Version: 2, Since: time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC),
+			SeriesHash: fmt.Sprintf("%x", sha256.Sum256([]byte("SERIES\n"+name)))}
+	}
+	plan := seriesPlan{ScanID: jobID, Rules: []welink.SeriesRule{makeRule(jobID, "weekly"), makeRule(deviceID, "secret")},
+		Dates: []string{"2026-01-11", "2026-01-10", "2026-01-09", "2026-01-07"}, History: []string{jobID}}
+	if !plan.valid() {
+		t.Fatal("valid recovery plan refused")
+	}
+	wrong := plan
+	wrong.History = []string{"foreign"}
+	if wrong.valid() {
+		t.Fatal("foreign binding accepted")
+	}
+	wrong = plan
+	wrong.Dates = []string{"2026-01-11", "2026-01-10", "2026-01-09", "2025-12-12"}
+	if wrong.valid() {
+		t.Fatal("outside 30-day window")
+	}
+	var receipts []bool
+	events := 0
+	w.api.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || strings.Contains(string(body), "hidden") || strings.Contains(string(body), "secret") {
+			t.Fatal("unrelated occurrence leaked")
+		}
+		switch r.URL.Path {
+		case apiPath + "/series":
+			if r.Header.Get("X-Databuddy-Series") != "2" {
+				t.Fatal("missing capability declaration")
+			}
+			data, _ := json.Marshal(plan)
+			return reply(200, string(data))
+		case apiPath + "/series/ready":
+			events++
+			if !strings.Contains(string(body), "weekly-m1") {
+				t.Fatal("wrong meeting")
+			}
+		case apiPath + "/series/checked":
+			var ack struct {
+				ScanID  string `json:"scanId"`
+				Success *bool  `json:"success"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(string(body)))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&ack) != nil || ack.ScanID != jobID || ack.Success == nil {
+				t.Fatal("bad scan receipt")
+			}
+			receipts = append(receipts, *ack.Success)
+		default:
+			t.Fatal("unexpected path")
+		}
+		return reply(200, `{"accepted":true}`)
+	})
+	var s seriesScan
+	if more, err := s.step(t.Context(), w, c); !more || err != nil {
+		t.Fatal(err)
+	}
+	// Resume at the last date, which has two matching local series and only one historical grant.
+	s.plan.Dates = s.plan.Dates[3:]
+	for range 3 {
+		if _, err := s.step(t.Context(), w, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if events != 1 || len(receipts) != 1 || !receipts[0] {
+		t.Fatal("incomplete recovery pass")
+	}
+	// A wrong local account is a failed scan. It must not progress the history cursor.
+	s.plan = seriesPlan{ScanID: jobID, Rules: plan.Rules, Dates: []string{"2026-01-05"}}
+	if more, err := s.step(t.Context(), w, c); more || err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 || len(receipts) != 2 || receipts[1] {
+		t.Fatal("wrong-account pass acknowledged")
+	}
+}
+
 func TestSeriesCannotReportAfterGrantChanges(t *testing.T) {
 	w, c := seriesFixture(t)
 	requests := 0

@@ -24,16 +24,24 @@ public class SessionTokenService {
     }
 
     public String issue(String username) {
+        return issueUntil(username, Instant.MAX);
+    }
+
+    String issueUntil(String username, Instant limit) {
         var now = Instant.now();
+        var expiry = now.plus(sessionHours, ChronoUnit.HOURS);
+        if (expiry.isAfter(limit)) expiry = limit;
+        int version=accounts.version(username);
+        if (version<0 || !expiry.isAfter(now)) throw new SecurityException("账号或登录状态已失效");
         return JWT.create().withIssuer(ISSUER).withSubject(username)
-                .withClaim("version", accounts.version(username)).withIssuedAt(Date.from(now)).withExpiresAt(Date.from(now.plus(sessionHours, ChronoUnit.HOURS)))
+                .withClaim("version", version).withIssuedAt(Date.from(now)).withExpiresAt(Date.from(expiry))
                 .sign(algorithm);
     }
 
     public String verify(String token) {
         var decoded=JWT.require(algorithm).withIssuer(ISSUER).build().verify(token);
         var version=decoded.getClaim("version").asInt();
-        if(accounts.version(decoded.getSubject())!=(version==null?0:version)) throw new SecurityException("登录状态已失效");
+        if(version==null || version<0 || accounts.version(decoded.getSubject())!=version) throw new SecurityException("登录状态已失效");
         return decoded.getSubject();
     }
 }

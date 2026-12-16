@@ -47,7 +47,7 @@
 | `GET` 根路径 | 返回 `devices`、`jobs` 和本人可见的 `bindings`。空绑定列表省略。每条绑定包含 `id`、`deviceId`、`projectId`、`unitId`、`scope`、`title`、`heldAt`、`createdAt`。周期绑定显示最初选中的那场会议的标题和时间 |
 | `POST /{deviceId}/jobs` 查询 | 传 `kind: "LIST"` 和 `date`（YYYY-MM-DD），返回操作 `id`。从上述 GET 结果找到对应的成功操作，在 `meetings` 中选择会议 |
 | `POST /{deviceId}/bindings` | 传 `listJobId`、`meetingId`、`projectId`、`unitId` 和 `scope`。本次用 `OCCURRENCE`，整个周期用 `SERIES`。服务端从这台设备尚未过期的成功列表读取会议及周期编号，返回绑定 `id` |
-| `POST /{deviceId}/bindings/{bindingId}/automation` | 发送 `requestId`、`confirmed: true`、当前 `version`、`enabled`、`allowModel`、`autoAssign`、`days`（1 至 30）、`criteria`（最多 240 字）。自动派单需配置签名公钥。成功后重新读取绑定的 `automation` 版本和最近状态 |
+| `POST /{deviceId}/bindings/{bindingId}/automation` | 发送 `requestId`、`confirmed: true`、当前 `version`、`enabled`、`allowModel`、`autoAssign`、`recover`（默认关闭，开启后延长补查至 30 天）和 `days`（1 至 30）、`criteria`（最多 240 字）。自动派单需配置签名公钥。成功后重新读取绑定的 `automation` 版本和最近状态 |
 | `POST /{deviceId}/bindings/{bindingId}/remove` | 只需请求编号和确认字段，成功返回 `{"ok":true}` |
 | `POST /{deviceId}/jobs` 导入 | 传 `kind: "IMPORT"`、`listJobId`、`meetingId`、`projectId`、`unitId`、`consent: true` 和 `allowModel`。已绑定时还须传当前生效的 `bindingId`，项目与部门必须匹配。返回操作 `id` |
 
@@ -72,13 +72,14 @@ Linux 需支持 XDG 自动启动，若设置了 `XDG_CONFIG_HOME`，两处 `~/.c
 ## 服务器只需要 Databuddy
 
 1. **先升级服务端，再发布新的助手安装包。** 部署分支为 `codex/teamops`。备份数据库，同步更新 Java、前端和 Nginx。初始化清单中的 `team-devices.sql` 初始化设备、队列与会议绑定表，并为 `team_device_code`、`team_device` 添加 `meeting_source` 字段。升级前的配对码需重新生成，旧版未确认的登记请拒绝后重新配对。旧的有效授权标为 `UNKNOWN`，不推断为 CLI，仍可显式选择使用。更换来源或要重新验证 CLI 时，请先处理队列再撤销设备并重新配对，原会议绑定需要重建。自行管理迁移时在现有 TeamOps 表后执行这份 SQL。可设置 `FINFLOW_TEAMOPS_DEVICES_ENABLED=false` 暂停设备通道，原有组织、会议和任务保持可用。默认允许已登录成员自愿配对。关闭开关不会删除授权或数据。回退前先清理在途操作、核对发件结果并撤销设备。
-2. 生产入口使用公司信任的 HTTPS。代理保留 `Host`，在受控边界重设 `X-Forwarded-Proto` 为 `https`，转发 `Authorization`。前端及内网 Nginx 需转发 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready`，并为 `wake` 支持 WebSocket Upgrade。网关应限制请求大小，回执上限 512 KiB，允许回执请求处理 370 秒，禁止记录报文、设备凭据和查询串。只开放规定的设备路径，继续隔离 `/internal/teamops/`。网关配置正常的请求频率限制，避免按共享 NAT 地址粗暴封禁。
+2. 生产入口使用公司信任的 HTTPS。代理保留 `Host`，在受控边界重设 `X-Forwarded-Proto` 为 `https`，转发 `Authorization`。前端及内网 Nginx 需转发 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready`、`series/checked`，并为 `wake` 支持 WebSocket Upgrade。网关应限制请求大小，回执上限 512 KiB，允许回执请求处理 370 秒，禁止记录报文、设备凭据和查询串。只开放规定的设备路径，继续隔离 `/internal/teamops/`。网关配置正常的请求频率限制，避免按共享 NAT 地址粗暴封禁。
 3. 用户操作系统必须能访问工作台 HTTPS 地址，电脑无需开放入站端口。WSS 只传固定的 `wake` 提示，不携带正文、命令或密钥。助手持自己的设备凭据领取请求，多副本部署时未命中持有连接的实例或 WSS 故障可由约 15 秒一次的 HTTPS 轮询补偿。
 4. 不配置通用任务 CLI 连接器，不需要在服务端部署任何 WeLink 客户端、企业账号、用户桌面、共享 WeLink 登录池或群监听服务。桌面助手没有执行任意远程命令、浏览本机目录或采集私聊的操作。
 
 ### 如何判断设备是否在线
 
-- `POST /device/teamops/series` 仅接收空对象。已授权的 CLI 设备取得周期摘要、版本、生效时间和待查日期。桌面助手在本地筛选，约每 3 分钟在空闲时检查。状态里的最近检查时间记录助手获取授权的时间，不代表查询或导入已成功。
+- `POST /device/teamops/series` 仅接收空对象。已授权的 CLI 设备取得周期摘要、版本、生效时间和待查日期。桌面助手在本地筛选，约每 3 分钟在空闲时检查。旧助手仍使用三日窗口。新版请求头带 `X-Databuddy-Series: 2`，取得一次性 `scanId`。状态中 `lastCheckAt` 表示领取计划，`checkedAt` 表示完成本轮检查，`checkFailedAt` 表示最近一次未恢复的失败。用户另行勾选延长补查后，每轮最多额外查询一个日期。第四个日期仅匹配 `historyBindings` 中获授权的周期，按日期递进至前三天，每天重新补查迟到的转写。超出三日的会议仅生成私人草稿。
+- `POST /device/teamops/series/checked` 只发送本次 `scanId` 和布尔值 `success`。助手查完列表并报告就绪场次才确认。失败、换设备、重放、重新授权、超过 15 分钟或领取新计划后，旧回执不能推进补查。没有回执的场次在下一轮重查。这个接口不上传会议清单、转写或错误详情。成功检查和后续 IMPORT 导入结果分别展示。
 - `POST /device/teamops/series/ready` 只上报选中的就绪场次元数据。后端再次检查归属、授权、时间、单次例外及重复，再排入原有 IMPORT 队列。领取、回执和写入前校验有效版本。取消过的自动导入不会因下次扫描而重建，同一用户跨设备去重。失败或过期可在补查范围内重试，含首次最多入队三次，间隔至少 3 分钟。人工处理仍可用。
 - `POST /device/teamops/status` 携带设备凭据和 `{}` 检查授权，不领取工作或刷新心跳。开启自启需要返回 `ACTIVE`。`PENDING` 时等待网页确认。
 - `POST /device/teamops/claim` 领取任务并更新心跳。后台助手提交 `{"mode":"LOGIN"}`，前台和旧版助手提交 `{}`。网页从在线设备的 `runtimeMode` 显示「登录自启」或「手动启动」（`LOGIN` 或 `MANUAL`）。该字段仅反映连接方式，无法证明系统允许下次登录自启。

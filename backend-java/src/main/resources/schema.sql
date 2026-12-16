@@ -1086,6 +1086,12 @@ alter table assistant_crew_run add column if not exists work_json text;
 alter table assistant_crew_run add column if not exists target_version bigint;
 alter table assistant_crew_run add column if not exists handoff varchar(20);
 alter table assistant_crew_run add column if not exists attention_dismissed boolean default false not null;
+-- One executor owns each attempt. Retries are separate, explicitly requested attempts.
+alter table assistant_crew_run add column if not exists lease_owner varchar(36);
+alter table assistant_crew_run add column if not exists lease_until timestamp with time zone;
+alter table assistant_crew_run add column if not exists continued_as varchar(64);
+create index if not exists idx_crew_run_expiry on assistant_crew_run(status,lease_until);
+create table if not exists assistant_crew_capacity (id integer primary key);
 create table if not exists assistant_crew_task_session (
     owner_id varchar(64) not null references user_account(username),
     tenant_id varchar(64) not null,

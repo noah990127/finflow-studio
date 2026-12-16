@@ -3,8 +3,8 @@ import type { OntologyBundle, OntologyPublication, PublicationCommand, Publicati
 import type { TacitState, TacitReply, TacitCommand, TacitReviewPage } from '../domain/tacit'
 export type Project = { id: string; name: string; description: string; status: string; createdAt: string; updatedAt: string }
 export type ExecutionReview = { supportStatus?: string; resolution?: string; id: string; kind: 'VERIFICATION' | 'FEEDBACK'; outcome: string; note: string; actor: string; createdAt: string }
-export type AuthUser = { username: string; admin?: boolean }
-export type UserAccount = { username: string; role: string; enabled: boolean; createdAt: string }
+export type AuthUser = { username: string; admin?: boolean; enterprise?: boolean }
+export type UserAccount = { username: string; role: string; enterprise?: boolean; enabled: boolean; createdAt: string }
 export type Selection = { type: string; resourceId: string; range: string[] }
 export type ArtifactRef = { resourceId: string; version: number; role?: 'PRIMARY' | 'SUPPORTING' | 'INTERNAL' }
 export type FixedBound = ArtifactRef & { name: string; type: string; deliverables?: FixedBound[] | null; executionRecord?: FixedBound | null }

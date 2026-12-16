@@ -144,7 +144,7 @@ def verify(page, employee, desktop, key, tenant, project):
     summary.focus()
     summary.press("Enter")
     model = controls.get_by_role("checkbox", name="允许组织模型整理纪要")
-    assign = controls.get_by_role("checkbox", name="自动派发主持人明确交办的任务")
+    assign = controls.get_by_role("checkbox", name="自动派发已核验的明确交办")
     expect(model).not_to_be_checked()
     expect(assign).not_to_be_checked()
     page.keyboard.press("Tab")
@@ -153,10 +153,14 @@ def verify(page, employee, desktop, key, tenant, project):
     expect(assign).to_be_focused()
     assign.press("Space")
     expect(assign).to_be_checked()
+    recovery = controls.get_by_role("checkbox", name="将补查范围从 3 天延长至 30 天")
+    expect(recovery).not_to_be_checked()
+    recovery.check()
+    expect(controls).to_contain_text("不会补派旧任务")
     check_layout(page, controls)
     enable = click_post(page, button(controls, "授权并开启"), path)
     body = enable.request.post_data_json
-    assert body["confirmed"] and body["enabled"] and body["autoAssign"] and not body["allowModel"]
+    assert body["confirmed"] and body["enabled"] and body["autoAssign"] and not body["allowModel"] and body["recover"]
     expect(summary).to_contain_text("已开启")
     assert member.post(path, data=body).status == 403
     assert not member.get(devices).json().get("bindings")
@@ -169,6 +173,17 @@ def verify(page, employee, desktop, key, tenant, project):
     assert rule["since"] and scope["dates"] and SERIES not in str(scope)
     assert page.request.get(base + "/meetings").json()["total"] == 0
     print("PASS one owner grant restricted to the series, no retroactive import", flush=True)
+    assert state()["recover"] and not state().get("checkedAt")
+    desktop.headers["X-Databuddy-Series"] = "2"
+    failed = desktop.call("series")
+    assert desktop.call("series/checked", scanId=failed["scanId"], success=False)["accepted"]
+    assert state()["checkFailedAt"] and not state().get("checkedAt")
+    expect(controls).to_contain_text("上次检查未完成", timeout=20000)
+    retry = desktop.call("series")
+    assert desktop.call("series/checked", scanId=retry["scanId"], success=True)["accepted"]
+    assert state()["checkedAt"] and not state().get("checkFailedAt")
+    expect(controls).to_contain_text("最近检查成功", timeout=20000)
+    print("PASS explicit catch-up consent, unsuccessful check and successful device receipt", flush=True)
 
     # The assignee's workbench is open before any meeting finishes.
     with employee.expect_response(lambda r: "/api/teamops/inbox?" in r.url) as initial:

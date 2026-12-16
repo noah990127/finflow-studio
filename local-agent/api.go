@@ -98,6 +98,9 @@ func (a *API) post(ctx context.Context, path string, payload, response any) erro
 		return errServer
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if path == "/series" {
+		req.Header.Set("X-Databuddy-Series", "2")
+	}
 	if path != "/pair" {
 		req.Header.Set("Authorization", a.auth)
 	}

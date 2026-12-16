@@ -58,7 +58,8 @@ class TeamPlaybooksTest extends TeamDatabaseTest {
 
     void transition(String action) {
         var fields = Map.of("version",task.version,"action",action,"confirmed",true,"requestId",key(),
-                "note",action.equals("SUBMIT") ? "个人提交段落" : "任务记录","noEvidenceReason","现场核对");
+                "note",action.equals("SUBMIT") ? "个人提交段落" : "任务记录","noEvidenceReason","现场核对",
+                "reason",action.equals("RETURN") ? "检查未通过" : "");
         task = tasks.act(tenant,task.id,json.convertValue(fields,TaskModels.Command.class)).task();
     }
     void accept() {
@@ -162,6 +163,70 @@ class TeamPlaybooksTest extends TeamDatabaseTest {
             assertThat(entries("LIBRARY")).isEmpty();
             assertThatThrownBy(() -> books.act(tenant,item.id(),use)).isInstanceOf(AccessDeniedException.class);
         }
+    }
+
+    TaskModels.Input prefilled(String receipt, int version, String projectId, boolean confirmed) {
+        return new TaskModels.Input("来自方法的任务","私有补充",unit,projectId,null,List.of(),
+                owner,"default",List.of(),"P2",Instant.now().plusSeconds(86400),content.checks(),null,null,
+                key(),confirmed,null,"playbook",receipt+":"+version);
+    }
+
+    @Test void onlyConfirmedTasksCountAndFeedbackStaysWithEdition() {
+        accept();
+        var original = task;
+        var edition = books.submit(tenant,proposal(0,true)).getBody();
+        var prefill = action(edition,"TASK");
+        var receipt = books.act(tenant,edition.id(),prefill).getBody().prefillId();
+        assertThat(receipt).isNotBlank();
+        assertThat(books.act(tenant,edition.id(),prefill).getBody().prefillId()).isEqualTo(receipt);
+        assertThat(entries("LIBRARY").getFirst().prefillId()).isNull();
+        var create = prefilled(receipt,1,project,false);
+        task = tasks.create(tenant,create).task();
+        assertThat(tasks.create(tenant,create).task().id).isEqualTo(task.id);
+        assertThatThrownBy(() -> tasks.create(tenant,prefilled(receipt,1,project,true))).hasMessageContaining("已创建");
+        assertThat(books.list(tenant,project,"LIBRARY","",1).getBody().outcomes().get(edition.id()).tasks()).isZero();
+        transition("CONFIRM");
+        try (var user = ActorContext.bind(owner)) { transition("CLAIM"); transition("SUBMIT"); }
+        for (int i=0; i<2; i++) {
+            transition("RETURN");
+            try (var user = ActorContext.bind(owner)) { transition("SUBMIT"); }
+        }
+        transition("ACCEPT");
+        var another = books.act(tenant,edition.id(),action(edition,"TASK")).getBody();
+        task = tasks.create(tenant,prefilled(another.prefillId(),1,project,true)).task();
+        accept();
+        task = original;
+        var second = books.submit(tenant,proposal(1,true)).getBody();
+        var page = books.list(tenant,project,"HISTORY","",1).getBody();
+        var result = page.outcomes().get(edition.id());
+        assertThat(result.averageSeconds()).isNotNull().isNotNegative();
+        assertThat(result).isEqualTo(new Outcomes(2,0,2,1,0,1,2,result.averageSeconds()));
+        assertThat(page.outcomes().get(second.id()).tasks()).isZero();
+        assertThat(json.writeValueAsString(page.outcomes())).doesNotContain(receipt,"私有补充",owner,"个人提交段落");
+        try (var user = ActorContext.bind(reader)) {
+            assertThat(books.list(tenant,project,"LIBRARY","",1).getBody().outcomes()).isEmpty();
+        }
+    }
+
+    @Test void prefillIsBoundToActorProjectAndPublishedEditionEvenOnDraftConfirmation() {
+        accept();
+        var edition = books.submit(tenant,proposal(0,true)).getBody();
+        var receipt = books.act(tenant,edition.id(),action(edition,"TASK")).getBody().prefillId();
+        String other = org.project(tenant,new EditProject("","另一个项目",unit,"default","目标","ACTIVE",List.of(owner),
+                null,null,List.of(),0,0,key(),true)).id();
+        assertThatThrownBy(() -> tasks.create(tenant,prefilled(receipt,1,other,true))).hasMessageContaining("失效");
+        assertThatThrownBy(() -> tasks.create(tenant,prefilled(receipt,2,project,true))).hasMessageContaining("失效");
+        assertThatThrownBy(() -> tasks.create(tenant,prefilled(edition.id(),1,project,true))).hasMessageContaining("失效");
+        try (var user = ActorContext.bind(reader)) {
+            assertThatThrownBy(() -> tasks.create(tenant,prefilled(receipt,1,project,true))).isInstanceOf(AccessDeniedException.class);
+        }
+        var draft = tasks.create(tenant,prefilled(receipt,1,project,false)).task();
+        var unused = books.act(tenant,edition.id(),action(edition,"TASK")).getBody().prefillId();
+        books.submit(tenant,proposal(1,true));
+        assertThatThrownBy(() -> tasks.create(tenant,prefilled(unused,1,project,true))).hasMessageContaining("失效");
+        task = draft;
+        assertThatThrownBy(() -> transition("CONFIRM")).hasMessageContaining("失效");
+        assertThat(books.list(tenant,project,"HISTORY","",1).getBody().outcomes().get(edition.id()).tasks()).isZero();
     }
 
     @Test void unsafeOrUnconfirmedContentCannotEnterReviewOrAudit() {

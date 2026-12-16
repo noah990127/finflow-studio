@@ -43,7 +43,8 @@ public class AuthController {
 
     @GetMapping("/me")
     UserResponse me() {
-        return new UserResponse(ActorContext.current(), accounts.admin(ActorContext.current()));
+        return new UserResponse(ActorContext.current(), accounts.admin(ActorContext.current()),
+                accounts.enterprise(ActorContext.current()));
     }
 
     @PostMapping("/logout")
@@ -83,5 +84,9 @@ public class AuthController {
     }
 
     record LoginRequest(@NotBlank String username, @NotBlank String password) { }
-    public record UserResponse(String username, boolean admin) { }
+    public record UserResponse(String username, boolean admin,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+            boolean enterprise) {
+        UserResponse(String username, boolean admin) { this(username,admin,false); }
+    }
 }

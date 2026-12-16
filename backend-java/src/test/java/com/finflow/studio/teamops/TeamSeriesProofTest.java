@@ -51,6 +51,24 @@ class TeamSeriesProofTest {
         assertThat(verifier.verify(assertion,"dept","mgr","job-1","m1","s1",HELD,"周会",TEXT.strip())).isNull();
     }
 
+    @Test void speakerLinesAreProjectBoundDistinctAndAttested() throws Exception {
+        String payload=PAYLOAD.replace("version\":1","version\":2")
+                .replace("[3]","[],\"projectId\":\"p1\",\"verifiedSpeakerLines\":{\"peer\":[3]}");
+        String assertion=sign(payload);
+        assertThat(verifier.verify(assertion,"dept","mgr","job-1","m1","s1",HELD,"周会",TEXT,"p1").speakers())
+                .containsExactly(java.util.Map.entry(3,"peer"));
+        assertThat(verify(verifier,assertion)).isNull();
+        assertThat(verifier.verify(assertion,"dept","mgr","job-1","m1","s1",HELD,"周会",TEXT,"other")).isNull();
+        assertThat(verifier.verify(assertion,"dept","mgr","job-2","m1","s1",HELD,"周会",TEXT,"p1")).isNull();
+        for (String bad:List.of(payload.replace("[]","[3]"),payload.replace("[3]","[3,3]"),
+                payload.replace("[3]","[2]"),payload.replace("[3]","[true]"),
+                payload.replace("[3]","[\"3\"]"),payload.replace("[3]","[]"),
+                payload.replace("[3]","[3],\"peer\":[1]"),payload.replace("\"peer\":","\"absent\":"),
+                payload.replace("\"peer\"","\"mgr\""),payload.replace("version\":2","version\":1"))) {
+            assertThat(verifier.verify(sign(bad),"dept","mgr","job-1","m1","s1",HELD,"周会",TEXT,"p1")).isNull();
+        }
+    }
+
     @Test void freshlySignedChangesToScopeInstanceOrContentCannotReplay() throws Exception {
         for (String part : List.of("dept","mgr","job-1","m1","s1","周会","10:00:00", TeamDevices.hash(TEXT))) {
             assertThat(verify(verifier,sign(PAYLOAD.replace(part,"other")))).as(part).isNull();

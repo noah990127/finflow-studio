@@ -1,0 +1,198 @@
+package com.finflow.studio.auth;
+
+import com.auth0.jwt.JWT;
+import com.auth0.jwt.algorithms.Algorithm;
+import com.finflow.studio.teamops.TeamDatabaseTest;
+import com.finflow.studio.teamops.EnterprisePolicy;
+import com.finflow.studio.teamops.TeamDevices;
+import com.finflow.studio.teamops.TeamOrgService;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:oidc;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "finflow.auth.enabled=true","finflow.storage.root=./target/oidc","finflow.auth.sso-file="})
+@AutoConfigureMockMvc
+class OidcLoginTest extends TeamDatabaseTest {
+    private static final String ISSUER="https://idp.example.test";
+    private static final String CLIENT="studio";
+    private static final String CALLBACK="https://studio.example.test/api/auth/sso/callback";
+    private static final String SSO="/api/auth/sso/";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String SECRET=UUID.randomUUID().toString();
+    private final java.security.KeyPair key = keys();
+    @Autowired OidcAccounts managed;
+    @Autowired FixedAccountService accounts;
+    @Autowired SessionTokenService sessions;
+    @Autowired JdbcTemplate db;
+    @Autowired MockMvc mvc;
+    @Autowired TeamDevices devices;
+    @Autowired TeamOrgService org;
+
+    private static java.security.KeyPair keys() {
+        try {
+            var generator=KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            return generator.generateKeyPair();
+        } catch (Exception ex) { throw new IllegalStateException(ex); }
+    }
+
+    private OidcProvider.Config config(OidcProvider.Identity... identities) {
+        return new OidcProvider.Config(ISSUER,CLIENT,SECRET,ISSUER+"/authorize",ISSUER+"/token",CALLBACK,
+                Base64.getEncoder().encodeToString(key.getPublic().getEncoded()),List.of(identities));
+    }
+    private OidcProvider provider(OidcProvider.Identity... identities) throws Exception {
+        return new OidcProvider(config(identities),"bootstrap");
+    }
+    private String token(String issuer, String client, String user, Instant issued, Instant expires) {
+        return JWT.create().withIssuer(issuer).withAudience(client).withSubject(user)
+                .withIssuedAt(issued).withExpiresAt(expires).withClaim("nonce",OidcProvider.sha("nonce/"+SECRET))
+                .sign(Algorithm.RSA256((RSAPublicKey)key.getPublic(),(RSAPrivateKey)key.getPrivate()));
+    }
+
+    @Test void exactSubjectAudienceTimeNonceAndSignatureAreRequired() throws Exception {
+        var provider=provider(new OidcProvider.Identity("employee","ABC",false));
+        Instant now=Instant.now(),expiry=now.plusSeconds(60);
+        String ok=token(ISSUER,CLIENT,"ABC",now,expiry);
+        assertThat(provider.verify(ok,SECRET).username()).isEqualTo("employee");
+        assertThatThrownBy(()->provider.verify(ok,"different-tab")).isInstanceOf(RuntimeException.class);
+        for (var invalid: List.of(token(ISSUER,CLIENT,"abc",now,expiry), token(ISSUER,CLIENT,"default",now,expiry),
+                token(ISSUER,"other","ABC",now,expiry),token(ISSUER+"/other",CLIENT,"ABC",now,expiry),
+                token(ISSUER,CLIENT,"ABC",now.minusSeconds(301),expiry),
+                token(ISSUER,CLIENT,"ABC",now.minusSeconds(5),now.minusSeconds(1)),ok.substring(0,ok.length()-10)+"aaaa"))
+            assertThatThrownBy(()->provider.verify(invalid,SECRET)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test void rejectDefaultAdminAliasAndReusedSubjects() {
+        var user=new OidcProvider.Identity("tester","A",false);
+        for (String name : List.of("default","DEFAULT","bootstrap"))
+            assertThatThrownBy(()->provider(new OidcProvider.Identity(name,"A",true))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->provider(user,new OidcProvider.Identity("other","A",false))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->provider(user,new OidcProvider.Identity("TESTER","B",false))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void approvedAdoptionInvalidatesLocalLoginsSessionsAndResetLinksWithoutTakingOverAnotherUser() throws Exception {
+        var name="u"+UUID.randomUUID();
+        String reset;
+        try (var admin=ActorContext.bind("default")) {
+            accounts.accept(accounts.invite(name,false).token(),SECRET);
+            reset=accounts.invite(name,true).token();
+        }
+        String old=sessions.issue(name);
+        assertThatThrownBy(()->managed.reconcile(provider(new OidcProvider.Identity(name,"stable",false))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(accounts.authenticate(name,SECRET)).isTrue();
+        var provider=provider(new OidcProvider.Identity(name,"stable",true));
+        managed.reconcile(provider);
+        var grant=provider.verify(token(ISSUER,CLIENT,"stable",Instant.now(),Instant.now().plusSeconds(70)),SECRET);
+        String session=managed.issue(grant);
+        assertThat(sessions.verify(session)).isEqualTo(name);
+        assertThat(JWT.decode(session).getExpiresAtAsInstant()).isEqualTo(grant.expiresAt());
+        assertThat(accounts.authenticate(name,SECRET)).isFalse();
+        assertThatThrownBy(()->sessions.verify(old)).isInstanceOf(SecurityException.class);
+        assertThatThrownBy(()->accounts.accept(reset,SECRET)).isInstanceOf(IllegalArgumentException.class);
+        try (var admin=ActorContext.bind("default")) {
+            assertThatThrownBy(()->accounts.invite(name,true)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(()->managed.reconcile(provider(new OidcProvider.Identity(name,"different",true))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->managed.reconcile(provider(new OidcProvider.Identity("someone","stable",false))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(sessions.verify(session)).isEqualTo(name);
+        managed.reconcile(null);
+        assertThatThrownBy(()->sessions.verify(session)).isInstanceOf(SecurityException.class);
+        assertThatThrownBy(()->managed.issue(grant)).isInstanceOf(SecurityException.class);
+        try (var admin=ActorContext.bind("default")) {
+            assertThatThrownBy(()->accounts.setEnabled(name,true)).isInstanceOf(IllegalArgumentException.class);
+            managed.reconcile(provider);
+            assertThat(accounts.exists(name)).isFalse();
+            accounts.setEnabled(name,true);
+            assertThat(sessions.verify(managed.issue(grant))).isEqualTo(name);
+            assertThatThrownBy(()->sessions.verify(session)).isInstanceOf(SecurityException.class);
+        }
+    }
+
+    @Test void oldSharedGrantAndEmployeeMappingsStopWorkingWhilePersonalAndAdminAccessRemain() throws Exception {
+        Path mapping=Files.createTempFile("people",".json");
+        try (var ignored=ActorContext.bind("default")) {
+            managed.reconcile(null);
+            var tenant=org.create(new TeamOrgService.CreateTenant("研发",UUID.randomUUID().toString(),true)).id();
+            var secret=OidcProvider.sha(UUID.randomUUID().toString());
+            var req=new TeamDevices.Enrol(devices.pairing(tenant,"CLI").code(),"电脑",secret,List.of("LIST","IMPORT"),List.of(),"CLI");
+            var paired=devices.pair(req);
+            devices.approve(tenant,paired.deviceId(),paired.fingerprint());
+            String header="Bearer "+paired.deviceId()+"."+secret;
+            assertThat(devices.status(header,false)).isEqualTo("ACTIVE");
+            String local="u"+UUID.randomUUID();
+            accounts.accept(accounts.invite(local,false).token(),SECRET);
+            Files.writeString(mapping,"""
+                    {"tenants":{"org":{"people":{"default":{"employeeId":"shared"},"%s":{"employeeId":"local"},
+                        "named-employee":{"employeeId":"mapped"}}}}}
+                    """.formatted(local));
+            var policy=new EnterprisePolicy(mapping.toString(),JSON,managed);
+            assertThat(policy.employeeId("org","default")).isEqualTo("shared");
+            managed.reconcile(provider(new OidcProvider.Identity("named-employee","named",false)));
+            assertThat(accounts.admin("default")).isTrue();
+            assertThat(accounts.authenticate(local,SECRET)).isTrue();
+            assertThatThrownBy(()->devices.pairing(tenant,"CLI")).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->devices.status(header,false)).isInstanceOf(SecurityException.class);
+            assertThatThrownBy(()->policy.employeeId("org","default")).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->policy.username("org","shared")).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->policy.employeeId("org",local)).isInstanceOf(AccessDeniedException.class);
+            assertThat(policy.username("org","mapped")).isEqualTo("named-employee");
+            managed.reconcile(null);
+            assertThatThrownBy(()->devices.status(header,false)).isInstanceOf(SecurityException.class);
+        } finally { Files.deleteIfExists(mapping); }
+    }
+
+    @Test void disabledByDefaultAndLoginStateIsConsumedExactlyOnce() throws Exception {
+        mvc.perform(get(SSO+"status")).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
+        mvc.perform(post(SSO+"start").header("X-Studio-Login","1")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+        Path path=Files.createTempFile("oidc-test",".json");
+        try {
+            Files.write(path,JSON.writeValueAsBytes(config(new OidcProvider.Identity("sso-only","other",false))));
+            var controller=new OidcController(managed,db,path.toString(),true,true,SECRET.repeat(2),"default",SECRET);
+            var response=new org.springframework.mock.web.MockHttpServletResponse();
+            URI url=URI.create(controller.start(response).get("url"));
+            assertThat(url.getQuery()).contains("scope=openid","code_challenge_method=S256","nonce=").doesNotContain(SECRET);
+            var state=url.getQuery().split("&state=")[1].split("&")[0];
+            var cookie=response.getCookie("__Host-STUDIO_OIDC");
+            assertThat(cookie.getSecure()).isTrue();
+            assertThat(cookie.isHttpOnly()).isTrue();
+            var request=new org.springframework.mock.web.MockHttpServletRequest();
+            request.setParameter("state",state);
+            request.setParameter("error","access_denied");
+            request.setCookies(new Cookie(cookie.getName(),"X".repeat(43)));
+            controller.callback(request,response);
+            assertThat(db.queryForObject("select count(*) from auth_oidc_challenge",Integer.class)).isOne();
+            request.setCookies(cookie);
+            controller.callback(request,response);
+            assertThat(db.queryForObject("select count(*) from auth_oidc_challenge",Integer.class)).isZero();
+            assertThat(response.getHeader("Location")).isEqualTo("/#/sso-error");
+            assertThat(response.getCookie(AuthController.COOKIE_NAME)).isNull();
+            assertThat(accounts.admin("sso-only")).isFalse();
+            assertThat(accounts.authenticate("sso-only",SECRET)).isFalse();
+        } finally { Files.deleteIfExists(path); }
+    }
+}

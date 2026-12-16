@@ -50,6 +50,26 @@ def download(page, link):
     return data
 
 
+def authorize_counts(page, desk, args, tag):
+    if not args.check_project_tools:
+        return
+    summary = desk.locator(".project-tool summary")
+    summary.focus()
+    summary.press("Enter")
+    choice = desk.get_by_label("授权项目统计", exact=True)
+    expect(choice).to_have_value("")
+    expect(desk.locator(".project-tool")).to_contain_text("验收项目")
+    choice.focus()
+    assert choice.evaluate("e => document.activeElement === e && parseFloat(getComputedStyle(e).fontSize) >= 14")
+    choice.select_option("project.get_objective_risks" if tag == "personal" else "team.get_overview")
+    expect(summary).to_contain_text("量化目标" if tag == "personal" else "交付与风险")
+    expect(desk.get_by_label("自动提交验收", exact=True)).not_to_be_visible()
+    crew["check_view"](page, tag + "-counts", args.screenshots)
+    if tag == "SUBMIT":
+        choice.select_option("")
+        expect(desk.get_by_label("自动提交验收", exact=True)).not_to_be_checked()
+
+
 def start_and_check(page, lead, args, tag):
     desk = dialog(page, "AI 成员协作")
     crew["check_view"](page, tag + "-ready", args.screenshots)
@@ -62,6 +82,8 @@ def start_and_check(page, lead, args, tag):
     run_id = response.json()["id"]
     route = path + "/" + run_id
     denied(lead.request.get(route))
+    if args.check_project_tools:
+        denied(lead.request.get(path + "/project-tools"))
     denied(lead.request.post(route + "/submit", data={"confirmed": True}))
     try:
         crew["expect_finished"](desk)
@@ -74,6 +96,18 @@ def start_and_check(page, lead, args, tag):
     assert result["outputs"][0].strip() and result["crew"]["roles"][0]["name"] == MEMBER
     work = result["work"]
     assert work["log"] and work["phase"] and work["output"]["version"] >= 1
+    if args.check_project_tools and tag != "SUBMIT":
+        receipt = work["receipt"]
+        assert receipt["projectName"] == "验收项目" and receipt["traceId"]
+        assert work["report"]["access"] == "MEMBER"
+        assert ("待填报 0 项" if tag == "personal" else "可见正式任务 1 项") in receipt["summary"]
+        assert all(value not in receipt["summary"] for value in ("验收项目", "alice", "复核验收清单", PRIVATE))
+        desk.locator("details summary").filter(has_text="核对项目统计").click()
+        expect(desk).to_contain_text(receipt["traceId"])
+        crew["check_view"](page, tag + "-receipt", args.screenshots)
+        print("PASS " + tag + " explicit project tool, aggregate-only result and private receipt", flush=True)
+    else:
+        assert not work.get("report") and not work.get("receipt")
     output = work["output"]
     artifact = route + "/artifact"
     link = desk.get_by_role("link", name="下载 Word", exact=True)
@@ -126,6 +160,7 @@ def personal_work(page, lead, args):
     select = desk.get_by_label("选择授权资料", exact=True)
     expect(select.locator("option:checked")).to_have_text("仅用任务文字")
     select.select_option(label=f"{FILE} · 第 {ref['version']} 版")
+    authorize_counts(page, desk, args, "personal")
     route, command, work, _ = start_and_check(page, lead, args, "personal")
     assert route.startswith(f"/api/assistant/sessions/{session}/crew-runs/")
     assert command["source"] == ref and not command.get("target")
@@ -171,6 +206,7 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     desk = dialog(page, "AI 成员协作")
     auto = desk.get_by_label("自动提交验收", exact=True)
     expect(auto).not_to_be_checked()
+    authorize_counts(page, desk, args, mode)
     if mode == "SUBMIT":
         auto.check()
     assert admin.call(task_path)["task"]["version"] == task["version"]
@@ -318,6 +354,7 @@ def main():
     parser.add_argument("--worker-url", required=True, help="Local Worker URL, e.g. http://127.0.0.1:17494")
     parser.add_argument("--model-url", required=True, help="Loopback model in that Worker, e.g. http://127.0.0.1:17493/v1")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--check-project-tools", action="store_true", help="Also verify scoped project tools and receipts")
     parser.add_argument("--check-calculator", action="store_true", help="Also require model/tool round-trip and percentage")
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():

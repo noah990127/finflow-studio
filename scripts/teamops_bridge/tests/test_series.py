@@ -57,6 +57,29 @@ class SeriesSignerTests(unittest.TestCase):
         self.fields.update(transcript="😀" * 30_000, verified_host_lines=[1], title="😀" * 100)
         self.assertTrue(sign_series(sign=key.sign, **self.fields))
 
+    @unittest.skipUnless(find_spec("cryptography"), "cryptography required for Ed25519 round trip")
+    def test_version_two_only_for_disjoint_verified_speakers_and_project(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.generate()
+        event = transcript_fields("e1", [(None, "leader：未知"), ("e2", "\r\n请张三跟进成本。")],
+                                  speaker_employee_ids=["e2"])
+        self.assertEqual(event["verifiedSpeakerLines"], {"e2": [3]})
+        self.fields.update(transcript=event["transcript"], participants=["leader", "peer"], verified_host_lines=[],
+                           verified_speaker_lines={"leader": [3]}, project_id="p1")
+        payload, signature = sign_series(sign=key.sign, **self.fields).split(".")
+        key.public_key().verify(decode(signature), payload.encode("ascii"))
+        data = json.loads(decode(payload))
+        self.assertEqual(data["version"], 2)
+        self.assertEqual(data["projectId"], "p1")
+        self.assertEqual(data["verifiedSpeakerLines"], {"leader": [3]})
+        for bad in ({"project_id": None}, {"verified_host_lines": [3]}, {"verified_speaker_lines": {}},
+                    {"verified_speaker_lines": {"peer": [1], "leader": [1]}}, {"verified_speaker_lines": {"mgr": [1]}},
+                    {"verified_speaker_lines": {"other": [1]}}, {"verified_speaker_lines": {"peer": [True]}},
+                    {"verified_speaker_lines": {"peer": [2]}}):
+            with self.assertRaises(BridgeError):
+                sign_series(sign=key.sign, **(self.fields | bad))
+
     def test_reject_malformed_values_before_signing(self):
         calls = []
 

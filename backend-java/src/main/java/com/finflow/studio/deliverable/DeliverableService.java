@@ -46,13 +46,39 @@ public class DeliverableService {
 
     @Transactional
     public Response create(CreateRequest request) {
+        return saveRendered(render(request));
+    }
+
+    /** Opaque, in-memory worker result. An executor can render before locking its run for publication. */
+    public static final class Rendered {
+        private final CreateRequest request;
+        private final String format;
+        private final Map<String, Object> payload;
+        private final byte[] bytes;
+
+        private Rendered(CreateRequest request, String format, Map<String,Object> payload, byte[] bytes) {
+            this.request=request;
+            this.format=format;
+            this.payload=payload;
+            this.bytes=bytes;
+        }
+    }
+
+    public Rendered render(CreateRequest request) {
         projects.get(request.projectId());
         var format = normalizeFormat(request.format());
         if ("csv".equals(format)) throw new IllegalArgumentException("CSV 输出件需要导入已有表格文件");
         var payload = buildPayload(request);
         var generated = worker.generateDeliverableArtifact(format, payload);
-        var bytes = generated.content();
         payload.put("validation_report", generated.quality());
+        return new Rendered(request,format,payload,generated.content());
+    }
+
+    @Transactional
+    public Response saveRendered(Rendered rendered) {
+        var request = rendered.request;
+        var format = rendered.format;
+        projects.get(request.projectId());
         var newResource = request.resourceId() == null || request.resourceId().isBlank();
         var resourceId = newResource ? UUID.randomUUID().toString() : request.resourceId();
         var now = Instant.now();
@@ -76,14 +102,22 @@ public class DeliverableService {
             jdbc.sql("update deliverable_resource set name = :name, current_version = :version, updated_at = :now where id = :id")
                     .param("name", request.title()).param("version", version).param("now", now).param("id", resourceId).update();
         }
-        var stored = store(request.projectId(), resourceId, version, request.title(), format, bytes);
+        var stored = store(request.projectId(), resourceId, version, request.title(), format, rendered.bytes);
+        // A new UUID is never shared with an older version. Only remove it on a definite rollback.
+        if (newResource && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCompletion(int status) {
+                    if (status == STATUS_ROLLED_BACK) blobStore.delete(stored.location());
+                }
+            });
+        }
         jdbc.sql("""
                 insert into deliverable_version(id, resource_id, version_number, storage_path, size_bytes,
                     checksum, source_spec_json, created_at)
                 values (:id, :resourceId, :version, :path, :size, :checksum, :spec, :now)
                 """).param("id", UUID.randomUUID().toString()).param("resourceId", resourceId).param("version", version)
                 .param("path", stored.location()).param("size", stored.size()).param("checksum", stored.checksum())
-                .param("spec", writeJson(payload)).param("now", now).update();
+                .param("spec", writeJson(rendered.payload)).param("now", now).update();
         return get(resourceId);
     }
 

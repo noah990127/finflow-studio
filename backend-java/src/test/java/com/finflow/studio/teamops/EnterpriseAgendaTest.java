@@ -63,6 +63,7 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
                     "default":{"employeeId":"001","email":"host@example.test"},
                     "peer":{"employeeId":"002","email":"peer@example.test"},
                     "scheduler":{"employeeId":"004","email":"scheduler@example.test"},
+                    "leader":{"employeeId":"005","email":"leader@example.test"},
                     "former":{"employeeId":"003","email":"former@example.test"}}},
                   "other":{"welinkToken":"%s","people":{"default":{"employeeId":"001"}}}
                 }}
@@ -93,7 +94,7 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
                         values(?,'default','主持人','ADMIN','',true,1)
                         """).param(tenant).update();
             }
-            for (String user : List.of("peer", "former", "unmapped")) {
+            for (String user : List.of("peer", "former", "unmapped", "leader")) {
                 accounts.accept(accounts.invite(user, false).token(), "Agenda-test-password");
                 org.member("dept", new TeamOrgService.EditMember(user, user, "LEADER", "", "", List.of(), "",
                         true, List.of(), 0, "add-" + user, true));
@@ -310,6 +311,96 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
                 "陈静整理周报，林强准备会议纪要"))
             assertThat(EnterpriseAutoAssign.explicit(line,"peer",people)).as(line).isFalse();
         assertThat(EnterpriseAutoAssign.explicit("陈静跟进预算","peer",java.util.Map.of("peer","陈静","other","陈静"))).isFalse();
+    }
+
+    private TeamSpeakerGrants.Edit speakerEdit(String action,int version) {
+        return new TeamSpeakerGrants.Edit("default","leader",action,7,version,UUID.randomUUID().toString(),true);
+    }
+
+    private String spoken(String project,Instant held,String text) {
+        return """
+                {"externalId":"%s","hostEmployeeId":"001","participantEmployeeIds":["002","005"],
+                 "projectId":"%s","title":"专项会议","heldAt":"%s","timeZone":"Asia/Shanghai","consent":true,
+                 "transcript":"%s","verifiedHostLines":[],"verifiedSpeakerLines":{"005":[1]}}
+                """.formatted(UUID.randomUUID(),project,held,text);
+    }
+
+    @Test void projectGrantRequiresCurrentHostConsentAndVerifiedAttendingSpeaker(
+            @Autowired TeamSpeakerGrants grants,@Autowired EnterpriseAutoAssign rules) throws Exception {
+        String p=project("","default",""),other=project("","default","");
+        String text="leader：请@peer 跟进产能评估。";
+        try (var ignored=ActorContext.bind("peer")) {
+            assertThatThrownBy(()->grants.edit("dept",p,speakerEdit("NOMINATE",0))).isInstanceOf(AccessDeniedException.class);
+        }
+        Instant before;
+        try (var ignored=ActorContext.bind("default")) {
+            assertThat(grants.read("dept",p).speakers()).contains("leader").doesNotContain("unmapped","default");
+            for (String id:List.of(p,other))
+                rules.edit("dept",new EnterpriseAutoAssign.Edit("",id,true,2,"提交评估",0,UUID.randomUUID().toString(),true));
+            var nomination=speakerEdit("NOMINATE",0);
+            grants.edit("dept",p,nomination);
+            grants.edit("dept",p,nomination);
+            assertThat(grants.read("dept",p).grants().getFirst().state()).isEqualTo("PENDING");
+            before=Instant.now();
+        }
+        String pending=spoken(p,before,text);
+        assertThat(post(MEETINGS,WELINK,pending,200).get("assignedCount").asInt()).isZero();
+        try (var ignored=ActorContext.bind("leader")) {
+            assertThatThrownBy(()->grants.edit("dept",p,speakerEdit("ACCEPT",1))).isInstanceOf(AccessDeniedException.class);
+        }
+        try (var ignored=ActorContext.bind("default")) {
+            grants.edit("dept",p,speakerEdit("ACCEPT",1));
+            assertThat(grants.read("dept",p).grants().getFirst().state()).isEqualTo("ACTIVE");
+            assertThatThrownBy(()->grants.edit("dept",p,speakerEdit("REVOKE",1))).isInstanceOf(IllegalStateException.class);
+        }
+        var now=Instant.now();
+        for (String check:List.of(pending,spoken(p,before,text),spoken(other,now,text),
+                spoken(p,now,text).replace(",\"005\"]","]"),
+                spoken(p,now,text).replace("\"005\":[1]","\"005\":[true]"),
+                spoken(p,now,text).replace("\"005\":[1]","\"005\":[1,1]"),
+                spoken(p,now,text).replace("Lines\":[]","Lines\":[1]"),
+                spoken(p,now,text.replace("leader","主持人")),spoken(p,now,text+"\\n更正，刚才说错了。"),
+                spoken(p,now,text.replace("leader：","据说由")),spoken(p,now,"转述如下\\n"+text).replace("[1]","[2]"),
+                spoken(p,now,"leader：请@leader 跟进预算。"))) {
+            assertThat(post(MEETINGS,WELINK,check,200).get("assignedCount").asInt()).as(check).isZero();
+        }
+        Instant slot=Instant.now();
+        String valid=spoken(p,slot,text+"\\n内部评估细节");
+        post(MEETINGS,WELINK,valid.replace("\"005\":[1]","\"005\":[2],\"005\":[1]"),400);
+        post(MEETINGS,WELINK,valid.replace("\"verifiedHostLines\":[]","\"verifiedHostLines\":[1],\"verifiedHostLines\":[]"),400);
+        var receipt=post(MEETINGS,WELINK,valid,200);
+        assertThat(receipt.get("assignedCount").asInt()).isOne();
+        assertThat(post(MEETINGS,WELINK,valid,200).get("replayed").asBoolean()).isTrue();
+        assertThat(post(MEETINGS,WELINK,spoken(p,slot,"请@peer 整理用户访谈。"),200).get("assignedCount").asInt()).isZero();
+        var id=receipt.get("meetingId").asString();
+        String taskId;
+        try (var ignored=ActorContext.bind("default")) {
+            taskId=meetings.detail("dept",id).linkedTasks.values().iterator().next();
+            grants.edit("dept",p,speakerEdit("REVOKE",2));
+            assertThat(grants.read("dept",p).grants().getFirst().state()).isEqualTo("REVOKED");
+        }
+        try (var ignored=ActorContext.bind("peer")) {
+            var detail=tasks.detail("dept",taskId);
+            assertThat(detail.task().reviewer).isEqualTo("default");
+            assertThat(detail.task().owner).isEqualTo("peer");
+            assertThat(detail.source()).containsEntry("verifiedSpeaker","leader").containsEntry("grantVersion",2)
+                    .containsEntry("authorizingHost","default").containsEntry("speakerLine",1);
+            assertThat(detail.source().toString()).doesNotContain("内部评估细节","employeeId");
+        }
+        String next="请@peer 整理用户访谈。";
+        assertThat(post(MEETINGS,WELINK,spoken(p,Instant.now(),next),200).get("assignedCount").asInt()).isZero();
+        try (var ignored=ActorContext.bind("default")) {
+            grants.edit("dept",p,speakerEdit("NOMINATE",3));
+            grants.edit("dept",p,speakerEdit("ACCEPT",4));
+            rules.edit("dept",new EnterpriseAutoAssign.Edit("",p,false,2,"提交评估",1,UUID.randomUUID().toString(),true));
+        }
+        assertThat(post(MEETINGS,WELINK,spoken(p,Instant.now(),next),200).get("assignedCount").asInt()).isZero();
+        try (var ignored=ActorContext.bind("default")) {
+            rules.edit("dept",new EnterpriseAutoAssign.Edit("",p,true,2,"提交评估",2,UUID.randomUUID().toString(),true));
+            jdbc.sql("update team_speaker_grant set expires_at=current_timestamp where project_id=?").param(p).update();
+            assertThat(grants.read("dept",p).grants().getFirst().state()).isEqualTo("EXPIRED");
+        }
+        assertThat(post(MEETINGS,WELINK,spoken(p,Instant.now(),next),200).get("assignedCount").asInt()).isZero();
     }
 
     @Test void onlyVerifiedDirectivesAfterOptInAssignOnceWithoutPublishingPrivateMinutes() throws Exception {

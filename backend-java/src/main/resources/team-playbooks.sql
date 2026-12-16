@@ -17,3 +17,7 @@ create table if not exists team_playbook (
     foreign key(tenant_id,reviewer) references team_member(tenant_id,username)
 );
 create index if not exists team_playbook_library on team_playbook(tenant_id,project_id,state,created_at);
+
+-- Edition feedback uses existing event provenance and the original tasks, without shadow task records.
+create index if not exists team_playbook_task_source on team_task(tenant_id,source_type,source_id);
+create index if not exists team_playbook_plans on team_execution(tenant_id,method_id);

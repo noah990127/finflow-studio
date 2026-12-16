@@ -1,0 +1,12 @@
+# Optional overlay. Keep the confidential OIDC client configuration outside the checkout.
+services:
+  java-api:
+    environment:
+      FINFLOW_AUTH_SSO_FILE: /opt/databuddy/auth/oidc.json
+    volumes:
+      - type: bind
+        source: ${FINFLOW_AUTH_SSO_FILE:?Set absolute path to the protected OIDC configuration}
+        target: /opt/databuddy/auth/oidc.json
+        read_only: true
+        bind:
+          create_host_path: false

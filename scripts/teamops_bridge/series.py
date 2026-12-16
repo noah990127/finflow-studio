@@ -13,7 +13,7 @@ from inspect import iscoroutinefunction
 import json
 import re
 
-from . import BridgeError, _LINE_BREAK, _check
+from . import BridgeError, _LINE_BREAK, _check, _check_speakers
 
 __all__ = ["sign_series"]
 
@@ -38,7 +38,8 @@ def _encode(value: bytes) -> bytes:
 
 def sign_series(*, sign: Callable[[bytes], bytes], tenant: str, host: str, job_id: str,
                 meeting_id: str, series_id: str, held_at: str, title: str, transcript: str,
-                participants: Sequence[str], verified_host_lines: Sequence[int]) -> str:
+                participants: Sequence[str], verified_host_lines: Sequence[int], project_id: str | None = None,
+                verified_speaker_lines: dict[str, list[int]] | None = None) -> str:
     """Sign verified metadata and the SHA-256 of the exact UTF-8 transcript.
 
     Supply a synchronous pure Ed25519 signer (e.g. an HSM callback). Only the
@@ -65,7 +66,9 @@ def sign_series(*, sign: Callable[[bytes], bytes], tenant: str, host: str, job_i
     _check(all(type(user) is str and _USER.fullmatch(user) for user in people)
            and len(set(people)) == len(people), "参会人账号无效或重复。")
     _check(_text(transcript, 60_000), "请核对最终转写的内容或长度。")
-    _check(type(verified_host_lines) in (list, tuple) and 1 <= len(verified_host_lines) <= 5000,
+    delegated = project_id is not None or verified_speaker_lines is not None
+    _check(type(verified_host_lines) in (list, tuple) and len(verified_host_lines) <= 5000
+           and (verified_host_lines or delegated),
            "请提供经过核验的主持人发言行号。")
     lines = list(verified_host_lines)
     raw = _LINE_BREAK.split(transcript.removeprefix("\ufeff"))
@@ -76,6 +79,11 @@ def sign_series(*, sign: Callable[[bytes], bytes], tenant: str, host: str, job_i
                   seriesId=series_id, heldAt=held_at, title=title,
                   transcriptSha256=sha256(transcript.encode("utf-8")).hexdigest(),
                   participants=people, verifiedHostLines=lines)
+    if delegated:
+        _check(_text(project_id, 64) and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", project_id),
+               "请核对项目编号。")
+        _check_speakers(verified_speaker_lines, project_id, host, people, lines, raw)
+        claims.update(version=2, projectId=project_id, verifiedSpeakerLines=verified_speaker_lines)
     payload = _encode(json.dumps(claims, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     # One dot and the 86 unpadded base64url characters of an Ed25519 signature.
     _check(len(payload) + 87 <= 65_536, "会议签名凭据超过协议上限。")

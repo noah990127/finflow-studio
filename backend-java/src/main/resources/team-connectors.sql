@@ -44,3 +44,16 @@ create table if not exists team_host_rule (
     primary key(tenant_id,host,unit_id,project_id),
     foreign key(tenant_id,host) references team_member(tenant_id,username)
 );
+
+-- An administrator nominates a speaker for one host and one project. The host opts in separately.
+create table if not exists team_speaker_grant (
+    tenant_id varchar(64) not null, project_id varchar(64) not null, unit_id varchar(64) not null,
+    host varchar(64) not null, speaker varchar(64) not null, issuer varchar(64) not null,
+    binding_hash varchar(64) not null, state varchar(12) not null check(state in ('PENDING','ACTIVE','REVOKED')),
+    valid_from timestamp with time zone not null, expires_at timestamp with time zone not null, version integer not null,
+    primary key(tenant_id,project_id,host,speaker),
+    foreign key(tenant_id,project_id) references team_project(tenant_id,id),
+    foreign key(tenant_id,speaker) references team_member(tenant_id,username),
+    foreign key(tenant_id,host) references team_member(tenant_id,username),
+    foreign key(tenant_id,issuer) references team_member(tenant_id,username)
+);

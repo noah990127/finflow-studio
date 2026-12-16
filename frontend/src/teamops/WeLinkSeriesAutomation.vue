@@ -21,7 +21,7 @@ const locked = computed(() => busy.value || props.disabled || rule.value?.versio
 const issue = ref('')
 const changed = computed(() => {
   const current = rule.value, edited = draft.value
-  return current && edited && (current.allowModel !== edited.allowModel || current.autoAssign !== edited.autoAssign
+  return current && edited && (!!current.recover !== edited.recover || current.allowModel !== edited.allowModel || current.autoAssign !== edited.autoAssign
     || (edited.autoAssign && (current.days !== edited.days || current.criteria !== edited.criteria.trim())))
 })
 
@@ -73,9 +73,15 @@ async function save(enabled: boolean) {
       </div>
       <template v-if="rule.enabled">
         <p class="ux-caption">
-          {{ dateTime(rule.since) }} 起生效 · {{ rule.lastCheckAt ? '助手最近检查 ' + dateTime(rule.lastCheckAt) : '等待助手首次检查' }}
+          {{ dateTime(rule.since) }} 起生效
+          <span v-if="rule.checkedAt"> · 最近检查成功 {{ dateTime(rule.checkedAt) }}</span>
+          <span v-else-if="rule.lastCheckAt"> · 已领取检查计划，尚无成功回执</span>
+          <span v-else> · 等待助手首次检查</span>
+          <span v-if="rule.recover && rule.historyThrough"> · 本轮补查至 {{ rule.historyThrough }}</span>
         </p>
-        <p v-if="!device?.online" class="tf-alert">执行电脑离线，请登录电脑并确认桌面助手已启动。上线后可补查最近三天。</p>
+        <p v-if="!device?.online" class="tf-alert">执行电脑离线，请登录电脑并确认桌面助手已启动。上线后自动检查最近 {{ rule.recover ? 30 : 3 }} 天内已授权的场次。</p>
+        <p v-else-if="rule.checkFailedAt" class="tf-alert" role="status">上次检查未完成。请确认本机 WeLink 已登录、可查看会议。助手会自动重试。</p>
+        <p v-else-if="rule.lastCheckAt && !rule.reporting" class="tf-meta">此助手仅检查最近 3 天，更新助手可启用检查回执和延长补查。</p>
         <p v-else-if="!rule.lastCheckAt" class="tf-meta">请保持桌面助手在线。若几分钟后仍无检查记录，请更新助手。</p>
       </template>
       <p>开启或更新后，仅处理之后召开的本系列会议，单独绑定的场次除外。执行电脑在线且最终转写就绪后，助手自动导入转写，生成私密纪要和行动项。</p>
@@ -84,11 +90,11 @@ async function save(enabled: boolean) {
       </label>
       <label class="tf-check">
         <input v-model="draft.autoAssign" type="checkbox" :disabled="locked || !rule.assignmentAvailable"/>
-        自动派发主持人明确交办的任务
+        自动派发已核验的明确交办
       </label>
       <p v-if="!rule.assignmentAvailable" class="tf-meta">请管理员配置可信签名后再启用派单。仍可自动生成纪要。</p>
       <template v-if="draft.autoAssign">
-        <p class="tf-hint">核实你是主持人且明确交办后，任务会附上对应发言片段，进入该参会人的待办，由你验收。身份或负责人不明确时，留在纪要中供你核对。</p>
+        <p class="tf-hint">你主持的会议默认仅识别你的交办。也可在项目连接里授权其他参会人。核实发言后，任务附上对应片段，进入负责人的待办，由你验收。身份不明时留待核对。</p>
         <label class="tf-field">
           <span>未指定期限时，会议后几天截止（1 至 30 天）</span>
           <input v-model.number="draft.days" type="number" min="1" max="30" step="1" :disabled="locked"/>
@@ -98,6 +104,11 @@ async function save(enabled: boolean) {
           <textarea v-model="draft.criteria" rows="2" maxlength="240" :disabled="locked"/>
         </label>
       </template>
+      <label class="tf-check">
+        <input v-model="draft.recover" type="checkbox" :disabled="locked"/>
+        将补查范围从 3 天延长至 30 天
+      </label>
+      <p v-if="draft.recover" class="tf-meta">从本次授权生效后开始记录。超过 3 天窗口的会议只生成私密纪要草稿，不会补派旧任务。</p>
       <p v-if="!rule.enabled || changed" class="tf-meta">确认已获得本系列的转写处理授权后再保存。纪要发布仍需本人确认。</p>
       <p v-if="issue" class="tf-error" role="alert">{{ issue }}</p>
       <div class="tf-buttons">

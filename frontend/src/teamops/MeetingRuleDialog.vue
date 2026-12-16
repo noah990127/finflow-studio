@@ -72,6 +72,7 @@ async function save() {
           <input v-model="form.enabled" type="checkbox" :disabled="busy" /><strong>启用会后自动派单</strong>
         </label>
         <p class="tf-hint">你说“张三跟进预算复核”，系统核实是你发言且能唯一匹配到范围内的参会人张三后，任务会进入张三的个人待办，由你验收。其他建议留待核对。任务会附上对应的发言片段。完整纪要仍为私人草稿，不发送邮件。</p>
+        <p v-if="projectId" class="tf-meta">你在项目连接中另行授权的参会人也可交办，仍由你验收。</p>
         <template v-if="form.enabled">
           <label class="tf-field"><span>默认期限（自然日）</span>
             <input v-model.number="form.days" type="number" min="1" max="30" :disabled="busy" aria-label="默认期限（自然日）" />

@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.RateLimitException;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,12 +27,22 @@ class TeamSeriesAutomation {
                 @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed, int version,
                 @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean enabled,
                 @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean allowModel,
-                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean autoAssign, int days, String criteria) {}
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean autoAssign, int days, String criteria,
+                @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean recover) {
+        Edit(String requestId,boolean confirmed,int version,boolean enabled,boolean allowModel,
+             boolean autoAssign,int days,String criteria) {
+            this(requestId,confirmed,version,enabled,allowModel,autoAssign,days,criteria,false);
+        }
+    }
     record Status(boolean enabled,int version,boolean allowModel,boolean autoAssign,int days,String criteria,
                   Instant since,Instant lastCheckAt,Instant lastAt,String lastState,String meetingId,
-                  int assigned,boolean assignmentAvailable) {}
+                  int assigned,boolean assignmentAvailable,boolean recover,
+                  Instant checkedAt,Instant checkFailedAt,LocalDate historyThrough,boolean reporting) {}
     record Rule(String id,int version,String seriesHash,Instant since) {}
-    record Plan(List<Rule> rules,List<String> dates) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Plan(List<Rule> rules,List<String> dates,String scanId,List<String> historyBindings) {}
+    record Checked(String scanId,@JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean success) {}
+    private record Schedule(Rule rule,LocalDate extra) {}
     record Ready(String bindingId,int version,String meetingId,String seriesId,String title,Instant heldAt,Instant endedAt) {}
     private record Change(String device,String binding,Edit edit) {}
     private record Queued(String device,String binding,int version,String source) {}
@@ -69,7 +80,9 @@ class TeamSeriesAutomation {
                 row.getBoolean("auto_model"),row.getBoolean("auto_assign"),row.getInt("auto_days"),
                 row.getString("auto_criteria"),stamp(row,"auto_since"),stamp(row,"last_check"),stamp(row,"job_at"),
                 "SUCCEEDED".equals(state) ? blank(row.getString("auto_result")) : state,
-                blank(row.getString("meeting_id")),row.getInt("assigned"),canAssign);
+                blank(row.getString("meeting_id")),row.getInt("assigned"),canAssign,row.getBoolean("auto_recover"),
+                stamp(row,"scan_ok"),stamp(row,"scan_failed"),row.getObject("history_done",LocalDate.class),
+                row.getString("scan_id")!=null || row.getTimestamp("scan_ok")!=null || row.getTimestamp("scan_failed")!=null);
     }
 
     static void cancel(JdbcTemplate db,String binding) {
@@ -110,43 +123,102 @@ class TeamSeriesAutomation {
         cancel(db,bindingId);
         db.update("""
                 update team_device_binding set auto_enabled=?,auto_version=auto_version+1,auto_model=?,auto_assign=?,
-                  auto_days=?,auto_criteria=?,auto_since=?,last_check=null
+                  auto_days=?,auto_criteria=?,auto_since=?,last_check=null,auto_recover=?,
+                  scan_id=null,scan_day=null,scan_ok=null,scan_failed=null,history_done=null,history_round=null
                 where id=? and device_id=? and tenant_id=?
-                """,on,on && edit.allowModel(),assign,days,criteria,time(Instant.now()),bindingId,deviceId,tenant);
+                """,on,on && edit.allowModel(),assign,days,criteria,time(Instant.now()),on && edit.recover(),bindingId,deviceId,tenant);
         events.emit(tenant,edit.requestId(),"device",bindingId,on?"SERIES_ENABLED":"SERIES_PAUSED",
                 Map.of("device",deviceId,"version",rule.version()+1,"allowModel",on && edit.allowModel(),
-                        "autoAssign",assign,"days",days),List.of());
+                        "autoAssign",assign,"days",days,"recover",on && edit.recover()),List.of());
         devices.signal(deviceId,false);
     }
 
     // No titles, attendees, usernames, project names or other unbound meetings are needed to discover a match.
     @Transactional
-    public Plan plan(String auth) {
+    public Plan plan(String auth) { return plan(auth,false); }
+
+    // New clients acknowledge a complete pass. The three recent days keep priority, with at
+    // most one earlier date per pass. Sweep again the following day for late transcripts.
+    private LocalDate nextDay(ResultSet row, Instant since, LocalDate today) throws SQLException {
+        if (!row.getBoolean("auto_recover")) return null;
+        var complete=row.getObject("history_round", LocalDate.class);
+        if (today.equals(complete)) return null;
+        var done=row.getObject("history_done", LocalDate.class);
+        var first=since.atZone(zone).toLocalDate();
+        var date=first.isAfter(today.minusDays(29)) ? first : today.minusDays(29);
+        if (complete==null && done!=null && !date.isAfter(done)) date=done.plusDays(1);
+        return date.isBefore(today.minusDays(2)) ? date : null;
+    }
+
+    @Transactional
+    public Plan plan(String auth,boolean reporting) {
         var device=devices.authenticate(auth,true);
         cli(device);
         var owner=device.owner();
         try (var actor=ActorContext.bind(owner.actor())) {
             var scope=directory.scope(owner.tenant());
-            var rules=db.query("""
-                    select b.id,b.auto_version,b.source_hash,b.auto_since,b.unit_id,b.project_id
+            var now=Instant.now();
+            var today=now.atZone(zone).toLocalDate();
+            var schedules=db.query("""
+                    select b.id,b.auto_version,b.source_hash,b.auto_since,b.unit_id,b.project_id,
+                           b.auto_recover,b.history_done,b.history_round
                     from team_device_binding b join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
                     where b.tenant_id=? and b.device_id=? and b.binding_scope='SERIES' and b.auto_enabled=true
                       and p.status='ACTIVE' order by b.id
-                    """,(r,i)->scope.manages(r.getString(5),r.getString(6))
-                    ? new Rule(r.getString(1),r.getInt(2),r.getString(3),r.getTimestamp(4).toInstant()) : null,
-                    owner.tenant(),device.id()).stream().filter(Objects::nonNull).toList();
-            if (rules.isEmpty()) return new Plan(List.of(),List.of());
-            var now=Instant.now();
-            var today=now.atZone(zone).toLocalDate();
+                    """,(r,i)->{
+                        if (!scope.manages(r.getString(5),r.getString(6))) return null;
+                        var rule=new Rule(r.getString(1),r.getInt(2),r.getString(3),r.getTimestamp(4).toInstant());
+                        return new Schedule(rule,reporting ? nextDay(r,rule.since(),today) : null);
+                    },owner.tenant(),device.id()).stream().filter(Objects::nonNull).toList();
+            var rules=schedules.stream().map(Schedule::rule).toList();
+            if (rules.isEmpty()) return new Plan(List.of(),List.of(),null,null);
             var earliest=rules.stream().map(Rule::since).min(Instant::compareTo).orElseThrow().atZone(zone).toLocalDate();
             var dates=new ArrayList<String>();
             for (int i=0;i<3 && !today.minusDays(i).isBefore(earliest);i++) dates.add(today.minusDays(i).toString());
-            db.batchUpdate("update team_device_binding set last_check=? where id=?",rules,100,(ps,rule)->{
+            var extra=schedules.stream().map(Schedule::extra).filter(Objects::nonNull).min(LocalDate::compareTo).orElse(null);
+            var history=new ArrayList<String>();
+            if (extra!=null) dates.add(extra.toString());
+            String scan=reporting ? uuid() : null;
+            db.batchUpdate("""
+                    update team_device_binding set last_check=?,scan_id=?,scan_day=?
+                    where id=? and auto_version=? and auto_enabled=true
+                    """,schedules,100,(ps,s)->{
+                boolean recover=extra!=null && extra.equals(s.extra());
+                if (recover) history.add(s.rule().id());
                 ps.setTimestamp(1,time(now));
-                ps.setString(2,rule.id());
+                ps.setString(2,scan);
+                ps.setObject(3,recover ? extra : null, java.sql.Types.DATE);
+                ps.setString(4,s.rule().id());
+                ps.setInt(5,s.rule().version());
             });
-            return new Plan(rules,dates);
+            return new Plan(rules,dates,scan,history.isEmpty()?null:history);
         }
+    }
+
+    @Transactional
+    public void checked(String auth, Checked check) {
+        var device=devices.authenticate(auth,true);
+        cli(device);
+        check(check.scanId()!=null && check.scanId().length()==36 && check.success()!=null,"检查回执格式不正确");
+        var now=Instant.now();
+        var today=now.atZone(zone).toLocalDate();
+        // Never mark discovery as complete on lease issue, queue pressure, failed CLI or a late receipt.
+        int updated=db.update("""
+                update team_device_binding set
+                  scan_ok=case when ? then cast(? as timestamp with time zone) else scan_ok end,
+                  scan_failed=?,
+                  history_done=case when ? and scan_day is not null then scan_day else history_done end,
+                  history_round=case when ? and scan_day is not null then
+                    (case when scan_day=? then cast(? as date) else null end) else history_round end,
+                  scan_id=null,scan_day=null
+                where device_id=? and scan_id=? and auto_enabled=true and last_check>=?
+                """,check.success(),time(now),check.success()?null:time(now),check.success(),check.success(),
+                today.minusDays(3),today,device.id(),check.scanId(),time(now.minusSeconds(900)));
+        if (updated==0) throw new IllegalStateException("本次检查已失效");
+    }
+
+    private boolean recent(Instant held,Instant now) {
+        return !held.atZone(zone).toLocalDate().isBefore(now.atZone(zone).toLocalDate().minusDays(2));
     }
 
     private static boolean identifier(String id) {
@@ -163,8 +235,8 @@ class TeamSeriesAutomation {
                 && ready.title().chars().noneMatch(Character::isISOControl),"无效的周期会议");
         check(ready.heldAt()!=null && ready.endedAt()!=null && ready.endedAt().isAfter(ready.heldAt())
                 && !ready.endedAt().isAfter(now)
-                && !ready.heldAt().atZone(zone).toLocalDate().isBefore(now.atZone(zone).toLocalDate().minusDays(2)),
-                "仅处理最近三天已结束的会议");
+                && !ready.heldAt().atZone(zone).toLocalDate().isBefore(now.atZone(zone).toLocalDate().minusDays(29)),
+                "仅处理允许补查范围内已结束的会议");
         var item=new Item(ready.meetingId(),ready.title(),ready.heldAt(),ready.seriesId());
         String key=hash(tenant+"\n"+user.actor()+"\n"+item.id()+"\n"+item.heldAt());
         // Match the lock order used by manual imports, rule changes and revocation.
@@ -178,6 +250,13 @@ class TeamSeriesAutomation {
             var rule=b.automation();
             if (!rule.enabled() || rule.version()!=ready.version() || item.heldAt().isBefore(rule.since()))
                 throw new IllegalStateException("周期授权已变化或尚未生效");
+            if (!recent(item.heldAt(),now)) {
+                check(rule.recover() && Boolean.TRUE.equals(db.queryForObject("""
+                        select exists(select 1 from team_device_binding where id=? and device_id=? and auto_version=?
+                            and scan_day=? and scan_id is not null and last_check>=?)
+                        """,Boolean.class,b.id(),d.id(),rule.version(),item.heldAt().atZone(zone).toLocalDate(),
+                        time(now.minusSeconds(900)))),"请仅补查已授权的日期");
+            }
             // An occurrence exception, including one that became inaccessible, always wins.
             if (!index.permits(d.id(),item,b.id(),b.projectId(),b.unitId())) return;
             if (!db.queryForList("select 1 from team_device_job where source_hash=?",key).isEmpty()) return;
@@ -191,7 +270,7 @@ class TeamSeriesAutomation {
             }
             if (db.queryForObject("""
                     select count(*) from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
-                    """,Integer.class,d.id())>=12) return; // the next local scan will find it again
+                    """,Integer.class,d.id())>=12) throw new RateLimitException("本机导入队列已满，稍后自动重试");
             int version=bindings.projectVersion(tenant,b.projectId());
             if (version<1) throw TeamDirectory.denied();
             var id=uuid();
@@ -215,12 +294,14 @@ class TeamSeriesAutomation {
     // Verify the complete source, not speaker labels in plain text. Never store the relay assertion.
     TeamSeriesProof.Proof evidence(Device device,Work work,Item item,String text,String attestation) {
         String tenant=device.owner().tenant();
+        // Never dispatch stale instructions from an older recording discovered after a long absence.
+        if (!recent(item.heldAt(),Instant.now())) return null;
         if (!work.automatic() || attestation==null || !Boolean.TRUE.equals(db.queryForObject("""
                 select exists(select 1 from team_device_binding where id=? and device_id=? and auto_enabled=true
                     and auto_version=? and auto_assign=true)
                 """,Boolean.class,work.ruleId(),device.id(),work.ruleVersion()))) return null;
         var verified=proof.verify(attestation,tenant,device.owner().actor(),work.id(),item.id(),item.seriesId(),
-                item.heldAt(),item.title(),text);
+                item.heldAt(),item.title(),text,work.project());
         if (verified==null || !directory.eligibleMembers(tenant,work.unit(),work.project()).containsAll(verified.participants()))
             return null;
         return verified;

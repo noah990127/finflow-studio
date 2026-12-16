@@ -1,0 +1,260 @@
+package com.finflow.studio.assistant;
+
+import com.finflow.studio.assistant.AgentCrewRunController.Member;
+import com.finflow.studio.assistant.AgentCrewRunController.Start;
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.auth.FixedAccountService;
+import com.finflow.studio.auth.RateLimitException;
+import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.teamops.TaskModels;
+import com.finflow.studio.teamops.TaskService;
+import com.finflow.studio.teamops.TeamCrewTasks;
+import com.finflow.studio.teamops.TeamDatabaseTest;
+import com.finflow.studio.teamops.TeamOrgService;
+import com.finflow.studio.worker.WorkerClient;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.io.ByteArrayOutputStream;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** Two independent Spring executors share SQL and storage. Only the remote worker is controlled. */
+@SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:crew-leases;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "finflow.auth.enabled=true","finflow.storage.root=./target/crew-leases","finflow.storage.provider=local",
+        "finflow.teamops.scan-start-ms=3600000","finflow.limits.enabled=true","finflow.limits.concurrent-per-kind=1",
+        "finflow.crew.model-base-url=http://127.0.0.1:17493/v1","finflow.worker.base-url=http://127.0.0.1:1"})
+class TeamCrewLeaseTest extends TeamDatabaseTest {
+    @Autowired ConfigurableApplicationContext app;
+    @Autowired AgentCrewRuns runs;
+    @Autowired CrewLeases leases;
+    @Autowired AgentCrewCatalog members;
+    @Autowired AssistantService assistant;
+    @Autowired ProjectService projects;
+    @Autowired FixedAccountService accounts;
+    @Autowired CrewJobs jobs;
+    @Autowired TeamOrgService org;
+    @Autowired TaskService tasks;
+    @Autowired JdbcTemplate db;
+    @MockitoSpyBean WorkerClient worker;
+
+    private static String key() { return UUID.randomUUID().toString(); }
+    private String user() { return accounts.accept(accounts.invite("u"+key(),false).token(),key()); }
+    private String session() { return assistant.createSession(projects.create("个人空间","").id(),"工作").id(); }
+    private Member member() {
+        var name = "核对" + key().substring(0,8);
+        var crew = members.save(new AgentCrewCatalog.Crew(null,name,0,
+                List.of(new AgentCrewCatalog.Role(name,"仅参考提供的资料"))));
+        return new Member(crew.id(),crew.version());
+    }
+    private int charges(String actor) {
+        return db.queryForObject("select usage_count from user_account where username=?",Integer.class,actor);
+    }
+    private AnnotationConfigApplicationContext peer() {
+        var peer = new AnnotationConfigApplicationContext();
+        peer.setParent(app);
+        peer.setEnvironment(app.getEnvironment());
+        peer.register(CrewLeases.class,CrewWorkExecutor.class,AgentCrewRuns.class);
+        peer.refresh();
+        return peer;
+    }
+    @BeforeEach void model() {
+        doReturn(Map.of("baseUrl","http://127.0.0.1:17493/v1","executor","direct-api-v2","tools",List.of()))
+                .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
+    }
+
+    // An already dispatched model/render operation may return despite cancellation.
+    private static final class Late implements AutoCloseable {
+        final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        volatile Thread thread;
+        void hold() {
+            thread = Thread.currentThread();
+            entered.countDown();
+            while (true) {
+                try {
+                    if (release.await(45,TimeUnit.SECONDS)) return;
+                    throw new AssertionError("timeout");
+                } catch (InterruptedException ignored) { /* transport did not stop */ }
+            }
+        }
+        void started() throws Exception { assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue(); }
+        @Override public void close() throws Exception {
+            release.countDown();
+            if (thread!=null) {
+                thread.join(15000);
+                assertThat(thread.isAlive()).isFalse();
+            }
+        }
+    }
+
+    @Test void peerStartupAndShutdownPreserveLiveLeasesAndRemoteCancellationFencesLateReply() throws Exception {
+        try (var admin=ActorContext.bind("default")) {
+            var actor=user();
+            try (var account=ActorContext.bind(actor)) {
+                var session=session();
+                var start=new Start(List.of(member()),"审核",key());
+                String id;
+                try (var late=new Late()) {
+                    doAnswer(i->{late.hold(); return Map.of("content","过期结果");})
+                            .when(worker).fixedWorkModelStreaming(any(),any());
+                    id=runs.submit(session,start.requestId(),start,null).id();
+                    late.started();
+                    try (var other=peer()) {
+                        var second=other.getBean(CrewLeases.class);
+                        assertThat(second.node()).isNotEqualTo(leases.node());
+                        assertThat(second.renew(id)).isFalse();
+                        assertThatThrownBy(()->second.admit(id,actor)).isInstanceOf(CancellationException.class);
+                        assertThat(charges(actor)).isOne();
+                        assertThat(other.getBean(AgentCrewRuns.class).submit(session,start.requestId(),start,null).id()).isEqualTo(id);
+                    }
+                    assertThat(runs.get(session,id).status()).isEqualTo("RUNNING");
+                    db.update("update assistant_crew_run set lease_until=current_timestamp + interval '45' second where id=?",id);
+                    await().atMost(30,TimeUnit.SECONDS).until(()->db.queryForObject("""
+                            select lease_until>current_timestamp + interval '60' second from assistant_crew_run where id=?
+                            """,Boolean.class,id));
+                    try (var other=peer()) {
+                        assertThat(other.getBean(AgentCrewRuns.class).cancel(session,id).status()).isEqualTo("CANCELED");
+                    }
+                    assertThat(leases.renew(id)).isFalse();
+                }
+                var canceled=runs.get(session,id);
+                assertThat(canceled.status()).isEqualTo("CANCELED");
+                assertThat(canceled.outputs()).isEmpty();
+                assertThat(charges(actor)).isOne();
+            }
+        }
+    }
+
+    @Test void twoConcurrentOwnersCompeteForOneSharedSlot() throws Exception {
+        try (var admin=ActorContext.bind("default"); var other=peer(); var late=new Late();
+             var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            doAnswer(i->{late.hold(); return Map.of("content","完成");})
+                    .when(worker).fixedWorkModelStreaming(any(),any());
+            var barrier=new CyclicBarrier(2);
+            String a=user(), b=user();
+            var first=pool.submit(compete(a,runs,barrier));
+            var second=pool.submit(compete(b,other.getBean(AgentCrewRuns.class),barrier));
+            var admitted=List.of(first.get(30,TimeUnit.SECONDS),second.get(30,TimeUnit.SECONDS));
+            assertThat(admitted).containsExactlyInAnyOrder(true,false);
+            late.started();
+            assertThat(charges(a)+charges(b)).isOne();
+        }
+    }
+
+    private Callable<Boolean> compete(String actor,AgentCrewRuns node,CyclicBarrier barrier) {
+        return () -> {
+            try (var account=ActorContext.bind(actor)) {
+                var start=new Start(List.of(member()),"整理",key());
+                var session=session();
+                barrier.await(15,TimeUnit.SECONDS);
+                try { node.submit(session,start.requestId(),start,null); return true; }
+                catch (RateLimitException full) { return false; }
+            }
+        };
+    }
+
+    @Test void expiryRequiresManualResumeAndANewRequestCannotForkTheOldCheckpoint() throws Exception {
+        try (var admin=ActorContext.bind("default"); var other=peer()) {
+            var actor=user();
+            try (var account=ActorContext.bind(actor)) {
+                var second=other.getBean(AgentCrewRuns.class);
+                var session=session();
+                var start=new Start(List.of(member(),member()),"核对",key());
+                String id;
+                try (var late=new Late()) {
+                    doReturn(Map.of("content","已保存"))
+                            .doAnswer(i->{late.hold(); return Map.of("content","迟到结果");})
+                            .doReturn(Map.of("content","确认后继续"))
+                            .when(worker).fixedWorkModelStreaming(any(),any());
+                    id=runs.submit(session,start.requestId(),start,null).id();
+                    late.started();
+                    db.update("update assistant_crew_run set lease_until=current_timestamp - interval '1' second where id=?",id);
+                    other.getBean(CrewLeases.class).expire();
+                    assertThat(second.get(session,id).status()).isEqualTo("FAILED");
+                    assertThat(second.recent(session)).hasSize(1);
+                    assertThat(charges(actor)).isEqualTo(2);
+                    var retry=second.submit(session,key(),null,id);
+                    await().pollInSameThread().atMost(20,TimeUnit.SECONDS)
+                            .until(()->second.get(session,retry.id()).status().equals("SUCCEEDED"));
+                    assertThat(second.get(session,retry.id()).outputs()).containsExactly("已保存","确认后继续");
+                    assertThatThrownBy(()->runs.submit(session,key(),null,id)).hasMessageContaining("已经继续");
+                }
+                assertThat(runs.get(session,id).outputs()).containsExactly("已保存");
+                // Includes the unresolved second call. Only explicit continuation could admit its replacement.
+                assertThat(charges(actor)).isEqualTo(3);
+            }
+        }
+    }
+
+    @Test void expiredRenderCannotSubmitLateOrForkAResumedCheckpoint() throws Exception {
+        try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
+            doc.createParagraph().createRun().setText("审核记录");
+            doc.write(bytes);
+            var actor=user();
+            var tenant=org.create(new TeamOrgService.CreateTenant("测试组",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(actor,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            var task=tasks.create(tenant,new TaskModels.Input("汇报","整理验收材料","","",null,List.of(),actor,
+                    "default",List.of(),"P2",Instant.now().plusSeconds(86400),"含核对记录",null,null,key(),true)).task();
+            try (var account=ActorContext.bind(actor)) {
+                var session=jobs.open(tenant,task.id,task.version,null).sessionId();
+                var target=new TeamCrewTasks.Target(tenant,task.id,task.version,"SUBMIT");
+                var start=new Start(List.of(member()),"准备报告",key(),new CrewJobs.Request(null,target));
+                var renders=new AtomicInteger();
+                var renderingInsideTransaction=new AtomicBoolean();
+                String id;
+                try (var late=new Late()) {
+                    doReturn(Map.of("content","审核记录")).when(worker).fixedWorkModelStreaming(any(),any());
+                    doAnswer(i->{
+                        if (TransactionSynchronizationManager.isActualTransactionActive()) renderingInsideTransaction.set(true);
+                        if (renders.incrementAndGet()==1) late.hold();
+                        return new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of());
+                    }).when(worker).generateDeliverableArtifact(eq("docx"),any());
+                    id=runs.submit(session,start.requestId(),start,null).id();
+                    late.started();
+                    db.update("update assistant_crew_run set lease_until=current_timestamp - interval '1' second where id=?",id);
+                    assertThat(leases.renew(id)).isFalse();
+                    assertThatThrownBy(()->leases.admit(id,actor)).isInstanceOf(CancellationException.class);
+                    try (var other=peer()) {
+                        var second=other.getBean(AgentCrewRuns.class);
+                        var interrupted=second.get(session,id);
+                        assertThat(interrupted.status()).isEqualTo("FAILED");
+                        assertThat(interrupted.outputs()).containsExactly("审核记录");
+                        assertThat(interrupted.error()).contains("计费");
+                        var request=key();
+                        var retry=second.submit(session,request,null,id);
+                        assertThat(second.submit(session,request,null,id).id()).isEqualTo(retry.id());
+                        await().pollInSameThread().atMost(20,TimeUnit.SECONDS)
+                                .until(()->second.get(session,retry.id()).work().submitted());
+                        assertThatThrownBy(()->runs.submit(session,key(),null,id)).isInstanceOf(IllegalStateException.class);
+                    }
+                }
+                assertThat(charges(actor)).isOne();
+                assertThat(renderingInsideTransaction).isFalse();
+                assertThat(runs.get(session,id).work().output()).isNull();
+                var history=tasks.detail(tenant,task.id).history();
+                assertThat(history.stream().filter(a->a.action().equals("SUBMIT"))).hasSize(1);
+                var project=assistant.getSession(session).projectId();
+                assertThat(db.queryForObject("select count(*) from deliverable_resource where project_id=?",
+                        Integer.class,project)).isOne();
+            }
+        }
+    }
+}

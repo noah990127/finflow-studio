@@ -28,7 +28,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * Missing or untrusted provenance leaves the material in the host's private draft. */
 @Component
 final class TeamSeriesProof {
-    record Proof(List<String> participants, List<Integer> lines) {}
+    record Proof(List<String> participants, List<Integer> lines, Map<Integer,String> speakers) {
+        Proof(List<String> participants,List<Integer> lines) { this(participants,lines,Map.of()); }
+    }
 
     private static final Set<String> FIELDS = Set.of("version","tenant","host","jobId","meetingId","seriesId",
             "heldAt","title","transcriptSha256","participants","verifiedHostLines");
@@ -85,13 +87,45 @@ final class TeamSeriesProof {
 
     Proof verify(String attestation, String tenant, String actor, String jobId, String meetingId, String seriesId,
                  Instant heldAt, String title, String text) {
+        return verify(attestation,tenant,actor,jobId,meetingId,seriesId,heldAt,title,text,null);
+    }
+
+    // Keys are employee IDs at the enterprise endpoint, Studio logins in signed assertions.
+    static Map<Integer,String> speakerLines(JsonNode groups,String text,Collection<Integer> hostLines,
+                                             String host,Collection<String> participants) {
+        if (groups==null || !groups.isObject() || groups.isEmpty() || groups.size()>1000 || hostLines==null) return null;
+        var raw=text.replaceFirst("^\ufeff","").split("\\R",-1);
+        var occupied=new HashSet<>(hostLines);
+        var lines=new HashMap<Integer,String>();
+        for (var speaker:groups.propertyNames()) {
+            var numbers=groups.get(speaker);
+            if (speaker.isBlank() || host.equals(speaker) || !participants.contains(speaker)
+                    || !numbers.isArray() || numbers.isEmpty()) return null;
+            for (var entry:numbers) {
+                if (!entry.isInt()) return null;
+                int n=entry.intValue();
+                if (n<1 || n>raw.length || raw[n-1].isBlank() || !occupied.add(n) || occupied.size()>5000) return null;
+                lines.put(n,speaker);
+            }
+        }
+        return Map.copyOf(lines);
+    }
+
+    Proof verify(String attestation, String tenant, String actor, String jobId, String meetingId, String seriesId,
+                 Instant heldAt, String title, String text,String project) {
         if (!enabled() || attestation == null || attestation.length() > 65_536
                 || text == null || text.isBlank() || text.length() > 60_000 || !UTF_8.newEncoder().canEncode(text))
             return null;
         try {
             var node = authenticate(attestation);
-            if (node == null || !node.isObject() || !FIELDS.equals(node.propertyNames())
-                    || !node.path("version").isInt() || node.get("version").intValue()!=1
+            if (node==null || !node.isObject() || !node.path("version").isInt()) return null;
+            int version=node.get("version").intValue();
+            var fields=new HashSet<>(FIELDS);
+            if (version==2) {
+                if (!matches(node,"projectId",project)) return null;
+                fields.addAll(Set.of("projectId","verifiedSpeakerLines"));
+            } else if (version!=1) return null;
+            if (!fields.equals(node.propertyNames())
                     || !matches(node,"tenant",tenant) || !matches(node,"host",actor)
                     || !matches(node,"jobId",jobId) || !matches(node,"meetingId",meetingId)
                     || !matches(node,"seriesId",seriesId) || !matches(node,"title",title)
@@ -102,7 +136,7 @@ final class TeamSeriesProof {
             var names = node.get("participants");
             var verified = node.get("verifiedHostLines");
             if (!names.isArray() || names.isEmpty() || names.size()>1000
-                    || !verified.isArray() || verified.isEmpty() || verified.size()>5000) return null;
+                    || !verified.isArray() || (version==1 && verified.isEmpty()) || verified.size()>5000) return null;
             var people = new LinkedHashSet<String>();
             for (var name : names) {
                 if (!name.isString() || !USER.matcher(name.stringValue()).matches()
@@ -115,7 +149,9 @@ final class TeamSeriesProof {
                 int n = line.intValue();
                 if (n<1 || n>raw.length || raw[n-1].isBlank() || !lines.add(n)) return null;
             }
-            return new Proof(List.copyOf(people),List.copyOf(lines));
+            if (version==1) return new Proof(List.copyOf(people),List.copyOf(lines));
+            var speakers=speakerLines(node.get("verifiedSpeakerLines"),text,lines,actor,people);
+            return speakers==null ? null : new Proof(List.copyOf(people),List.copyOf(lines),speakers);
         } catch (GeneralSecurityException | CharacterCodingException | RuntimeException invalid) {
             // Never echo invalid JSON, signature contents, provenance or transcript to logs or clients.
             return null;

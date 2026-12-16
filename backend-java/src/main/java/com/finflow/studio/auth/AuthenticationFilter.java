@@ -31,6 +31,8 @@ public class AuthenticationFilter extends OncePerRequestFilter {
         var uri = request.getRequestURI();
         return !enabled || !uri.startsWith("/api/") || "OPTIONS".equals(request.getMethod()) || uri.startsWith("/actuator/")
                 || uri.startsWith("/internal/") || uri.equals("/api/auth/login")
+                || uri.equals("/api/auth/sso/status") || uri.equals("/api/auth/sso/start")
+                || uri.equals("/api/auth/sso/callback")
                 || uri.equals("/api/auth/accept-invite") || uri.equals("/api/auth/logout") || isOfficeCallback(uri) || isOfficeContent(uri);
     }
 

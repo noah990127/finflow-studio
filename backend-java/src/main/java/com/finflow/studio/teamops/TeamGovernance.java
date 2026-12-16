@@ -83,6 +83,13 @@ public class TeamGovernance {
         return rules;
     }
 
+    // A previously captured private snapshot cannot be reused in a new inference after a policy pause.
+    void requireEnabled(String tenant, String name) {
+        if (Boolean.FALSE.equals(db.queryForList(
+                "select enabled from team_agent_policy where tenant_id=? and agent=?",Boolean.class,tenant,name)
+                .stream().findFirst().orElse(true))) throw new Blocked("组织已暂停此能力");
+    }
+
     private static final Policy DEFAULT = new Policy(true,0,null,null,0);
     private Timestamp startOfDay(Instant now) {
         return Timestamp.from(now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant());

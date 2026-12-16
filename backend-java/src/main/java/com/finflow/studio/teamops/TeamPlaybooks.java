@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.RowMapper;
@@ -24,8 +25,13 @@ public class TeamPlaybooks {
     public record Content(String title, String scenario, String steps, String checks, String pitfalls) {}
     public record Item(String id, String taskId, String projectId, int version, String state, Content content,
                        String author, Instant createdAt, String reviewer, Instant reviewedAt, String feedback,
-                       int validDays, Instant expiresAt, long uses) {}
-    public record Page(List<Item> items, boolean more) {}
+                       int validDays, Instant expiresAt, long uses,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String prefillId) {}
+    public record Outcomes(long tasks, long planned, long accepted, long firstPass, long cancelled,
+                           long reworked, long returns, Long averageSeconds) {}
+    public record Page(List<Item> items, boolean more, Map<String,Outcomes> outcomes) {
+        public Page(List<Item> items, boolean more) { this(items,more,Map.of()); }
+    }
     public record Draft(String taskId, long taskVersion, String projectId, Content content, String submitted,
                         int baseVersion, Item latest, boolean canPublish) {}
     public record Submit(String requestId, String taskId, long taskVersion, int baseVersion,
@@ -58,6 +64,10 @@ public class TeamPlaybooks {
 
     // Source identifiers are projected only after checking TaskQuery visibility.
     private static RowMapper<Item> rows(Set<String> visible, Instant now) {
+        return rows(visible,now,null);
+    }
+
+    private static RowMapper<Item> rows(Set<String> visible, Instant now, String prefillId) {
         return (r,i) -> {
             var expires = TaskQuery.instant(r,"expires_at");
             String task = r.getString("task_id"), state = r.getString("state");
@@ -67,7 +77,7 @@ public class TeamPlaybooks {
             return new Item(r.getString("id"), visible.contains(task) ? task : "",r.getString("project_id"),
                     r.getInt("version"),state,content,r.getString("author"),TaskQuery.instant(r,"created_at"),
                     clean(r.getString("reviewer")),TaskQuery.instant(r,"reviewed_at"),r.getString("feedback"),
-                    r.getInt("valid_days"),expires,r.getLong("uses"));
+                    r.getInt("valid_days"),expires,r.getLong("uses"),prefillId);
         };
     }
 
@@ -120,7 +130,58 @@ public class TeamPlaybooks {
         var visible = tasks.visibleIds(scope,pageItems.stream().map(Match::taskId).toList());
         var items = db.sql("select * from team_playbook where tenant_id=:tenant and id in (:ids) order by created_at desc,id")
                 .param("tenant",tenant).param("ids",pageItems.stream().map(Match::id).toList()).query(rows(visible,now)).list();
-        return privateResponse(new Page(items,matches.size()>PAGE));
+        return privateResponse(new Page(items,matches.size()>PAGE,outcomes(scope,items)));
+    }
+
+    // Aggregate only the current page of managed editions. CONFIRM excludes drafts (even
+    // cancelled drafts). Plans own disjoint tasks and already pin the exact method edition.
+    private Map<String,Outcomes> outcomes(Scope scope,List<Item> items) {
+        var result = new HashMap<String,Outcomes>();
+        for (var item : items) {
+            if (scope.managedProjects().contains(item.projectId()) && item.reviewedAt()!=null && !"RETURNED".equals(item.state()))
+                result.put(item.id(),new Outcomes(0,0,0,0,0,0,0,null));
+        }
+        if (result.isEmpty()) return result;
+        db.sql("""
+                select method_id, count(*), sum(planned),
+                  sum(case when status='ACCEPTED' then 1 else 0 end),
+                  sum(case when status='ACCEPTED' and revisions=0 then 1 else 0 end),
+                  sum(case when status='CANCELLED' then 1 else 0 end),
+                  sum(case when revisions>0 then 1 else 0 end), sum(revisions),
+                  avg(case when status='ACCEPTED' and finished>=started
+                      then extract(epoch from finished)-extract(epoch from started) end)
+                from (
+                  select m.method_id,m.task_id,m.planned,m.status,
+                    min(case when a.action='CONFIRM' then a.created_at end) as started,
+                    max(case when a.action='ACCEPT' then a.created_at end) as finished,
+                    sum(case when a.action='RETURN' then 1 else 0 end) as revisions
+                  from (
+                    select e.aggregate_id as method_id,t.tenant_id,t.id as task_id,t.status,0 as planned
+                    from team_event e
+                    join team_playbook b on b.tenant_id=e.tenant_id and b.id=e.aggregate_id
+                    join team_task t on t.tenant_id=e.tenant_id and t.source_type='playbook' and t.source_id=e.id
+                         and t.project_id=b.project_id and t.creator=e.actor
+                    where e.tenant_id=:tenant and e.kind='playbook' and e.action='TASK' and e.aggregate_id in (:ids)
+                    union all
+                    select e.method_id,t.tenant_id,t.id,t.status,1
+                    from team_execution e
+                    join team_playbook b on b.tenant_id=e.tenant_id and b.id=e.method_id and e.project_id=b.project_id
+                    join team_execution_item i on i.tenant_id=e.tenant_id and i.plan_id=e.id
+                    join team_task t on t.tenant_id=i.tenant_id and t.id=i.task_id and t.project_id=e.project_id
+                    where e.tenant_id=:tenant and e.method_id in (:ids)
+                  ) m
+                  join team_activity a on a.tenant_id=m.tenant_id and a.task_id=m.task_id
+                       and a.action in ('CONFIRM','RETURN','ACCEPT')
+                  group by m.method_id,m.task_id,m.planned,m.status
+                ) deliveries where started is not null group by method_id
+                """).param("tenant",scope.tenant()).param("ids",List.copyOf(result.keySet()))
+                .query((rs,n) -> {
+                    var average = rs.getBigDecimal(9);
+                    return Map.entry(rs.getString(1),new Outcomes(rs.getLong(2),rs.getLong(3),rs.getLong(4),
+                            rs.getLong(5),rs.getLong(6),rs.getLong(7),rs.getLong(8),
+                            average==null ? null : Math.round(average.doubleValue())));
+                }).list().forEach(entry -> result.put(entry.getKey(),entry.getValue()));
+        return result;
     }
 
     private TaskModels.Task source(Scope scope, String id) {
@@ -242,11 +303,19 @@ public class TeamPlaybooks {
     }
 
     private Item item(Scope scope, String id) {
+        return item(scope,id,null);
+    }
+
+    private Item item(Scope scope, String id, String requestId) {
+        String prefillId = requestId==null ? null : db.sql("""
+                select id from team_event where tenant_id=? and actor=? and request_id=?
+                     and kind='playbook' and aggregate_id=? and action='TASK'
+                """).params(scope.tenant(),scope.actor(),requestId,id).query(String.class).single();
         String task = db.sql("select b.task_id " + FROM + " and b.id=:id").param("tenant",scope.tenant())
                 .param("id",id).query(String.class).optional().orElseThrow(TeamDirectory::denied);
         var visible = tasks.visibleIds(scope,List.of(task));
         var item = db.sql("select b.* " + FROM + " and b.id=:id").param("tenant",scope.tenant())
-                .param("id",id).query(rows(visible,Instant.now())).single();
+                .param("id",id).query(rows(visible,Instant.now(),prefillId)).single();
         if (!scope.inProject(item.projectId()) || !(item.state().equals("PUBLISHED")
                 || item.author().equals(scope.actor()) || scope.managedProjects().contains(item.projectId()))) throw denied();
         return item;
@@ -264,7 +333,8 @@ public class TeamPlaybooks {
         if (!action.equals("AGENT") && !(action.equals("WITHDRAW") && current.author().equals(scope.actor())))
             scope.requireManage(scope.projectUnits().get(current.projectId()),current.projectId());
         if (reuse && !current.state().equals("PUBLISHED")) throw new IllegalStateException("方法已过期或下架，请刷新");
-        if (prior != null) return privateResponse(current);
+        String receipt = action.equals("TASK") ? command.requestId() : null;
+        if (prior != null) return privateResponse(receipt==null ? current : item(scope,id,receipt));
         if (current.version()!=command.version()) throw new IllegalStateException("请核对方法版本");
         switch (action) {
             case "APPROVE", "RETURN" -> {
@@ -291,6 +361,6 @@ public class TeamPlaybooks {
         }
         events.emit(tenant,command.requestId(),"playbook",id,action,
                 Map.of("version",current.version(),"projectId",current.projectId()),List.of());
-        return privateResponse(item(scope,id));
+        return privateResponse(item(scope,id,receipt));
     }
 }

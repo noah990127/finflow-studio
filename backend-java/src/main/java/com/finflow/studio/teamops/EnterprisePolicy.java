@@ -1,6 +1,8 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.OidcAccounts;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.DeserializationFeature;
@@ -32,8 +34,17 @@ public class EnterprisePolicy {
                           Map<String, String> employees, Map<String, String> emails, Map<String, String> projects,
                           Map<String, String> wetaskProjects, boolean chatEnabled) {}
     private final Map<String, Tenant> tenants;
+    private final java.util.function.Predicate<String> employeeAllowed;
 
-    public EnterprisePolicy(@Value("${finflow.teamops.connectors:}") String path, ObjectMapper json) {
+    @Autowired
+    public EnterprisePolicy(@Value("${finflow.teamops.connectors:}") String path, ObjectMapper json, OidcAccounts accounts) {
+        this(path,json,accounts::allowsEmployee);
+    }
+
+    EnterprisePolicy(String path, ObjectMapper json) { this(path,json,name->true); }
+
+    private EnterprisePolicy(String path, ObjectMapper json, java.util.function.Predicate<String> employeeAllowed) {
+        this.employeeAllowed=employeeAllowed;
         if (path == null || path.isBlank()) {
             tenants = Map.of();
             return;
@@ -157,14 +168,18 @@ public class EnterprisePolicy {
     }
 
     public String username(String tenant, String employeeId) {
-        return lookup(requireTenant(tenant).usernames, employeeId);
+        var username=lookup(requireTenant(tenant).usernames, employeeId);
+        if (!employeeAllowed.test(username)) throw denied();
+        return username;
     }
 
     public String employeeId(String tenant, String username) {
+        if (username==null || !employeeAllowed.test(username)) throw denied();
         return lookup(requireTenant(tenant).employees, username);
     }
 
     public String email(String tenant, String username) {
+        if (username==null || !employeeAllowed.test(username)) throw denied();
         return lookup(requireTenant(tenant).emails, username);
     }
 

@@ -35,7 +35,7 @@ test('only show the exact CLI series grant on its original device and in its own
 test('series authorization is opt-in and independent of the current meeting and receipt metadata', () => {
   const paused = { ...enabled, enabled: false, meetingId: 'secret', title: 'text' }
   const draft = seriesDraft(paused)
-  assert.deepEqual(draft, { allowModel: false, autoAssign: false, days: 7, criteria: '提供测试记录' })
+  assert.deepEqual(draft, { recover: false, allowModel: false, autoAssign: false, days: 7, criteria: '提供测试记录' })
   const request = automationCommand(device, { ...series, automation: paused }, 3, true, draft)
   assert.deepEqual(request, { ...draft, confirmed: true, version: 3, enabled: true })
   assert.throws(() => automationCommand(device, { ...series, automation: paused }, 2, true, draft))
@@ -50,8 +50,17 @@ test('missing attestation capability allows draft generation and pause but block
   assert.equal(save(true, seriesDraft(grant)).autoAssign, false)
   assert.throws(() => save(true, seriesDraft(enabled)))
   assert.deepEqual(save(false, { ...seriesDraft(enabled), days: -1, criteria: '' }), {
-    enabled: false, confirmed: true, version: 3, days: 7, criteria: '提供测试记录', allowModel: false, autoAssign: false,
+    enabled: false, recover: false, confirmed: true, version: 3, days: 7, criteria: '提供测试记录', allowModel: false, autoAssign: false,
   })
+})
+
+test('a longer catch-up window needs fresh, explicit consent independently of assignment', () => {
+  const draft = seriesDraft({ ...enabled, recover: true })
+  assert.equal(draft.recover, true)
+  assert.equal(automationCommand(device, series, 0, true, draft).recover, true)
+  assert.equal(automationCommand(device, series, 0, false, draft).recover, false)
+  assert.equal(seriesDraft({ ...enabled, recover: true, enabled: false }).recover, false)
+  assert.equal(seriesDraft(enabled).recover, false)
 })
 
 test('reject invalid defaults and present trustworthy progress without claiming a task was dispatched', () => {

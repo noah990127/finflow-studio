@@ -3,6 +3,7 @@ import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, r
 import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw, Search } from 'lucide-vue-next'
 import { actionsFor, canLead, type Destination } from './teamShortcuts'
 import { get } from './api'
+import { pollDelay } from './polling'
 import { roleLabels } from './labels'
 import type { Directory, Group, Task, TaskPage, TaskScope, Tenant } from './types'
 import type { PlaybookTask } from './playbooks'
@@ -132,7 +133,7 @@ async function refresh(force = true) {
     if (!closed && (again || !document.hidden)) {
       const retry = again
       again = false
-      timer = setTimeout(() => refresh(retry), retry ? 0 : Math.min(30000, 3000 * 2 ** failures))
+      timer = setTimeout(() => refresh(retry), retry ? 0 : pollDelay(failures, true, document.hasFocus()))
     }
   }
 }

@@ -12,9 +12,18 @@
 
 服务端依据当前账户、租户、项目和原任务重新检查权限。普通成员只能搜索当前项目内有效的已发布内容，历史记录限本人贡献和管理范围。审核只针对提交的版本，修改需产生新版本。同一任务同时最多有一份待审核申请。提交前的敏感信息拦截是有限的格式检查，无法判断全部业务机密，仍需人工把关。
 
-每个版本单独统计复用请求。点击预填任务或生成助手文本，经服务端确认后计一次，普通浏览、搜索和同一请求号的重放不计。该数字不代表实际建单、剪贴板写入成功或助手执行成功。系统不自动向模型发送方法，不执行方法中的命令。
+每个版本单独统计复用请求。点击预填任务、生成助手文本或正式下发采用该方法的执行计划，经服务端确认后各计一次，普通浏览、搜索和同一请求号的重放不计。该数字不代表实际建单、剪贴板写入成功或助手执行成功。系统不自动向模型发送方法，不执行方法中的命令。
 
 Java 服务在 `team-tasks.sql` 之后加载 `team-playbooks.sql`。方法正文与反馈保存在 `team_playbook`，保留原任务和任务版本、整理人、审核人、审核时间、有效期和使用次数。操作写入 `team_event`，事件详情只包含版本及项目标识。过期与撤回会限制访问，记录仍按企业策略备份和留存。
+
+## 用真实结果修订方法
+
+项目管理者在「已发布」或「版本记录」中，展开某版的「本版关联」即可查看实际使用结果。每个版本独立计算，旧版被替换、过期或撤回后，已下发的任务仍然给原版积累结果。其他成员不返回效果统计，管理者得到的也只有汇总数字，不包含关联任务的人员、标题、交付内容或退回理由。
+
+- 正式任务按任务去重，来源包括通过该版预填并正式创建的任务，以及采用该版的执行计划中实际下发的每个步骤。例如一次下发 3 步的计划算 1 次复用请求、3 项关联任务。取消的正式任务单列，打开预填后放弃、未确认草稿和复制给助手都不增加正式任务数。
+- 返工项数统计至少有过一次验收退回的正式任务，退回次数包括同一任务多次修改。一次通过指已验收、从未被退回的任务。平均周期仅计算有完整记录的已验收任务，从正式创建算到验收完成，包含等待认领、协作和审核的时间。
+- 仅凭有效关联归因。旧版客户端保存的预填任务、个人助手参考过的任务、手工复制或同名任务无法可靠识别，不做猜测。曾记录版本的执行计划可直接计入。预填后允许调整任务内容，关联只能说明使用来源，无法证明完整执行了方法。
+- 一次通过率以已验收任务数为分母。少于 5 项时只展示件数并提示样本有限。即使数量更多，任务难度、排期和分工也会影响结果。若反复退回，先与项目成员核对步骤和验收标准，再从「步骤与验收标准 → 从最新版修订」完善下一版。系统不自动改写或发布方法。
 
 ## 接口与验证
 
@@ -22,14 +31,18 @@ Java 服务在 `team-tasks.sql` 之后加载 `team-playbooks.sql`。方法正文
 
 | 请求 | 参数与结果 |
 | --- | --- |
-| GET 前缀 | view 选 LIBRARY、REVIEW 或 HISTORY，按 projectId、q 过滤。page 从 1 开始，每页最多 12 条，more 指示下一页 |
+| GET 前缀 | view 选 LIBRARY、REVIEW 或 HISTORY，按 projectId、q 过滤。page 从 1 开始，每页最多 12 条，more 指示下一页。outcomes 按当前页有权管理的方法版本 id 索引 |
 | GET /draft/{taskId} | 返回仅供当前整理人预览的内容和 taskVersion、baseVersion。submitted 只包含本人最近提交的说明 |
 | POST 前缀 | 按预览提交 taskId、taskVersion、baseVersion、content、validDays、publish。content 仅含 title、scenario、steps、checks、pitfalls |
-| POST /{id}/actions | 传入 version 和 action。支持 APPROVE、RETURN、WITHDRAW、TASK、AGENT。RETURN 还需 reason |
+| POST /{id}/actions | 传入 version 和 action。支持 APPROVE、RETURN、WITHDRAW、TASK、AGENT。RETURN 还需 reason。TASK 成功时额外返回一次性 prefillId |
+
+预填建单沿用 `POST /api/teamops/{tenant}/tasks`，在原有可选字段中传 `referenceType="playbook"`、`referenceId="<prefillId>:<version>"`。其他来源的任务无需改动。服务端用同一组织、同一操作者的 TASK 事件定位版本，核对项目管理权限、项目启用状态、方法是否仍发布且未过期及来源任务版本。一次预填只允许创建一个任务，保存草稿也消耗该次预填。确认草稿时重新检查版本是否可用，失效后请从最新版重新预填。原样重放沿用同一请求号。归因依赖 `team_event` 中的预填事件及 `team_activity` 中的任务流转记录，应与任务一起保留。
 
 从仓库根目录在隔离测试环境执行以下命令。
 
 ```sh
-(cd backend-java && mvn -Dtest=TeamPlaybooksTest test)
+(cd backend-java && mvn -Dtest=TeamPlaybooksTest,TeamExecutionTest test)
 (cd frontend && node --test tests/teamPlaybooks.test.mjs)
 ```
+
+构建后端 JAR 和前端 dist 并安装 Python Playwright、Chromium 后，可运行 `python3 scripts/verify-teamops-playbooks.py`。脚本在独立的回环服务与临时 H2 数据库中，验证 360px 和 1280px 的预填建单、退回、再次提交、验收与版本结果展示。

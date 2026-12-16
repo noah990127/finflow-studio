@@ -128,7 +128,7 @@ public class TaskService {
                 throw new IllegalStateException("该会议片段已关联任务，请打开原任务");
         }
         // Provenance is fixed once, independently of the editable task fields.
-        origin(t,input,agent,directive != null);
+        origin(tenant,t,input,agent,directive != null);
         db.update("""
                 insert into team_task(id,tenant_id,unit_id,project_id,parent_id,meeting_id,segment_id,source_json,source_type,title,
                   description,creator,owner,reviewer,priority,due_at,criteria,status,progress,last_note,version,created_at,updated_at,source_id)
@@ -143,7 +143,7 @@ public class TaskService {
         return save(scope,t,input.requestId(), input.confirmed() ? (t.owner.isEmpty() ? "CONFIRM" : "ASSIGN") : "DRAFT");
     }
 
-    private static void origin(Task t, Input input, boolean agent, boolean directive) {
+    private void origin(String tenant, Task t, Input input, boolean agent, boolean directive) {
         String type = clean(input.referenceType());
         String id = clean(input.referenceId());
         if (!t.meetingId.isEmpty() || agent) {
@@ -153,6 +153,19 @@ public class TaskService {
             return;
         }
         t.sourceType = type.isEmpty() ? "manual" : type;
+        if ("playbook".equals(type)) {
+            String[] receipt = id.split(":",-1);
+            if (receipt.length != 2 || !receipt[0].matches("[a-f0-9-]{36}") || !receipt[1].matches("[1-9][0-9]{0,9}"))
+                throw new IllegalArgumentException("请从项目方法重新预填任务");
+            t.sourceId = receipt[0];
+            verifyPlaybook(tenant,t,receipt[1]);
+            // events.begin serializes tenant writes. Retries with the original request id returned above.
+            if (!db.queryForList("""
+                    select 1 from team_task where tenant_id=? and source_type='playbook' and source_id=?
+                    """,tenant,t.sourceId).isEmpty())
+                throw new IllegalStateException("本次预填已创建任务，请打开原任务或重新预填");
+            return;
+        }
         if (!id.isEmpty() && !Set.of("email","integration").contains(type))
             throw new IllegalArgumentException("仅手工登记外部来源时可填写编号");
         t.sourceId = switch (t.sourceType) {
@@ -253,6 +266,22 @@ public class TaskService {
             db.update("insert into team_dependency(tenant_id,task_id,depends_on) values(?,?,?)",tenant,t.id,id);
     }
 
+    // The server-issued TASK event fixes the actor and immutable edition. Neither an AGENT
+    // copy nor an arbitrary method id is proof of a prefill. Recheck publication on draft release.
+    private void verifyPlaybook(String tenant, Task t, String expectedVersion) {
+        var versions = db.queryForList("""
+                select b.version from team_event e
+                join team_playbook b on b.tenant_id=e.tenant_id and b.id=e.aggregate_id
+                join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id and p.status='ACTIVE'
+                join team_task s on s.tenant_id=b.tenant_id and s.id=b.task_id and s.version=b.task_version
+                     and s.status='ACCEPTED' and s.project_id=b.project_id
+                where e.tenant_id=? and e.id=? and e.actor=? and e.kind='playbook' and e.action='TASK'
+                  and b.project_id=? and b.state='PUBLISHED' and b.expires_at>?
+                """,Integer.class,tenant,t.sourceId,t.creator,t.projectId,stamp(Instant.now()));
+        if (versions.size()!=1 || (expectedVersion!=null && !expectedVersion.equals(versions.getFirst().toString())))
+            throw new IllegalStateException("预填来源或方法版本已失效，请从当前项目重新预填");
+    }
+
     private void confirm(TeamDirectory.Scope scope, Task t) {
         if (t.dueAt == null || t.criteria.isEmpty()) throw new IllegalArgumentException("正式任务需要明确期限及验收标准");
         if (t.status.equals("DRAFT")) transition(scope,t,"PENDING_CONFIRMATION","REVIEW");
@@ -322,7 +351,10 @@ public class TaskService {
             if ("SAVE_DRAFT".equals(c.action())) {
                 if (t.dueAt == null || t.criteria.isEmpty()) t.status = "PENDING_CONFIRMATION";
                 record(scope,t,previous,c.action(),null);
-            } else confirm(scope,t);
+            } else {
+                if ("playbook".equals(t.sourceType)) verifyPlaybook(tenant,t,null);
+                confirm(scope,t);
+            }
         } else {
             if (c.action().equals("HANDOVER")) {
                 // A reassignment must not let a contributor become the reviewer of their own work.

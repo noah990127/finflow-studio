@@ -363,6 +363,69 @@ class TeamDevicesTest extends TeamDatabaseTest {
         assertThat(queue.claim(c.auth()).job()).isNull();
     }
 
+    @Test void recoverOnlyExplicitSeriesWithFreshScanAndNeverAdvanceOnPartialFailure() {
+        var c=pair();
+        var id=bindings.bind(tenant,c.id(),bind(seriesList(c),"SERIES",project));
+        series.edit(tenant,c.id(),id,new TeamSeriesAutomation.Edit(uuid(),true,0,true,false,false,7,"核对结果",true));
+        var zone=java.time.ZoneId.of("Asia/Shanghai");
+        var today=java.time.LocalDate.now(zone);
+        var held=today.minusDays(29).atTime(10,30).atZone(zone).toInstant();
+        db.update("update team_device_binding set auto_since=? where id=?",time(held.minusSeconds(7*86400)),id);
+        assertThat(series.plan(c.auth()).dates()).hasSize(3);
+        assertThatThrownBy(()->series.ready(c.auth(),finished(id,held))).isInstanceOf(IllegalArgumentException.class);
+        var plan=series.plan(c.auth(),true);
+        assertThat(plan.historyBindings()).containsExactly(id);
+        assertThat(plan.dates()).hasSize(4).endsWith(today.minusDays(29).toString());
+        assertThat(queue.panel(tenant).bindings().getFirst().automation().checkedAt()).isNull();
+        var other=pair();
+        var ack=new TeamSeriesAutomation.Checked(plan.scanId(),true);
+        assertThatThrownBy(()->series.checked(other.auth(),ack)).isInstanceOf(IllegalStateException.class);
+        series.checked(c.auth(),new TeamSeriesAutomation.Checked(plan.scanId(),false));
+        assertThatThrownBy(()->series.checked(c.auth(),ack)).isInstanceOf(IllegalStateException.class);
+        var failed=queue.panel(tenant).bindings().getFirst().automation();
+        assertThat(failed.checkFailedAt()).isNotNull();
+        assertThat(failed.historyThrough()).isNull();
+        var retry=series.plan(c.auth(),true);
+        assertThat(retry.dates()).isEqualTo(plan.dates());
+        assertThatThrownBy(()->series.ready(c.auth(),finished(id,held.plusSeconds(86400)))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->series.ready(c.auth(),finished(id,held.minusSeconds(86400)))).isInstanceOf(IllegalArgumentException.class);
+        series.ready(c.auth(),finished(id,held));
+        series.ready(c.auth(),finished(id,held));
+        var job=queue.claim(c.auth()).job();
+        assertThat(job.kind()).isEqualTo("IMPORT");
+        results.submit(c.auth(),response(job,Map.of("text","主持人：员工跟进报价复核。")));
+        series.checked(c.auth(),new TeamSeriesAutomation.Checked(retry.scanId(),true));
+        var latest=queue.panel(tenant).bindings().getFirst().automation();
+        assertThat(latest.checkedAt()).isNotNull();
+        assertThat(latest.checkFailedAt()).isNull();
+        assertThat(latest.historyThrough()).isEqualTo(today.minusDays(29));
+        assertThat(latest.assigned()).isZero();
+        assertThat(meetings.detail(tenant,latest.meetingId()).status).isEqualTo("DRAFT");
+        assertThat(imports()).hasSize(1);
+        var next=series.plan(c.auth(),true);
+        assertThat(next.dates()).endsWith(today.minusDays(28).toString());
+        series.edit(tenant,c.id(),id,automate(1,false));
+        assertThatThrownBy(()->series.checked(c.auth(),new TeamSeriesAutomation.Checked(next.scanId(),true)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(series.plan(c.auth(),true).rules()).isEmpty();
+    }
+
+    @Test void noHistoricalDatesForOrdinaryGrantsEvenWithNewAgent() {
+        var c=pair();
+        var id=enableSeries(c);
+        db.update("update team_device_binding set auto_since=? where id=?",time(Instant.now().minusSeconds(86400*12)),id);
+        var plan=series.plan(c.auth(),true);
+        assertThat(plan.dates()).hasSize(3);
+        assertThat(plan.historyBindings()).isNull();
+        assertThatThrownBy(()->series.ready(c.auth(),finished(id,Instant.now().minusSeconds(86400*6))))
+                .isInstanceOf(IllegalArgumentException.class);
+        var next=series.plan(c.auth(),true);
+        assertThatThrownBy(()->series.checked(c.auth(),new TeamSeriesAutomation.Checked(plan.scanId(),true)))
+                .isInstanceOf(IllegalStateException.class);
+        series.checked(c.auth(),new TeamSeriesAutomation.Checked(next.scanId(),true));
+        assertThat(imports()).isEmpty();
+    }
+
     @Test void automaticMeetingMakesOnePrivateDraftWithMinutesAndSuggestionsAcrossRepeatedReports() {
         var c=pair();
         var id=enableSeries(c);

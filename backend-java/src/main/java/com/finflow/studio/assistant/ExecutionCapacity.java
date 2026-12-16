@@ -9,7 +9,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Bounded single-instance execution; persistent daily admission applies across restarts. */
+/** Daily admissions use shared storage. Crew concurrency also spans instances. */
 @Service
 public class ExecutionCapacity {
     private final JdbcClient jdbc;
@@ -29,6 +29,16 @@ public class ExecutionCapacity {
         var updated=jdbc.sql("update user_account set usage_count=case when usage_day=:day then usage_count+1 else 1 end,usage_day=:day where username=:actor and enabled=true and (usage_day<>:day or usage_count<:maximum)")
             .param("day",day).param("actor",actor).param("maximum",daily).update();
         if(updated!=1) throw new RateLimitException("今日执行额度已用完或账号已停用，请稍后再试或联系维护人员");
+    }
+    /** Serialize only new crew admissions, inside the same transaction as the new lease. */
+    void reserveCrew(String actor) {
+        if (!enabled) return;
+        jdbc.sql("select id from assistant_crew_capacity where id=1 for update").query(Integer.class).single();
+        boolean room = jdbc.sql("""
+                select count(*),count(case when owner_id=? then 1 end) from assistant_crew_run
+                where status='RUNNING' and lease_until>current_timestamp
+                """).param(actor).query((rs,i)->rs.getLong(1)<global && rs.getLong(2)<perUser).single();
+        if (!room) throw new RateLimitException("已有 AI 协作正在处理，请稍后再试");
     }
     public synchronized boolean acquire(String kind,String actor) {
         if(!enabled) return true;

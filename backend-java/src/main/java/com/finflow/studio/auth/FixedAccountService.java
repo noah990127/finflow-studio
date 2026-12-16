@@ -37,10 +37,10 @@ public class FixedAccountService {
         });
         dummyHash=hash(UUID.randomUUID().toString());
     }
-    public record Account(String username, String role, boolean enabled, Instant createdAt) { }
+    public record Account(String username, String role, boolean enabled, Instant createdAt, boolean enterprise) { }
     public record Invitation(String token, Instant expiresAt) { }
     public boolean authenticate(String username,String password) {
-        var hashes=jdbc.sql("select password_hash from user_account where username=:name and enabled=true").param("name",Objects.toString(username,"").trim()).query(String.class).list();
+        var hashes=jdbc.sql("select password_hash from user_account where username=:name and enabled=true and password_hash<>'oidc'").param("name",Objects.toString(username,"").trim()).query(String.class).list();
         var valid=matches(hashes.isEmpty()?dummyHash:hashes.getFirst(),password);
         return !hashes.isEmpty() && valid;
     }
@@ -48,6 +48,10 @@ public class FixedAccountService {
         return username!=null && jdbc.sql("select count(*) from user_account where username=:name and enabled=true").param("name",username).query(Integer.class).single()==1;
     }
     public int count() { return jdbc.sql("select count(*) from user_account").query(Integer.class).single(); }
+    public boolean enterprise(String username) {
+        return jdbc.sql("select exists(select 1 from auth_enterprise_identity where username=:name)")
+                .param("name",username).query(Boolean.class).single();
+    }
     public int version(String username) {
         return jdbc.sql("select session_version from user_account where username=:name and enabled=true").param("name",username).query(Integer.class).optional().orElse(-1);
     }
@@ -57,7 +61,7 @@ public class FixedAccountService {
     public void requireAdmin() { if (!admin(ActorContext.current())) throw new AccessDeniedException("此操作仅管理员可用"); }
     public List<Account> list() {
         requireAdmin();
-        return jdbc.sql("select username,role,enabled,created_at from user_account order by created_at,username").query((rs,i)->new Account(rs.getString(1),rs.getString(2),rs.getBoolean(3),rs.getTimestamp(4).toInstant())).list();
+        return jdbc.sql("select username,role,enabled,created_at,password_hash='oidc' from user_account order by created_at,username").query((rs,i)->new Account(rs.getString(1),rs.getString(2),rs.getBoolean(3),rs.getTimestamp(4).toInstant(),rs.getBoolean(5))).list();
     }
     public Invitation invite(String username, boolean reset) {
         requireAdmin();
@@ -66,6 +70,7 @@ public class FixedAccountService {
             // Serialize invitations with account administration; never overwrite a password on restart.
             jdbc.sql("select username from user_account where username=:name for update").param("name",ActorContext.current()).query(String.class).single();
             boolean present=jdbc.sql("select count(*) from user_account where username=:name").param("name",username).query(Integer.class).single()>0;
+            if (enterprise(username)) throw new IllegalArgumentException("企业账号请使用公司统一登录，无法设置本地密码");
             if (reset && !exists(username)) throw new IllegalArgumentException("账号不存在或已停用");
             if (!reset && present) throw new IllegalArgumentException("账号已存在，请使用重置密码");
             jdbc.sql("update account_invitation set used=true where username=:name and used=false").param("name",username).update();
@@ -84,8 +89,9 @@ public class FixedAccountService {
                 .param("hash",digest(token)).param("now",Instant.now()).query((rs,i)->List.of(rs.getString(1),rs.getString(2))).list();
             if(rows.isEmpty()) throw new IllegalArgumentException("邀请链接无效、已使用或已过期");
             var username=rows.getFirst().get(0);var kind=rows.getFirst().get(1);
+            if (enterprise(username)) throw new IllegalArgumentException("请使用公司账号登录");
             if(kind.equals("RESET")) {
-                if(jdbc.sql("update user_account set password_hash=:hash,session_version=session_version+1 where username=:name and enabled=true")
+                if(jdbc.sql("update user_account set password_hash=:hash,session_version=session_version+1 where username=:name and enabled=true and password_hash<>'oidc'")
                     .param("hash",hash(password)).param("name",username).update()!=1) throw new IllegalStateException("账号已停用，请联系管理员");
             } else {
                 if(jdbc.sql("select count(*) from user_account where username=:name").param("name",username).query(Integer.class).single()>0) throw new IllegalStateException("账号已存在，请申请重置密码链接");
@@ -111,6 +117,8 @@ public class FixedAccountService {
         requireAdmin();
         if(ActorContext.current().equals(username)) throw new IllegalArgumentException("不能停用当前管理账号");
         tx.executeWithoutResult(status->{
+            if(enabled && jdbc.sql("select exists(select 1 from auth_enterprise_identity where username=:name and active=false)")
+                    .param("name",username).query(Boolean.class).single()) throw new IllegalArgumentException("请先恢复该账号的企业身份映射");
             if(jdbc.sql("update user_account set enabled=:enabled,session_version=session_version+1 where username=:name")
                 .param("enabled",enabled).param("name",username).update()!=1) throw new IllegalArgumentException("账号不存在");
             jdbc.sql("update account_invitation set used=true where username=:name and used=false").param("name",username).update();

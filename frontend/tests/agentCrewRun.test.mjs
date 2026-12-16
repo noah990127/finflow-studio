@@ -130,3 +130,22 @@ test('a completed Word can only be submitted from its current team task and not 
   }
   assert.equal(canSubmitWord(undefined, { ...complete, work: { ...work, target: undefined } }), false)
 })
+
+test('team statistics require one explicit project and never serialize display data or server receipts', () => {
+  const report = { tenantId: 'tenant', projectId: 'project', version: 4, access: 'MEMBER', tool: 'team.get_overview' }
+  const target = { tenantId: 'tenant', taskId: 'task', title: '方案', version: 2 }
+  for (const tool of ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks']) {
+    const selected = { ...report, tool, projectName: '标题', traceId: 'unknown', actor: 'somebody', text: '无权附带' }
+    const personal = prepareCrewRun([first], '核对数据', { report: selected, receipt: {} })
+    assert.deepEqual(personal.work, { report: { ...report, tool } })
+    const team = prepareCrewRun([first], '核对数据', { target, report: selected })
+    assert.deepEqual(team.work.report, { ...report, tool })
+    assert.equal(team.work.target.mode, 'REVIEW')
+    assert.equal(prepareCrewRun([first], '直接提交', { target, report: selected, autoSubmit: true }), undefined)
+  }
+  for (const patch of [{ tenantId: '' }, { tenantId: 'other' }, { projectId: '' }, { projectId: '~' },
+    { version: 0 }, { access: 'ADMIN' }, { tool: 'task.create_draft' }, { tool: 'task.get' }]) {
+    assert.equal(prepareCrewRun([first], '核对数据', { target, report: { ...report, ...patch } }), undefined)
+  }
+  assert.deepEqual(prepareCrewRun([first], '不读取项目', {}).work, {})
+})

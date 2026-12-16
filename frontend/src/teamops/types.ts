@@ -134,7 +134,8 @@ export interface TaskDetail {
   dependencies?: RelatedTask[]
   task: Task
   history: Activity[]
-  source?: {speaker: string; at: string; text: string; segmentId: string; meetingId: string}
+  source?: {speaker: string; at: string; text: string; segmentId: string; meetingId: string
+    verifiedSpeaker?: string; authorizingHost?: string; speakerLine?: number; grantVersion?: number}
 }
 export interface Group {
   formal: number

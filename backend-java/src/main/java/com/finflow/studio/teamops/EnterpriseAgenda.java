@@ -32,7 +32,8 @@ public class EnterpriseAgenda {
     public record Transcript(String externalId, String hostEmployeeId, List<String> participantEmployeeIds,
                              String unitId, String projectId, String title, String agenda, String transcript,
                              Instant heldAt, String timeZone, @JsonDeserialize(using = Flag.class) Boolean consent,
-                             String calendarId, @JsonDeserialize(contentUsing = HostLine.class) List<Integer> verifiedHostLines) { }
+                             String calendarId, @JsonDeserialize(contentUsing = HostLine.class) List<Integer> verifiedHostLines,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) tools.jackson.databind.JsonNode verifiedSpeakerLines) { }
     public record Appointment(String externalId, String organizerEmployeeId,
                               @JsonDeserialize(using = Version.class) long version,
                               @JsonDeserialize(using = Flag.class) Boolean cancelled,
@@ -74,10 +75,11 @@ public class EnterpriseAgenda {
     private final JdbcClient jdbc;
     private final EnterpriseAutoAssign autoAssign;
     private final EnterpriseCalendarBindings bindings;
+    private final tools.jackson.databind.ObjectReader transcripts;
 
     public EnterpriseAgenda(EnterprisePolicy policy, TeamDirectory directory, TeamMeetings meetings,
                             TeamEvents events, JdbcClient jdbc, EnterpriseAutoAssign autoAssign,
-                            EnterpriseCalendarBindings bindings) {
+                            EnterpriseCalendarBindings bindings, tools.jackson.databind.ObjectMapper json) {
         this.policy = policy;
         this.directory = directory;
         this.meetings = meetings;
@@ -85,14 +87,24 @@ public class EnterpriseAgenda {
         this.jdbc = jdbc;
         this.autoAssign = autoAssign;
         this.bindings = bindings;
+        transcripts = json.readerFor(Transcript.class).with(tools.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .with(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
-    @PostMapping("/internal/teamops/{tenant}/welink/meetings")
+    @PostMapping(value="/internal/teamops/{tenant}/welink/meetings",consumes={"application/json","application/*+json"})
     @Transactional
     public Receipt importMeeting(@PathVariable String tenant,
                                  @RequestHeader(value = "Authorization", required = false) String authorization,
-                                 @RequestBody Transcript source) {
+                                 @RequestBody byte[] body) {
         policy.authorize(tenant, "welink", authorization);
+        // Duplicate keys must not silently reattribute a line to another employee.
+        Transcript source;
+        try {
+            source = transcripts.readValue(body);
+        } catch (RuntimeException malformed) {
+            throw new IllegalArgumentException("请核对会议输入格式，发言身份和行号不可重复");
+        }
+        if (source==null) throw new IllegalArgumentException("缺少会议内容");
         checkId(source.externalId());
         if (!Boolean.TRUE.equals(source.consent())) throw new IllegalArgumentException("请先确认已获转写处理授权");
         if (source.participantEmployeeIds() == null || source.participantEmployeeIds().size() > 1000)
@@ -154,10 +166,23 @@ public class EnterpriseAgenda {
                     insert into team_welink_import(tenant_id,external_id,meeting_id,employee_hash,calendar_id,time_zone)
                     values(?,?,?,?,?,?)
                     """).params(tenant, source.externalId(), meeting.id, owner, source.calendarId(), source.timeZone()).update();
-            autoAssign.route(tenant, meeting, source.transcript(), source.verifiedHostLines(), source.timeZone());
+            var speakers = verifiedSpeakers(tenant, source, meeting);
+            if (speakers != null)
+                autoAssign.route(tenant, meeting, source.transcript(), source.verifiedHostLines(), speakers, source.timeZone());
             events.emit(tenant, key, "welink", meeting.id, "IMPORT", Map.of("linked", source.calendarId() != null), List.of());
             return receipt(tenant, meeting, false);
         }
+    }
+
+    private Map<Integer,String> verifiedSpeakers(String tenant, Transcript source, TeamMeetings.Meeting meeting) {
+        if (source.verifiedSpeakerLines()==null) return Map.of();
+        if (meeting.projectId.isBlank() || !meeting.projectId.equals(source.projectId())) return null;
+        var lines=TeamSeriesProof.speakerLines(source.verifiedSpeakerLines(),source.transcript(),source.verifiedHostLines(),
+                source.hostEmployeeId(),source.participantEmployeeIds());
+        if (lines==null) return null;
+        var speakers=new java.util.HashMap<Integer,String>();
+        lines.forEach((line,id)->speakers.put(line,policy.username(tenant,id)));
+        return speakers;
     }
 
     private Receipt receipt(String tenant, TeamMeetings.Meeting meeting, boolean replayed) {
