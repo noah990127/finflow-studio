@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mayDelegate, sessionRequest, delegationLabel } from '../src/teamops/taskDelegation.ts'
+import { mayDelegate, sessionRequest, delegationLabel, dismissRequest } from '../src/teamops/taskDelegation.ts'
 
 const task = {
   id: 'q1', owner: 'lin', status: 'IN_PROGRESS', version: 8, actions: ['PROGRESS', 'BLOCK', 'SUBMIT'],
@@ -39,6 +39,25 @@ test('separate execution, review and submission from human acceptance, even afte
   assert.equal(delegationLabel(run, 8), 'AI 成果待核对')
   assert.equal(delegationLabel(run, 9), '查看上次委派')
   assert.equal(delegationLabel({ ...run, status: 'FAILED' }, 8), 'AI 执行中断')
+  assert.equal(delegationLabel({ ...run, submitFailed: true }, 8), 'AI 提交未完成')
+  assert.equal(delegationLabel({ ...run, submitFailed: true }, 9), '查看上次委派')
+  assert.equal(delegationLabel({ ...run, status: 'FAILED' }, 9), '查看上次委派')
+  assert.equal(delegationLabel({ ...run, attentionDismissed: true }, 8), '查看 AI 结果')
   assert.equal(delegationLabel({ ...run, status: 'CANCELED' }, 8), 'AI 已停止')
   assert.equal(delegationLabel({ ...run, submitted: true }, 9), 'AI 已提交成果')
+})
+
+test('dismiss acknowledges a single private run, never uploads or submits anything', () => {
+  const run = { id: 'r2', status: 'SUCCEEDED', taskVersion: 7, submitted: false, attentionDismissed: false, title: '个人成果' }
+  const expected = { tenantId: 'org', taskId: task.id, version: task.version, runId: 'r2' }
+  for (const patch of [{}, { status: 'FAILED' }, { submitFailed: true }]) {
+    assert.deepEqual(dismissRequest('org', task, 'lin', { ...run, ...patch }), expected)
+  }
+  for (const patch of [{ id: '' }, { status: 'RUNNING' }, { status: 'CANCELED' }, { submitted: true },
+    { attentionDismissed: true }]) {
+    assert.equal(dismissRequest('org', task, 'lin', { ...run, ...patch }), undefined)
+  }
+  assert.equal(dismissRequest('org', task, 'lin', null), undefined)
+  assert.equal(dismissRequest('org', task, 'tang', run), undefined)
+  assert.equal(dismissRequest('org', { ...task, transferPending: true }, 'lin', run), undefined)
 })

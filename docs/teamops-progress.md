@@ -16,10 +16,22 @@
 
 - 发布新任务后，收到成功的派单回执才建立关联。已有 WeTask 任务可由有管理权限的人员在任务详情核对项目、负责人和外部任务编号，选择「关联已有任务」并确认。手动关联不发起远程建单，服务端也不会向企业查询编号。
 - 每个组织内，本地任务与 WeTask 编号一一对应。仅允许已指派且处于待认领、执行中、受阻或退回修改状态的任务关联，且项目和当前负责人都有配置映射。若已排队、派送中、结果待核对或已发送，须先核查原派单。
-- 任务详情的 `GET /api/teamops/{tenant}/tasks/{id}/external-progress` 使用登录会话和当前任务权限。返回 `linked`、`canLink`、`externalId`、`projectKey`、`linkedAt`、`syncedAt`、`sourceVersion`、`lastAction`、`needsReconciliation`。未回传时同步时间和源版本为空。
+- 任务详情的 `GET /api/teamops/{tenant}/tasks/{id}/external-progress` 使用登录会话和当前任务权限。返回 `linked`、`canLink`、`externalId`、`projectKey`、`linkedAt`、`syncedAt`、`sourceVersion`、`lastAction`、`needsReconciliation`。未回传时回传时间和源版本为空。关联有效时另有当前工作台版本 `taskVersion` 及来源 `source`，来源与内部对账接口的判断一致。
 - `canLink` 为真时，向同一路径 POST `{"externalId":"WT-18","projectKey":"P01","version":4,"confirmed":true,"requestId":"link-01"}`。此处使用任务详情的**本地任务版本**，并原样传回 GET 显示的项目键。旧客户端仅在固定映射下可省略 `projectKey`。项目内选择的目标若缺少键或键已变化，返回 HTTP 409，须刷新后重新核对。
 
 上述两种 POST 每次操作都使用新的 `requestId`。若未收到响应，重试时保留原编号和全部请求内容。
+
+## 看懂任务详情里的 WeTask 状态
+
+| 显示 | 依据与处理 |
+| --- | --- |
+| 已关联 | 已记录工单编号，尚无生效的 WeTask 回传 |
+| 已回传 | 当前工作台版本由 WeTask 回传生成。可展开查看回传时间及操作 |
+| 工作台有更新 | 上次回传后，工作台又有操作。提醒和验收也可能改变版本。需要确认远端结果时，请核对 WeTask 工单 |
+| 待核对 | 项目、人员映射或权限已变化，请联系管理员核对关联 |
+| 状态待刷新、来源待核对 | 版本不一致或缺少来源信息。刷新后仍无法确认时，请对照双方记录 |
+
+`syncedAt` 只记录最近一次已应用的 WeTask 事件。页面无法据此确认适配器仍在线、远端没有更新或工作台已成功写回 WeTask。
 
 ## 内网适配器
 
@@ -67,7 +79,7 @@
 
 ## 恢复与排查
 
-成功响应形如 `{"outcome":"APPLIED","taskId":"…","version":6,"status":"IN_PROGRESS","sourceVersion":42}`。只有 `APPLIED` 会新增活动、通知和任务版本。超时后原样重试。同一已确认事件返回 `DUPLICATE`，新事件的源版本不高于已应用版本则返回 `STALE`。两种情况均返回当前任务状态和已应用的最新源版本。重复与过期回执不会刷新上次成功同步时间。
+成功响应形如 `{"outcome":"APPLIED","taskId":"…","version":6,"status":"IN_PROGRESS","sourceVersion":42}`。只有 `APPLIED` 会新增活动、通知和任务版本。超时后原样重试。同一已确认事件返回 `DUPLICATE`，新事件的源版本不高于已应用版本则返回 `STALE`。两种情况均返回当前任务状态和已应用的最新源版本。重复与过期回执不会刷新上次成功回传时间。
 
 - HTTP 400 时检查字段、状态动作、交付链接和说明。HTTP 403 时核对服务授权、组织、项目、操作人、账号状态、任务可见范围和当前动作权限。
 - HTTP 409 表示本地版本变化、同一已确认事件编号的内容发生变化，或业务规则阻止操作。重新读取关联和两端状态，核查本地改动。不要盲目覆盖版本或换编号重放。未应用且未确认的请求可在核实后更正重试。

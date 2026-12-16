@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { board, timeline, taskQuery } from '../src/teamops/explorer.ts'
-import { dateTime, namesOf, scopeOf, statusLabels } from '../src/teamops/labels.ts'
+import { dateTime, filterLabels, namesOf, scopeOf, statusLabels } from '../src/teamops/labels.ts'
 
 test('department, project and workload links keep unassigned buckets distinct from no filter', () => {
   for (const [dimension, field] of [['unit', 'unitId'], ['project', 'projectId'], ['owner', 'owner']]) {
@@ -94,6 +94,17 @@ test('brief clipboard text contains the snapshot and scoped links without carryi
   assert.match(text, /周报草稿[\s\S]*按可见任务统计[\s\S]*统计时间 2026/)
   assert.ok(text.includes('账期 · https://studio.example/app/#/team?tenant=a%26b&task=a%2Fb'))
   assert.doesNotMatch(text, /private/)
+})
+
+test('calendar-week reports carry their date range and distinct drill-down label', () => {
+  assert.equal(filterLabels.THIS_WEEK, '本周更新')
+  assert.equal(filterLabels.WEEK, '近 7 天更新')
+  for (const q of ['本周进展', '本周更新', '这周进展', '这周更新'])
+    assert.equal(isDraftRequest(q, 'auto', true), false)
+  const brief = { answer:'周报草稿 · 本周更新（周一至今） 1 项。\n2026-06-01 至 2026-06-02 新增 1 项。',
+    asOf: '2026-06-02T01:02:03Z', method: '按可见任务统计', sources: [{id:'a', title:'报表'}] }
+  const text = briefText(brief, 't', 'https://studio.example/')
+  assert.ok(text.includes(brief.answer) && text.includes('tenant=t&task=a'))
 })
 
 test('explicit personal decision questions route to the pending decision list only', () => {

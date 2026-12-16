@@ -46,7 +46,9 @@ public class EnterpriseProgress {
     }
 
     public record State(boolean linked, boolean canLink, String externalId, String projectKey, Instant linkedAt,
-                        Instant syncedAt, Long sourceVersion, String lastAction, boolean needsReconciliation) {}
+                        Instant syncedAt, Long sourceVersion, String lastAction, boolean needsReconciliation,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Long taskVersion,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String source) {}
     public record Attach(String externalId, long version, String requestId, boolean confirmed,
                          @JsonInclude(JsonInclude.Include.NON_NULL) String projectKey) {
         public Attach(String externalId, long version, String requestId, boolean confirmed) {
@@ -68,7 +70,10 @@ public class EnterpriseProgress {
     private record Current(String taskId, String externalId, String employeeId, String projectKey, Instant linkedAt,
                            String unitId, String projectId, String owner, long version, String status,
                            Long sourceVersion, Instant syncedAt, String action, int progress, Instant updatedAt,
-                           Long appliedVersion) {}
+                           Long appliedVersion) {
+        // The last inbound receipt is historical. Only a matching task revision originated in WeTask.
+        String source() { return Objects.equals(appliedVersion,version) ? "WETASK" : "LOCAL"; }
+    }
     private static final String LINKS = """
             select l.*,t.unit_id,t.project_id,t.owner,t.version,t.status,t.progress,t.updated_at,
                    e.source_version,e.received_at,e.action,e.task_version
@@ -123,11 +128,12 @@ public class EnterpriseProgress {
         if (links.isEmpty()) {
             String key = linkTarget(tenant,task);
             return new State(false,!key.isEmpty(),"",key,
-                    null,null,null,"",false);
+                    null,null,null,"",false,null,null);
         }
         var c = links.getFirst();
+        boolean authorized = matches(tenant,c,access(tenant,c));
         return new State(true,false,c.externalId,c.projectKey,c.linkedAt,c.syncedAt,c.sourceVersion,c.action,
-                !matches(tenant,c,access(tenant,c)));
+                !authorized,authorized ? c.version : null,authorized ? c.source() : null);
     }
 
     @PostMapping(UI)
@@ -170,9 +176,8 @@ public class EnterpriseProgress {
         var items = rows.stream().limit(size).map(c -> {
             var access = eligible.computeIfAbsent(new Scope(c.unitId,c.projectId), s -> access(tenant,c));
             boolean authorized = matches(tenant,c,access);
-            String source = Objects.equals(c.appliedVersion,c.version) ? "WETASK" : "LOCAL";
             return new Link(c.taskId,c.externalId,c.employeeId,c.projectKey,c.linkedAt,c.version,c.status,c.sourceVersion,
-                    !authorized,authorized ? c.progress : null,authorized ? c.updatedAt : null,authorized ? source : null);
+                    !authorized,authorized ? c.progress : null,authorized ? c.updatedAt : null,authorized ? c.source() : null);
         }).toList();
         return new Page(items,rows.size() > size ? items.getLast().taskId : "");
     }

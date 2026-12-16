@@ -10,7 +10,7 @@ import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  target?: WorkTarget; deliveryBlock?: string; projectName?: string }>()
+  target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
 const emit = defineEmits<{ append: [text: string]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
@@ -312,7 +312,7 @@ function append() {
         <template v-if="view === 'draft' && members.length">
           <section v-if="draftTarget" class="plan">
             <strong>{{ draftTarget.title }}</strong>
-            <p>开始后，AI 成员会代你认领待领取的任务，读取任务说明、期限和验收标准，按完成的步骤向团队反馈进度并生成 Word。</p>
+            <p>如果任务尚未认领，AI 成员会代你认领，再按任务说明、期限和验收标准生成 Word。AI 步骤仅你可见，不会改写任务进度。</p>
           </section>
           <div class="line">
             <h3 class="ux-section-title">按以下顺序协作</h3>
@@ -376,7 +376,7 @@ function append() {
               <p v-if="run.work.submitted" class="complete">已提交验收，验收结果请查看原任务。</p>
               <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权完成后自动提交验收。' : '完成后先由你核对成果，不会自动提交。' }}</p>
               <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请核对 Word 成果，确认后再提交。') }}</p>
-              <p v-else>本次未提交成果。已同步的任务进度仍保留。</p>
+              <p v-else>本次未提交成果。已认领的任务仍由你负责。</p>
             </template>
           </section>
           <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
@@ -404,6 +404,9 @@ function append() {
               <h4 class="ux-section-title">最终结果</h4>
               <button type="button" class="flat" @click="copy"><Copy :size="15"/>复制结果</button>
             </div>
+            <p v-if="target && criteria && run.work?.target && !run.work.submitted" class="crew-result criteria">
+              <strong>{{ current ? '验收标准' : '任务已变更，请对照最新验收标准' }}</strong>　{{ criteria }}
+            </p>
             <div v-if="review && (review.added.length || review.omitted.length)" class="review" role="status">
               <p v-if="review.added.length">结果新增了 {{ figureSummary(review.added) }}，请核对单位或计算依据。</p>
               <p v-if="review.omitted.length">原任务中的 {{ figureSummary(review.omitted) }} 未在结果中列出，请核对是否需要保留。</p>
@@ -460,6 +463,7 @@ function append() {
 </template>
 
 <style scoped>
+.crew-result.criteria { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .crew-desk {
   padding: 0; width: min(620px, calc(100vw - 24px)); max-width: none;
   max-height: min(88dvh, 880px); border: 0; border-radius: 14px; background: white;

@@ -56,6 +56,17 @@ test('meetings use the snapshot clock, skip ended calls and never open an inacce
   assert.deepEqual(choose({}), [])
 })
 
+test('only authorized reporters see a prompt to fill missing due measurements, never a fabricated gap', () => {
+  const missing = { projectName: '预算', projectId: 'q', name: '核验', dueAt: at(-5), reporter: 'me', canReport: true }
+  const expected = g => choose({ objectives: { items: [], unreported: [g] } })
+  const actions = expected(missing)
+  assert.equal(actions[0].label, '目标待补报')
+  assert.equal(actions[0].id, missing.projectId)
+  assert.match(actions[0].detail, /尚无实测值/)
+  assert.deepEqual(expected({ ...missing, canReport: false }), [])
+  assert.deepEqual(expected({ ...missing, dueAt: at(5) }), [])
+})
+
 test('a goal issue shows the actual gap, and drafts link to the private meeting', () => {
   const risk = { projectName: '预算', projectId: 'q', name: '核验', baseline: 0, target: 10, unit: '项', gap: 2,
     dueAt: at(100), state: 'BEHIND' }

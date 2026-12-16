@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { definitionBody, newDefinition, quantity, remaining, reportBody, variance } from '../src/teamops/objectives.ts'
+import { definitionBody, missingMeasurement, newDefinition, objectiveSummary, quantity, remaining, reportBody, variance } from '../src/teamops/objectives.ts'
 import { toLocal } from '../src/teamops/formSupport.ts'
 
 const item = {
@@ -10,6 +10,16 @@ const item = {
   observedAt: '2024-01-01T12:05:45.000Z', state: 'ON_TRACK', hasReport: true,
 }
 const future = toLocal('2099-01-01T00:00:00.000Z')
+
+test('missing measurements are separate from results and zero is a valid measurement', () => {
+  assert.equal(missingMeasurement({ ...item, hasReport: false }), true)
+  assert.equal(missingMeasurement({ ...item, actual: 0 }), false)
+  assert.equal(missingMeasurement({ ...item, actual: 0, source: 'ACCEPTED_TASKS', hasReport: false }), false)
+  assert.equal(objectiveSummary(3, 1, 1), '有数据的目标 2 · 达标 1 · 待填报 1')
+  assert.equal(objectiveSummary(2, 0, 2), '目标待填报 2')
+  assert.equal(objectiveSummary(1, 0), '目标达成 0 / 1')
+})
+
 const fields = { ...newDefinition(), name: ' 收入 ', unit: '万元', baseline: '-21.1234', target: '0', dueAt: future }
 
 test('increasing and decreasing objectives preserve zero, sign, unit and up to four decimal places', () => {

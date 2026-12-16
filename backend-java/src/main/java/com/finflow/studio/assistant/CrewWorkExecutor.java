@@ -58,8 +58,9 @@ public class CrewWorkExecutor {
                 db.update("update assistant_crew_run set outputs_json=?,completed=? where id=?",
                         json.writeValueAsString(answers),answers.size(),id);
             }
-            db.update("update assistant_crew_run set work_json=?,status=?,error=? where id=?",
-                    json.writeValueAsString(updated),finish?"SUCCEEDED":expected,warning,id);
+            db.update("update assistant_crew_run set work_json=?,status=?,error=?,target_version=?,handoff=? where id=?",
+                    json.writeValueAsString(updated),finish?"SUCCEEDED":expected,warning,
+                    updated.targetVersion(),updated.handoff(),id);
             return updated;
         }));
     }
@@ -130,8 +131,8 @@ public class CrewWorkExecutor {
                 if (context==null || context.isBlank()) throw new IllegalStateException("任务内容暂不可用");
                 checkpoint(w->{
                     var claimed=tasks.claim(w.target(),run.id(),run.name());
-                    var opened=tasks.progress(claimed,run.id(),run.name(),0,run.total());
-                    return w.prepared(opened,context,w.sourceText()).step("已接单","已核对任务要求和验收标准，开工信息已同步");
+                    tasks.checkExecution(claimed);
+                    return w.prepared(claimed,context,w.sourceText()).step("已接单","已核对任务要求和验收标准");
                 });
             }
         }
@@ -192,9 +193,8 @@ public class CrewWorkExecutor {
             int index=answers.size()-1;
             String member=run.crew().roles().get(index).name();
             checkpoint(w->{
-                var task=w.target()==null ? null : tasks.progress(w.target(),run.id(),run.name(),index+1,run.total());
-                return w.prepared(task,w.context(),w.sourceText()).step("已完成 " + (index+1) + " 步",
-                        member + " 已完成" + (task==null?"":"，进展已同步到任务"));
+                if (w.target()!=null) tasks.checkExecution(w.target());
+                return w.step("已完成 " + (index+1) + " 步", member + " 已完成本步");
             });
         }
 

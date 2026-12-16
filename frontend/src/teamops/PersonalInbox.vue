@@ -23,6 +23,7 @@ const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验
 const result = shallowRef<InboxPage>()
 const page = ref(1), size = 15
 const filter = ref<Filter>('ALL')
+const loadedFilter = ref<Filter>('ALL')
 const open = ref(false), issue = ref(''), loading = ref(false)
 const target = shallowRef<TaskRef>(), directory = shallowRef<Directory>(), parent = shallowRef<Task>()
 const detailIssue = ref(''), revision = ref(0)
@@ -32,6 +33,7 @@ let disposed = false
 const decision = shallowRef<TaskRef>()
 const decisionPage = ref(1)
 const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
+const showDecisions = computed(() => decisionTotal.value > 0 && filter.value !== 'AI_ATTENTION')
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
 const pending = computed(() => taskTotal.value + decisionTotal.value)
 const expanded = ref(false)
@@ -39,7 +41,7 @@ const options = computed(() => result.value && inboxFilters(result.value.counts,
 // Drawer-local only. Never auto-open or perform an action on the next task.
 const handled = ref(new Set<string>())
 const waitingForSave = ref(false)
-const suggested = computed(() => open.value && result.value && !issue.value && !waitingForSave.value
+const suggested = computed(() => open.value && result.value && loadedFilter.value === filter.value && !issue.value && !waitingForSave.value
   ? nextInboxTask(result.value.items, handled.value) : undefined)
 const next = computed(() => target.value && handled.value.has(inboxKey(target.value)) ? suggested.value : undefined)
 function overdue(item: InboxItem) {
@@ -59,10 +61,12 @@ async function refresh(force = false) {
       if (check.revision === previous && !issue.value && !detailIssue.value) return
     }
     // Closed drawers need only a count. Fetch full pages on demand.
+    const selected = open.value ? filter.value : 'ALL'
     const data = await get<InboxPage>('', '/inbox', open.value
-      ? { page: page.value, size, filter: filter.value, decisionPage: decisionPage.value } : { size: 1 })
+      ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { size: 1 })
     if (round !== generation) return
     result.value = data
+    loadedFilter.value = selected
     emit('count', pending.value, inboxHint(data))
     waitingForSave.value = false
     failures = 0
@@ -199,7 +203,14 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
         <span>{{ issue ? '待办同步中断' : result ? '任务 ' + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
-      <section v-if="decisionTotal && !issue" aria-label="待处理决策" class="decision-list">
+      <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
+        <button v-for="key in options.visible" :key="key" type="button" :aria-pressed="filter === key"
+          @click="selectFilter(key)">{{ filters[key] }} <span>{{ result?.counts[key] }}</span></button>
+        <button v-if="options.canExpand" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
+          <SlidersHorizontal :size="15"/>{{ expanded ? '收起' : '更多筛选' }}
+        </button>
+      </div>
+      <section v-if="showDecisions && !issue" aria-label="待处理决策" class="decision-list">
         <button v-for="(d, index) in result?.decisions?.items" :key="d.tenantId + '/' + d.id" class="inbox-task decision-row"
           :class="{ suggested: index === 0 && decisionPage === 1 }"
           @click="decision = { tenantId: d.tenantId, id: d.id }">
@@ -209,17 +220,14 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
         </button>
         <TeamPager :page="decisionPage" :size="5" :total="decisionTotal" @change="changeDecisions"/>
       </section>
-      <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
-        <button v-for="key in options.visible" :key="key" type="button" :aria-pressed="filter === key"
-          @click="selectFilter(key)">{{ filters[key] }} <span>{{ result?.counts[key] }}</span></button>
-        <button v-if="options.canExpand" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
-          <SlidersHorizontal :size="15"/>{{ expanded ? '收起' : '更多筛选' }}
-        </button>
-      </div>
       <p v-if="issue" role="alert" class="team-alert"><CircleAlert :size="16"/>{{ issue }}</p>
-      <p v-else-if="!result" role="status" class="team-empty">正在读取待办…</p>
-      <div v-else-if="!result.items.length && (taskTotal || !decisionTotal)" class="team-empty">
-        <template v-if="taskTotal">
+      <p v-else-if="!result || loadedFilter !== filter" role="status" class="team-empty">正在读取待办…</p>
+      <div v-else-if="!result.items.length && (taskTotal || !showDecisions)" class="team-empty">
+        <template v-if="filter === 'AI_ATTENTION'">
+          <p role="status">暂无需要你处理的 AI 委派。</p>
+          <button class="team-link" @click="selectFilter('ALL')">查看全部待办</button>
+        </template>
+        <template v-else-if="taskTotal">
           <p>当前筛选下没有任务。</p>
           <button class="team-link" @click="selectFilter('ALL')">查看全部任务</button>
         </template>
@@ -227,8 +235,8 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
       </div>
       <template v-else>
         <button v-for="item in result.items" :key="inboxKey(item)" type="button" class="inbox-task"
-          :class="{ suggested: !decisionTotal && item === suggested }" @click="inspect(item)">
-          <small><b v-if="!decisionTotal && item === suggested">建议先看 · </b>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
+          :class="{ suggested: !showDecisions && item === suggested }" @click="inspect(item)">
+          <small><b v-if="!showDecisions && item === suggested">建议先看 · </b>{{ [item.tenantName, item.unitName, item.projectName].filter(Boolean).join(' / ') }}</small>
           <strong>{{ item.title }}</strong>
           <span v-if="inboxStep(item)" class="step">{{ inboxStep(item) }}</span>
           <span>
@@ -244,6 +252,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
       </template>
       <details v-if="taskTotal && !issue" class="guidance">
         <summary>如何用个人 Agent 完成团队任务？</summary>
+        <p>要委派执行，打开你负责的任务，点「委派 AI 成员」。需要核对成果或处理中断时，点「AI 待处理」，再打开任务查看最近结果。</p>
         <p>认领任务后，点「交给个人 Agent」，核对草稿再发送。准备好成果后，点「回到团队任务」更新进展或提交验收。</p>
         <p>进展、提交和验收会更新原任务。个人项目及对话不会随任务公开。选定成果并确认后，有权查看任务的人可下载该版本。</p>
       </details>
@@ -264,7 +273,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
     <TaskDetailPanel v-else :key="target.tenantId + '/' + target.id" :tenant="target.tenantId" :task-id="target.id"
       :actor="account" :directory="directory" :revision="revision" :personal-project-id="projectId" :personal-outputs="outputs"
       @close="dismiss" @saved="saved" @meeting="meeting" @decide="teamRoute('decisionTask', $event)" @capture="teamRoute('capture', $event)" @open="inspect({ tenantId: target.tenantId, id: $event })"
-      @create="parent = $event" @assist="emit('assist', target, $event)">
+      @create="parent = $event" @assist="emit('assist', target, $event)" @delegation-changed="refresh(true)">
       <template #next-item>
         <button v-if="next" type="button" class="tf-link" :title="'下一项 · ' + next.tenantName + ' · ' + next.title"
           :aria-description="next.tenantName + ' · ' + next.title" @click="inspect(next)">下一项<ChevronRight :size="15"/></button>

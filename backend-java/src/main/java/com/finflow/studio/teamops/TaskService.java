@@ -283,7 +283,7 @@ public class TaskService {
     @Transactional
     Detail actForMember(String tenant, String id, Command c, String mode) {
         if (!Set.of("REVIEW","SUBMIT").contains(mode)
-                || !Set.of("CLAIM","PROGRESS","SUBMIT").contains(c.action())) throw TeamDirectory.denied();
+                || !Set.of("CLAIM","SUBMIT").contains(c.action())) throw TeamDirectory.denied();
         return act(tenant,id,c,mode);
     }
 

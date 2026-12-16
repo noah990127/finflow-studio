@@ -25,6 +25,7 @@ const asking = ref(false)
 const question = ref('')
 const answer = shallowRef<Brief>()
 const issue = ref('')
+const isReport = computed(() => ['WEEK', 'THIS_WEEK', 'DAILY'].includes(answer.value?.filter ?? ''))
 const reportScope = computed(() => props.directory.tenant.name + (props.scope.mine === 'true' ? ' · 与我相关的任务' : ' · 我可见的团队任务'))
 const response = ref<HTMLElement>()
 const names = computed(() => namesOf(props.directory))
@@ -172,7 +173,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <h2 class="team-heading">{{ question }}</h2>
         <button class="team-icon" title="关闭回答" aria-label="关闭回答" @click="clear"><X :size="17"/></button>
       </header>
-      <strong v-if="['WEEK', 'DAILY'].includes(answer.filter)">{{ reportScope }}</strong>
+      <strong v-if="isReport">{{ reportScope }}</strong>
       <p>{{ answer.answer }}</p>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
@@ -182,7 +183,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
             {{ task.title }} · {{ names.person(task.owner) }}<ChevronRight :size="14"/>
           </button>
         </details>
-        <button v-if="['WEEK', 'DAILY'].includes(answer.filter)" type="button" class="team-link" @click="copyReport">
+        <button v-if="isReport" type="button" class="team-link" @click="copyReport">
           <Copy :size="15"/>复制简报
         </button>
         <button v-if="answer.filter === 'DECISION'" type="button" class="team-link" @click="emit('decisions')">查看我的待处理决策</button>

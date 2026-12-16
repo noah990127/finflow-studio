@@ -22,7 +22,7 @@ import static com.finflow.studio.teamops.TaskQuery.instant;
 public class TeamInbox {
     public record Item(String tenantId, String tenantName, String id, String title, String status, String priority,
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
-                       String projectId, String projectName, String owner, String role) {}
+                       String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
                        TeamDecisions.PersonalPage decisions) {}
     private record Membership(String tenant, String role, String unit, int version, long revision) {}
@@ -59,6 +59,14 @@ public class TeamInbox {
         var value = new StringBuilder(actor).append('/').append(now.getEpochSecond() / 60);
         for (var m : memberships)
             value.append('/').append(m.tenant()).append(':').append(m.version()).append(':').append(m.revision());
+        // The owner can leave the dialog and still see a failed run or a new deliverable. A private
+        // handoff changes this digest only, without generating a team event or touching task activity.
+        if (!memberships.isEmpty())
+            db.query("select d.run_id,d.delegation from (" + DELEGATION +
+                            ") d where d.delegation is not null order by d.run_id",
+                    Map.of("actor",actor), rs -> {
+                        value.append('/').append(rs.getString(1)).append(':').append(rs.getString(2));
+                    });
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(value.toString().getBytes(StandardCharsets.UTF_8)));
@@ -70,6 +78,7 @@ public class TeamInbox {
     private enum Filter {
         ALL("1=1"),
         REVIEW("i.relation in ('REVIEWER','DEPUTY')"),
+        AI_ATTENTION("d.delegation in ('REVIEW','SUBMIT_FAILED','FAILED','STALE')"),
         CLAIM("i.relation='OWNER' and t.status='PENDING_CLAIM'"),
         OVERDUE("i.relation<>'CREATOR' and t.due_at<:now"),
         DUE("i.relation<>'CREATOR' and t.due_at>=:now and t.due_at<:dueLimit"),
@@ -84,6 +93,29 @@ public class TeamInbox {
         final String condition;
         Filter(String condition) { this.condition = condition; }
     }
+
+    // Pick the latest run BEFORE excluding canceled or dismissed results. Otherwise an earlier failure
+    // resurfaces after a retry. Never union AI work into the inbox: it belongs to an existing owner row.
+    private static final String DELEGATION = """
+            select c.tenant_id,c.task_id,r.id as run_id,
+                case when r.status='RUNNING' then 'RUNNING'
+                     when r.attention_dismissed or r.status='CANCELED' or r.handoff='SUBMITTED' then null
+                     when r.target_version<>a.version then 'STALE'
+                     when r.status='FAILED' then 'FAILED'
+                     when r.status='SUCCEEDED' then r.handoff end as delegation
+            from assistant_crew_task_session c
+            join team_task a on a.id=c.task_id and a.tenant_id=c.tenant_id and a.owner=c.owner_id
+            join team_member am on am.tenant_id=c.tenant_id and am.username=c.owner_id and am.enabled
+            join assistant_session s on s.id=c.session_id and s.default_user_id=c.owner_id and s.status='ACTIVE'
+            join project pp on pp.id=s.project_id and pp.owner_id=c.owner_id and not pp.deleted
+            join user_account au on au.username=c.owner_id and au.enabled
+            join assistant_crew_run r on r.session_id=c.session_id and r.owner_id=c.owner_id
+            where c.owner_id=:actor and a.status in ('PENDING_CLAIM','IN_PROGRESS','RETURNED_FOR_REVISION')
+              and not a.transfer_pending and r.target_version is not null
+              and r.id=(select z.id from assistant_crew_run z
+                        where z.session_id=c.session_id and z.owner_id=c.owner_id and z.work_json is not null
+                        order by z.created_at desc,z.id desc limit 1)
+            """;
 
     // Each branch uses a person/tenant lookup. Owner, collaborator and reviewer are mutually
     // exclusive on a formal task; drafts are deliberately visible only through the creator branch.
@@ -115,6 +147,9 @@ public class TeamInbox {
             left join team_unit u on u.tenant_id=t.tenant_id and u.id=t.unit_id
             left join team_project p on p.tenant_id=t.tenant_id and p.id=t.project_id and coalesce(p.unit_id,'')=t.unit_id
             left join team_project_member pm on pm.tenant_id=p.tenant_id and pm.project_id=p.id and pm.username=:actor
+            left join (
+            """ + DELEGATION + """
+            ) d on i.relation='OWNER' and d.tenant_id=i.tenant_id and d.task_id=i.id
             where t.status not in ('ACCEPTED','CANCELLED')
             and (i.relation='CREATOR' or t.status not in ('DRAFT','PENDING_CONFIRMATION'))
             and (t.unit_id='' or u.id is not null)
@@ -129,6 +164,8 @@ public class TeamInbox {
                 when t.status in ('SUBMITTED','EXTENSION_REQUESTED','REJECTED_CLAIM','UNASSIGNED')
                      or (i.relation='COLLABORATOR' and t.status not in ('IN_PROGRESS','RETURNED_FOR_REVISION')) then 7
                 when t.due_at<:now then 2
+                when d.delegation in ('REVIEW','SUBMIT_FAILED','FAILED','STALE') then 3
+                when d.delegation='RUNNING' then 7
                 when t.status='RETURNED_FOR_REVISION' then 3
                 when t.status='BLOCKED' then 4
                 else 5 end,
@@ -221,12 +258,12 @@ public class TeamInbox {
         args.put("offset", offset);
         var rows = db.query("""
                 select t.tenant_id,o.name,t.id,t.title,t.status,t.priority,t.due_at,t.updated_at,t.progress,
-                       t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation
+                       t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation,d.delegation
                 """ + where + " and (" + selected.condition + ") " + ORDER, args,
                 (rs,i) -> new Item(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
                         rs.getString(5), rs.getString(6), instant(rs,"due_at"), instant(rs,"updated_at"),
                         rs.getInt(9), rs.getString(10), blank(rs.getString(11)), rs.getString(12),
-                        blank(rs.getString(13)), rs.getString(14), rs.getString(15)));
+                        blank(rs.getString(13)), rs.getString(14), rs.getString(15), blank(rs.getString(16))));
         return new Page(rows, total, counts, now, revision, pending);
     }
 }

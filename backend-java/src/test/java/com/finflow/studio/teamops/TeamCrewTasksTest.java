@@ -14,6 +14,8 @@ import com.finflow.studio.teamops.TeamOrgService.EditMember;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -78,25 +80,28 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
 
     private Task latest() { return tasks.detail(tenant,task.id).task(); }
 
-    @Test void ownerDelegatesOnceAndReviewerIndependentlyChecksExactDocument() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"SUBMIT","REVIEW"})
+    void ownerDelegatesOnceAndReviewerIndependentlyChecksExactDocument(String mode) throws Exception {
         Target submitted;
         byte[] original;
         try (var user = ActorContext.bind(owner)) {
             assertThat(bridge.context(target())).contains("区域报告","销售额","含核对记录","[成员]","[邮箱]","[链接]")
                     .doesNotContain("王海","sales@example.org","example.org/path");
-            Target claimed = bridge.claim(target(),run,NAME);
-            assertThat(bridge.claim(target(),run,NAME)).isEqualTo(claimed);
-            assertThat(bridge.claim(claimed,run,NAME)).isEqualTo(claimed);
-            assertThat(latest().status).isEqualTo("IN_PROGRESS");
-            Target started = bridge.progress(claimed,run,NAME,0,2);
-            assertThat(latest().progress).isZero();
-            Target progress = bridge.progress(started,run,NAME,1,2);
-            assertThat(bridge.progress(started,run,NAME,1,2)).isEqualTo(progress);
-            assertThatThrownBy(() -> bridge.progress(started,run,"其他成员",1,2))
+            var initial = new Target(tenant,task.id,task.version,mode);
+            assertThatThrownBy(() -> bridge.checkExecution(initial)).isInstanceOf(IllegalStateException.class);
+            Target ready = bridge.claim(initial,run,NAME);
+            assertThat(bridge.claim(initial,run,NAME)).isEqualTo(ready);
+            assertThat(bridge.claim(ready,run,NAME)).isEqualTo(ready);
+            assertThatThrownBy(() -> bridge.claim(initial,run,"其他成员"))
                     .isInstanceOf(IllegalStateException.class);
-            assertThat(latest().progress).isEqualTo(33);
-            Target ready = bridge.progress(progress,run,NAME,2,2);
-            assertThat(latest().progress).isEqualTo(66);
+            assertThat(latest().status).isEqualTo("IN_PROGRESS");
+            bridge.checkExecution(ready);
+            var progress = new Command("PROGRESS",ready.version(),key(),true,"",83,
+                    "已完成模型步骤","",null,"","",null,"",null,null,null);
+            assertThatThrownBy(() -> tasks.actForMember(tenant,task.id,progress,mode))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThat(latest().progress).isZero();
             var project = projects.create("个人工作","").id();
             try (var doc = new XWPFDocument(); var bytes = new ByteArrayOutputStream()) {
                 doc.createParagraph().createRun().setText("季度核对记录");
@@ -117,7 +122,8 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
         }
         try (var admin = ActorContext.bind("default")) {
             assertThat(evidence.download(tenant,task.id,submitted.version()).bytes()).isEqualTo(original);
-            var history = tasks.detail(tenant,task.id).history().subList(0,5);
+            var history = tasks.detail(tenant,task.id).history().stream().filter(a -> a.actor().equals(owner)).toList();
+            assertThat(history).extracting(TaskModels.Activity::action).containsExactly("SUBMIT","CLAIM");
             assertThat(history).allSatisfy(action -> {
                 assertThat(action.actor()).isEqualTo(owner);
                 assertThat(action.note()).contains("AI 成员",NAME,"受负责人委托");
@@ -125,7 +131,7 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
             assertThat(db.queryForObject("""
                     select count(*) from team_event where tenant_id=? and aggregate_id=? and actor=?
                     and details like '%aiMemberDelegation%'
-                    """,Integer.class,tenant,task.id,owner)).isEqualTo(5);
+                    """,Integer.class,tenant,task.id,owner)).isEqualTo(2);
             var result = tasks.act(tenant,task.id,new Command("ACCEPT",submitted.version(),key(),true,"",null,
                     "核验通过","",null,"","",null,"",null,null,null));
             assertThat(result.task().status).isEqualTo("ACCEPTED");
@@ -148,20 +154,20 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
             try (var user = ActorContext.bind(colleague)) {
                 assertThat(latest().actions).contains("PROGRESS");
                 assertThat(bridge.owned(tenant,task.id)).isFalse();
-                assertThatThrownBy(() -> bridge.progress(claimed,run,NAME,1,1)).isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(() -> bridge.checkExecution(claimed)).isInstanceOf(AccessDeniedException.class);
                 assertThatThrownBy(() -> bridge.context(claimed)).isInstanceOf(AccessDeniedException.class);
                 tasks.act(tenant,task.id,new Command("PROGRESS",claimed.version(),key(),true,"",97,
                         "不能传给模型的备注","",null,"","",null,"",null,null,null));
             }
             try (var user = ActorContext.bind(owner)) {
-                assertThatThrownBy(() -> bridge.progress(claimed,run,NAME,1,1)).isInstanceOf(IllegalStateException.class);
+                assertThatThrownBy(() -> bridge.checkExecution(claimed)).isInstanceOf(IllegalStateException.class);
                 Target approved = new Target(tenant,task.id,latest().version,"REVIEW");
                 assertThat(bridge.context(approved)).doesNotContain("不能传给模型");
-                var next = bridge.progress(approved,run,NAME,1,1);
+                bridge.checkExecution(approved);
                 assertThat(latest().progress).isEqualTo(97);
                 db.update("update team_member set enabled=false where tenant_id=? and username=?",tenant,owner);
                 assertThat(bridge.owned(tenant,task.id)).isFalse();
-                assertThatThrownBy(() -> bridge.check(next)).isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(() -> bridge.checkExecution(approved)).isInstanceOf(AccessDeniedException.class);
             }
         }
     }
@@ -170,7 +176,7 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
         try (var user = ActorContext.bind(owner)) {
             tx.executeWithoutResult(txn -> {
                 var claimed = bridge.claim(target(),run,NAME);
-                bridge.progress(claimed,run,NAME,0,1);
+                bridge.checkExecution(claimed);
                 txn.setRollbackOnly();
             });
             assertThat(latest().version).isEqualTo(task.version);

@@ -54,11 +54,23 @@ test('ignores private drafts and retired rows, and does not infer missing measur
   const tasks = ['DRAFT', 'PENDING_CONFIRMATION', 'ACCEPTED', 'CANCELLED'].map(status => ({ ...task, status, id: status }))
   const goals = ['MET', 'ON_TRACK', 'ARCHIVED', 'OVERDUE'].map(state => ({ ...objective, state, hasReport: false }))
   const { discuss, followUp } = agendaFor('budget', decisions, tasks, [], goals)
-  assert.deepEqual(discuss.map(t => t.label), ['决策待交接', '目标到期未达标'])
+  assert.deepEqual(discuss.map(t => t.label), ['决策待交接'])
   assert.equal(discuss[0].person, undefined)
-  assert.match(discuss[1].context, /仅有基线/)
-  assert.match(discuss[1].prompt, /核实最新数据/)
-  assert.deepEqual(followUp, [])
+  assert.deepEqual(followUp.map(t => t.label), ['目标待填报'])
+  assert.match(followUp[0].context, /仅有基线 5 小时/)
+  assert.match(followUp[0].prompt, /核实最新数据/)
+  assert.doesNotMatch(followUp[0].context, /落后|还需|未达标/)
+})
+
+test('unreported goals go to follow-up while automatic zero is evidence for discussion', () => {
+  const result = agendaFor('budget', [], [], [], [
+    { ...objective, state: 'UNREPORTED', hasReport: false },
+    { ...objective, id: 'auto', source: 'ACCEPTED_TASKS', baseline: 0, actual: 0, unit: '项', hasReport: false },
+  ])
+  assert.deepEqual(result.discuss.map(t => t.label), ['目标滞后'])
+  assert.match(result.discuss[0].context, /当前 0 项/)
+  assert.deepEqual(result.followUp.map(t => t.label), ['目标待填报'])
+  assert.doesNotMatch(JSON.stringify(result), /secret/)
 })
 
 test('decision follow-up can be asynchronous even when an independent blocker requires live coordination', () => {

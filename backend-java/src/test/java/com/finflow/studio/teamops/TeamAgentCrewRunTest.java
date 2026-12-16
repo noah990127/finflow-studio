@@ -7,21 +7,38 @@ import com.finflow.studio.assistant.AgentCrewRunController.Member;
 import com.finflow.studio.assistant.AgentCrewRunController.Start;
 import com.finflow.studio.assistant.AgentCrewRuns;
 import com.finflow.studio.assistant.AssistantService;
+import com.finflow.studio.assistant.CrewArtifacts;
 import com.finflow.studio.assistant.CrewJobs;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.FixedAccountService;
 import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.worker.WorkerClient;
 
+import java.io.ByteArrayOutputStream;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 
 @SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:crew-run;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "finflow.auth.enabled=true","finflow.storage.root=./target/crew-run-storage","finflow.teamops.scan-start-ms=3600000",
@@ -36,6 +53,9 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
     @Autowired CrewJobs jobs;
     @Autowired TeamOrgService org;
     @Autowired TaskService tasks;
+    @Autowired TeamInbox inbox;
+    @Autowired JsonMapper json;
+    @MockitoSpyBean WorkerClient worker;
 
     private String key() { return UUID.randomUUID().toString(); }
 
@@ -98,12 +118,142 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
                 var forged = new TeamCrewTasks.Target(tenant,key(),task.version,"SUBMIT");
                 assertThatThrownBy(() -> start(opened.sessionId(),new Start(List.of(reviewer),"准备报告",key(),
                         new CrewJobs.Request(null,forged)))).isInstanceOf(AccessDeniedException.class);
+                var privateRevision = inbox.revision();
                 var run = start(opened.sessionId(),request);
                 await().pollInSameThread().until(() -> runs.get(opened.sessionId(),run.id()).status().equals("FAILED"));
                 assertThat(jobs.lookup(tenant,task.id).latest().id()).isEqualTo(run.id());
                 var current = tasks.detail(tenant,task.id).task();
                 assertThat(current.version).isEqualTo(task.version);
                 assertThat(current.status).isEqualTo("PENDING_CLAIM");
+                var page = inbox.list("AI_ATTENTION",1,5);
+                assertThat(page.revision()).isNotEqualTo(privateRevision);
+                assertThat(page.counts()).containsEntry("AI_ATTENTION",1L).containsEntry("ALL",1L);
+                assertThat(page.items()).extracting(TeamInbox.Item::delegation).containsExactly("FAILED");
+                assertThatThrownBy(() -> jobs.dismiss(tenant,task.id,task.version,key())).isInstanceOf(IllegalStateException.class);
+
+                // A changed task can no longer accept the old delegation, even for the same owner.
+                var claimed = tasks.act(tenant,task.id,new TaskModels.Command("CLAIM",task.version,key(),true,"",null,
+                        "自行认领","",null,"","",null,"",null,null,null)).task();
+                assertThat(inbox.list("ALL",1,1).items().getFirst().delegation()).isEqualTo("STALE");
+                assertThatThrownBy(() -> jobs.dismiss(tenant,task.id,task.version,run.id())).isInstanceOf(IllegalStateException.class);
+                try (var outsider = ActorContext.bind("default")) {
+                    assertThat(inbox.list("AI_ATTENTION",1,5).items()).noneMatch(row -> row.id().equals(task.id));
+                    assertThatThrownBy(() -> jobs.dismiss(tenant,task.id,claimed.version,run.id()))
+                            .isInstanceOf(AccessDeniedException.class);
+                }
+                var stale = inbox.revision();
+                assertThat(jobs.dismiss(tenant,task.id,claimed.version,run.id()).latest().attentionDismissed()).isTrue();
+                assertThat(inbox.revision()).isNotEqualTo(stale);
+                assertThat(inbox.list("AI_ATTENTION",1,5).total()).isZero();
+                assertThat(inbox.list("ALL",1,1).total()).isEqualTo(1);
+                assertThat(tasks.detail(tenant,task.id).task().version).isEqualTo(claimed.version);
+            }
+        }
+    }
+
+    @Test void upgradeRecoversOnlyTheLatestPrivateHandoffAcrossBatches() {
+        try (var admin = ActorContext.bind("default")) {
+            var owner = accounts.accept(accounts.invite("u"+key(),false).token(),key());
+            var tenant = org.create(new TeamOrgService.CreateTenant("历史委派",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(owner,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            var task = tasks.create(tenant,new TaskModels.Input("月报","核对","","",null,List.of(),owner,
+                    "default",List.of(),"P2",Instant.now().plusSeconds(86400),"核对依据",null,null,key(),true)).task();
+            try (var user = ActorContext.bind(owner)) {
+                var session = jobs.open(tenant,task.id,task.version,null).sessionId();
+                var personal = session();
+                var time = Instant.now().minusSeconds(60);
+                var output = new CrewArtifacts.Output(key(),key(),1,key(),"报告.docx");
+                // A corrupt old payload must not prevent the next batch or expose an unrelated session.
+                for (int i=0;i<=35;i++) {
+                    var target = new TeamCrewTasks.Target(tenant,task.id,task.version,i==34?"SUBMIT":"REVIEW");
+                    var work = new CrewJobs.Work(null,target,"已保存",List.of(),output,false,"私有资料","要求");
+                    jdbc.update("""
+                            insert into assistant_crew_run(id,session_id,owner_id,request_id,request_hash,name,title,
+                            members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json)
+                            values(?,?,?,?,'hash','成员','月报','[]','{}','','[]',1,1,'SUCCEEDED',?,?)
+                            """, key(),i==35?personal:session,owner,key(),Timestamp.from(time.plusSeconds(i)),
+                            i==0?"{":json.writeValueAsString(work));
+                }
+                ReflectionTestUtils.invokeMethod(jobs,"indexExistingDelegations");
+                assertThat(jdbc.queryForObject("select count(*) from assistant_crew_run where owner_id=? and target_version is not null",
+                        Integer.class,owner)).isEqualTo(34);
+                assertThat(inbox.list("AI_ATTENTION",1,5).items()).extracting(TeamInbox.Item::delegation)
+                        .containsExactly("SUBMIT_FAILED");
+                var latest = jobs.lookup(tenant,task.id).latest();
+                assertThat(latest.submitFailed()).isTrue();
+                jobs.dismiss(tenant,task.id,task.version,latest.id());
+                ReflectionTestUtils.invokeMethod(jobs,"indexExistingDelegations");
+                assertThat(inbox.list("AI_ATTENTION",1,5).total()).isZero();
+                assertThat(tasks.detail(tenant,task.id).task().version).isEqualTo(task.version);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REVIEW","SUBMIT"})
+    void modelStepsAndRenderRetryPreserveHumanProgressAndStaleClock(String mode) throws Exception {
+        // Deliberately fail rendering after both model roles complete. Only the external worker is stubbed.
+        doReturn(Map.of("baseUrl","http://127.0.0.1:17493/v1","executor","direct-api-v2","tools",List.of()))
+                .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
+        doReturn(Map.of("content","核对完成"),Map.of("content","核对记录"))
+                .when(worker).fixedWorkModelStreaming(any(),any());
+        try (var doc = new XWPFDocument(); var bytes = new ByteArrayOutputStream()) {
+            doc.createParagraph().createRun().setText("核对记录");
+            doc.write(bytes);
+            doThrow(new IllegalStateException("render failed"))
+                    .doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of()))
+                    .when(worker).generateDeliverableArtifact(eq("docx"),any());
+        }
+        try (var admin = ActorContext.bind("default")) {
+            var owner = accounts.accept(accounts.invite("u"+key(),false).token(),key());
+            var tenant = org.create(new TeamOrgService.CreateTenant("交付组",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(owner,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            var task = tasks.create(tenant,new TaskModels.Input("月报","统计销售数据","","",null,List.of(),owner,
+                    "default",List.of(),"P2",Instant.now().plusSeconds(86400),"含核对记录",null,null,key(),true)).task();
+            try (var user = ActorContext.bind(owner)) {
+                var claimed = tasks.act(tenant,task.id,new TaskModels.Command("CLAIM",task.version,key(),true,"",null,
+                        "已认领","",null,"","",null,"",null,null,null)).task();
+                tasks.act(tenant,task.id,new TaskModels.Command("PROGRESS",claimed.version,key(),true,"",12,
+                        "已收集部分数据","继续核对",null,"","",null,"",null,null,null));
+                jdbc.update("update team_task set updated_at=? where tenant_id=? and id=?",
+                        Timestamp.from(Instant.now().minus(15,ChronoUnit.DAYS)),tenant,task.id);
+                var before = tasks.detail(tenant,task.id);
+                assertThat(before.task().risks).contains("STALE");
+                var target = new TeamCrewTasks.Target(tenant,task.id,before.task().version,mode);
+                var session = jobs.open(tenant,task.id,target.version(),null).sessionId();
+                var run = start(session,new Start(List.of(member("分析"),member("主笔")),"整理月报",key(),
+                        new CrewJobs.Request(null,target)));
+                await().pollInSameThread().until(() -> runs.get(session,run.id()).status().equals("FAILED"));
+                var failed = runs.get(session,run.id());
+                assertThat(failed.completed()).isEqualTo(2);
+                assertThat(failed.work().output()).isNull();
+                assertThat(failed.work().target()).isEqualTo(target);
+                assertThat(tasks.detail(tenant,task.id)).usingRecursiveComparison().isEqualTo(before);
+
+                assertThat(inbox.list("AI_ATTENTION",1,2).items().getFirst().delegation()).isEqualTo("FAILED");
+                jobs.dismiss(tenant,task.id,target.version(),run.id());
+                assertThat(inbox.list("AI_ATTENTION",1,2).total()).isZero();
+                var retry = runs.submit(session,key(),null,run.id());
+                await().pollInSameThread().until(() -> runs.get(session,retry.id()).status().equals("SUCCEEDED"));
+                var ready = runs.get(session,retry.id());
+                assertThat(ready.work().output()).isNotNull();
+                assertThat(ready.work().submitted()).isEqualTo("SUBMIT".equals(mode));
+                if ("REVIEW".equals(mode)) {
+                    assertThat(tasks.detail(tenant,task.id)).usingRecursiveComparison().isEqualTo(before);
+                    var pending = inbox.list("AI_ATTENTION",1,2);
+                    assertThat(pending.items()).extracting(TeamInbox.Item::delegation).containsExactly("REVIEW");
+                    assertThat(pending.counts().get("ALL")).isEqualTo(1L);
+                    assertThatThrownBy(() -> jobs.dismiss(tenant,task.id,target.version(),run.id()))
+                            .isInstanceOf(IllegalStateException.class);
+                    runs.deliver(session,retry.id());
+                }
+                assertThat(inbox.list("AI_ATTENTION",1,2).total()).isZero();
+                var after = tasks.detail(tenant,task.id);
+                assertThat(after.task().status).isEqualTo("SUBMITTED");
+                assertThat(after.task().progress).isEqualTo(12);
+                assertThat(after.task().version).isEqualTo(target.version()+1);
+                assertThat(after.history()).hasSize(before.history().size()+1);
+                assertThat(after.history().getFirst().attachment()).isNotNull();
             }
         }
     }

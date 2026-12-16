@@ -1082,6 +1082,10 @@ create index if not exists idx_crew_run_history on assistant_crew_run(session_id
 
 -- Explicitly authorized tool jobs extend existing private member runs. Null keeps plain text runs tool-free.
 alter table assistant_crew_run add column if not exists work_json text;
+-- Private routing metadata. Polling the owner's inbox must not read work_json, prompts or outputs.
+alter table assistant_crew_run add column if not exists target_version bigint;
+alter table assistant_crew_run add column if not exists handoff varchar(20);
+alter table assistant_crew_run add column if not exists attention_dismissed boolean default false not null;
 create table if not exists assistant_crew_task_session (
     owner_id varchar(64) not null references user_account(username),
     tenant_id varchar(64) not null,

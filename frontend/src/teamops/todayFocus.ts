@@ -12,7 +12,9 @@ export type Digest = {
   queue: { total: number; assigned: number; risks: number; items: Focus[] }
   decisions: DecisionSummary[]; decisionCount: number
   objectives: { items: (Pick<Objective,'id'|'projectId'|'name'|'state'|'unit'|'baseline'|'target'|'gap'|'dueAt'> & { projectName: string })[]
-    activeCount: number; metCount: number; behindCount: number; overdueCount: number }
+    activeCount: number; metCount: number; behindCount: number; overdueCount: number
+    unreportedCount: number
+    unreported: (Pick<Objective,'id'|'projectId'|'name'|'reporter'|'canReport'|'dueAt'> & { projectName: string })[] }
 }
 export type Agenda = {
   upcoming: CalendarEvent[]
@@ -89,6 +91,11 @@ export function todayActions(digest: Digest, calendar: ReturnType<typeof meeting
   if (follow && follow.id !== signal?.id) candidates.push(taskAction(follow))
   if (draft) candidates.push({
     target: 'meeting', id: draft.meetingId, title: draft.title, label: '待确认纪要', detail: dateTime(draft.heldAt),
+  })
+  const missing = digest.objectives.unreported?.find(g => g.canReport && Date.parse(g.dueAt) <= now && g.projectId !== risk?.projectId)
+  if (missing) candidates.push({
+    target: 'project', id: missing.projectId, title: missing.projectName + ' · ' + missing.name, label: '目标待补报',
+    detail: '已到期，尚无实测值' + (missing.reporter ? ' · ' + person(missing.reporter) : ''),
   })
   if (calendar?.today && !calendar.soon) candidates.push(calendar.action)
   // When all choices are from one queue, prefer other actionable items to

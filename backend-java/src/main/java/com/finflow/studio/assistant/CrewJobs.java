@@ -38,13 +38,21 @@ public class CrewJobs {
         Work artifact(Output saved) {
             return new Work(source,target,phase,log,saved,false,sourceText,context);
         }
+        Long targetVersion() { return target == null ? null : target.version(); }
+        String handoff() {
+            if (target == null) return null;
+            if (submitted) return "SUBMITTED";
+            if (output == null) return null;
+            return "SUBMIT".equals(target.mode()) ? "SUBMIT_FAILED" : "REVIEW";
+        }
         Work delivered(Target next) {
             return new Work(source,next,phase,log,output,true,sourceText,context)
                     .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
         }
     }
     public record Latest(String id,String name,String title,String status,int completed,int total,Instant createdAt,
-                         boolean submitted,boolean hasArtifact,long taskVersion) {}
+                         boolean submitted,boolean hasArtifact,long taskVersion,
+                         boolean submitFailed,boolean attentionDismissed) {}
     public record TaskSession(String sessionId,String projectName,Latest latest) {}
 
     private final JdbcTemplate db;
@@ -62,6 +70,29 @@ public class CrewJobs {
         this.projects=projects;
         this.tasks=tasks;
         this.files=files;
+    }
+
+    // Upgrade only legacy task delegations. Bound the batch and leave unrelated personal jobs untouched.
+    void indexExistingDelegations() {
+        String after = "";
+        while (true) {
+            var rows = db.query("""
+                    select r.id, r.work_json from assistant_crew_run r
+                    join assistant_crew_task_session c on c.session_id=r.session_id and c.owner_id=r.owner_id
+                    where r.id>? and r.target_version is null and r.work_json is not null
+                    order by r.id limit 32
+                    """, (rs,i) -> new String[]{rs.getString(1),rs.getString(2)}, after);
+            if (rows.isEmpty()) return;
+            for (var row : rows) {
+                after = row[0];
+                Work work;
+                try { work = decode(row[1]); }
+                catch (tools.jackson.core.JacksonException invalid) { continue; }
+                if (work != null && work.target()!=null)
+                    db.update("update assistant_crew_run set target_version=?,handoff=? where id=? and target_version is null",
+                            work.targetVersion(),work.handoff(),after);
+            }
+        }
     }
 
     private String actor(String tenant, String task) {
@@ -82,14 +113,33 @@ public class CrewJobs {
                 """,String.class,actor,tenant,task).stream().findFirst().orElse("");
         if (session.isEmpty()) return new TaskSession("","",null);
         var latest=db.query("""
-                select id,name,title,status,completed,total,created_at,work_json from assistant_crew_run
+                select id,name,title,status,completed,total,created_at,work_json,attention_dismissed from assistant_crew_run
                 where session_id=? and owner_id=? and work_json is not null order by created_at desc,id desc limit 1
                 """,(r,n)->{
             Work work=decode(r.getString(8));
             return new Latest(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getInt(5),r.getInt(6),
-                    r.getTimestamp(7).toInstant(),work.submitted(),work.output()!=null,work.target().version());
+                    r.getTimestamp(7).toInstant(),work.submitted(),work.output()!=null,work.target().version(),
+                    "SUCCEEDED".equals(r.getString(4)) && "SUBMIT_FAILED".equals(work.handoff()),r.getBoolean(9));
         },session,actor);
         return new TaskSession(session,projects.get(project(session)).name(),latest.isEmpty()?null:latest.getFirst());
+    }
+
+    @Transactional
+    public TaskSession dismiss(String tenant,String task,long version,String runId) {
+        tasks.check(new Target(tenant,task,version,"REVIEW"));
+        var current = lookup(tenant,task);
+        var latest = current.latest();
+        if (latest == null || !latest.id().equals(runId) || latest.submitted()
+                || !List.of("SUCCEEDED","FAILED").contains(latest.status()))
+            throw new IllegalStateException("委派记录已变化，请重新查看");
+        // A concurrent retry has a new id and can never be silenced by this request.
+        if (db.update("""
+                update assistant_crew_run set attention_dismissed=true
+                where owner_id=? and session_id=? and id=? and status in ('SUCCEEDED','FAILED')
+                  and (handoff is null or handoff<>'SUBMITTED')
+                """,ActorContext.current(),current.sessionId(),runId) != 1)
+            throw new IllegalStateException("委派记录已变化，请重新查看");
+        return lookup(tenant,task);
     }
 
     @Transactional

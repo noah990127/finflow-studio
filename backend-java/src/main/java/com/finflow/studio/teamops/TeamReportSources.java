@@ -53,7 +53,7 @@ public class TeamReportSources {
             Kind.OBJECTIVE, new Source("""
                 select o.id,o.version,coalesce(p.unit_id,'') as unit_id,o.project_id,
                     case when o.source='ACCEPTED_TASKS' and a.latest>r.recorded_at then a.latest else r.recorded_at end as updated_at,
-                    r.due_at,o.source as status,r.name as title,r.target,o.unit,
+                    r.due_at,o.source as status,r.name as title,r.target,o.unit,r.has_report,
                     case when o.source='ACCEPTED_TASKS' then coalesce(a.total,0) else r.actual end as actual
                 from team_objective o join team_project p on p.tenant_id=o.tenant_id and p.id=o.project_id
                 join team_objective_revision r on r.tenant_id=o.tenant_id and r.objective_id=o.id and r.version=o.version
@@ -125,7 +125,8 @@ public class TeamReportSources {
             case DECISION -> !r.getString("result_note").isBlank() ? "执行反馈 · " + r.getString("result_note")
                     : !r.getString("reason").isBlank() ? "处理说明 · " + r.getString("reason")
                     : "建议 · " + r.getString("recommendation");
-            case OBJECTIVE -> "实际 " + r.getBigDecimal("actual").stripTrailingZeros().toPlainString()
+            case OBJECTIVE -> ("MANUAL".equals(info.status) && !r.getBoolean("has_report")
+                    ? "待填报" : "实际 " + r.getBigDecimal("actual").stripTrailingZeros().toPlainString())
                     + " / 目标 " + r.getBigDecimal("target").stripTrailingZeros().toPlainString() + " " + r.getString("unit");
         };
         return new Fact(info.key,info.unit,info.project,r.getString("title"),info.status,excerpt(detail),info.due);

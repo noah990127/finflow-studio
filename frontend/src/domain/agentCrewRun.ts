@@ -31,7 +31,7 @@ function validVersion(version: number) {
   return Number.isSafeInteger(version) && version > 0
 }
 
-// The service increments the task version as steps are posted. Recheck before *each* user decision.
+// An authorized claim or submission changes the task version. Private AI steps do not.
 export function sameTaskVersion(current?: WorkTarget, bound?: Omit<WorkTarget, 'title'>) {
   if (!current || !bound) return !current && !bound
   return !!current.tenantId && current.tenantId === bound.tenantId && !!current.taskId && current.taskId === bound.taskId

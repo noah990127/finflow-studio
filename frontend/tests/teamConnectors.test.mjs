@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { calendarCommand, canAssociate, canDeliver, deliveryCommand, linkCommand, ruleCommand } from '../src/teamops/connectors.ts'
+import { calendarCommand, canAssociate, canDeliver, deliveryCommand, linkCommand, ruleCommand, weTaskOrigin } from '../src/teamops/connectors.ts'
 
 const preview = {
   version: 2, state: 'READY', canSend: true, fingerprint: 'preview-v2',
   recipients: ['guest@example.invalid'], body: '纪要正文', subject: '已发布的会议',
 }
 const link = { linked: false, canLink: true, needsReconciliation: false }
+
+test('WeTask receipts describe only the current inbound revision, not remote convergence', () => {
+  const linked = { ...link, canLink: false, linked: true, source: 'LOCAL', taskVersion: 4, syncedAt: null }
+  assert.equal(weTaskOrigin(linked, 4).label, '已关联')
+  assert.equal(weTaskOrigin(linked, 4).received, false)
+  const inbound = { ...linked, source: 'WETASK', taskVersion: 5, syncedAt: '2026-06-18T16:00:00Z' }
+  assert.equal(weTaskOrigin(inbound, 5).label, '已回传')
+  assert.equal(weTaskOrigin(inbound, 5).received, true)
+  const local = { ...inbound, source: 'LOCAL', taskVersion: 6 }
+  assert.equal(weTaskOrigin(local, 6).label, '工作台有更新')
+  assert.equal(weTaskOrigin(local, 6).received, false)
+  assert.equal(weTaskOrigin(inbound, 6).label, '状态待刷新')
+  assert.equal(weTaskOrigin({ ...inbound, needsReconciliation: true }, 5).label, '待核对')
+  for (const item of [undefined, { ...inbound, needsReconciliation: true }, { ...inbound, source: undefined },
+    { ...inbound, syncedAt: null }, { ...inbound, taskVersion: undefined }, { ...inbound, taskVersion: 4 }]) {
+    assert.equal(weTaskOrigin(item, 5).received, false)
+  }
+})
 
 test('approval sends only the server preview reference and the exact version reviewed', () => {
   assert.deepEqual(deliveryCommand(preview, { ...preview }, 2), {

@@ -159,6 +159,20 @@ class TeamPublicationsTest extends TeamDatabaseTest {
         assertThatThrownBy(()->json.readValue("{\"confirmed\":1}",Submit.class)).isInstanceOf(Exception.class);
     }
 
+    @Test void publicationShowsMeasuredZeroOnlyAfterReportingAndNeverTreatsBaselineAsActual() {
+        var manual=goals.create(tenant,project,new TeamObjectives.Create("工单数","MANUAL","件",BigDecimal.ONE,
+                BigDecimal.TEN,Instant.now().plusSeconds(86400),"owner",key(),true));
+        var search=new Search(project,"",7,Kind.OBJECTIVE,1);
+        assertThat(publications.search(tenant,search).sections().getFirst().items().getFirst().detail())
+                .isEqualTo("待填报 / 目标 10 件");
+        goals.report(tenant,project,manual.id(),new TeamObjectives.Report(BigDecimal.ZERO,"盘点",
+                Instant.now(),1,key(),true));
+        goals.create(tenant,project,new TeamObjectives.Create("验收数","ACCEPTED_TASKS","项",BigDecimal.ZERO,
+                BigDecimal.TEN,Instant.now().plusSeconds(86400),"",key(),true));
+        assertThat(publications.search(tenant,search).sections().getFirst().items()).extracting(Fact::detail)
+                .containsExactlyInAnyOrder("实际 0 / 目标 10 件","实际 0 / 目标 10 项");
+    }
+
     @Test void objectiveCountsRemainPrivateAndPaginationCountsAllMatchingTasks() {
         for(int i=0;i<6;i++) task("跟进_"+i);
         goals.create(tenant,project,new TeamObjectives.Create("完成数","ACCEPTED_TASKS","项",BigDecimal.ZERO,BigDecimal.TEN,

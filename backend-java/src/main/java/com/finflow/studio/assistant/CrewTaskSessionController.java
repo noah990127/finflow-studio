@@ -17,6 +17,14 @@ public class CrewTaskSessionController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.lookup(tenantId,taskId));
     }
 
+    public record Dismiss(String tenantId,String taskId,long version,String runId) {}
+
+    @PostMapping("/dismiss")
+    public ResponseEntity<CrewJobs.TaskSession> dismiss(@RequestBody Dismiss request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(jobs.dismiss(request.tenantId(),request.taskId(),request.version(),request.runId()));
+    }
+
     @PostMapping
     public ResponseEntity<CrewJobs.TaskSession> open(@RequestBody Open request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())

@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Bot, History } from 'lucide-vue-next'
+import { BellOff, Bot, History } from 'lucide-vue-next'
 import AgentCrewDesk from '../components/AgentCrewDesk.vue'
 import { request } from '../api/client'
 import { message } from './formSupport'
-import { delegationLabel, mayDelegate, sessionRequest, type DelegationSession } from './taskDelegation'
+import { delegationLabel, dismissRequest, mayDelegate, sessionRequest, type DelegationSession } from './taskDelegation'
 import type { Task } from './types'
 
 // Keyed by account, tenant and task. Version changes update this component in place.
 const props = defineProps<{
-  tenant: string; actor: string; task: Task; projectId?: string; deliveryBlock?: string; disabled: boolean
+  tenant: string; actor: string; task: Task; revision: number; projectId?: string; deliveryBlock?: string; disabled: boolean
 }>()
-const emit = defineEmits<{ dialog: [open: boolean]; refresh: [] }>()
+const emit = defineEmits<{ dialog: [open: boolean]; refresh: []; changed: []; running: [value: boolean] }>()
 const base = '/api/assistant/task-crew-session'
 const query = new URLSearchParams({ tenantId: props.tenant, taskId: props.task.id })
 const desk = ref<InstanceType<typeof AgentCrewDesk>>()
+const resultButton = ref<HTMLButtonElement>()
 const session = shallowRef<DelegationSession>()
 const latest = computed(() => session.value?.latest)
+const label = computed(() => latest.value && delegationLabel(latest.value, props.task.version))
+const dismissal = computed(() => dismissRequest(props.tenant, props.task, props.actor, latest.value))
+const dismissed = ref('')
 const allowed = computed(() => mayDelegate(props.task, props.actor))
 const target = computed(() => ({ ...sessionRequest(props.tenant, props.task), title: props.task.title }))
 const opening = ref(false)
@@ -30,6 +34,7 @@ onBeforeUnmount(() => {
   controller.abort()
   window.clearTimeout(timer)
   if (opened) emit('dialog', false)
+  emit('running', false)
 })
 
 function failure(error: unknown) {
@@ -38,8 +43,10 @@ function failure(error: unknown) {
 }
 
 function poll() {
-  if (!signal.aborted && !opened && latest.value?.status === 'RUNNING')
-    timer = window.setTimeout(() => document.hidden ? poll() : void read(), issue.value ? 8000 : 3000)
+  // Other tabs can dismiss a reminder or finish a private run without editing the task.
+  if (signal.aborted || opened || !session.value?.sessionId) return
+  const delay = latest.value?.status === 'RUNNING' ? (issue.value ? 8000 : 3000) : 30000
+  timer = window.setTimeout(() => document.hidden ? poll() : void read(), delay)
 }
 async function read() {
   if (opening.value || opened || signal.aborted) return
@@ -56,7 +63,36 @@ async function read() {
     if (ticket === sequence) poll()
   }
 }
-watch(() => props.task.version, read, { immediate: true })
+watch([() => props.task.version, () => props.revision], read, { immediate: true })
+watch(() => latest.value?.status === 'RUNNING', running => emit('running', running))
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void read() }, { signal })
+
+async function dismiss() {
+  const command = dismissal.value
+  if (!command || opening.value || props.disabled || opened) return
+  ++sequence
+  window.clearTimeout(timer)
+  opening.value = true
+  try {
+    const result = await request<DelegationSession>(base + '/dismiss', {
+      method: 'POST', body: JSON.stringify(command), signal,
+    })
+    if (signal.aborted) return
+    session.value = result
+    dismissed.value = command.runId
+    issue.value = ''
+    emit('changed')
+    void nextTick(() => resultButton.value?.focus({ preventScroll: true }))
+  } catch (e) {
+    if (!signal.aborted) {
+      failure(e)
+      emit('refresh')
+    }
+  } finally {
+    opening.value = false
+    poll()
+  }
+}
 
 function close() {
   opened = false
@@ -106,10 +142,16 @@ async function show(view: 'new' | 'latest' | 'history') {
 </script>
 
 <template>
-  <button v-if="latest" class="tf-link" type="button" aria-label="查看 AI 成员委派结果"
+  <button v-if="latest" ref="resultButton" :class="dismissal ? 'tf-btn primary' : 'tf-link'" type="button"
+    aria-label="查看 AI 成员委派结果" :aria-description="label"
     :title="latest.name" :disabled="disabled || opening" @click="show('latest')">
-    <Bot :size="16"/>{{ delegationLabel(latest, task.version) }}
+    <Bot :size="16"/>{{ label }}
   </button>
+  <button v-if="dismissal" class="tf-link reminder" type="button" aria-label="从待处理移除"
+    title="从待处理移除本次提醒，保留委派记录和成果" :disabled="disabled || opening" @click="dismiss">
+    <BellOff :size="16"/>
+  </button>
+  <span v-else-if="latest?.attentionDismissed && latest.id === dismissed" class="ux-caption" role="status">已移除提醒，保留委派记录</span>
   <button v-if="allowed && latest?.status !== 'RUNNING'" class="tf-link" type="button"
     :disabled="disabled || opening" aria-label="委派 AI 成员" @click="show('new')">
     <Bot v-if="!latest" :size="16"/>{{ opening ? '正在打开…' : '委派 AI 成员' }}
@@ -123,7 +165,12 @@ async function show(view: 'new' | 'latest' | 'history') {
   </span>
   <AgentCrewDesk v-if="session?.sessionId" ref="desk" :key="session.sessionId" :session-id="session.sessionId"
     :project-name="session.projectName"
-    :target="target" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
+    :target="target" :criteria="task.criteria" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
     draft="请根据任务要求和验收标准完成工作，标注需要核对的信息。"
     @change="emit('refresh')" @close="close" />
 </template>
+
+<style scoped>
+.tf-link.reminder { min-width: 36px; }
+button:focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
+</style>

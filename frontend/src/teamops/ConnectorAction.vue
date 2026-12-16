@@ -6,7 +6,7 @@ import { get, write } from './api'
 import { actionLabels, message } from './formSupport'
 import { dateTime } from './labels'
 import {
-  canAssociate, canDeliver, deliveryCommand, linkCommand, validExternalId,
+  canAssociate, canDeliver, deliveryCommand, linkCommand, validExternalId, weTaskOrigin,
   type Delivery, type Destination, type ExternalProgress,
 } from './connectors'
 
@@ -37,8 +37,8 @@ const state = computed(() => progress.value?.linked ? 'LINKED' : delivery.value?
 const sendable = computed(() => delivery.value && !progress.value?.linked && !progress.value?.needsReconciliation
   && canDeliver(delivery.value, props.version))
 const linkable = computed(() => delivery.value && canAssociate(delivery.value, progress.value))
+const origin = computed(() => weTaskOrigin(progress.value, props.version))
 const status = computed(() => {
-  if (progress.value?.needsReconciliation) return '待核对'
   switch (state.value) {
     case 'READY': return mail ? '可发送' : '可发布'
     case 'SENT': return mail ? '已发送' : '已发布'
@@ -47,11 +47,11 @@ const status = computed(() => {
     case 'FAILED': return mail ? '发送失败' : '发布失败'
     case 'CANCELLED': return '已取消'
     case 'UNCERTAIN': return '结果待核对'
-    case 'LINKED': return progress.value?.syncedAt ? '已同步' : '已关联'
+    case 'LINKED': return origin.value.label
     default: return '未就绪'
   }
 })
-const done = computed(() => !progress.value?.needsReconciliation && ['LINKED', 'SENT'].includes(state.value || ''))
+const done = computed(() => state.value === 'LINKED' ? origin.value.received : state.value === 'SENT')
 const changed = computed(() => {
   const r = review.value
   if (!r || r.mode === 'status') return false
@@ -136,7 +136,7 @@ function refresh() {
       <Mail v-if="mail" :size="14" /><ListPlus v-else :size="15" />{{ mail ? '用 Outlook 发送' : '发布到 WeTask' }}
     </button>
     <button v-else-if="state !== 'UNAVAILABLE' || delivery.reason" class="tf-link sync-state" :class="{ done }"
-      :title="delivery.reason || (progress?.syncedAt ? '上次同步 ' + dateTime(progress.syncedAt) : '查看详情')"
+      :title="state === 'LINKED' ? origin.hint : delivery.reason || '查看详情'"
       @click="open(sendable ? 'send' : 'status')">
       <CircleCheck v-if="done" :size="14" />{{ service }} · {{ status }}
     </button>
@@ -150,8 +150,8 @@ function refresh() {
       <p v-else-if="changed" role="alert" class="tf-alert">内容或同步状态有变化，请重新核对后操作。</p>
       <template v-else-if="delivery">
         <p v-if="state === 'UNCERTAIN'" class="tf-alert">请联系内网管理员核对结果，勿重复发送。</p>
-        <p v-else-if="progress?.needsReconciliation" class="tf-alert">请联系内网管理员核对项目和负责人，核对前暂停同步。</p>
-        <p v-if="delivery.reason && review.mode !== 'link'" class="tf-alert">{{ delivery.reason }}</p>
+        <p v-else-if="state === 'LINKED'" :class="progress?.needsReconciliation ? 'tf-alert' : 'tf-hint'">{{ origin.hint }}</p>
+        <p v-if="state !== 'LINKED' && delivery.reason && review.mode !== 'link'" class="tf-alert">{{ delivery.reason }}</p>
         <p v-if="delivery.updatedAt && !progress?.linked" class="tf-meta">{{ status }} · {{ dateTime(delivery.updatedAt) }}</p>
         <template v-if="review.mode === 'send'">
           <h3 class="ux-section-title">{{ review.preview.subject }}</h3>
@@ -178,9 +178,9 @@ function refresh() {
           <dt>WeTask 项目</dt><dd>{{ progress.projectKey }}</dd>
           <dt>任务 ID</dt><dd>{{ progress.externalId }}</dd>
           <dt>关联时间</dt><dd>{{ dateTime(progress.linkedAt || undefined) }}</dd>
-          <dt>上次同步</dt><dd>{{ progress.syncedAt ? dateTime(progress.syncedAt) : '等待首次进展' }}</dd>
+          <dt>上次回传</dt><dd>{{ progress.syncedAt ? dateTime(progress.syncedAt) : '尚未回传' }}</dd>
           <template v-if="progress.lastAction">
-            <dt>最近操作</dt><dd>{{ actionLabels[progress.lastAction] || progress.lastAction }}</dd>
+            <dt>回传操作</dt><dd>{{ actionLabels[progress.lastAction] || progress.lastAction }}</dd>
           </template>
         </dl>
       </template>
@@ -206,4 +206,5 @@ function refresh() {
 .connector-detail { max-height: 58dvh; overflow: auto; overscroll-behavior: contain; }
 .connector-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
 .connector-detail dt { color: #62748a; }
+.connector-detail dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 </style>

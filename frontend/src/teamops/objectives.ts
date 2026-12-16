@@ -1,7 +1,7 @@
 import { toInstant, toLocal } from './formSupport.ts'
 
 type Source = 'MANUAL' | 'ACCEPTED_TASKS'
-type State = 'ON_TRACK' | 'BEHIND' | 'OVERDUE' | 'MET' | 'ARCHIVED'
+type State = 'UNREPORTED' | 'ON_TRACK' | 'BEHIND' | 'OVERDUE' | 'MET' | 'ARCHIVED'
 export interface Objective {
   id: string
   projectId: string
@@ -28,13 +28,23 @@ export interface Objective {
 export type Objectives = { items: Objective[]; canManage: boolean; asOf: string; acceptedCount: number | null }
 export type Entry = Pick<Objective, 'name' | 'unit' | 'baseline' | 'target' | 'actual' | 'dueAt' |
   'evidence' | 'reporter' | 'version' | 'createdAt' | 'observedAt'> & {
-    action: 'CREATE' | 'EDIT' | 'REPORT' | 'ARCHIVE' | 'RESTORE' | 'ACCEPT'; actor: string; taskId?: string
+    action: 'CREATE' | 'EDIT' | 'REPORT' | 'ARCHIVE' | 'RESTORE' | 'ACCEPT'; actor: string; taskId?: string; hasReport: boolean
   }
 export type ObjectiveEdit = { mode: 'create'; count: number | null } |
   { mode: 'edit' | 'report' | 'archive'; item: Objective }
 
 export const states: Record<State,string> = {
+  UNREPORTED: '待填报',
   ON_TRACK: '进行中', BEHIND: '进度滞后', OVERDUE: '到期未达标', MET: '已达标', ARCHIVED: '已归档',
+}
+export function missingMeasurement(item: Pick<Objective, 'source' | 'hasReport'>) {
+  return item.source === 'MANUAL' && !item.hasReport
+}
+
+export function objectiveSummary(active: number, met: number, missing = 0) {
+  if (!missing) return '目标达成 ' + met + ' / ' + active
+  const measured = active - missing
+  return (measured ? '有数据的目标 ' + measured + ' · 达标 ' + met + ' · ' : '目标') + '待填报 ' + missing
 }
 export const actions: Record<Entry['action'],string> = {
   CREATE: '新增目标', EDIT: '调整目标', REPORT: '更新实际值', ARCHIVE: '归档目标', RESTORE: '恢复目标', ACCEPT: '任务通过验收',

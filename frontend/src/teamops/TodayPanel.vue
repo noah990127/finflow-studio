@@ -5,7 +5,7 @@ import { get, write } from './api'
 import { dateTime, namesOf, statusLabels } from './labels'
 import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
-import { remaining, states } from './objectives'
+import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory } from './types'
 import { explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
@@ -134,7 +134,10 @@ async function mark() {
       <button v-if="digest.signalCount || digest.signalsTruncated" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
       <button v-if="digest.queue.risks" class="warn" @click="emit('drill','DELEGATED_RISK')">交办有风险 {{ digest.queue.risks }}</button>
-      <button v-if="digest.objectives.activeCount" @click="expanded = true">目标达成 {{ digest.objectives.metCount }} / {{ digest.objectives.activeCount }} · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</button>
+      <button v-if="digest.objectives.activeCount" @click="expanded = true">
+        {{ objectiveSummary(digest.objectives.activeCount, digest.objectives.metCount, digest.objectives.unreportedCount) }}
+        <template v-if="digest.objectives.behindCount || digest.objectives.overdueCount"> · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</template>
+      </button>
       <button v-if="drafts.length" @click="emit('meetings')">待确认纪要 {{ drafts.length }}</button>
     </div>
     <div v-if="expanded" class="briefing">
@@ -167,6 +170,10 @@ async function mark() {
         <button v-for="o in digest.objectives.items.slice(0,5)" :key="o.id" class="row" @click="emit('project',o.projectId)">
           <span>{{ o.projectName }} · {{ o.name }}</span>
           <small class="ux-caption warn">{{ states[o.state] }} · {{ remaining(o) }}</small>
+        </button>
+        <button v-for="o in digest.objectives.unreported" :key="o.id" class="row" @click="emit('project',o.projectId)">
+          <span>{{ o.projectName }} · {{ o.name }}</span>
+          <small class="ux-caption">{{ Date.parse(o.dueAt) <= Date.parse(digest.asOf) ? '已到期，待补报' : '待填报' }} · {{ o.reporter ? names.person(o.reporter) : '项目管理者' }} · {{ dateTime(o.dueAt) }} 截止</small>
         </button>
         <button type="button" class="team-link" @click="emit('project','')">查看项目目标</button>
         <h3 class="ux-section-title"><CalendarClock :size="16"/>会议准备</h3>

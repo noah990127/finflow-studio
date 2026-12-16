@@ -23,6 +23,23 @@ export type ExternalProgress = {
   sourceVersion: number | null
   lastAction: string
   needsReconciliation: boolean
+  taskVersion?: number
+  source?: 'WETASK' | 'LOCAL'
+}
+
+// A receipt proves one inbound event. It says nothing about the state of the remote task now.
+export function weTaskOrigin(progress: ExternalProgress | undefined, version: number) {
+  if (progress?.needsReconciliation)
+    return { label: '待核对', hint: '请联系内网管理员核对项目和负责人，核对前暂停同步。', received: false }
+  if (!progress?.linked || !Number.isSafeInteger(version) || progress.taskVersion !== version)
+    return { label: '状态待刷新', hint: '无法确认当前任务版本，请刷新状态后再核对。', received: false }
+  if (progress.source === 'WETASK' && progress.syncedAt)
+    return { label: '已回传', hint: '当前任务版本来自上次 WeTask 回传。此处不检查远端实时状态。', received: true }
+  if (progress.source === 'LOCAL' && progress.syncedAt)
+    return { label: '工作台有更新', hint: '上次回传后工作台有新操作，尚无法确认 WeTask 是否已收到更新。', received: false }
+  if (progress.source === 'LOCAL')
+    return { label: '已关联', hint: '已关联 WeTask 工单，尚未收到进展回传。', received: false }
+  return { label: '来源待核对', hint: '无法确认当前版本的来源，请核对两边的任务记录。', received: false }
 }
 
 export function canDeliver(delivery: Delivery, version: number) {

@@ -77,7 +77,7 @@ async function save() {
         <p class="full">{{ restoring ? '恢复后将重新计算目标进展与到期偏差。' : '归档后将停止更新和提醒，历史记录仍可查看。' }}</p>
       </template>
       <template v-else-if="edit.mode === 'report' && item">
-        <p class="tf-hint full">当前 {{ quantity(item.actual, item.unit) }} · 目标 {{ quantity(item.target, item.unit) }}</p>
+        <p class="tf-hint full">{{ item.hasReport ? '当前 ' + quantity(item.actual, item.unit) : '基线 ' + quantity(item.baseline, item.unit) }} · 目标 {{ quantity(item.target, item.unit) }}</p>
         <label class="tf-field"><span>实际值（{{ item.unit }}）</span>
           <input ref="first" v-model="report.actual" inputmode="decimal" autocomplete="off" required />
         </label>

@@ -473,6 +473,8 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         var initial = currentLink();
         assertThat(initial.get("source").stringValue()).isEqualTo("LOCAL");
         assertThat(initial.get("progress").intValue()).isZero();
+        mvc.perform(get(ui).cookie(cookie("owner"))).andExpect(jsonPath("$.source").value("LOCAL"))
+                .andExpect(jsonPath("$.taskVersion").value(task.version)).andExpect(jsonPath("$.syncedAt").isEmpty());
         send(event(1,"CLAIM")).andExpect(status().isOk());
         var inbound = event(2,"PROGRESS");
         inbound.putAll(Map.of("note","上游备注","progress",45));
@@ -481,6 +483,8 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         assertThat(remote.get("source").stringValue()).isEqualTo("WETASK");
         assertThat(remote.get("progress").intValue()).isEqualTo(45);
         assertThat(remote.toString()).doesNotContain("上游备注","note","lastNote");
+        mvc.perform(get(ui).cookie(cookie("owner"))).andExpect(jsonPath("$.source").value("WETASK"))
+                .andExpect(jsonPath("$.taskVersion").value(task.version+2)).andExpect(jsonPath("$.syncedAt").isNotEmpty());
         try (var ignored = ActorContext.bind("owner")) {
             var update = json.convertValue(Map.of("action","PROGRESS","version",task.version+2,
                     "requestId",key(),"note","本地备注","progress",65),Command.class);
@@ -491,6 +495,12 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         assertThat(local.get("progress").intValue()).isEqualTo(65);
         assertThat(Instant.parse(local.get("updatedAt").stringValue())).isEqualTo(task.updatedAt);
         assertThat(local.toString()).doesNotContain("本地备注","note","lastNote");
+        send(inbound).andExpect(jsonPath("$.outcome").value("DUPLICATE"));
+        for (String viewer : List.of("owner","default")) {
+            mvc.perform(get(ui).cookie(cookie(viewer))).andExpect(jsonPath("$.source").value("LOCAL"))
+                    .andExpect(jsonPath("$.taskVersion").value(task.version)).andExpect(jsonPath("$.syncedAt").isNotEmpty())
+                    .andExpect(jsonPath("$.sourceVersion").value(2));
+        }
         try (var ignored = ActorContext.bind("default")) {
             var reassign = json.convertValue(Map.of("action","ASSIGN","version",task.version,
                     "requestId",key(),"confirmed",true,"owner","peer","reason","移交"),Command.class);
@@ -499,6 +509,8 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         var stale = currentLink();
         assertThat(stale.get("needsReconciliation").booleanValue()).isTrue();
         assertThat(stale.propertyNames()).doesNotContain("progress","updatedAt","source");
+        mvc.perform(get(ui).cookie(cookie("default"))).andExpect(jsonPath("$.needsReconciliation").value(true))
+                .andExpect(jsonPath("$.taskVersion").doesNotHaveJsonPath()).andExpect(jsonPath("$.source").doesNotHaveJsonPath());
     }
 
     @Test void reconciliationPagesListOnlyBoundTasksWithoutRepeats() throws Exception {

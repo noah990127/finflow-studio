@@ -378,12 +378,16 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     button(task, "确认提交验收").click()
     expect(overall).to_contain_text("总进展 100%", timeout=12000)
     expect(overall).to_contain_text("已验收 0 / 1 项")
+    expect(overall.locator(".track i")).to_have_attribute("style", "width: 0%;")
+    expect(button(overall, "1 项待验收")).to_be_visible()
     expect(dashboard.locator(".attention")).to_contain_text("1 项等我验收")
     button(panel, "验收通过").click()
     button(panel, "确认验收通过").click()
     expect(task).to_contain_text("已验收", timeout=12000)
     assert manager.request.get(base + "/tasks").json()["total"] == 1
     expect(overall).to_contain_text("已验收 1 / 1 项", timeout=12000)
+    expect(overall.locator(".track i")).to_have_attribute("style", "width: 100%;")
+    expect(button(overall, "1 项待验收")).not_to_be_visible()
     if project_connections:
         assert manager.request.get(binding_path).json()["editable"]
     assert not errors, errors

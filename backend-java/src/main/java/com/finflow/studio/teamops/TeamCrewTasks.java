@@ -75,22 +75,28 @@ public class TeamCrewTasks {
             throw new IllegalStateException("仅可委派本人待认领、进行中或已退回的任务");
     }
 
-    private Task current(Target target) {
+    private Task current(Target target, boolean mayClaim) {
         var task = owned(target);
         if (task.version != target.version()) throw stale();
-        executionAllowed(task, true);
+        executionAllowed(task, mayClaim);
         return task;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public void check(Target target) {
-        current(target);
+        current(target, true);
+    }
+
+    /** A model step is private execution state, not a report of progress toward acceptance. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public void checkExecution(Target target) {
+        current(target, false);
     }
 
     /** Never pass meeting sources, identity mappings, comment history, links or older submissions. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public String context(Target target) {
-        var task = current(target);
+        var task = current(target, true);
         String text = "任务名称　" + task.title + "\n说明　" + task.description +
                 "\n截止时间　" + task.dueAt + "\n验收标准　" + task.criteria;
         if ("RETURNED_FOR_REVISION".equals(task.status)) {
@@ -106,14 +112,14 @@ public class TeamCrewTasks {
 
     /** Reserve one call for each role. TeamGovernance uses an independent transaction, not an inference lock. */
     public Permit authorize(Target target, Map<String, Object> snapshot) {
-        current(target);
+        current(target, true);
         if (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
                 || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty())
             throw new IllegalStateException("AI 成员推理配置无效");
         var run = governance.start(target.tenantId(), TeamGovernance.PROGRESS, "owner_delegation");
         try {
             run.model(snapshot);
-            current(target);
+            current(target, true);
             return new Permit(run);
         } catch (RuntimeException e) {
             run.close();
@@ -154,9 +160,9 @@ public class TeamCrewTasks {
         throw stale();
     }
 
-    private Target write(Target target, String request, String action, Integer percent, String note,
+    private Target write(Target target, String request, String action, String note,
                          String next, OutputSelection output) {
-        var cmd = new Command(action, target.version(), request, true, "", percent, note, next, null,
+        var cmd = new Command(action, target.version(), request, true, "", null, note, next, null,
                 "", "", null, "", null, null, null, output);
         var result = tasks.actForMember(target.tenantId(), target.taskId(), cmd, target.mode()).task();
         if (result.version != target.version() + 1) throw stale();
@@ -171,22 +177,7 @@ public class TeamCrewTasks {
             executionAllowed(task, true);
             if (!task.actions.contains("CLAIM")) return target;
         }
-        return write(target, request, "CLAIM", null, label(names) + "已代为认领任务。", "按验收标准准备成果", null);
-    }
-
-    @Transactional
-    public Target progress(Target target, String runId, String names, int completed, int total) {
-        if (total < 1 || total > 1000 || completed < 0 || completed > total)
-            throw new IllegalArgumentException("执行步骤数无效");
-        var task = owned(target);
-        var request = request(runId, "progress-" + completed);
-        if (!replay(target, task, request)) executionAllowed(task, false);
-        // Reserve a step for delivery. An existing manual estimate, including 100%, never moves backwards.
-        int percent = Math.max(task.progress, 100 * completed / (total + 1));
-        String note = label(names) + "已完成 " + completed + " / " + total + " 个执行步骤。";
-        String next = completed < total ? "继续执行剩余步骤" :
-                ("SUBMIT".equals(target.mode()) ? "整理成果并提交验收" : "整理成果，交由负责人核对");
-        return write(target, request, "PROGRESS", percent, note, next, null);
+        return write(target, request, "CLAIM", label(names) + "已代为认领任务。", "按验收标准准备成果", null);
     }
 
     @Transactional
@@ -198,6 +189,6 @@ public class TeamCrewTasks {
         var selected = new OutputSelection(projectId, resourceId, version, checksum, true);
         String note = label(names) + ("REVIEW".equals(target.mode()) ? "经负责人确认后" : "按预先授权")
                 + "提交本次成果，请按验收标准核对。";
-        return write(target, request, "SUBMIT", null, note, "", selected);
+        return write(target, request, "SUBMIT", note, "", selected);
     }
 }

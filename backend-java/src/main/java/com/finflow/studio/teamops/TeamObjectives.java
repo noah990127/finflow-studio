@@ -56,11 +56,14 @@ public class TeamObjectives {
     public record Risk(String id, String projectId, String projectName, String name, String unit, String source,
                        BigDecimal baseline, BigDecimal target, BigDecimal actual, BigDecimal progress,
                        BigDecimal expected, BigDecimal deviation, BigDecimal gap, Instant dueAt, String state) {}
+    public record Unreported(String id, String projectId, String projectName, String name, Instant dueAt,
+                             String reporter, boolean canReport) {}
     public record Summary(Instant asOf, int activeCount, int metCount, int behindCount, int overdueCount,
-                          int projectCount, int riskProjectCount, List<Risk> items) {}
+                          int projectCount, int riskProjectCount, List<Risk> items,
+                          int unreportedCount, List<Unreported> unreported) {}
     public record Revision(String action, String actor, Instant createdAt, Instant observedAt, String name,
                            BigDecimal baseline, BigDecimal target, BigDecimal actual, String unit,
-                           String evidence, Instant dueAt, String reporter, int version, String taskId) {}
+                           String evidence, Instant dueAt, String reporter, int version, String taskId, boolean hasReport) {}
     public record Deadline(BigDecimal actual, BigDecimal target, BigDecimal gap, Instant dueAt) {}
     public record History(List<Revision> items, long total, Deadline deadline) {}
 
@@ -131,7 +134,9 @@ public class TeamObjectives {
                     percent(BigDecimal.valueOf(ChronoUnit.MICROS.between(created, now)),
                             BigDecimal.valueOf(ChronoUnit.MICROS.between(created, due)));
             var deviation = progress.subtract(expected);
-            String state = archived ? "ARCHIVED" : gap.signum() <= 0 ? "MET" : !due.isAfter(now) ? "OVERDUE"
+            // Legacy numeric fields carry the baseline before the first report. They are not an observation.
+            String state = archived ? "ARCHIVED" : !automatic() && !hasReport ? "UNREPORTED"
+                    : gap.signum() <= 0 ? "MET" : !due.isAfter(now) ? "OVERDUE"
                     : deviation.compareTo(BigDecimal.TEN.negate()) <= 0 ? "BEHIND" : "ON_TRACK";
             return new Objective(id, project, name, unit, source, baseline, target, actual, progress, expected, deviation,
                     gap, due, state, reporter, evidence, observed, created, version, hasReport, canReport(scope));
@@ -207,7 +212,7 @@ public class TeamObjectives {
     public Summary risks(@PathVariable String tenant) {
         var scope = directory.scope(tenant);
         var now = now();
-        if (scope.visibleProjects().isEmpty()) return new Summary(now,0,0,0,0,0,0,List.of());
+        if (scope.visibleProjects().isEmpty()) return new Summary(now,0,0,0,0,0,0,List.of(),0,List.of());
         var managed = scope.managedProjects();
         String sources = managed.isEmpty() ? " and o.source='MANUAL'" : " and (o.source='MANUAL' or o.project_id in (:managed))";
         var query = db.sql(HEAD + " and o.project_id in (:visible) and r.action<>'ARCHIVE'" + sources)
@@ -223,10 +228,15 @@ public class TeamObjectives {
         var accepted = accepted(tenant, automated);
         var riskProjects = new HashSet<String>();
         var risks = new ArrayList<Risk>();
+        var unreported = new ArrayList<Unreported>();
         int met = 0, overdue = 0;
         for (var g : goals) {
             g.sync(accepted.getOrDefault(g.project, Accepted.NONE));
             var result = g.view(scope, now);
+            if (result.state().equals("UNREPORTED")) {
+                unreported.add(new Unreported(g.id,g.project,g.projectName,g.name,g.due,g.reporter,result.canReport()));
+                continue;
+            }
             if (result.state().equals("MET")) { met++; continue; }
             if (result.state().equals("ON_TRACK")) continue;
             if (result.state().equals("OVERDUE")) overdue++;
@@ -236,8 +246,10 @@ public class TeamObjectives {
         }
         risks.sort(Comparator.comparing((Risk r) -> !r.state().equals("OVERDUE"))
                 .thenComparing(Risk::deviation).thenComparing(Risk::dueAt).thenComparing(Risk::id));
+        unreported.sort(Comparator.comparing(Unreported::canReport).reversed()
+                .thenComparing(Unreported::dueAt).thenComparing(Unreported::id));
         return new Summary(now,goals.size(),met,risks.size()-overdue,overdue,projects.size(),riskProjects.size(),
-                risks.stream().limit(100).toList());
+                risks.stream().limit(100).toList(),unreported.size(),unreported.stream().limit(5).toList());
     }
 
     private void define(Scope scope, Goal g, String name, BigDecimal target, Instant dueAt, String reporter) {
@@ -369,13 +381,13 @@ public class TeamObjectives {
     // Accepted tasks are terminal. Their final activity gives an immutable timestamp and reviewer.
     // Number all accepted tasks first, then show the changes during each active objective version.
     private static final String REVISIONS = """
-            select action,actor,recorded_at,observed_at,name,target,actual,evidence,due_at,reporter,version,'' as task_id
+            select action,actor,recorded_at,observed_at,name,target,actual,evidence,due_at,reporter,version,'' as task_id,has_report
             from team_objective_revision where tenant_id=:tenant and objective_id=:id
             """;
     private static final String ACCEPTANCES = """
             union all
             select 'ACCEPT',a.actor,a.accepted_at,a.accepted_at,r.name,r.target,a.total,
-                concat('已验收 · ',a.title),r.due_at,r.reporter,r.version,a.task_id
+                concat('已验收 · ',a.title),r.due_at,r.reporter,r.version,a.task_id,false
             from (
                 select t.id as task_id,t.title,t.updated_at as accepted_at,e.actor,
                        row_number() over(order by t.updated_at,t.id) as total
@@ -422,7 +434,7 @@ public class TeamObjectives {
                         r.getTimestamp("observed_at").toInstant(),r.getString("name"),g.baseline,
                         r.getBigDecimal("target"),r.getBigDecimal("actual"),g.unit,r.getString("evidence"),
                         r.getTimestamp("due_at").toInstant(),clean(r.getString("reporter")),r.getInt("version"),
-                        r.getString("task_id"))).list();
+                        r.getString("task_id"),r.getBoolean("has_report"))).list();
         return new History(items,total,deadline(tenant,g));
     }
 }

@@ -71,6 +71,7 @@ public class AgentCrewRuns {
     // The application supports one executor instance. Never repeat a possibly paid call on restart.
     @PostConstruct
     void recover() {
+        jobs.indexExistingDelegations();
         db.update("update assistant_crew_run set status='FAILED', error=? where status='RUNNING'", INTERRUPTED);
     }
 
@@ -170,10 +171,11 @@ public class AgentCrewRuns {
             title = title.substring(0, title.offsetByCodePoints(0, Math.min(60, title.codePointCount(0,title.length()))));
             db.update("""
                     insert into assistant_crew_run(id,session_id,owner_id,request_id,request_hash,name,title,
-                    members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json)
-                    values(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?)
+                    members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json,target_version,handoff)
+                    values(?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?,?,?,?)
                     """, id,session,actor,requestId,hash,crew.name(),title,json.writeValueAsString(members),json.writeValueAsString(crew),input,
-                    json.writeValueAsString(outputs),outputs.size(),crew.roles().size(),OffsetDateTime.now(ZoneOffset.UTC),work==null ? null : json.writeValueAsString(work));
+                    json.writeValueAsString(outputs),outputs.size(),crew.roles().size(),OffsetDateTime.now(ZoneOffset.UTC),work==null ? null : json.writeValueAsString(work),
+                    work==null ? null : work.targetVersion(),work==null ? null : work.handoff());
             return new Submission(get(session,id), true);
         }));
         if (submission.created()) dispatch(session, actor, submission.run());

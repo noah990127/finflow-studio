@@ -83,6 +83,37 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void currentWeekUpdatesUseMondayForTasksAndEventsWhileRollingReportsKeepSevenDays(@Autowired TeamNoticePolicy policy) {
+        var monday = LocalDate.now(policy.zone()).with(DayOfWeek.MONDAY).atStartOfDay(policy.zone());
+        var inside = tasks.create(tenant,input(true,key())).task();
+        var prior = tasks.create(tenant,input(true,key())).task();
+        for (var task : List.of(inside,prior)) {
+            var at = java.sql.Timestamp.from((task == inside ? monday : monday.minusSeconds(1)).toInstant());
+            db.update("update team_task set updated_at=? where id=?",at,task.id);
+            db.update("update team_activity set created_at=? where task_id=?",at,task.id);
+        }
+        try (var ignored = ActorContext.bind(staff)) {
+            for (var q : List.of("本周进展","这周进展","本周更新","这周更新","生成本周周报")) {
+                var brief = analytics.brief(tenant,q,"","","",true);
+                assertThat(brief.filter()).isEqualTo("THIS_WEEK");
+                assertThat(brief.answer()).contains("本周更新（周一至今） 1 项",monday.toLocalDate()+" 至 ", "新增 1 项");
+                assertThat(brief.sources()).extracting(t -> t.id).containsExactly(inside.id);
+                assertThat(list(brief.filter()).items()).extracting(t -> t.id).containsExactly(inside.id);
+            }
+            var rolling = analytics.brief(tenant,"生成周报","","","",true);
+            boolean sunday = rolling.asOf().atZone(policy.zone()).getDayOfWeek() == DayOfWeek.SUNDAY;
+            assertThat(rolling.filter()).isEqualTo("WEEK");
+            assertThat(rolling.sources()).hasSize(sunday ? 1 : 2);
+            assertThat(rolling.answer()).contains("最近七天更新", "新增 " + (sunday ? 1 : 2) + " 项");
+        }
+        try (var ignored = ActorContext.bind(other)) {
+            assertThat(list("THIS_WEEK").total()).isZero();
+        }
+        var mondayMorning = ZonedDateTime.parse("2026-06-01T00:10:00+08:00[Asia/Shanghai]");
+        assertThat(TaskQuery.reportStart("THIS_WEEK",mondayMorning).toInstant()).isEqualTo(Instant.parse("2026-05-31T16:00:00Z"));
+        assertThat(TaskQuery.reportStart("WEEK",mondayMorning).toInstant()).isEqualTo(Instant.parse("2026-05-25T16:00:00Z"));
+    }
+
     @Test void briefSeparatesAcceptanceDatesFromDeadlinesAndOpenWork(@Autowired TeamNoticePolicy policy) {
         var midnight = LocalDate.now(policy.zone()).atStartOfDay(policy.zone());
         var open = tasks.create(tenant,input(true,key())).task();

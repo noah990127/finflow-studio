@@ -27,6 +27,7 @@ const props = defineProps<{
   personalProjectId?: string; personalOutputs?: WorkspaceResource[]
 }>()
 const emit = defineEmits<{
+  delegationChanged: []
   decide: [id: string]; capture: [id: string]; assist: [task: Task]; close: []; saved: [id: string]; open: [id: string]; create: [parent: Task]; meeting: [id: string]
 }>()
 const names = computed(() => namesOf(props.directory))
@@ -61,6 +62,7 @@ const actorName = (id: string) => props.actor === id ? '我' : names.value.perso
 const loading = ref(true)
 const busy = ref(false)
 const delegating = ref(false)
+const aiRunning = ref(false)
 const failure = ref('')
 const receipt = ref<{ version: number; message: string }>()
 const latest = ref<TaskDetail>()
@@ -126,6 +128,7 @@ const path = () => '/tasks/' + encodeURIComponent(props.taskId)
 watch([() => props.taskId, () => props.tenant, () => props.actor], () => {
   context++
   delegating.value = false
+  aiRunning.value = false
   busy.value = false
   failure.value = ''
   detail.value = latest.value = undefined
@@ -258,7 +261,7 @@ async function execute() {
       message: id === 'GUIDANCE' ? '协调意见已通知负责人' : id === 'REMIND' ? '已提醒负责人跟进'
         : id === 'CLAIM' ? '已认领，进展会同步到团队工作台。'
         : id === 'PROGRESS' ? '进度已同步到团队工作台。'
-        : (statusLabels[result.task.status] || '任务已更新') + ' · 已同步',
+        : (statusLabels[result.task.status] || '任务已更新') + ' · 已保存到团队工作台',
     }
     emit('saved', result.task.id)
   } catch (e) {
@@ -293,7 +296,7 @@ function historyLabel(entry: Activity) {
       <template v-if="task">
         <div class="tf-row tf-between">
           <span class="tf-meta">{{ unitPath(directory, task.unitId) }}<template v-if="task.projectId"> · {{ names.project(task.projectId) }}</template></span>
-          <template v-if="!action && canAssist(task, actor)">
+          <template v-if="!action && !aiRunning && canAssist(task, actor)">
             <button v-if="personalProjectId !== undefined" class="tf-link" @click="emit('assist', task)">
               <Sparkles :size="15" />交给个人 Agent
             </button>
@@ -309,6 +312,10 @@ function historyLabel(entry: Activity) {
           <span v-for="risk in task.risks" :key="risk" class="tf-chip warn">{{ riskLabels[risk] || risk }}</span>
           <span v-if="task.plannedStartAt" class="tf-meta">计划开始 {{ dateTime(task.plannedStartAt) }}</span>
           <span class="tf-meta tf-row"><CalendarClock :size="14" />{{ task.dueAt ? dateTime(task.dueAt) + ' 截止' : '尚无期限' }}</span>
+          <TaskDelegation v-if="!action && task.owner === actor && !['DRAFT','PENDING_CONFIRMATION'].includes(task.status)"
+            :key="JSON.stringify([actor, tenant, task.id])" :actor="actor" :tenant="tenant" :task="task"
+            :revision="revision" :project-id="personalProjectId" :disabled="busy || !!failure" :delivery-block="block"
+            @dialog="delegating = $event" @running="aiRunning = $event" @changed="emit('delegationChanged')" @refresh="load"/>
         </div>
         <dl class="tf-grid task-people">
           <div><dt>负责人</dt><dd>{{ actorName(task.owner) }}<span v-if="task.owner && task.owner !== actor && actorName(task.owner) !== task.owner" class="tf-meta"> · {{ task.owner }}</span></dd></div>
@@ -385,9 +392,9 @@ function historyLabel(entry: Activity) {
           <CircleCheck :size="16" />{{ receipt.message }}
         </p>
         <p v-if="!action && readiness" class="tf-alert">{{ readiness }}</p>
-        <p v-else-if="!action && cue" class="tf-meta">{{ cue }}</p>
+        <p v-else-if="!action && !aiRunning && cue" class="tf-meta">{{ cue }}</p>
         <div v-if="!action && actions.length" class="tf-row task-actions">
-          <button v-for="(name, i) in actions.slice(0, 2)" :key="name" class="tf-btn" :class="{ primary: !i && !negative.includes(name) }"
+          <button v-for="(name, i) in actions.slice(0, 2)" :key="name" class="tf-btn" :class="{ primary: !aiRunning && !i && !negative.includes(name) }"
             @click="begin(name)">{{ label(name) }}</button>
           <button v-if="actions.slice(2).includes('BLOCK')" class="tf-btn" title="上报阻塞，请求协助" @click="begin('BLOCK')">求助</button>
           <el-dropdown v-if="actions.length > 2" trigger="click" @command="begin">
@@ -404,10 +411,6 @@ function historyLabel(entry: Activity) {
         <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION'].includes(task.status)">
           <div class="tf-row" v-if="task.owner === actor || directory.managedProjects.includes(task.projectId)
             || directory.managedUnits.includes(task.unitId) || ['ADMIN','LEADER'].includes(directory.tenant.role)">
-            <TaskDelegation v-if="task.owner === actor" :key="JSON.stringify([actor, tenant, task.id])"
-              :actor="actor" :tenant="tenant" :task="task" :project-id="personalProjectId"
-              :disabled="busy || !!failure" :delivery-block="block"
-              @dialog="delegating = $event" @refresh="load"/>
             <button v-if="task.status !== 'CANCELLED'" class="tf-link" @click="emit('decide', task.id)">{{ task.status === 'ACCEPTED' ? '关联决策' : '发起或查看决策' }}</button>
             <button class="tf-link" v-if="task.status === 'ACCEPTED' && task.projectId
               && (task.owner === actor || directory.managedProjects.includes(task.projectId))" @click="emit('capture', task.id)">整理为项目方法</button>

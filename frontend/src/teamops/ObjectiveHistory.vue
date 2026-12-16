@@ -69,7 +69,8 @@ watch([expanded, page, retry, () => props.revision, () => props.item.version, ()
             {{ entry.name }} · 基线 {{ quantity(entry.baseline, entry.unit) }} · 目标 {{ quantity(entry.target, entry.unit) }}
             · {{ dateTime(entry.dueAt) }} 截止<span v-if="entry.reporter"> · {{ person(entry.reporter) }} 填报</span>
           </p>
-          <p>实际值 {{ quantity(entry.actual, entry.unit) }}<span v-if="entry.action === 'REPORT'"> · 数据时间 {{ dateTime(entry.observedAt) }}</span></p>
+          <p v-if="item.source === 'MANUAL' && !entry.hasReport">当时尚无实测值</p>
+          <p v-else>实际值 {{ quantity(entry.actual, entry.unit) }}<span v-if="entry.action === 'REPORT'"> · 数据时间 {{ dateTime(entry.observedAt) }}</span></p>
           <p v-if="entry.evidence" class="tf-pre">{{ entry.evidence }}</p>
           <p class="ux-caption">版本 {{ entry.version }}<span v-if="entry.taskId"> · 任务编号 {{ entry.taskId }}</span></p>
         </li>

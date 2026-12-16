@@ -183,8 +183,13 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     assert current["task"]["owner"] == "alice" and current["task"]["reviewer"] == "organizer"
     claims = [h for h in current["history"] if h["action"] == "CLAIM"]
     reports = [h for h in current["history"] if h["action"] == "PROGRESS"]
-    assert len(claims) == 1 and reports and all(h["actor"] == "alice" for h in claims + reports)
-    assert any(0 < h["progress"] < 100 for h in reports) and MEMBER in str(reports)
+    assert len(claims) == 1 and claims[0]["actor"] == "alice" and MEMBER in str(claims)
+    assert not reports and current["task"]["progress"] == task["progress"]
+    attention = "/api/teamops/inbox?filter=AI_ATTENTION"
+    assert lead.request.get(attention).json()["total"] == 0
+    queue = page.request.get(attention).json()
+    assert queue["total"] == (1 if mode == "REVIEW" else 0)
+    assert all(value not in str(queue) for value in (PRIVATE, DUTY, FILE, work["output"]["resourceId"]))
     assert PRIVATE not in str(current)
     with ZipFile(BytesIO(original)) as doc:
         body = doc.read("word/document.xml")
@@ -197,8 +202,30 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
         expect(button(review, "验收通过")).not_to_be_visible()
         # The owner can leave the run, reopen the same document, and explicitly share just the output.
         button(desk, "关闭协作").click()
+        assert queue["items"][0]["id"] == task["id"] and queue["items"][0]["delegation"] == "REVIEW"
+        # Leave the task, rediscover the result on its original inbox row and dismiss just that reminder.
+        detail.locator(".el-drawer__close-btn").click()
+        inbox = dialog(page, "团队待办")
+        pick = inbox.get_by_role("button", name=re.compile("AI 待处理"))
+        expect(pick).to_be_visible(timeout=16000)
+        pick.focus()
+        pick.press("Enter")
+        row = inbox.locator("button.inbox-task").filter(has_text=title)
+        expect(row).to_contain_text("AI 成果待核对")
+        crew["check_view"](page, tag="handoff-inbox", shots=args.screenshots)
+        row.click()
+        reminder = button(detail, "从待处理移除")
+        reminder.focus()
+        with page.expect_response(lambda r: r.url.endswith("/task-crew-session/dismiss")) as result:
+            reminder.press("Enter")
+        assert result.value.ok and result.value.json()["latest"]["attentionDismissed"]
+        hidden = page.request.get(attention).json()
+        assert hidden["total"] == 0 and hidden["revision"] != queue["revision"]
+        assert hidden["counts"]["ALL"] == queue["counts"]["ALL"]
+        assert admin.call(task_path)["task"]["version"] == current["task"]["version"]
         button(detail, "查看 AI 成员委派结果").click()
         expect(desk.get_by_role("link", name="下载 Word")).to_be_visible()
+        expect(desk.locator(".criteria")).to_contain_text(current["task"]["criteria"])
         denied(page.request.post(route + "/submit", data={"confirmed": False}))
         button(desk, "提交验收").click()
         assert admin.call(task_path)["task"]["version"] == current["task"]["version"]
@@ -237,7 +264,7 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
         assert page.request.delete(private).ok
         denied(page.request.get(private + "/download"))
         assert lead.request.get(evidence).body() == original
-    print("PASS", mode, "owner-delegated claim, live progress, scoped Word evidence, independent human acceptance",
+    print("PASS", mode, "owner-delegated claim, preserved progress, private handoff, scoped Word evidence, human acceptance",
           flush=True)
 
 

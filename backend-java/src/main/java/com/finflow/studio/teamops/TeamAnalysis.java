@@ -78,7 +78,7 @@ public class TeamAnalysis {
             new Intent("STAGE_REVIEW","待我核验的阶段","我核验|阶段核验|核验证据"),
             new Intent("MY_RESPONSE","收到协调意见，待我确认","收到协调意见|待我解除|等我解除"),
             new Intent("MY_NEXT","可认领或可推进","我接下来|我现在能做|我可以做|可推进"),
-            new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|一周进展"),
+            new Intent("WEEK","最近七天更新","周报|本周进展|本周更新|这周进展|这周更新|一周进展|最近七天更新|最近七天进展"),
             new Intent("DAILY","今天更新","日报|今天进展|今天更新|今日更新|今日进展"),
             new Intent("NEEDS_HELP","等我协调","需要我协调|待协调|等我协调"),
             new Intent("MY_REVIEW","等我验收","等我验收|需要我验收|待我验收"),
@@ -128,6 +128,7 @@ public class TeamAnalysis {
         if (match == null)
             throw new IllegalArgumentException("请指定想看的任务范围，例如“本周进展”“谁有逾期任务”或“需要我拍板的事”");
         if (today && filter.equals("OPEN")) return new Intent("OPEN","当前未结任务（含其他截止日）");
+        if (thisWeek && filter.equals("WEEK")) return new Intent("THIS_WEEK","本周更新（周一至今）");
         return match;
     }
 
@@ -158,7 +159,7 @@ public class TeamAnalysis {
         var labels = data.members().stream().collect(Collectors.toMap(TeamDirectory.Member::username,TeamDirectory.Member::displayName));
         var period = switch (intent.filter) {
             case "DAILY" -> "日报草稿 · ";
-            case "WEEK" -> "周报草稿 · ";
+            case "WEEK", "THIS_WEEK" -> "周报草稿 · ";
             default -> "";
         };
         var summary = new StringBuilder(period).append(intent.label).append(" ").append(page.total()).append(" 项。");
@@ -167,7 +168,7 @@ public class TeamAnalysis {
         }
         if (!period.isEmpty()) {
             var end = page.asOf().atZone(policy.zone());
-            var start = end.toLocalDate().minusDays(intent.filter.equals("WEEK") ? 6 : 0).atStartOfDay(policy.zone());
+            var start = TaskQuery.reportStart(intent.filter,end);
             var changes = query.activity(scope,unit,project,user,mine,start.toInstant(),page.asOf());
             summary.append("\n").append(start.toLocalDate()).append(" 至 ").append(end.toLocalDate())
                     .append(" 新增 ").append(changes.getOrDefault("CONFIRM",0L))

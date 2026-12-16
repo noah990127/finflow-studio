@@ -129,6 +129,7 @@ class TeamObjectivesTest extends TeamDatabaseTest {
         db.sql("update team_objective_revision set due_at=? where objective_id=?")
                 .params(Timestamp.from(now.minusSeconds(600)),late.id()).update();
         var decreased = goals.report(tenant,project,late.id(),new Report(number("15"),"台账",now,1,key(),true));
+        goals.report(tenant,project,behind.id(),new Report(number("10"),"实测与基线相同",now,1,key(),true));
         assertThat(decreased.state()).isEqualTo("OVERDUE");
         assertThat(decreased.gap()).isEqualByComparingTo("55");
         assertThat(decreased.progress()).isEqualByComparingTo("-10");
@@ -149,6 +150,50 @@ class TeamObjectivesTest extends TeamDatabaseTest {
         assertThat(goals.archive(tenant,project,late.id(),new Archive(false,3,key(),true)).state()).isEqualTo("OVERDUE");
         assertThat(db.sql("select count(*) from team_task where tenant_id=?").param(tenant).query(Integer.class).single())
                 .isZero();
+    }
+
+    @Test void separateUnreportedFromMeasuredZeroAndAutomaticallyCountedZero() {
+        var missing = goals.create(tenant,project,manual("12","8"));
+        assertThat(missing.state()).isEqualTo("UNREPORTED");
+        var automatic = goals.create(tenant,project,new Create("验收","ACCEPTED_TASKS","项",BigDecimal.ZERO,
+                number("2"),due,"",key(),true));
+        assertThat(automatic.state()).isEqualTo("ON_TRACK");
+        var now = Instant.now();
+        db.sql("update team_objective set created_at=? where id=?")
+                .params(Timestamp.from(now.minusSeconds(3600)),missing.id()).update();
+        db.sql("update team_objective_revision set due_at=? where objective_id=?")
+                .params(Timestamp.from(now.minusSeconds(300)),missing.id()).update();
+        var before = goals.risks(tenant);
+        assertThat(before.activeCount()).isEqualTo(2);
+        assertThat(before.metCount()+before.behindCount()+before.overdueCount()).isZero();
+        assertThat(before.riskProjectCount()).isZero();
+        assertThat(before.items()).isEmpty();
+        assertThat(before.unreportedCount()).isOne();
+        assertThat(before.unreported()).extracting(Unreported::id).containsExactly(missing.id());
+        assertThat(before.unreported().getFirst().reporter()).isEqualTo("editor");
+        assertThat(before.unreported().getFirst().canReport()).isTrue();
+        assertThat(goals.history(tenant,project,missing.id(),1).deadline().actual()).isNull();
+        try (var ignored = ActorContext.bind("reader")) {
+            assertThat(goals.risks(tenant).activeCount()).isOne();
+            assertThat(goals.risks(tenant).unreported().getFirst().canReport()).isFalse();
+        }
+        try (var ignored = ActorContext.bind("outsider")) {
+            assertThat(goals.risks(tenant).unreported()).isEmpty();
+            assertThat(goals.risks(tenant).unreportedCount()).isZero();
+        }
+        goals.archive(tenant,project,missing.id(),new Archive(true,1,key(),true));
+        assertThat(goals.risks(tenant).unreportedCount()).isZero();
+        assertThat(goals.archive(tenant,project,missing.id(),new Archive(false,2,key(),true)).state()).isEqualTo("UNREPORTED");
+        try (var ignored = ActorContext.bind("editor")) {
+            assertThat(goals.risks(tenant).unreported().getFirst().canReport()).isTrue();
+            var result = goals.report(tenant,project,missing.id(),new Report(BigDecimal.ZERO,"秒表",now,3,key(),true));
+            assertThat(result.state()).isEqualTo("MET");
+            var history = goals.history(tenant,project,missing.id(),1);
+            assertThat(history.deadline().actual()).isNull();
+            assertThat(history.items()).extracting(Revision::hasReport).containsExactly(true,false,false,false);
+            assertThat(goals.risks(tenant).unreportedCount()).isZero();
+            assertThat(goals.risks(tenant).metCount()).isOne();
+        }
     }
 
     @Test void historySeparatesTheDeadlineGapFromLaterRecoveryAndMissingObservations() {

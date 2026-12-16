@@ -155,6 +155,26 @@ def verify(browser, dist, port, passwords, screenshots):
         fits(page)
     print("PASS weekly reports distinguish personal participation from team visibility and clear old filters", flush=True)
 
+    for page in (member, lead):
+        prompt = page.get_by_label("查询团队进展")
+        prompt.fill("本周进展")
+        prompt.press("Enter")
+        response = page.locator(".brief .response")
+        expect(response).to_contain_text("本周更新（周一至今）")
+        expect(response).to_contain_text("整理采购需求")
+        button(response, "复制简报").click()
+        expect(response.locator("[role=status]")).to_contain_text("复制")
+        manual = page.get_by_label("简报与引用链接")
+        if manual.count():
+            assert "本周更新（周一至今）" in manual.input_value()
+        fits(page)
+        drill = button(response, "查看本周更新明细")
+        drill.focus()
+        drill.press("Enter")
+        expect(page.get_by_label("按任务状态筛选")).to_have_value("THIS_WEEK")
+        expect(page.locator("button.task").filter(has_text="整理采购需求")).to_be_visible()
+    print("PASS calendar-week reports retain their Monday boundary through copy and drill-down", flush=True)
+
     other = admin.call("/api/teamops/tenants", approved(name="另一团队"))
     lead.goto("/#/team?tenant=" + other["id"])
     expect(lead.locator(".tenant-picker")).to_contain_text("另一团队")

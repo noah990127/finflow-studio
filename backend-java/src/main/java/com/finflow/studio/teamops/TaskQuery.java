@@ -6,7 +6,9 @@ import org.springframework.stereotype.Component;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -94,16 +96,27 @@ class TaskQuery {
         return new HashSet<>(db.queryForList("select t.id from team_task t" + sel.where + " and t.id in (:ids)",sel.args,String.class));
     }
 
+    // Drill-down, the accepted-task filter and the brief's event summary must share local-day boundaries.
+    static ZonedDateTime reportStart(String filter, ZonedDateTime asOf) {
+        var today = asOf.toLocalDate();
+        return (switch (filter) {
+            case "DAILY" -> today;
+            case "WEEK" -> today.minusDays(6);
+            case "THIS_WEEK" -> today.with(DayOfWeek.MONDAY);
+            default -> throw new IllegalArgumentException("未知简报时间范围");
+        }).atStartOfDay(asOf.getZone());
+    }
+
     private Map<String,String> filters(Selection sel, Instant now) {
         var f = new LinkedHashMap<String,String>();
         var args = sel.args();
-        var today = now.atZone(policy.zone()).toLocalDate().atStartOfDay(policy.zone());
+        var today = reportStart("DAILY",now.atZone(policy.zone()));
         args.put("now", Timestamp.from(now));
         args.put("startDay", Timestamp.from(today.toInstant()));
         args.put("yesterday", Timestamp.from(today.minusDays(1).toInstant()));
-        args.put("monday", Timestamp.from(today.with(java.time.DayOfWeek.MONDAY).toInstant()));
+        args.put("monday", Timestamp.from(reportStart("THIS_WEEK",today).toInstant()));
         args.put("endDay", Timestamp.from(today.plusDays(1).toInstant()));
-        args.put("startWeek", Timestamp.from(today.minusDays(6).toInstant()));
+        args.put("startWeek", Timestamp.from(reportStart("WEEK",today).toInstant()));
         args.put("dueLimit", Timestamp.from(today.plusDays(1L + policy.dueDays()).toInstant()));
         f.put("ALL","1=1");
         // Skip expanding a repeated predicate in every dashboard count when there is no deputy duty.
@@ -125,6 +138,7 @@ class TaskQuery {
         f.put("ACCEPTED_YESTERDAY",ACCEPTED_DURING.formatted("a.created_at>=:yesterday and a.created_at<:startDay"));
         f.put("ACCEPTED_THIS_WEEK",ACCEPTED_DURING.formatted("a.created_at>=:monday"));
         f.put("DAILY","(t.updated_at>=:startDay and (" + OPEN + " or t.status='ACCEPTED'))");
+        f.put("THIS_WEEK","(t.updated_at between :monday and :now and (" + OPEN + " or t.status='ACCEPTED'))");
         f.put("WEEK","(t.updated_at>=:startWeek and (" + OPEN + " or t.status='ACCEPTED'))");
         f.put("DUE","(" + OPEN + " and t.due_at>=:now and t.due_at<:dueLimit)");
         f.put("OVERDUE",OVERDUE);

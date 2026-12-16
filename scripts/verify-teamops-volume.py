@@ -59,6 +59,17 @@ def verify():
         ms = sorted(duration * 1000 for duration, _ in pages)
         print(f"100 pages verified with 8 threads and 2 sessions. p50={ms[49]:.0f}ms p95={ms[94]:.0f}ms")
 
+        # The owner's private AI handoffs must not multiply ordinary tasks or surface on the manager's inbox.
+        rows = []
+        for page in range(1, 11):
+            result = worker.get("teamops/inbox", params={"page": page, "size": 100}).raise_for_status().json()
+            assert result["total"] == 1000 and result["counts"]["AI_ATTENTION"] == 0
+            rows.extend(item["id"] for item in result["items"])
+        assert len(rows) == len(set(rows)) == 1000 and set(rows) == ids
+        manager = admin.get("teamops/inbox", params={"filter": "AI_ATTENTION"}).raise_for_status().json()
+        assert manager["total"] == 0
+        print("1,000 distinct owner inbox tasks, no spurious AI handoffs")
+
 
 if __name__ == "__main__":
     verify()

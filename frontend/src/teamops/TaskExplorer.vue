@@ -140,9 +140,15 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
     <template v-if="result">
       <div v-if="mode !== 'tasks' && !empty" class="cards team-box" aria-label="任务指标">
         <div v-if="dashboard" class="overall" aria-live="polite" aria-atomic="true">
-          <b>总进展 {{ busy ? '…' : progress == null ? '—' : progress + '%' }}</b>
-          <div class="track" aria-hidden="true"><i :style="{ width: (busy ? 0 : progress ?? 0) + '%' }" /></div>
-          <small>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</small>
+          <b>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</b>
+          <div class="track" aria-hidden="true" title="已通过验收的正式任务占比">
+            <i :style="{ width: (busy || !totals.formal ? 0 : totals.accepted * 100 / totals.formal) + '%' }" />
+          </div>
+          <button v-if="!busy && counts.SUBMITTED" type="button" class="pending"
+            :aria-pressed="filter === 'SUBMITTED'" @click="show(filter === 'SUBMITTED' ? 'ALL' : 'SUBMITTED')">
+            {{ counts.SUBMITTED }} 项待验收
+          </button>
+          <small title="包含已提交、尚未验收的工作">任务总进展 {{ busy ? '…' : progress == null ? '—' : progress + '%' }}</small>
         </div>
         <button v-for="card in cards" :key="card.key" type="button" :class="card.key"
           :aria-pressed="filter === card.key" @click="show(filter === card.key ? 'ALL' : card.key)">
@@ -164,7 +170,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
                 <div class="definition">
                   <p v-if="mine">我的任务包含本人负责、协作或待我验收的事项。</p>
                   <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，优先展示需要我处理和待跟进的任务，再按优先级和期限排序。</p>
-                  <p v-if="dashboard">总进展是可见正式任务的平均执行进度，每项权重相同。待验收和已验收按 100% 计算，其他任务按最近填报值计算。草稿、待确认和已取消的任务不参与统计。</p>
+                  <p v-if="dashboard">进度条显示已验收占比。任务总进展是可见正式任务的平均执行进度，每项权重相同。待验收和已验收按 100% 计算，其他任务按最近填报值计算。草稿、待确认和已取消的任务不参与统计。</p>
                   <p>未完成指未验收的正式任务，排除草稿、待确认和已取消。风险包括阻塞、临期、逾期、待延期审批、长期未更新、拒领、依赖未完成，每项任务只计一次。</p>
                   <p v-if="dashboard">需要我处理只列出你能直接协调、审批延期、验收和分派的工作。发出协调意见后归入「已协调待反馈」，由负责人确认何时恢复。</p>
                   <p>待跟进包括待我验收的任务，以及管理范围内待分派、逾期、阻塞、拒领和申请延期的任务。需要选择方案的事项在「决策中心」单独统计。</p>
@@ -234,8 +240,10 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
   grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 5px clamp(10px, 2vw, 25px) 14px; border-bottom: 1px solid #edf1f6; font-variant-numeric: tabular-nums;
 }
-.overall b { color: #184d9e; font-size: 17px; font-weight: 630; }
-.overall small { margin-left: auto; color: #536782; font-size: 13px; overflow-wrap: anywhere; }
+.overall b { color: #184d9e; font-size: 16px; font-weight: 600; }
+.overall button.pending { color: #184d9e; padding: 6px 10px; min-height: 36px; font-size: 14px; background: var(--surface-hover); }
+.overall button.pending:focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
+.overall small { margin-left: auto; color: #536782; font-size: 14px; overflow-wrap: anywhere; }
 .track { flex: 1; height: 6px; border-radius: 6px; background: #e6eef9; }
 .track i { display: block; height: 100%; background: #3674d4; border-radius: inherit; }
 .cards button { position: relative; background: none; border: 1px solid transparent; border-radius: 8px; padding: 10px clamp(10px, 2vw, 25px); text-align: left; color: #536782; }

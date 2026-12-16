@@ -52,7 +52,7 @@ public class TeamTools {
             tool("team.get_today","按当前身份读取优先事项、变化、待决策和目标偏差",List.of()),
             tool("task.get_stages","读取可见任务的核验计划与证据索引",List.of("id"),"id"),
             tool("decision.search","查询决策，filter 为 TODO、MINE、HISTORY 或 ALL，id 为关联任务",List.of(),"id","projectId","filter","q","page","size"),
-            tool("project.get_objective_risks","读取可见项目的结果指标偏差",List.of()),
+            tool("project.get_objective_risks","读取可见目标偏差及待填报项，待填报项没有实测值，不能判断是否达标",List.of()),
             tool("playbook.search","查询已发布的项目方法",List.of(),"projectId","q","page"),
             tool("team.get_overview","按授权范围查看团队进展",List.of(),"unitId","projectId","owner","mine","q"),
             tool("team.get_weekly_report","生成可溯源的七日任务简报",List.of(),"unitId","projectId","owner","mine"),

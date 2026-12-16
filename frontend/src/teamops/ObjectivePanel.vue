@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore, Pencil, Plus, RefreshCw, Target } from 'lucide
 import { get } from './api'
 import { message } from './formSupport'
 import { dateTime, namesOf } from './labels'
-import { quantity, remaining, states, variance, type Objectives, type ObjectiveEdit } from './objectives'
+import { missingMeasurement, objectiveSummary, quantity, remaining, states, variance, type Objectives, type ObjectiveEdit } from './objectives'
 import type { Directory } from './types'
 import ObjectiveEditor from './ObjectiveEditor.vue'
 import ExecutionPlan from './ExecutionPlan.vue'
@@ -25,7 +25,7 @@ const retry = ref(0)
 const archived = ref(false)
 const active = computed(() => data.value?.items.filter(i => i.state !== 'ARCHIVED') ?? [])
 const past = computed(() => data.value?.items.filter(i => i.state === 'ARCHIVED') ?? [])
-const risky = computed(() => active.value.filter(i => ['BEHIND', 'OVERDUE'].includes(i.state)).length)
+const risky = computed(() => active.value.filter(i => !missingMeasurement(i) && ['BEHIND', 'OVERDUE'].includes(i.state)).length)
 const title = computed(() => {
   switch (edit.value?.mode) {
     case 'create': return '新增量化目标'
@@ -91,7 +91,7 @@ watch([tenant, () => props.projectId, () => props.actor, project, () => props.re
             <div class="project">
               <h3 class="ux-section-title">{{ project.name }}</h3>
               <p v-if="active.length">
-                已达标 {{ active.filter(i => i.state === 'MET').length }} / {{ active.length }} 个
+                {{ objectiveSummary(active.length, active.filter(i => i.state === 'MET').length, active.filter(missingMeasurement).length) }}
                 <span v-if="risky" class="risk"> · {{ risky }} 个需关注</span>
               </p>
             </div>
@@ -113,23 +113,28 @@ watch([tenant, () => props.projectId, () => props.actor, project, () => props.re
           <article v-for="item in archived ? past : active" :key="item.id" class="tf-card" :class="item.state">
             <div class="tf-row tf-between">
               <h3 class="ux-section-title">{{ item.name }}</h3>
-              <span class="badge">{{ states[item.state] }}</span>
+              <span class="badge">{{ !archived && missingMeasurement(item) ? '待填报' : states[item.state] }}</span>
             </div>
-            <div class="tf-row tf-between">
-              <div>
-                <strong class="actual">{{ quantity(item.actual, item.unit) }}</strong>
-                <span class="ux-caption"> {{ item.source === 'MANUAL' && !item.hasReport ? '基线值 · 待填报' : '当前值' }}</span>
+            <p v-if="missingMeasurement(item)" class="tf-hint">
+              {{ archived ? '归档前未填报实际值。' : Date.parse(item.dueAt) <= Date.parse(data.asOf) ? '已到目标期限，尚无实测值。' : '首次填报实际值后可查看进展与偏差。' }}
+            </p>
+            <template v-else>
+              <div class="tf-row tf-between">
+                <div>
+                  <strong class="actual">{{ quantity(item.actual, item.unit) }}</strong>
+                  <span class="ux-caption">当前值</span>
+                </div>
+                <span class="gap">{{ remaining(item) }}</span>
               </div>
-              <span class="gap">{{ remaining(item) }}</span>
-            </div>
-            <div class="meter" aria-hidden="true">
-              <span :style="{ width: Math.max(0, Math.min(100, item.progress)) + '%' }" />
-              <i v-if="!archived" :style="{ left: item.expected + '%' }" />
-            </div>
-            <div class="tf-row tf-between">
-              <strong>目标进展 {{ quantity(item.progress, '%') }}</strong>
-              <span v-if="!archived">计划 {{ quantity(item.expected, '%') }} · {{ variance(item.deviation) }}</span>
-            </div>
+              <div class="meter" aria-hidden="true">
+                <span :style="{ width: Math.max(0, Math.min(100, item.progress)) + '%' }" />
+                <i v-if="!archived" :style="{ left: item.expected + '%' }" />
+              </div>
+              <div class="tf-row tf-between">
+                <strong>目标进展 {{ quantity(item.progress, '%') }}</strong>
+                <span v-if="!archived">计划 {{ quantity(item.expected, '%') }} · {{ variance(item.deviation) }}</span>
+              </div>
+            </template>
             <div class="meta">
               <p>基线 {{ quantity(item.baseline, item.unit) }} · 目标 {{ item.target > item.baseline ? '≥' : '≤' }} {{ quantity(item.target, item.unit) }}</p>
               <p class="ux-caption">{{ dateTime(item.dueAt) }} 截止 ·
@@ -156,7 +161,7 @@ watch([tenant, () => props.projectId, () => props.actor, project, () => props.re
           </article>
           <details v-if="active.length && !archived" class="help">
             <summary>进展与偏差如何计算？</summary>
-            <p>目标进展按实际值从基线向目标值移动的比例计算，可低于 0% 或超过 100%。项目任务执行进展单独统计。</p>
+            <p>目标进展按实际值从基线向目标值移动的比例计算，可低于 0% 或超过 100%。待填报目标单独列出，暂不判断达标和偏差。项目任务执行进展单独统计。</p>
             <p>竖线表示从创建到截止已过去的时间比例。落后计划 10 个百分点及以上会提示滞后，截止时仍未达标会提示到期未达标。</p>
             <p class="ux-caption">统计时间 {{ dateTime(data.asOf) }}</p>
           </details>

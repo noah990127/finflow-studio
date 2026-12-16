@@ -1,6 +1,6 @@
 import type { Decision } from './decisions'
 import type { Task } from './types'
-import { type Objective, quantity, remaining, variance } from './objectives.ts'
+import { type Objective, missingMeasurement, quantity, remaining, variance } from './objectives.ts'
 import { statusLabels } from './labels.ts'
 
 export type Topic = {
@@ -52,15 +52,21 @@ export function agendaFor(project: string, decisions: Decision[], tasks: Task[],
     }
   }
   for (const g of goals) {
-    if (!project || g.projectId !== project || !['BEHIND', 'OVERDUE'].includes(g.state)) continue
-    const unreported = g.source === 'MANUAL' && !g.hasReport
-    const actual = unreported ? '仅有基线 ' : '当前 '
+    if (!project || g.projectId !== project || !['BEHIND', 'OVERDUE', 'UNREPORTED'].includes(g.state)) continue
+    if (missingMeasurement(g)) {
+      followUp.push({
+        key: 'objective-' + g.id, title: g.name, label: '目标待填报', dueAt: g.dueAt, person: g.reporter,
+        context: '仅有基线 ' + quantity(g.baseline, g.unit) + ' · 目标 ' + quantity(g.target, g.unit),
+        prompt: '请核实最新数据并补充实测值和依据。',
+      })
+      continue
+    }
     discuss.push({
       key: 'objective-' + g.id, title: g.name, label: g.state === 'OVERDUE' ? '目标到期未达标' : '目标滞后',
-      context: actual + quantity(g.actual, g.unit) + ' · 目标 ' + quantity(g.target, g.unit)
+      context: '当前 ' + quantity(g.actual, g.unit) + ' · 目标 ' + quantity(g.target, g.unit)
         + ' · ' + remaining(g) + ' · ' + variance(g.deviation),
       dueAt: g.dueAt, person: g.reporter,
-      prompt: unreported ? '先核实最新数据，明确后续填报安排。' : '选择哪项改进措施？由谁负责、何时复查？',
+      prompt: '选择哪项改进措施？由谁负责、何时复查？',
     })
   }
   const decisionFollowUps = new Set(followUp.map(row => row.taskId))

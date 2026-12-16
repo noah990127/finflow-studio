@@ -5,15 +5,18 @@ import type { Task } from './types'
 
 export type TaskRef = { tenantId: string; id: string }
 export const filters = {
-  ALL: '全部', TODAY: '今日到期', CLAIM: '待认领', REVIEW: '我验收', OVERDUE: '已逾期', DUE: '临期',
+  ALL: '全部', AI_ATTENTION: 'AI 待处理', TODAY: '今日到期', CLAIM: '待认领', REVIEW: '我验收', OVERDUE: '已逾期', DUE: '临期',
   IN_PROGRESS: '进行中', BLOCKED: '已阻塞', SUBMITTED: '待验收',
   OWNED: '我负责', COLLABORATING: '我协作', DRAFT: '我的草稿',
 }
 export type Filter = keyof typeof filters
+// Only the task owner sees these states. No run title, instructions or artifact crosses into the list.
+export type InboxDelegation = 'RUNNING' | 'REVIEW' | 'SUBMIT_FAILED' | 'FAILED' | 'STALE'
 export interface InboxItem extends TaskRef {
   tenantName: string
   title: string
   role: 'OWNER' | 'COLLABORATOR' | 'REVIEWER' | 'DEPUTY' | 'CREATOR'
+  delegation?: InboxDelegation | '' | null
   unitName: string
   projectName: string
   status: string
@@ -35,6 +38,7 @@ export interface InboxPage {
 export function inboxHint({ counts, decisions }: Pick<InboxPage, 'counts' | 'decisions'>) {
   if (decisions?.total) return decisions.total + ' 项决策'
   if (counts.REVIEW) return counts.REVIEW + ' 项待核验'
+  if (counts.AI_ATTENTION) return counts.AI_ATTENTION + ' 项 AI 待处理'
   if (counts.CLAIM) return counts.CLAIM + ' 项待认领'
   if (counts.OVERDUE) return counts.OVERDUE + ' 项已逾期'
   if (counts.BLOCKED) return counts.BLOCKED + ' 项已阻塞'
@@ -42,7 +46,7 @@ export function inboxHint({ counts, decisions }: Pick<InboxPage, 'counts' | 'dec
   return ''
 }
 
-const filterOrder: Filter[] = ['ALL', 'REVIEW', 'CLAIM', 'OVERDUE', 'TODAY', 'BLOCKED', 'IN_PROGRESS',
+const filterOrder: Filter[] = ['ALL', 'REVIEW', 'AI_ATTENTION', 'CLAIM', 'OVERDUE', 'TODAY', 'BLOCKED', 'IN_PROGRESS',
   'DUE', 'SUBMITTED', 'OWNED', 'COLLABORATING', 'DRAFT']
 
 // Keep the selected filter accessible even after its last item has been processed.
@@ -53,13 +57,20 @@ export function inboxFilters(counts: InboxPage['counts'], active: Filter, expand
 }
 
 // Never infer permission to write from a list row. Detail reloads the actual allowed actions.
-export function inboxStep(item: Pick<InboxItem, 'role' | 'status'>) {
+export function inboxStep(item: Pick<InboxItem, 'role' | 'status' | 'delegation'>) {
   const { role, status } = item
   if (role === 'REVIEWER' || role === 'DEPUTY') return status === 'SUBMITTED' ? '对照验收标准核对成果' : '核验已提交的阶段'
   if (role === 'CREATOR') return '核对草稿和分工'
   if (role === 'COLLABORATOR')
     return ['IN_PROGRESS', 'RETURNED_FOR_REVISION'].includes(status) ? '补充你的协作进展' : ''
   if (role !== 'OWNER') return ''
+  switch (item.delegation) {
+    case 'RUNNING': return 'AI 执行中，完成后可查看结果'
+    case 'REVIEW': return 'AI 成果待核对，确认后可提交验收'
+    case 'SUBMIT_FAILED': return 'AI 提交未完成，查看原因并核对成果'
+    case 'FAILED': return 'AI 执行中断，查看原因并决定是否继续'
+    case 'STALE': return '任务已变更，请对照新要求核对上次委派'
+  }
   switch (status) {
     case 'PENDING_CLAIM': return '核对要求后认领'
     case 'RETURNED_FOR_REVISION': return '查看退回意见，修改后再提交'
@@ -76,7 +87,8 @@ export function inboxKey(item: TaskRef) {
 // Keep the server's cross-organization priority order. Work only from the refreshed page
 // so reassigned or no longer visible tasks can never be offered from a cached queue.
 export function nextInboxTask(items: InboxItem[], handled: ReadonlySet<string>) {
-  return items.find(item => !handled.has(inboxKey(item)) && inboxStep(item))
+  return items.find(item => !handled.has(inboxKey(item))
+    && !(item.role === 'OWNER' && item.delegation === 'RUNNING') && inboxStep(item))
 }
 
 export function personalDestination(hash: string): TaskRef | undefined {
