@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 @SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:crew-run;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "finflow.auth.enabled=true","finflow.storage.root=./target/crew-run-storage","finflow.teamops.scan-start-ms=3600000",
@@ -185,6 +186,58 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
                 ReflectionTestUtils.invokeMethod(jobs,"indexExistingDelegations");
                 assertThat(inbox.list("AI_ATTENTION",1,5).total()).isZero();
                 assertThat(tasks.detail(tenant,task.id).task().version).isEqualTo(task.version);
+            }
+        }
+    }
+
+    @Test void invalidToolResponseIsNotExecutedRetriedOrIncludedInTheError() {
+        doReturn(Map.of("baseUrl","http://127.0.0.1:17493/v1","executor","direct-api-v2","tools",List.of()))
+                .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
+        doReturn(Map.of("content","<tool>私人原文</tool>")).when(worker).fixedWorkModelStreaming(any(),any());
+        try (var admin = ActorContext.bind("default")) {
+            var session = session();
+            var run = start(session,new Start(List.of(member("核算员")),"整理表格",key(),
+                    new CrewJobs.Request(null,null)));
+            await().pollInSameThread().until(() -> !runs.get(session,run.id()).status().equals("RUNNING"));
+            var failed = runs.get(session,run.id());
+            assertThat(failed.status()).isEqualTo("FAILED");
+            assertThat(failed.error()).contains("工具请求无效").doesNotContain("私人原文");
+            assertThat(failed.work().output()).isNull();
+            assertThat(failed.outputs()).isEmpty();
+            verify(worker).fixedWorkModelStreaming(any(),any());
+        }
+    }
+
+    @Test void unsupportedMoneyStopsAutomaticSubmissionButAnOwnerCanDeliverAfterReview() throws Exception {
+        doReturn(Map.of("baseUrl","http://127.0.0.1:17493/v1","executor","direct-api-v2","tools",List.of()))
+                .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
+        String sentence = "预计节约 8万元";
+        doReturn(Map.of("content",sentence)).when(worker).fixedWorkModelStreaming(any(),any());
+        try (var doc = new XWPFDocument(); var bytes = new ByteArrayOutputStream()) {
+            doc.createParagraph().createRun().setText(sentence);
+            doc.write(bytes);
+            doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of()))
+                    .when(worker).generateDeliverableArtifact(eq("docx"),any());
+        }
+        try (var admin = ActorContext.bind("default")) {
+            var owner = accounts.accept(accounts.invite("u"+key(),false).token(),key());
+            var tenant = org.create(new TeamOrgService.CreateTenant("核对组",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(owner,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            var task = tasks.create(tenant,new TaskModels.Input("月报","计算费用","","",null,List.of(),owner,
+                    "default",List.of(),"P2",Instant.now().plusSeconds(86400),"注明单位",null,null,key(),true)).task();
+            try (var user = ActorContext.bind(owner)) {
+                var session = jobs.open(tenant,task.id,task.version,null).sessionId();
+                var target = new TeamCrewTasks.Target(tenant,task.id,task.version,"SUBMIT");
+                var run = start(session,new Start(List.of(member("主笔")),"整理月报",key(),new CrewJobs.Request(null,target)));
+                await().pollInSameThread().until(() -> !runs.get(session,run.id()).status().equals("RUNNING"));
+                var saved = runs.get(session,run.id());
+                assertThat(saved.status()).isEqualTo("SUCCEEDED");
+                assertThat(saved.work().submitted()).isFalse();
+                assertThat(saved.work().log().getLast()).contains("8万元");
+                assertThat(inbox.list("AI_ATTENTION",1,2).items().getFirst().delegation()).isEqualTo("REVIEW");
+                assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("IN_PROGRESS");
+                runs.deliver(session,run.id());
+                assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("SUBMITTED");
             }
         }
     }

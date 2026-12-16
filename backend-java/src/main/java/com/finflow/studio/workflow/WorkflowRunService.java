@@ -18,6 +18,9 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -55,6 +58,8 @@ public class WorkflowRunService {
     private final WorkflowRunEventService events;
     private final WorkflowFactService facts;
     private final int maxParallelNodes;
+    private final WorkflowExecutionLeases leases;
+    private final Set<String> submitting=ConcurrentHashMap.newKeySet();
 
     public WorkflowRunService(JdbcClient jdbc, ObjectMapper objectMapper, ProjectService projects,
                               AnalysisSkillService analysisSkills,
@@ -64,7 +69,7 @@ public class WorkflowRunService {
                               DeliverableService deliverables, WorkerClient worker, MysteryNodeService mysteries,
                               WorkflowDeliverableService workflowDeliverables, WorkflowContextAssembler contexts,
                               @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor,
-                              WorkflowRunEventService events, WorkflowFactService facts,
+                              WorkflowRunEventService events, WorkflowFactService facts, WorkflowExecutionLeases leases,
                               @Value("${finflow.workflow.max-parallel-nodes:4}") int maxParallelNodes) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -83,31 +88,37 @@ public class WorkflowRunService {
         this.taskExecutor = taskExecutor;
         this.events = events;
         this.facts = facts;
+        this.leases = leases;
         this.maxParallelNodes = Math.max(1, Math.min(16, maxParallelNodes));
     }
 
     @Transactional
     public RunResponse start(String workflowId) {
-        return start(workflowId, "MANUAL");
+        return start(workflowId, "MANUAL", null, "");
     }
 
     @Transactional
-    public RunResponse startScheduled(String workflowId) {
-        return start(workflowId, "SCHEDULED");
+    public RunResponse startScheduled(String workflowId,Instant occurrence) {
+        return start(workflowId, "SCHEDULED", Objects.requireNonNull(occurrence), "");
     }
 
-    private RunResponse start(String workflowId, String triggerType) {
+    private RunResponse start(String workflowId, String triggerType,Instant occurrence,String parent) {
+        lockDefinition(workflowId);
         var workflow = definitions.get(workflowId);
         projects.get(workflow.projectId());
         var document = definitions.version(workflowId, workflow.currentVersion());
         var validation = definitions.validate(workflow.projectId(), document);
         if (!validation.valid()) throw new IllegalArgumentException(validation.issues().getFirst().message());
-        return createRun(workflow, document, workflow.currentVersion(), null, triggerType, Map.of());
+        return createRun(workflow, document, workflow.currentVersion(), null, triggerType, Map.of(),occurrence,parent);
     }
 
     @Transactional
     public RunResponse retry(String runId) {
         var previous = get(runId);
+        lockDefinition(previous.workflowId());
+        if (jdbc.sql("select 1 from workflow_run where retry_of_run_id=:id limit 1")
+                .param("id",runId).query(Integer.class).optional().isPresent())
+            throw new IllegalStateException("这次运行已发起过继续执行，请核对后续运行记录");
         if (!List.of("FAILED", "CANCELED").contains(previous.status())) {
             throw new IllegalStateException("只有失败或已停止的运行可以继续");
         }
@@ -117,39 +128,47 @@ public class WorkflowRunService {
         previous.nodes().stream().filter(node -> List.of("SUCCEEDED", "REUSED").contains(node.status()))
                 .filter(node -> node.nodeType() != NodeType.REF_SEARCH)
                 .forEach(node -> reusable.put(node.nodeId(), node.output()));
-        return createRun(workflow, document, previous.workflowVersion(), previous.id(), "RETRY", reusable);
+        return createRun(workflow, document, previous.workflowVersion(), previous.id(), "RETRY", reusable,null,"");
+    }
+
+    private void lockDefinition(String workflowId) {
+        jdbc.sql("""
+                select d.id from workflow_definition d where d.id=:id and exists(
+                    select 1 from project p where p.id=d.project_id and p.owner_id=:actor and p.deleted=false)
+                for update
+                """).param("id",workflowId).param("actor",ActorContext.current())
+                .query(String.class).optional().orElseThrow(()->new IllegalArgumentException("工作流不存在"));
+        if (jdbc.sql("""
+                select 1 from workflow_run where workflow_id=:id and status in
+                ('RUNNING','QUEUED','WAITING_REVIEW','CANCEL_REQUESTED') limit 1
+                """).param("id",workflowId).query(Integer.class).optional().isPresent())
+            throw new IllegalStateException("工作流已有运行，请等待完成或先处理待复核步骤");
     }
 
     public RunResponse cancel(String id) {
-        var run = get(id);
-        if (List.of("SUCCEEDED", "FAILED", "CANCELED", "REJECTED").contains(run.status())) return run;
-        if ("WAITING_REVIEW".equals(run.status())) {
-            var now = Instant.now();
-            jdbc.sql("update workflow_node_run set status = 'CANCELED', error_message = '复核时已停止', finished_at = :now where run_id = :id and status = 'WAITING_REVIEW'")
-                    .param("now", now).param("id", id).update();
-            jdbc.sql("update workflow_run set status = 'CANCELED', current_node_id = null, error_message = '运行已停止', finished_at = :now where id = :id")
-                    .param("now", now).param("id", id).update();
-            events.publish(id, "RUN_COMPLETED", "", "", "CANCELED", 100, "运行已停止", "");
+        return leases.tx.execute(tx->{
+            leases.lock(id);
+            var run=get(id);
+            if ("WAITING_REVIEW".equals(run.status()) || "QUEUED".equals(run.status())) {
+                leases.finish(id,"CANCELED","运行已停止",null);
+            } else if ("RUNNING".equals(run.status())) {
+                jdbc.sql("update workflow_run set status='CANCEL_REQUESTED' where id=:id").param("id",id).update();
+            }
             return get(id);
-        }
-        jdbc.sql("update workflow_run set status = 'CANCEL_REQUESTED' where id = :id")
-                .param("id", id).update();
-        return get(id);
+        });
     }
 
     @EventListener(ApplicationReadyEvent.class)
+    @Scheduled(fixedDelayString = "${finflow.workflow.queue-poll-ms:3000}")
     public void recoverInterruptedRuns() {
-        var now = Instant.now();
+        leases.recover();
+        // Spread the first page across users so one full per-user allowance cannot block the queue.
         jdbc.sql("""
-                update workflow_node_run set status = 'FAILED',
-                    error_message = '服务重启，当前步骤已中断', finished_at = :now
-                where status = 'RUNNING'
-                """).param("now", now).update();
-        jdbc.sql("""
-                update workflow_run set status = 'FAILED', current_node_id = null,
-                    error_message = '服务重启导致运行中断，请重新执行', finished_at = :now
-                where status in ('QUEUED', 'RUNNING', 'CANCEL_REQUESTED')
-                """).param("now", now).update();
+                select id from (select id,created_at,parent_run_id,
+                    row_number() over(partition by execution_actor order by created_at,id) as position_no
+                    from workflow_run where status='QUEUED' and execution_actor<>'') q
+                order by case when parent_run_id='' then 1 else 0 end,position_no,created_at,id limit 50
+                """).query(String.class).list().forEach(this::submit);
     }
 
     public List<RunResponse> list(String workflowId) {
@@ -200,17 +219,18 @@ public class WorkflowRunService {
 
     private RunResponse createRun(WorkflowResponse workflow, WorkflowDocument document, int workflowVersion,
                                   String retryOf, String triggerType,
-                                  Map<String, Map<String, Object>> reusable) {
+                                  Map<String, Map<String, Object>> reusable, Instant occurrence, String parent) {
         var id = UUID.randomUUID().toString();
         var now = Instant.now();
         jdbc.sql("""
                 insert into workflow_run(id, workflow_id, project_id, workflow_version, retry_of_run_id,
-                    trigger_type, status, output_json, trace_id, created_at)
-                values (:id, :workflowId, :projectId, :version, :retryOf, :triggerType, 'QUEUED', '{}', :traceId, :now)
+                    trigger_type, status, output_json, trace_id, created_at, scheduled_for, execution_actor, parent_run_id)
+                values (:id, :workflowId, :projectId, :version, :retryOf, :triggerType, 'QUEUED', '{}', :traceId, :now, :occurrence, :actor, :parent)
                 """).param("id", id).param("workflowId", workflow.id()).param("projectId", workflow.projectId())
                 .param("version", workflowVersion)
                 .param("retryOf", retryOf).param("triggerType", triggerType)
-                .param("traceId", UUID.randomUUID().toString()).param("now", now).update();
+                .param("traceId", UUID.randomUUID().toString()).param("now", now)
+                .param("occurrence",occurrence).param("actor",ActorContext.current()).param("parent",parent).update();
         var order = definitions.topologicalOrder(document);
         var nodes = document.nodes().stream().collect(java.util.stream.Collectors.toMap(NodeDefinition::id, node -> node));
         for (var index = 0; index < order.size(); index++) {
@@ -227,21 +247,20 @@ public class WorkflowRunService {
                     .param("output", writeJson(reused == null ? Map.of() : reused))
                     .param("startedAt", reused == null ? null : now).param("finishedAt", reused == null ? null : now).update();
         }
-        schedule(id, document, reusable);
+        schedule(id);
         events.publish(id, "RUN_STATUS", "", "", "QUEUED", 0, "运行已加入队列", "");
         return get(id);
     }
 
-    private void execute(String runId, WorkflowDocument document, Map<String, Map<String, Object>> reusable) {
-        var now = Instant.now();
-        jdbc.sql("update workflow_run set status = 'RUNNING', started_at = coalesce(started_at, :now) where id = :id and status = 'QUEUED'")
-                .param("now", now).param("id", runId).update();
-        events.publish(runId, "RUN_STATUS", "", "", "RUNNING", 2, "工作流开始执行", "");
-        var run = get(runId);
-        var context = new LinkedHashMap<String, Map<String, Object>>(reusable);
-        var byId = document.nodes().stream().collect(java.util.stream.Collectors.toMap(NodeDefinition::id, node -> node));
-        context.replaceAll((id, value) -> byId.containsKey(id) ? WorkflowVariables.publish(byId.get(id).type(), value) : value);
+    private void execute(WorkflowExecutionLeases.Ticket ticket) {
+        var runId=ticket.id();
+        var context = new LinkedHashMap<String, Map<String, Object>>();
         try {
+            var run = get(runId);
+            var document = definitions.version(run.workflowId(),run.workflowVersion());
+            context.putAll(completedContext(runId));
+            var byId = document.nodes().stream().collect(java.util.stream.Collectors.toMap(NodeDefinition::id, node -> node));
+            context.replaceAll((id, value) -> byId.containsKey(id) ? WorkflowVariables.publish(byId.get(id).type(), value) : value);
             var order = definitions.topologicalOrder(document);
             var completed = context.size();
             while (context.size() < order.size()) {
@@ -256,8 +275,10 @@ public class WorkflowRunService {
                     var resolvedConfig = WorkflowVariables.resolve(node.config() == null ? Map.of() : node.config(), context);
                     var effectiveNode = new NodeDefinition(node.id(), node.type(), node.name(), node.x(), node.y(), resolvedConfig);
                     var progress = progress(completed + 1, order.size());
-                    startNode(runId, node, upstream);
-                    waitForReview(runId, effectiveNode, upstream, context, progress);
+                    leases.guarded(ticket,()->{
+                        startNode(runId, node, upstream);
+                        waitForReview(runId, effectiveNode, upstream, context, progress);
+                    });
                     return;
                 }
 
@@ -268,7 +289,7 @@ public class WorkflowRunService {
                     var node = byId.get(nodeId);
                     return CompletableFuture.supplyAsync(() -> {
                         try (var ignored = ActorContext.bind(actor)) {
-                            return executeParallelNode(run, runId, document, node, snapshot, startProgress, order.size());
+                            return executeParallelNode(ticket,run, runId, document, node, snapshot, startProgress, order.size());
                         }
                     }, taskExecutor);
                 }).toList();
@@ -282,32 +303,27 @@ public class WorkflowRunService {
                 }
                 if (failure != null) throw failure;
             }
-            jdbc.sql("""
-                    update workflow_run set status = 'SUCCEEDED', current_node_id = null,
-                        output_json = :output, finished_at = :now where id = :id
-                    """).param("output", writeJson(context)).param("now", Instant.now()).param("id", runId).update();
-            events.publish(runId, "RUN_COMPLETED", "", "", "SUCCEEDED", 100,
-                    "工作流运行完成，成果已加入项目", "");
+            leases.complete(ticket,"SUCCEEDED","",writeJson(context));
         } catch (CancellationException exception) {
-            finishRun(runId, "CANCELED", "运行已停止", context);
-            events.publish(runId, "RUN_COMPLETED", "", "", "CANCELED", 100, "运行已停止", "");
+            leases.complete(ticket,"CANCELED","运行已停止",writeJson(context));
         } catch (Exception exception) {
-            finishRun(runId, "FAILED", sanitize(exception.getMessage()), context);
-            events.publish(runId, "RUN_COMPLETED", "", "", "FAILED", 100,
-                    sanitize(exception.getMessage()), "");
+            leases.complete(ticket,"FAILED",sanitize(exception.getMessage()),writeJson(context));
         }
     }
 
-    private ParallelNodeOutcome executeParallelNode(RunResponse run, String runId, WorkflowDocument document,
+    private ParallelNodeOutcome executeParallelNode(WorkflowExecutionLeases.Ticket ticket,RunResponse run, String runId, WorkflowDocument document,
                                                     NodeDefinition node,
                                                     Map<String, Map<String, Object>> context,
                                                     int startProgress, int totalNodes) {
         var nodeStartedAt = Instant.now();
         var upstream = upstream(document, node.id(), context);
-        events.publish(runId, "NODE_STARTED", node.id(), node.name(), "RUNNING", startProgress,
-                "开始：" + node.name(), "");
-        var activityId = facts.beginActivity(runId, node.id(), activityType(node.type()),
-                capability(node), node.name(), Map.copyOf(upstream));
+        var activityId=leases.tx.execute(tx->{
+            leases.lock(runId);
+            ensureNotCanceled(runId);
+            events.publish(runId, "NODE_STARTED", node.id(), node.name(), "RUNNING", startProgress,
+                    "开始：" + node.name(), "");
+            return facts.beginActivity(runId,node.id(),activityType(node.type()),capability(node),node.name(),Map.copyOf(upstream));
+        });
         try {
             ensureNotCanceled(runId);
             WorkflowVariables.validate(document, node);
@@ -329,22 +345,28 @@ public class WorkflowRunService {
             var actualInput = new LinkedHashMap<String, Map<String, Object>>();
             actualInput.put("config", resolvedConfig);
             actualInput.put("upstream", new LinkedHashMap<>(upstream));
-            startNode(runId, node, actualInput);
+            leases.guarded(ticket,()->startNode(runId,node,actualInput));
             var endProgress = progress(completedNodeCount(runId) + 1, totalNodes);
             var output = WorkflowVariables.publish(node.type(), executeNode(run, runId, effectiveNode, upstream,
                     context, startProgress, endProgress));
-            facts.completeActivity(activityId, "SUCCEEDED", output, "");
-            facts.recordNodeLineage(runId, node.id(), upstream, output);
-            finishNode(runId, node.id(), "SUCCEEDED", output, "");
-            events.publish(runId, "NODE_COMPLETED", node.id(), node.name(), "SUCCEEDED", endProgress,
-                    node.name() + "已完成，用时 " + elapsed(nodeStartedAt), "");
+            leases.guarded(ticket,()->{
+                facts.completeActivity(activityId, "SUCCEEDED", output, "");
+                facts.recordNodeLineage(runId, node.id(), upstream, output);
+                finishNode(runId, node.id(), "SUCCEEDED", output, "");
+                events.publish(runId, "NODE_COMPLETED", node.id(), node.name(), "SUCCEEDED", endProgress,
+                        node.name() + "已完成，用时 " + elapsed(nodeStartedAt), "");
+            });
             return new ParallelNodeOutcome(node, output, null);
         } catch (Exception exception) {
             var status = exception instanceof CancellationException ? "CANCELED" : "FAILED";
-            facts.completeActivity(activityId, status, Map.of(), sanitize(exception.getMessage()));
-            finishNode(runId, node.id(), status, Map.of(), sanitize(exception.getMessage()));
-            events.publish(runId, "NODE_FAILED", node.id(), node.name(), status, startProgress,
-                    sanitize(exception.getMessage()), "");
+            try {
+                leases.guarded(ticket,()->{
+                    facts.completeActivity(activityId, status, Map.of(), sanitize(exception.getMessage()));
+                    finishNode(runId, node.id(), status, Map.of(), sanitize(exception.getMessage()));
+                    events.publish(runId, "NODE_FAILED", node.id(), node.name(), status, startProgress,
+                            sanitize(exception.getMessage()), "");
+                });
+            } catch (CancellationException stopped) { return new ParallelNodeOutcome(node,Map.of(),stopped); }
             var runtime = exception instanceof RuntimeException value
                     ? value : new IllegalStateException(sanitize(exception.getMessage()), exception);
             return new ParallelNodeOutcome(node, Map.of(), runtime);
@@ -422,7 +444,11 @@ public class WorkflowRunService {
         if (!childWorkflow.projectId().equals(parent.projectId())) {
             throw new IllegalArgumentException("只能复用当前项目中的工作流");
         }
-        var child = start(workflowId);
+        var child = leases.tx.execute(tx->{
+            leases.lock(parent.id());
+            ensureNotCanceled(parent.id());
+            return start(workflowId,"MANUAL",null,parent.id());
+        });
         var deadline = Instant.now().plus(Duration.ofSeconds(Math.max(30,
                 Math.min(3600, integer(config, "timeoutSeconds", 900)))));
         while (Instant.now().isBefore(deadline)) {
@@ -464,6 +490,7 @@ public class WorkflowRunService {
                 """).param("output", writeJson(output)).param("runId", runId).param("nodeId", node.id()).update();
         jdbc.sql("""
                 update workflow_run set status = 'WAITING_REVIEW', current_node_id = :nodeId,
+                    lease_token='',lease_until=null,execution_deadline=null,
                     output_json = :output where id = :runId
                 """).param("nodeId", node.id()).param("output", writeJson(context)).param("runId", runId).update();
         events.publish(runId, "REVIEW_REQUIRED", node.id(), node.name(), "WAITING_REVIEW", progress,
@@ -472,6 +499,7 @@ public class WorkflowRunService {
 
     @Transactional
     public RunResponse confirmReview(String runId, ReviewRequest request) {
+        leases.lock(runId);
         var run = get(runId);
         if (!"WAITING_REVIEW".equals(run.status()) || run.currentNodeId() == null) {
             throw new IllegalStateException("当前运行没有等待复核的步骤");
@@ -490,16 +518,15 @@ public class WorkflowRunService {
         refreshFileVersion(output);
         output.put("reviewStatus", "CONFIRMED");
         output.put("reviewComment", request.comment() == null ? "" : request.comment().trim());
-        output.put("reviewedBy", "当前用户");
+        output.put("reviewedBy", ActorContext.current());
         output.put("reviewedAt", Instant.now().toString());
         finishNode(runId, review.nodeId(), "SUCCEEDED", output, "");
         var context = completedContext(runId);
         jdbc.sql("""
                 update workflow_run set status = 'QUEUED', current_node_id = null, output_json = :output,
-                    error_message = '', finished_at = null where id = :id
-                """).param("output", writeJson(context)).param("id", runId).update();
-        var document = definitions.version(run.workflowId(), run.workflowVersion());
-        schedule(runId, document, context);
+                    execution_actor=:actor, error_message = '', finished_at = null where id = :id
+                """).param("actor",ActorContext.current()).param("output", writeJson(context)).param("id", runId).update();
+        schedule(runId);
         events.publish(runId, "REVIEW_CONFIRMED", review.nodeId(), review.nodeName(), "SUCCEEDED", 0,
                 "复核已确认，继续执行后续步骤", "");
         return get(runId);
@@ -507,6 +534,7 @@ public class WorkflowRunService {
 
     @Transactional
     public RunResponse rejectReview(String runId, ReviewRequest request) {
+        leases.lock(runId);
         var run = get(runId);
         if (!"WAITING_REVIEW".equals(run.status()) || run.currentNodeId() == null) {
             throw new IllegalStateException("当前运行没有等待复核的步骤");
@@ -518,13 +546,9 @@ public class WorkflowRunService {
                 update workflow_node_run set status = 'REJECTED', error_message = :message,
                     output_json = :output, finished_at = :now where run_id = :runId and node_id = :nodeId
                 """).param("message", message).param("output", writeJson(Map.of("reviewStatus", "REJECTED", "reviewComment", comment,
-                        "reviewedBy", "当前用户", "reviewedAt", now.toString())))
+                        "reviewedBy", ActorContext.current(), "reviewedAt", now.toString())))
                 .param("now", now).param("runId", runId).param("nodeId", run.currentNodeId()).update();
-        jdbc.sql("""
-                update workflow_run set status = 'REJECTED', current_node_id = null,
-                    error_message = :message, finished_at = :now where id = :id
-                """).param("message", message).param("now", now).param("id", runId).update();
-        events.publish(runId, "RUN_COMPLETED", run.currentNodeId(), "人工复核", "REJECTED", 100, message, "");
+        leases.finish(runId,"REJECTED",message,null);
         return get(runId);
     }
 
@@ -767,6 +791,7 @@ public class WorkflowRunService {
                             + "- 最终地址：" + finalUrl + "\n"
                             + "- 抓取时间：" + fetchedAt + "\n"
                             + "- 内容哈希：" + contentHash + "\n\n" + sourceText;
+                    ensureNotCanceled(runId);
                     var resource = knowledge.importBytes(projectId, title + "-网页快照.md", "text/markdown",
                             markdown.getBytes(StandardCharsets.UTF_8));
                     var refId = "web:" + resource.id();
@@ -1013,6 +1038,7 @@ public class WorkflowRunService {
                 if (sourceText.isBlank()) continue;
                 var markdown = "# " + title + "\n\n原始地址：" + url + "\n抓取时间：" + Instant.now()
                         + "\n内容哈希：" + Objects.toString(source.get("content_hash"), "") + "\n\n" + sourceText;
+                ensureNotCanceled(runId);
                 var resource = knowledge.importBytes(projectId, title + ".md", "text/markdown",
                         markdown.getBytes(StandardCharsets.UTF_8));
                 var refId = "agent:" + resource.id();
@@ -1072,18 +1098,12 @@ public class WorkflowRunService {
                 .param("now", Instant.now()).param("runId", runId).param("nodeId", nodeId).update();
     }
 
-    private void finishRun(String runId, String status, String error, Map<String, Map<String, Object>> context) {
-        jdbc.sql("""
-                update workflow_run set status = :status, output_json = :output,
-                    error_message = :error, finished_at = :now where id = :id
-                """).param("status", status).param("output", writeJson(context)).param("error", error)
-                .param("now", Instant.now()).param("id", runId).update();
-    }
-
     private void ensureNotCanceled(String runId) {
-        var status = jdbc.sql("select status from workflow_run where id = :id").param("id", runId)
-                .query(String.class).single();
-        if ("CANCEL_REQUESTED".equals(status)) throw new CancellationException("运行已停止");
+        if (jdbc.sql("""
+                select 1 from workflow_run where id=:id and status='RUNNING'
+                and lease_until>current_timestamp and execution_deadline>current_timestamp
+                """).param("id",runId).query(Integer.class).optional().isEmpty())
+            throw new CancellationException("运行已停止");
     }
 
     private RunResponse mapRun(ResultSet rs, int rowNum) throws SQLException {
@@ -1124,14 +1144,26 @@ public class WorkflowRunService {
         return value == null ? null : value.toInstant();
     }
 
-    private void schedule(String id, WorkflowDocument document, Map<String, Map<String, Object>> reusable) {
-        var actor = ActorContext.current();
-        var task = (Runnable) () -> ActorContext.runAs(actor, () -> execute(id, document, reusable));
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { taskExecutor.execute(task); }
+    private void schedule(String id) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { submit(id); }
+        });
+    }
+
+    private void submit(String id) {
+        if (!submitting.add(id)) return;
+        try {
+            taskExecutor.execute(()->{
+                try {
+                    var ticket=leases.claim(id);
+                    if (ticket==null) return;
+                    try { ActorContext.runAs(ticket.actor(),()->execute(ticket)); }
+                    finally { leases.release(ticket); }
+                } finally { submitting.remove(id); }
             });
-        } else taskExecutor.execute(task);
+        } catch (RejectedExecutionException unavailable) {
+            submitting.remove(id); // The persisted queue is picked up by another poll.
+        }
     }
 
     private Map<String, Object> linkInput(NodeDefinition node, Map<String, Object> config) {

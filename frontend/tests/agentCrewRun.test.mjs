@@ -1,6 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendIssue, canSubmitWord, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+import { appendIssue, suggestCrewBrief, canSubmitWord, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+
+test('a suggested brief preserves text, respects the limit and never creates tool permissions', () => {
+  const task = '按原标准核查。\n'
+  const compare = suggestCrewBrief(task, 2, 'team.get_overview', true)
+  assert.ok(compare.next.startsWith(task))
+  assert.match(compare.next, /同名列/)
+  assert.equal(suggestCrewBrief(compare.next, 2, undefined, false), undefined)
+  assert.equal(suggestCrewBrief('甲'.repeat(11999), 2, undefined, false), undefined)
+  for (const [count, tool, team, expected] of [
+    [0, undefined, false, '行动项'], [1, undefined, false, '原文'], [1, undefined, true, '验收标准'],
+    [0, 'team.get_weekly_report', false, '周期'], [1, 'team.get_overview', true, '决策'],
+    [0, 'project.get_objective_risks', true, '业务指标'],
+  ]) {
+    const result = suggestCrewBrief('', count, tool, team)
+    assert.ok(result.next.includes(expected))
+    assert.deepEqual(Object.keys(result), ['label', 'next'])
+    assert.equal(suggestCrewBrief(result.next, count, tool, team), undefined)
+  }
+})
 
 const first = { id: 'a', version: 2, name: '核对', roles: [{ name: '核对', instructions: '只核对原文' }] }
 const last = { ...first, id: 'b', name: '整理' }
@@ -148,4 +167,24 @@ test('team statistics require one explicit project and never serialize display d
     assert.equal(prepareCrewRun([first], '核对数据', { target, report: { ...report, ...patch } }), undefined)
   }
   assert.deepEqual(prepareCrewRun([first], '不读取项目', {}).work, {})
+})
+
+test('multi-source work pins order and versions, drops private labels and requires reviewed delivery', () => {
+  const files = ['a', 'b', 'c', 'd'].map((id, i) => ({ id, version: i + 1, name: '私有' + i, text: '不可由客户端提供' }))
+  const target = { tenantId: 'tenant', taskId: 'task', title: '交叉核对', version: 2 }
+  const prepare = options => prepareCrewRun([first], '综合交付', options)
+  assert.deepEqual(prepare({ sources: [] }).work, {})
+  assert.deepEqual(prepare({ sources: files.slice(0, 1) }).work, { source: { id: 'a', version: 1 } })
+  assert.deepEqual(prepare({ sources: [files[2], files[0]] }).work, {
+    sources: [{ id: 'c', version: 3 }, { id: 'a', version: 1 }],
+  })
+  const typed = prepare({ sources: files, target }).work
+  assert.equal(typed.sources.length, 4)
+  assert.equal(typed.target.mode, 'REVIEW')
+  assert.deepEqual(typed.sources[3], { id: 'd', version: 4 })
+  for (const options of [
+    { source: files[0], sources: files }, { sources: files, target, autoSubmit: true },
+    { sources: [...files, { id: 'e', version: 1 }] }, { sources: [files[0], { id: 'a', version: 2 }] },
+    { sources: [files[0], { id: '', version: 3 }] }, { sources: [files[0], { id: 'b', version: 0 }] },
+  ]) assert.equal(prepare(options), undefined)
 })

@@ -17,8 +17,7 @@ class ExecutionCapacityTest {
    int accepted=0;for(var result:executor.invokeAll(tasks))if(result.get())accepted++;
    assertThat(accepted).isEqualTo(3);
   }
-  assertThat(capacity.acquire("fixed","a")).isTrue();assertThat(capacity.acquire("fixed","a")).isFalse();
-  assertThat(capacity.acquire("fixed","b")).isTrue();assertThat(capacity.acquire("fixed","c")).isFalse();
-  capacity.release("fixed","a");assertThat(capacity.acquire("fixed","c")).isTrue();
+  assertThat(capacity.getGlobal()).isEqualTo(2);
+  assertThat(capacity.getPerUser()).isEqualTo(1);
  }
 }

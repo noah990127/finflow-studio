@@ -3,6 +3,7 @@ package com.finflow.studio.workflow;
 import com.finflow.studio.workflow.WorkflowModels.ActivityRunResponse;
 import com.finflow.studio.workflow.WorkflowModels.LineageEdgeResponse;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -28,8 +29,19 @@ public class WorkflowFactService {
         this.objectMapper = objectMapper;
     }
 
+    private void lockLiveRun(String runId) {
+        if (jdbc.sql("""
+                select id from workflow_run where id=:id and status='RUNNING'
+                  and lease_until>current_timestamp and execution_deadline>current_timestamp for update
+                """).param("id",runId).query(String.class).optional().isEmpty())
+            throw new java.util.concurrent.CancellationException("执行已停止");
+    }
+
+    @Transactional
     public String beginActivity(String runId, String nodeId, String type, String capability,
                                 String title, Map<String, Object> input) {
+        // A streamed tool callback may arrive after recovery closed the parent and all its steps.
+        lockLiveRun(runId);
         var nodeRunId = nodeRunId(runId, nodeId);
         var order = jdbc.sql("select coalesce(max(activity_order), 0) + 1 from workflow_activity_run where node_run_id = :id")
                 .param("id", nodeRunId).query(Integer.class).single();
@@ -48,7 +60,9 @@ public class WorkflowFactService {
     public void completeActivity(String id, String status, Map<String, Object> output, String error) {
         jdbc.sql("""
                 update workflow_activity_run set status = :status, output_json = :output,
-                    error_message = :error, finished_at = :finishedAt where id = :id
+                    error_message = :error, finished_at = :finishedAt where id = :id and status='RUNNING'
+                    and exists(select 1 from workflow_run r where r.id=workflow_activity_run.run_id
+                        and r.status='RUNNING' and r.lease_until>current_timestamp and r.execution_deadline>current_timestamp)
                 """).param("status", status).param("output", writeJson(output)).param("error", safe(error))
                 .param("finishedAt", Instant.now()).param("id", id).update();
     }
@@ -90,8 +104,10 @@ public class WorkflowFactService {
                 .param("ref", targetRef).query(this::mapLineage).list();
     }
 
+    @Transactional
     public void recordExternalSource(String runId, String nodeId, String resourceId,
                                      int version, String url, String contentHash) {
+        lockLiveRun(runId);
         var nodeRunId = nodeRunId(runId, nodeId);
         insertLineage(runId, nodeRunId, new Artifact("WEB_SNAPSHOT", resourceId, version),
                 new Artifact("NODE_RUN", nodeRunId, null), "SUPPORTED",

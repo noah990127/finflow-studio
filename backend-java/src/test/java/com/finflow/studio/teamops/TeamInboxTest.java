@@ -137,6 +137,44 @@ class TeamInboxTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void conditionalRefreshSkipsUnrelatedActivityAndRechecksSessionAndScope() throws Exception {
+        String user, other, tenant;
+        Task mine;
+        try (var leader = ActorContext.bind("default")) {
+            tenant = tenant("个人刷新");
+            user = account();
+            other = account();
+            member(tenant,user,"","MEMBER",List.of(),0,true);
+            member(tenant,other,"","MEMBER",List.of(),0,true);
+            mine = create(tenant,"","",user,"default",List.of(),soon,true);
+        }
+        var cookie = new Cookie(AuthController.COOKIE_NAME, tokens.issue(user));
+        String watch;
+        try (var staff = ActorContext.bind(user)) {
+            watch = inbox.read("ALL",1,10,0,false,true,"").orElseThrow().revision();
+        }
+        try (var leader = ActorContext.bind("default")) {
+            create(tenant,"","",other,"default",List.of(),late,true);
+        }
+        var url = "/api/teamops/inbox";
+        mvc.perform(get(url).cookie(cookie).param("watch","true").param("since",watch))
+                .andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"));
+        mvc.perform(get(url).cookie(cookie).param("since",watch))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
+        try (var staff = ActorContext.bind(user)) { act(tenant,mine,"CLAIM",""); }
+        mvc.perform(get(url).cookie(cookie).param("watch","true").param("since",watch))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].status").value("IN_PROGRESS"));
+        try (var staff = ActorContext.bind(user)) {
+            watch = inbox.read("ALL",1,10,0,true,true,"").orElseThrow().revision();
+        }
+        try (var leader = ActorContext.bind("default")) { member(tenant,user,"","MEMBER",List.of(),1,false); }
+        mvc.perform(get(url).cookie(cookie).param("watch","true").param("since",watch))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        try (var leader = ActorContext.bind("default")) { accounts.accept(accounts.invite(user,true).token(),key()); }
+        mvc.perform(get(url).cookie(cookie).param("watch","true").param("since",watch))
+                .andExpect(status().isUnauthorized());
+    }
+
     @Test void personalFiltersReflectTheSameTaskAsWorkMovesForward() {
         try (var ignored = ActorContext.bind("default")) {
             var user = account();

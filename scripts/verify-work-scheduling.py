@@ -34,9 +34,11 @@ def until(fn, timeout=150):
     raise TimeoutError('等待真实执行超时')
 
 
-def main():
-    username = os.getenv('FINFLOW_TEST_USERNAME', 'test1')
-    password = os.getenv('FINFLOW_TEST_PASSWORD')
+def main(*, endpoint=None, account=None, report_path=None, switch_node=None):
+    global BASE
+    if endpoint:
+        BASE = endpoint + "/api"
+    username, password = account or (os.getenv('FINFLOW_TEST_USERNAME', 'test1'), os.getenv('FINFLOW_TEST_PASSWORD'))
     if not password:
         password = dict(line.split('=', 1) for line in (ROOT/'.finflow-test-accounts').read_text().splitlines() if line and not line.startswith('#'))[username]
     api('POST', '/auth/login', json={'username':username,'password':password})
@@ -45,7 +47,8 @@ def main():
     path = f'/projects/{project}/works/{session}/implementation'
     sch = f'/projects/{project}/business/automations'
     report = {'projectId':project,'sessionId':session,'syntheticData':True,'status':'running'}
-    report_path = ROOT/'.run/work-scheduling-acceptance.json'
+    report_path = report_path or ROOT/'.run/work-scheduling-acceptance.json'
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     def save(): report_path.write_text(json.dumps(report,ensure_ascii=False,indent=2))
     save()
     binding = None
@@ -78,11 +81,15 @@ def main():
         def configure(kind,delay):
             return api('POST',sch,json={'sessionId':session,'definitionId':d,'title':'定时汇总订单','intervalMinutes':1,'enabled':True,'scheduleType':kind,'timezone':'Asia/Shanghai','firstAt':(datetime.now(timezone.utc)+timedelta(seconds=delay)).isoformat()})
         binding=configure('ONCE',20);report['bindingId']=binding['id'];save()
+        if switch_node:
+            BASE = switch_node('ONCE') + "/api"
         assert not status()['history'], '配置时不应立即执行'
         f=until(lambda:fire_done(set())); run=until(lambda:run_done(f['runId'])); assert total(run)==100 and run['definitionId']==d
         assert not status()['binding']['enabled'];report.update(onceFire=f,onceTotal=100);save()
         upload(180,src)
         binding=configure('INTERVAL',10)
+        if switch_node:
+            BASE = switch_node('INTERVAL') + "/api"
         f2=until(lambda:fire_done({f['id']})); run2=until(lambda:run_done(f2['runId'])); assert total(run2)==200 and run2['definitionId']==d
         api('POST',sch+'/'+binding['id']+'/pause'); assert not status()['binding']['enabled']
         assert len(status()['history'])==2 and len(state()['runs'])==3

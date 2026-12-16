@@ -15,6 +15,13 @@ import java.util.Map;
 @RestControllerAdvice(basePackageClasses = TeamTaskController.class)
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class TeamRequestErrors {
+    @ExceptionHandler({TaskWriteAdmission.Busy.class, org.springframework.transaction.CannotCreateTransactionException.class,
+            org.springframework.jdbc.CannotGetJdbcConnectionException.class})
+    ResponseEntity<Map<String,String>> unavailable() {
+        return ResponseEntity.status(503).header("Retry-After","2").body(Map.of(
+                "code","TEAM_BUSY","message","工作台繁忙，请稍后重试。重复提交时保留原请求编号。"));
+    }
+
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
             MissingServletRequestParameterException.class, MissingServletRequestPartException.class})
     ResponseEntity<Map<String,String>> malformed() {

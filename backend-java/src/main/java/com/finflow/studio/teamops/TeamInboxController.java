@@ -20,8 +20,12 @@ public class TeamInboxController {
                                         @RequestParam(defaultValue="1") int page,
                                         @RequestParam(defaultValue="20") int size,
                                         @RequestParam(defaultValue="0") int decisionPage,
-                                        @RequestParam(defaultValue="false") boolean countsOnly) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(inbox.list(filter, page, size, decisionPage, countsOnly));
+                                        @RequestParam(defaultValue="false") boolean countsOnly,
+                                        @RequestParam(defaultValue="false") boolean watch,
+                                        @RequestParam(defaultValue="") String since) {
+        var data = inbox.read(filter,page,size,decisionPage,countsOnly,watch,since);
+        if (data.isEmpty()) return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data.get());
     }
 
     @GetMapping("/revision")

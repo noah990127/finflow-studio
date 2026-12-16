@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,7 +54,11 @@ public class TaskService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(String tenant, String id) {
-        var scope = directory.scope(tenant);
+        return detail(directory.scope(tenant),id);
+    }
+
+    private Detail detail(TeamDirectory.Scope scope, String id) {
+        var tenant = scope.tenant();
         var task = query.get(scope,id);
         var activity = db.query("""
                 select a.*,d.evidence_url,d.no_evidence_reason,
@@ -108,7 +113,7 @@ public class TaskService {
     }
 
     private Detail create(String tenant, Input input, boolean agent, EnterpriseAutoAssign.Directive directive) {
-        directory.scope(tenant);
+        directory.actor();
         String replay = events.begin(tenant,input.requestId(),new Creation(input,agent));
         if (replay != null) return detail(tenant,replay);
         var scope = directory.scope(tenant);
@@ -316,11 +321,25 @@ public class TaskService {
         return act(tenant,id,c,mode);
     }
 
+    // Neither terminal transitions (dependents / parent) nor ownership, membership or evidence
+    // changes may overlap. This allowlist is deliberately narrower than TaskRules.actions().
+    private static final Set<String> SINGLE_TASK = Set.of("CLAIM","PROGRESS","BLOCK","RESUME","SUBMIT",
+            "REJECT","EXTEND","REQUEST_TRANSFER","WITHDRAW_TRANSFER","GUIDANCE","REMIND");
+
+    static boolean independentAction(Command command) {
+        return command.output()==null && command.action()!=null && SINGLE_TASK.contains(command.action());
+    }
+
     private Detail act(String tenant, String id, Command c, String mode) {
-        var initial = directory.scope(tenant);
-        // Resolve the immutable bytes before acquiring the tenant lock. Recheck access and version under the lock.
-        var snapshot = c.output() == null ? null : evidence.prepare(initial,id,c);
-        String replay = events.begin(tenant,c.requestId(),mode == null ? new Targeted(id,c) : new Delegated(id,c,mode));
+        // Check the account first. Resolve immutable bytes before acquiring any locks. The full
+        // scope is loaded after the lock, including on replay, never cached across transactions.
+        if (c.output()==null) directory.actor();
+        var snapshot = c.output()==null ? null : evidence.prepare(directory.scope(tenant),id,c);
+        Object operation = mode==null ? new Targeted(id,c) : new Delegated(id,c,mode);
+        boolean independent = mode==null && independentAction(c)
+                && TransactionAspectSupport.currentTransactionStatus().isNewTransaction();
+        String replay = independent ? events.beginTask(tenant,c.requestId(),operation,id)
+                : events.begin(tenant,c.requestId(),operation);
         if (replay != null) return detail(tenant,replay);
         var scope = directory.scope(tenant);
         var t = query.get(scope,id);
@@ -437,9 +456,13 @@ public class TaskService {
                 "owner",t.owner,"collaborators",t.collaborators,
                 "onBehalfOf",t.delegatedReview && Set.of("ACCEPT","RETURN").contains(action) ? t.reviewer : ""));
         if (mode != null) details.put("aiMemberDelegation", mode);
+        // The tenant guard protects this command's scope. Still recheck the account and task
+        // visibility, and materialize the response before taking the short revision write lock.
+        if (!scope.actor().equals(directory.actor())) throw TeamDirectory.denied();
+        var response = detail(scope,t.id);
         events.emit(scope.tenant(),request,"task",t.id,action,details,recipients);
         if ("ACCEPT".equals(action)) events.dependenciesReady(scope.tenant(), t.id,
                 () -> directory.eligibleMembers(scope.tenant(),t.unitId,t.projectId));
-        return detail(scope.tenant(),t.id);
+        return response;
     }
 }

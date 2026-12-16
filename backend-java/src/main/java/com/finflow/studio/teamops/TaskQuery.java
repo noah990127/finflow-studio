@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -108,6 +109,18 @@ class TaskQuery {
     }
 
     private Map<String,String> filters(Selection sel, Instant now) {
+        return filters(sel,now,null);
+    }
+
+    // Expressions used in many filters are evaluated once per authorized task in the
+    // PostgreSQL dashboard. Detail reads and H2 use the very same predicates inline.
+    private static String fact(Map<String,String> facts, String name, String sql) {
+        if (facts == null) return sql;
+        facts.put(name,sql);
+        return "t.flag_" + name;
+    }
+
+    private Map<String,String> filters(Selection sel, Instant now, Map<String,String> facts) {
         var f = new LinkedHashMap<String,String>();
         var args = sel.args();
         var today = reportStart("DAILY",now.atZone(policy.zone()));
@@ -124,10 +137,12 @@ class TaskQuery {
                 select 1 from team_availability where tenant_id=:tenant and deputy=:actor
                   and starts_at<=:now and ends_at>:now limit 1
                 """,args,Integer.class).isEmpty();
-        String delegated = deputy ? "(" + sel.manage + " and " + TeamStaffing.DEPUTY_REVIEW + ")" : "1=0";
+        String delegated = deputy ? fact(facts,"deputy","(" + sel.manage + " and " + TeamStaffing.DEPUTY_REVIEW + ")") : "1=0";
+        String stage = fact(facts,"stage",STAGE_REVIEW);
+        String dependency = fact(facts,"dependency",DEPENDENCY);
         f.put("DEPUTY_REVIEW",delegated);
         f.put("MY_REVIEW","((t.reviewer=:actor and t.status='SUBMITTED') or " + delegated + ")");
-        f.put("MINE","(t.owner=:actor or " + COLLAB + " or " + f.get("MY_REVIEW") + " or " + STAGE_REVIEW + ")");
+        f.put("MINE","(t.owner=:actor or " + COLLAB + " or " + f.get("MY_REVIEW") + " or " + stage + ")");
         f.put("OPEN",OPEN);
         for (String status : List.of("PENDING_CONFIRMATION","UNASSIGNED","PENDING_CLAIM","REJECTED_CLAIM",
                 "IN_PROGRESS","BLOCKED","EXTENSION_REQUESTED","SUBMITTED","RETURNED_FOR_REVISION","ACCEPTED","CANCELLED"))
@@ -142,7 +157,7 @@ class TaskQuery {
         f.put("WEEK","(t.updated_at>=:startWeek and (" + OPEN + " or t.status='ACCEPTED'))");
         f.put("DUE","(" + OPEN + " and t.due_at>=:now and t.due_at<:dueLimit)");
         f.put("OVERDUE",OVERDUE);
-        f.put("DEPENDENCY","(" + OPEN + " and " + DEPENDENCY + ")");
+        f.put("DEPENDENCY","(" + OPEN + " and " + dependency + ")");
         var stale = new StringJoiner(" or ");
         for (int n = 0; n < 4; n++) {
             args.put("age"+n, Timestamp.from(policy.staleBefore("P"+n,now)));
@@ -150,19 +165,19 @@ class TaskQuery {
         }
         f.put("STALE","(t.status in ('PENDING_CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION') and (" + stale + "))");
         f.put("TRANSFER","t.transfer_pending=true");
-        f.put("OWNER_INACTIVE","(" + sel.manage + " and " + OPEN + " and t.owner<>'' and "
-                + INACTIVE.formatted("t.owner") + ")");
-        f.put("TEAM_INACTIVE","(" + sel.manage + " and " + OPEN + " and (" + INACTIVE.formatted("t.reviewer")
+        f.put("OWNER_INACTIVE",fact(facts,"owner_inactive","(" + sel.manage + " and " + OPEN + " and t.owner<>'' and "
+                + INACTIVE.formatted("t.owner") + ")"));
+        f.put("TEAM_INACTIVE",fact(facts,"team_inactive","(" + sel.manage + " and " + OPEN + " and (" + INACTIVE.formatted("t.reviewer")
                 + " or exists(select 1 from team_collaborator c where c.tenant_id=t.tenant_id and c.task_id=t.id and "
-                + INACTIVE.formatted("c.username") + ")))");
+                + INACTIVE.formatted("c.username") + ")))"));
         f.put("RISK", RISKS.stream().map(f::get).collect(Collectors.joining(" or ","(",")")));
         // Only instructions after the current blocking event count. A re-opened blocker needs fresh help.
-        String guided = """
+        String guided = fact(facts,"guided","""
                 exists(select 1 from team_activity g where g.tenant_id=t.tenant_id and g.task_id=t.id
                   and g.action='GUIDANCE' and g.owner=t.owner and g.version > (
                     select max(b.version) from team_activity b where b.tenant_id=t.tenant_id
                     and b.task_id=t.id and b.action in ('BLOCK','ASSIGN','APPROVE_TRANSFER')))
-                """;
+                """);
         String support = "(" + sel.manage + " and t.status='BLOCKED' and t.owner<>:actor";
         f.put("NEEDS_HELP",support + " and not " + guided + ")");
         f.put("WAITING_REPLY",support + " and " + guided + ")");
@@ -170,13 +185,13 @@ class TaskQuery {
         f.put("MY_APPROVAL","(" + sel.manage + " and (t.status='EXTENSION_REQUESTED' or t.transfer_pending=true) and t.owner<>:actor)");
         f.put("REASSIGN","((" + sel.manage + " and t.status in ('UNASSIGNED','REJECTED_CLAIM')) or "
                 + f.get("OWNER_INACTIVE") + " or " + f.get("TEAM_INACTIVE") + ")");
-        f.put("STAGE_REVIEW", STAGE_REVIEW);
+        f.put("STAGE_REVIEW",stage);
         f.put("DELEGATED", "(" + OPEN + " and t.creator=:actor and t.owner<>'' and t.owner<>:actor)");
         f.put("DELEGATED_RISK","(" + f.get("DELEGATED") + " and " + f.get("RISK") + ")");
         f.put("MY_NEXT","(t.owner=:actor and (t.status='PENDING_CLAIM' or (t.status in ('IN_PROGRESS','RETURNED_FOR_REVISION') and not "
-                + DEPENDENCY + ")))");
+                + dependency + ")))");
         f.put("PRIORITY", "(" + String.join(" or ", f.get("NEEDS_HELP"), f.get("MY_APPROVAL"),
-                f.get("MY_REVIEW"), f.get("REASSIGN"), STAGE_REVIEW) + ")");
+                f.get("MY_REVIEW"), f.get("REASSIGN"), stage) + ")");
         f.put("DECISION","(" + f.get("MY_REVIEW") + " or " + f.get("REASSIGN") + " or " + f.get("MY_APPROVAL") + " or (" + sel.manage +
                 " and (t.status in ('BLOCKED','REJECTED_CLAIM','EXTENSION_REQUESTED','UNASSIGNED') or " + OVERDUE + ")))");
         f.put("DECISION_ELIGIBLE","(t.owner<>'' and (t.owner=:actor or " + sel.manage + ") and t.status in "
@@ -310,6 +325,11 @@ class TaskQuery {
             args.put("search",text(q,200,"搜索内容").toLowerCase(Locale.ROOT));
             where += " and (position(:search in lower(t.title))>0 or position(:search in lower(t.description))>0)";
         }
+        if (Boolean.TRUE.equals(db.getJdbcTemplate().execute((ConnectionCallback<Boolean>) connection ->
+                "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())
+                        && connection.getMetaData().getDatabaseMajorVersion() >= 12))) {
+            return dashboard(scope,sel,where,f,filter,now,page,size);
+        }
         var counts = new LinkedHashMap<String,Long>();
         var aggregates = f.values().stream().map(x -> "count(case when " + x + " then 1 end)").collect(Collectors.joining(","));
         db.query("select " + aggregates + " from team_task t" + where, args, rs -> {
@@ -325,17 +345,77 @@ class TaskQuery {
                 + "sum(case when t.status in ('SUBMITTED','ACCEPTED') then 100 when " + OPEN + " then t.progress else 0 end)"
                 + " from team_task t" + where + " group by t.unit_id,t.project_id,t.owner",
                 args, rs -> {
-            String unit = rs.getString(1);
-            if (unit.isEmpty()) merge(groups,"unit","",rs);
-            else for (var parent : TeamDirectory.ancestors(sel.parents,unit)) merge(groups,"unit",parent,rs);
-            merge(groups,"project",rs.getString(2),rs);
-            merge(groups,"owner",rs.getString(3),rs);
+            rollup(groups,sel,rs);
         });
         args.put("size",size);
         args.put("offset",(page - 1L) * size);
         var tasks = read(scope,where + " and (" + f.get(filter) + ") order by case when " + f.get("PRIORITY")
                 + " then 0 when " + f.get("DECISION") + " then 1 when " + OPEN + " then 2 else 3 end, t.priority,t.due_at nulls last,t.updated_at desc,t.id limit :size offset :offset",args,f);
         return new Page(tasks,counts.get(filter),counts,now,List.copyOf(groups.values()));
+    }
+
+    // Only compact fields enter the shared snapshot. No descriptions, model results or
+    // attachments are duplicated while computing counts, rollups and the requested page.
+    private Page dashboard(TeamDirectory.Scope scope, Selection sel, String where, Map<String,String> raw,
+                           String filter, Instant now, int page, int size) {
+        var facts = new LinkedHashMap<String,String>();
+        var f = filters(sel,now,facts);
+        var columns = facts.entrySet().stream().map(e -> ", (" + e.getValue() + ") as flag_" + e.getKey())
+                .collect(Collectors.joining());
+        var totals = f.values().stream().map(x -> "count(*) filter (where " + x + ")")
+                .collect(Collectors.joining(","));
+        var sql = """
+                with snapshot as materialized (
+                    select t.id,t.tenant_id,t.unit_id,t.project_id,t.owner,t.reviewer,t.creator,t.progress,
+                           t.priority,t.due_at,t.status,t.updated_at,t.transfer_pending %s
+                    from team_task t %s
+                )
+                select null,null,null,0,0,0,0,0,array[%s],
+                       array(select t.id from snapshot t where %s
+                             order by case when %s then 0 when %s then 1 when %s then 2 else 3 end,
+                                      t.priority,t.due_at nulls last,t.updated_at desc,t.id limit :size offset :offset)
+                from snapshot t
+                union all
+                select t.unit_id,t.project_id,t.owner,count(*),count(*) filter (where t.status='ACCEPTED'),
+                       count(*) filter (where %s),count(*) filter (where %s or t.status='ACCEPTED'),
+                       sum(case when t.status in ('SUBMITTED','ACCEPTED') then 100 when %s then t.progress else 0 end),
+                       null,null
+                from snapshot t group by t.unit_id,t.project_id,t.owner
+                """.formatted(columns,where,totals,f.get(filter),f.get("PRIORITY"),f.get("DECISION"),OPEN,
+                                f.get("RISK"),OPEN,OPEN);
+        var args = sel.args;
+        args.put("size",size);
+        args.put("offset",(page - 1L) * size);
+        var groups = new LinkedHashMap<String,Group>();
+        var counts = new LinkedHashMap<String,Long>();
+        var ids = new ArrayList<String>();
+        db.query(sql,args,rs -> {
+            if (rs.getString(1) != null) {
+                rollup(groups,sel,rs);
+                return;
+            }
+            var values = (Long[]) rs.getArray(9).getArray();
+            int i = 0;
+            for (var key : f.keySet()) counts.put(key,values[i++]);
+            ids.addAll(Arrays.asList((String[]) rs.getArray(10).getArray()));
+        });
+        List<Task> tasks = List.of();
+        if (!ids.isEmpty()) {
+            args.put("pageIds",ids);
+            tasks = read(scope,where + " and t.id in (:pageIds)",args,raw);
+            var order = new HashMap<String,Integer>();
+            for (int i=0; i<ids.size(); i++) order.put(ids.get(i),i);
+            tasks.sort(Comparator.comparingInt(t -> order.get(t.id)));
+        }
+        return new Page(tasks,counts.get(filter),counts,now,List.copyOf(groups.values()));
+    }
+
+    private static void rollup(Map<String,Group> groups, Selection sel, ResultSet rs) throws SQLException {
+        String unit = rs.getString(1);
+        if (unit.isEmpty()) merge(groups,"unit","",rs);
+        else for (var parent : TeamDirectory.ancestors(sel.parents,unit)) merge(groups,"unit",parent,rs);
+        merge(groups,"project",rs.getString(2),rs);
+        merge(groups,"owner",rs.getString(3),rs);
     }
 
     private static void merge(Map<String,Group> groups, String dimension, String key, ResultSet rs) throws SQLException {

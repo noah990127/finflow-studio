@@ -57,6 +57,8 @@ public class FixedWorkService {
     @org.springframework.beans.factory.annotation.Autowired
     private ExecutionCapacity capacity;
     @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionLeases leases;
+    @org.springframework.beans.factory.annotation.Autowired
     private FixedWorkQuality quality;
     @org.springframework.beans.factory.annotation.Autowired
     private ArtifactQualityGate artifactQuality;
@@ -1698,7 +1700,10 @@ public class FixedWorkService {
     private void dispatchRunAfterCommit(String project,String session,String id,String actor) {
         // Both initial execution and recovery may be called inside a durable schedule transaction.
         // Workers cannot read the queued run until that outer transaction commits.
-        var dispatch=(Runnable) () -> executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, id)));
+        var dispatch=(Runnable) () -> {
+            try { executor.execute(() -> ActorContext.runAs(actor, () -> execute(project, session, id))); }
+            catch (org.springframework.core.task.TaskRejectedException busy) { /* durable queue poller will retry */ }
+        };
         if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){dispatch.run();}});
         else dispatch.run();
@@ -1723,33 +1728,25 @@ public class FixedWorkService {
         var thread = threads.get(id);
         if (thread != null) thread.interrupt();
     }
-    private void check(String id) {
+    private void check(String id,String lease) {
         if(jdbc.sql("select count(*) from fixed_work_run r join work_share s on s.id=r.share_id where r.id=:id and r.actor_id<>s.owner_id and not exists(select 1 from work_share_grant g where g.share_id=s.id and g.username=r.actor_id and g.permission='RUN')").param("id",id).query(Integer.class).single()>0)
             throw new CancellationException("执行授权已撤销");
-        if (Thread.currentThread().isInterrupted() || !"RUNNING".equals(jdbc.sql("select status from fixed_work_run where id=:id")
-                .param("id", id).query(String.class).single())) throw new CancellationException("执行已中止");
+        if (Thread.currentThread().isInterrupted() || !leases.active(id,lease,true))
+            throw new CancellationException("执行已中止");
     }
     private void execute(String project, String session, String id) {
         if (threads.putIfAbsent(id, Thread.currentThread()) != null) return;
-        boolean dispatched = false;
-        String capacityActor;
-        try { capacityActor = getRun(project,session,id).actor(); }
-        catch (RuntimeException unavailable) { threads.remove(id, Thread.currentThread()); throw unavailable; }
-        if (capacityActor == null || capacityActor.isBlank()) capacityActor = ActorContext.current();
-        if (!capacity.acquire("fixed", capacityActor)) { threads.remove(id, Thread.currentThread()); return; }
+        var lease=leases.next();
+        boolean dispatched=false;
+        ExecutionLeases.Scope watch=null;
         try {
-            // Keep the original snapshot, queue position and session lease when returning from a human step.
-            var continuation=jdbc.sql("""
-                update guided_checkpoint set state='CONSUMING' where run_id=:run and state='READY'
-                and exists(select 1 from fixed_work_run where id=:run and status='RUNNING')
-                """).param("run",id).update()==1;
-            int changed = continuation || claim(project, session, id) ? 1 : 0;
-            if (changed == 0) {
-                jdbc.sql("update fixed_work_run set status='CANCELED', finished_at=:now where id=:id and status='CANCEL_REQUESTED'")
-                        .param("id", id).param("now", Instant.now()).update();
-                return;
-            }
-            dispatched = true;
+            var actor=getRun(project,session,id).actor();
+            if (actor==null || actor.isBlank()) actor=ActorContext.current();
+            var continuation=continueGuided(id,actor,lease);
+            if (!continuation && !claim(project,session,id,actor,lease)) return;
+            dispatched=true;
+            watch=leases.watch(id,lease,true);
+            check(id,lease);
             var run = getRun(project, session, id);
             var hash = jdbc.sql("select content_hash from fixed_work_definition where id=:id").param("id", run.definitionId()).query(String.class).single();
             var implementation = artifacts.loadDefinition(run.definitionId(), hash);
@@ -1757,7 +1754,7 @@ public class FixedWorkService {
             var checks = new ArrayList<>(run.quality().checks());
             try {
                 for (int index = 0; index < implementation.steps().size(); index++) {
-                    check(id);
+                    check(id,lease);
                     var step = implementation.steps().get(index);
                     if ("SUCCEEDED".equals(stages.get(index).status())) continue;
                     var inputs = new LinkedHashMap<String, Bound>();
@@ -1777,7 +1774,12 @@ public class FixedWorkService {
                         output=receipt.output();
                         continuation=false;
                     } else {
-                        journal.begin(id, run.definitionId(), implementation, step, index, inputs, safeToRepeat(step));
+                        int order=index;
+                        tx.executeWithoutResult(status->{
+                            leases.lockFixed(id,lease);
+                            journal.begin(id, run.definitionId(), implementation, step, order, inputs, safeToRepeat(step));
+                        });
+                        check(id,lease);
                         if ("SQL".equals(step.kind())) {
                             var upstream = new LinkedHashMap<String, Map<String, Object>>();
                             var aliases = new LinkedHashMap<String, String>();
@@ -1792,11 +1794,11 @@ public class FixedWorkService {
                             var call=FixedToolCall.parse(json,step);
                             var fileInputs=FixedToolCall.attachmentBindings(call.arguments()).values();
                             for (var entry : inputs.entrySet()) if(!fileInputs.contains(entry.getKey())) texts.put(entry.getKey(), readText(entry.getValue()));
-                            output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor());
+                            output = tools.execute(project, step, texts, () -> check(id,lease), session, id, inputs, run.actor());
                         } else if("QUALITY".equals(step.kind())) {
                             var key=fixedQualityKey(id,step);
                             try {
-                                output=artifactQuality.execute(key,project,session,implementation,step,inputs,originalQualityEvidence(implementation,step,(origin,input)->input.stepId()==null?run.snapshot().get(origin.id()+"/"+input.alias()):stages.stream().filter(p->p.id().equals(input.stepId())).map(StageResult::output).findFirst().orElse(null)),()->check(id),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event))).receipt();
+                                output=artifactQuality.execute(key,project,session,implementation,step,inputs,originalQualityEvidence(implementation,step,(origin,input)->input.stepId()==null?run.snapshot().get(origin.id()+"/"+input.alias()):stages.stream().filter(p->p.id().equals(input.stepId())).map(StageResult::output).findFirst().orElse(null)),()->check(id,lease),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event))).receipt();
                             }finally{
                                 applyQualityCandidates(stages,step,artifactQuality.candidates(key));
                                 saveStages(id,stages);
@@ -1811,13 +1813,19 @@ public class FixedWorkService {
                             if (tracking && !duplicate)
                                 texts.put("current",ProgressPlan.matchingContext(json,texts.get("current")));
                             var content=duplicate ? json.writeValueAsString(Map.of("changes",List.of(),"duplicate",true))
-                                    : generatePromptContent(session,implementation,step,texts,()->check(id),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event)),false);
-                            output=savePromptOutput(project,step,content);
+                                    : generatePromptContent(session,implementation,step,texts,()->check(id,lease),observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event)),false);
+                            check(id,lease);
+                            output=tx.execute(t->{
+                                leases.lockFixed(id,lease);
+                                return savePromptOutput(project,step,content);
+                            });
                         }
                     }
-                    // Keep already-produced outputs visible even if cancellation arrived during a tool call.
+                    // A completed checkpoint remains available. Never publish a late result from a lost attempt.
+                    check(id,lease);
                     stages.set(index, new StageResult(step.id(), step.title(), "SUCCEEDED", List.copyOf(inputs.values()), output, ""));
                     tx.executeWithoutResult(t->{
+                        leases.lockFixed(id,lease);
                         journal.complete(id, step.id(), output);
                         saveStages(id, stages);
                         jdbc.sql("update guided_checkpoint set state='DONE' where run_id=:id and step_id=:step and state='CONSUMING'")
@@ -1826,19 +1834,21 @@ public class FixedWorkService {
                     checks.removeIf(c -> c.stepId().equals(step.id()));
                     var evaluated = quality.evaluate(implementation, step.id(), output);
                     checks.addAll(evaluated);
-                    jdbc.sql("update fixed_work_run set quality_json=:quality where id=:id")
+                    jdbc.sql("update fixed_work_run set quality_json=:quality where id=:id and status='RUNNING'"+ExecutionLeases.LIVE)
+                            .param("lease",lease)
                             .param("quality",json.writeValueAsString(quality.report(implementation,checks))).param("id",id).update();
                     if (evaluated.stream().anyMatch(c -> !c.passed())) {
                         String reason = evaluated.stream().filter(c -> !c.passed()).map(FixedWorkQuality.Check::message).findFirst().orElse("成果检查未通过");
                         stages.set(index, new StageResult(step.id(),step.title(),"FAILED",List.copyOf(inputs.values()),output,reason));
                         throw new IllegalStateException("成果验收未通过：" + reason);
                     }
-                    check(id);
+                    check(id,lease);
                 }
                 if (BusinessWorkProjection.project(implementation, stages).stream().anyMatch(s -> !"SUCCEEDED".equals(s.status())))
                     throw new IllegalStateException("业务工序主要成果不完整，不能报告执行完成");
                 tx.executeWithoutResult(status -> {
-                    int done = jdbc.sql("update fixed_work_run set status='SUCCEEDED', finished_at=:now where id=:id and status='RUNNING'")
+                    leases.lockFixed(id,lease);
+                    int done = jdbc.sql("update fixed_work_run set status='SUCCEEDED',"+ExecutionLeases.RELEASE+", finished_at=:now where id=:id and status='RUNNING'")
                             .param("id", id).param("now", Instant.now()).update();
                     if (done == 1) {
                         var adapted=jdbc.sql("select last_result from browser_agent_task where session_id=:session and step_id like :prefix")
@@ -1852,6 +1862,8 @@ public class FixedWorkService {
                     }
                 });
             } catch (GuidedBrowserService.Suspended waiting) {
+                jdbc.sql("update fixed_work_run set "+ExecutionLeases.RELEASE+" where id=:id and status='RUNNING'"+ExecutionLeases.LIVE)
+                    .param("lease",lease).param("id",id).update();
                 dispatched=false;
             } catch (Exception failure) {
                 Thread.interrupted();
@@ -1864,33 +1876,43 @@ public class FixedWorkService {
                     if ("RUNNING".equals(stage.status())) stages.set(i, new StageResult(stage.id(), stage.title(), canceled ? "CANCELED" : "FAILED", stage.inputs(), stage.output(), message));
                     else if ("PENDING".equals(stage.status()) && canceled) stages.set(i, new StageResult(stage.id(), stage.title(), "CANCELED", stage.inputs(), null, ""));
                 }
-                saveStages(id, stages);
-                jdbc.sql("update fixed_work_run set status=:status, error=:error, finished_at=:now where id=:id")
-                        .param("status", canceled ? "CANCELED" : "FAILED").param("error", message).param("now", Instant.now()).param("id", id).update();
+                dispatched=jdbc.sql("update fixed_work_run set status=:status, stages_json=:stages, error=:error, finished_at=:now,"+
+                        ExecutionLeases.RELEASE+" where id=:id and status=:expected"+ExecutionLeases.LIVE)
+                        .param("lease",lease).param("expected",current).param("stages",json.writeValueAsString(stages))
+                        .param("status", canceled ? "CANCELED" : "FAILED").param("error", message).param("now", Instant.now()).param("id", id).update()==1;
             }
         } catch (Exception failure) {
             Thread.interrupted();
-            jdbc.sql("update fixed_work_run set status='FAILED', error=:error, finished_at=:now where id=:id and status in ('RUNNING','QUEUED')")
-                    .param("error", Objects.toString(failure.getMessage(), "执行初始化失败")).param("now", Instant.now()).param("id", id).update();
+            // A losing poller cannot fail a run claimed by another instance.
+            dispatched=jdbc.sql("update fixed_work_run set status='FAILED', error=:error, finished_at=:now,"+
+                    ExecutionLeases.RELEASE+" where id=:id and (status='QUEUED' or (status='RUNNING'"+ExecutionLeases.LIVE+"))")
+                    .param("lease",lease).param("error", Objects.toString(failure.getMessage(), "执行初始化失败"))
+                    .param("now", Instant.now()).param("id", id).update()==1;
         } finally {
+            if (watch!=null) watch.close();
+            Thread.interrupted();
             try {
+                if (watch!=null && jdbc.sql("update fixed_work_run set status='CANCELED',finished_at=current_timestamp,"+
+                        ExecutionLeases.RELEASE+" where id=:id and status='CANCEL_REQUESTED'"+ExecutionLeases.LIVE)
+                        .param("id",id).param("lease",lease).update()==1) dispatched=true;
                 if (dispatched) {
-                    var failureReason = jdbc.sql("select error from fixed_work_run where id=:id").param("id",id).query(String.class).single();
-                    journal.interrupted(id, failureReason);
-                    journal.archive(project, id);
+                    var failureReason = jdbc.sql("select error from fixed_work_run where id=:id and status in ('FAILED','SUCCEEDED','CANCELED')")
+                            .param("id",id).query(String.class).optional();
+                    if (failureReason.isPresent()) {
+                        journal.interrupted(id, failureReason.get());
+                        journal.archive(project, id);
+                    }
                 }
             }
             catch (RuntimeException archiveError) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).error("Execution journal archive failed for {}", id, archiveError);
-            }
-            capacity.release("fixed", capacityActor);
-            threads.remove(id, Thread.currentThread()); Thread.interrupted();
-            jdbc.sql("update fixed_work_run set status='CANCELED', finished_at=:now where id=:id and status='CANCEL_REQUESTED'")
-                    .param("now", Instant.now()).param("id", id).update();
+            } finally { threads.remove(id,Thread.currentThread()); }
         }
     }
     private void saveStages(String id, List<StageResult> stages) {
-        jdbc.sql("update fixed_work_run set stages_json=:stages where id=:id").param("stages", json.writeValueAsString(stages)).param("id", id).update();
+        if (jdbc.sql("update fixed_work_run set stages_json=:stages where id=:id and status='RUNNING'"+ExecutionLeases.LIVE)
+                .param("lease",leases.token()).param("stages", json.writeValueAsString(stages)).param("id", id).update()!=1)
+            throw new CancellationException();
     }
 
     private boolean safeToRepeat(FixedWorkDefinition.Step step) {
@@ -2018,7 +2040,17 @@ public class FixedWorkService {
         return unresolved;
     }
 
-    private boolean claim(String project,String session,String id) {
+    private boolean continueGuided(String id,String actor,String lease) {
+        if (jdbc.sql("select count(*) from guided_checkpoint where run_id=:id and state='READY'")
+                .param("id",id).query(Integer.class).single()==0) return false;
+        return Boolean.TRUE.equals(tx.execute(status->{
+            if (!leases.claimFixed(id,actor,lease,true,null)) return false;
+            if (jdbc.sql("update guided_checkpoint set state='CONSUMING' where run_id=:run and state='READY'")
+                    .param("run",id).update()!=1) throw new CancellationException();
+            return true;
+        }));
+    }
+    private boolean claim(String project,String session,String id,String actor,String lease) {
         return Boolean.TRUE.equals(tx.execute(status->{
             // Match submit/publish lock order: session first, then project. Serialize claims, not execution.
             lock(session);
@@ -2054,8 +2086,7 @@ public class FixedWorkService {
             if(run.parentRunId().isBlank()) for(var e:snapshot.entrySet())
                 if(writes.contains(e.getValue().resourceId()) && e.getValue().name().toLowerCase(Locale.ROOT).endsWith(".xlsx")) e.setValue(bind(project,e.getValue().resourceId()));
             inspectSnapshot(current.implementation(), snapshot);
-            return jdbc.sql("update fixed_work_run set status='RUNNING',started_at=:started,snapshot_json=:snapshot where id=:id and status='QUEUED'")
-                    .param("snapshot",json.writeValueAsString(snapshot)).param("started",Instant.now()).param("id",id).update()==1;
+            return leases.claimFixed(id,actor,lease,false,json.writeValueAsString(snapshot));
         }));
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.fixed-work.queue-poll-ms:1000}")
@@ -2064,7 +2095,7 @@ public class FixedWorkService {
         closeStoppedCheckpoints();
         var ready=jdbc.sql("""
                 select r.id,r.session_id,d.project_id,c.owner_id from guided_checkpoint c join fixed_work_run r on r.id=c.run_id
-                join fixed_work_definition d on d.id=r.definition_id where c.state='READY' and r.status='RUNNING'
+                join fixed_work_definition d on d.id=r.definition_id where c.state='READY' and r.status='RUNNING' and r.lease_token is null
                 order by r.created_at limit 100
                 """).query((r,n)->List.of(r.getString(1),r.getString(2),r.getString(3),r.getString(4))).list();
         for(var item:ready) if(!threads.containsKey(item.get(0))) {
@@ -2092,7 +2123,7 @@ public class FixedWorkService {
     private void closeStoppedCheckpoints() {
         var stopped=jdbc.sql("""
                 select r.id from fixed_work_run r join guided_checkpoint c on c.run_id=r.id
-                where r.status in ('CANCEL_REQUESTED','CANCELED','FAILED') and c.state in ('WAITING','READY','CONSUMING')
+                where r.status in ('CANCEL_REQUESTED','CANCELED','FAILED') and c.state in ('WAITING','READY','CONSUMING') and r.lease_token is null
                 """).query(String.class).list();
         for(var id:stopped) if(!threads.containsKey(id)) tx.executeWithoutResult(t->{
             var run=jdbc.sql("select stages_json from fixed_work_run where id=:id for update").param("id",id).query(String.class).single();
@@ -2109,16 +2140,40 @@ public class FixedWorkService {
     @EventListener(ApplicationReadyEvent.class)
     public void recoverInterruptedRuns() {
         closeStoppedCheckpoints();
-        jdbc.sql("update guided_checkpoint set state='READY' where state='CONSUMING' and run_id in (select id from fixed_work_run where status='RUNNING')").update();
-        var interrupted=jdbc.sql("select id,stages_json from fixed_work_run where status in ('RUNNING','CANCEL_REQUESTED') and id not in (select run_id from guided_checkpoint where state in ('WAITING','READY'))").query((rs,n)->List.of(rs.getString(1),rs.getString(2))).list();
-        for(var row:interrupted) {
-            var stages=Arrays.stream(json.readValue(row.get(1),StageResult[].class)).map(stage -> "RUNNING".equals(stage.status()) || "WAITING_INPUT".equals(stage.status())
-                ? new StageResult(stage.id(),stage.title(),"FAILED",stage.inputs(),stage.output(),"服务重启中断，请核验已保存成果和外部提交结果") : stage).toList();
-            jdbc.sql("update fixed_work_run set status='FAILED',stages_json=:stages,error='服务重启中断执行；未自动重跑，请检查已保存产物后重新开始',finished_at=:now where id=:id and status in ('RUNNING','CANCEL_REQUESTED')")
-                .param("stages",json.writeValueAsString(stages)).param("now",Instant.now()).param("id",row.get(0)).update();
-        }
-        jdbc.sql("update technical_step_execution set status='FAILED',error='服务重启中断；可安全继续执行',finished_at=:now where status='DISPATCHING' and replay_safe=true").param("now",Instant.now()).update();
-        jdbc.sql("update technical_step_execution set status='NEEDS_VERIFICATION',error='服务重启，需核验执行结果',finished_at=:now where status='DISPATCHING' and run_id not in (select run_id from guided_checkpoint where state in ('WAITING','READY'))").param("now",Instant.now()).update();
+        recoverExpired(true);
         queueReady = true;
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(initialDelay=15000,fixedDelay=15000)
+    void sweepInterrupted() {
+        if (queueReady) recoverExpired(false);
+    }
+
+    private void recoverExpired(boolean startup) {
+        String expired="(lease_until<=current_timestamp"+(startup ? " or lease_until is null" : "")+")";
+        var rows=jdbc.sql("select id from fixed_work_run where status in ('RUNNING','CANCEL_REQUESTED') and "+expired)
+                .query(String.class).list();
+        for (var id:rows) tx.executeWithoutResult(transaction->{
+            var row=jdbc.sql("select status,stages_json from fixed_work_run where id=:id and status in ('RUNNING','CANCEL_REQUESTED') and "+
+                    expired+" for update").param("id",id).query((rs,i)->List.of(rs.getString(1),rs.getString(2))).optional();
+            if (row.isEmpty()) return;
+            boolean canceled="CANCEL_REQUESTED".equals(row.get().getFirst());
+            if (!canceled && jdbc.sql("select count(*) from guided_checkpoint where run_id=:id and state in ('READY','WAITING','CONSUMING')")
+                    .param("id",id).query(Integer.class).single()>0) {
+                // The recorded answer is immutable. No tool is invoked when consuming it.
+                jdbc.sql("update guided_checkpoint set state='READY' where run_id=:id and state='CONSUMING'").param("id",id).update();
+                jdbc.sql("update fixed_work_run set "+ExecutionLeases.RELEASE+" where id=:id").param("id",id).update();
+                return;
+            }
+            String result=canceled?"CANCELED":"FAILED";
+            String reason=canceled?"执行已中止，外部提交结果需要核验":ExecutionLeases.INTERRUPTED;
+            var stages=Arrays.stream(json.readValue(row.get().getLast(),StageResult[].class)).map(stage ->
+                    Set.of("RUNNING","WAITING_INPUT").contains(stage.status())
+                    ? new StageResult(stage.id(),stage.title(),result,stage.inputs(),stage.output(),reason):stage).toList();
+            jdbc.sql("update fixed_work_run set status=:result,stages_json=:stages,error=:reason,finished_at=current_timestamp,"+
+                    ExecutionLeases.RELEASE+" where id=:id").param("id",id).param("result",result)
+                    .param("stages",json.writeValueAsString(stages)).param("reason",reason).update();
+            journal.interrupted(id,reason);
+        });
     }
 }

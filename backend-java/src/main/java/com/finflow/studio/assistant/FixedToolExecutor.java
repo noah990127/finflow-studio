@@ -16,6 +16,8 @@ public class FixedToolExecutor {
     private final DeliverableService deliverables;
     private final ObjectMapper json;
     @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionLeases leases;
+    @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private BrowserAgentService browserAgent;
     @org.springframework.beans.factory.annotation.Autowired
@@ -221,12 +223,16 @@ public class FixedToolExecutor {
             var format = String.valueOf(args.get("format"));
             var pptSkill = Set.of("pptx", "html_slides").contains(format.toLowerCase(Locale.ROOT))
                     ? Objects.toString(args.get("pptSkill"), "") : "";
-            var output = deliverables.create(new CreateRequest(project, null, title,
+            var request = new CreateRequest(project, null, title,
                     Objects.toString(document.get("subtitle"), ""), format,
                     pptSkill, !Boolean.FALSE.equals(document.get("includeCitations")),
                     "IEEE", Arrays.asList(sections), "fixed",
                     document.get("presentationBrief") instanceof Map<?, ?> brief
-                            ? (Map<String, Object>) brief : Map.of()));
+                            ? (Map<String, Object>) brief : Map.of());
+            var rendered=deliverables.render(request);
+            check.run();
+            var output=run.isBlank() ? deliverables.saveRendered(rendered) :
+                    leases.persist(()->deliverables.saveRendered(rendered));
             return new FixedWorkService.Bound(output.id(), output.currentVersion(), output.name(), "DELIVERABLE");
         }
         Object result;

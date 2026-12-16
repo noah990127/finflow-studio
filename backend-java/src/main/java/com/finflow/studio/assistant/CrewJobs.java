@@ -1,6 +1,7 @@
 package com.finflow.studio.assistant;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.finflow.studio.assistant.CrewArtifacts.Batch;
 import com.finflow.studio.assistant.CrewArtifacts.Output;
 import com.finflow.studio.assistant.CrewArtifacts.Source;
 import com.finflow.studio.auth.AccessDeniedException;
@@ -23,34 +24,52 @@ import java.util.List;
 /** A delegation is a capability for one account, one conversation and one reviewed task revision. */
 @Service
 public class CrewJobs {
-    public record Request(Source source, Target target, @JsonInclude(JsonInclude.Include.NON_NULL) Grant report) {
-        public Request(Source source, Target target) { this(source,target,null); }
+    public record Request(Source source, Target target, @JsonInclude(JsonInclude.Include.NON_NULL) Grant report,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Source> sources) {
+        public Request(Source source, Target target) { this(source,target,null,null); }
+        public Request(Source source, Target target, Grant report) { this(source,target,report,null); }
+        public Request {
+            if (sources!=null) {
+                if (source!=null) throw new IllegalArgumentException("请只提供一组资料");
+                if (target!=null && !"REVIEW".equals(target.mode()))
+                    throw new IllegalArgumentException("多份资料需要先核对成果，再提交验收");
+                Batch.validate(sources);
+                sources=List.copyOf(sources);
+            }
+        }
     }
     public record Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
-                       String sourceText, String context, Grant report, Receipt receipt) {
+                       String sourceText, String context, Grant report, Receipt receipt, Batch batch) {
         public Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
                     String sourceText, String context) {
-            this(source,target,phase,log,output,submitted,sourceText,context,null,null);
+            this(source,target,phase,log,output,submitted,sourceText,context,null,null,null);
+        }
+        Work withBatch(Batch saved) {
+            if (batch==null || !batch.sources().equals(saved.sources())) throw new IllegalStateException("授权资料已改变");
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved)
+                    .step("已核对资料","已读取 " + saved.inputs().size() + " 份授权资料" +
+                            (saved.comparison().isBlank() ? "" : "并核对同名数值列"));
         }
         Work withReceipt(Receipt result) {
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch)
                     .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
         }
         static Work requested(Request request) {
-            return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null);
+            return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null,
+                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""));
         }
         Work step(String label, String entry) {
             var history = new ArrayList<>(log);
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch);
         }
         Work artifact(Output saved) {
-            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt);
+            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt,batch);
         }
         Long targetVersion() { return target == null ? null : target.version(); }
         String handoff() {
@@ -59,8 +78,13 @@ public class CrewJobs {
             if (output == null) return null;
             return "SUBMIT".equals(target.mode()) ? "SUBMIT_FAILED" : "REVIEW";
         }
+        Work forReview(String warning) {
+            var manual = new Target(target.tenantId(),target.taskId(),target.version(),"REVIEW");
+            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch)
+                    .step("成果已保存，等待核对数字",warning);
+        }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch)
                     .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
         }
     }
@@ -198,6 +222,11 @@ public class CrewJobs {
             throw new IllegalArgumentException("请从任务详情委派，独立工作请新建个人对话");
         }
         if (work.report()!=null) reports.check(work.report(),target);
+        if (work.batch()!=null) {
+            if (work.source()!=null || target!=null && !"REVIEW".equals(target.mode()))
+                throw new IllegalStateException("多份资料需单独授权并核对成果");
+            files.verifyBatch(project(session),work.batch());
+        }
         if (work.source()!=null) files.verify(project(session),work.source());
     }
 

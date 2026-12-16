@@ -16,13 +16,11 @@ import java.util.Arrays;
 @Component
 public class AuthenticationFilter extends OncePerRequestFilter {
     private final SessionTokenService tokens;
-    private final FixedAccountService accounts;
     private final boolean enabled;
 
-    public AuthenticationFilter(SessionTokenService tokens, FixedAccountService accounts,
+    public AuthenticationFilter(SessionTokenService tokens,
                                 @Value("${finflow.auth.enabled:true}") boolean enabled) {
         this.tokens = tokens;
-        this.accounts = accounts;
         this.enabled = enabled;
     }
 
@@ -45,11 +43,19 @@ public class AuthenticationFilter extends OncePerRequestFilter {
         String actor;
         try {
             actor = token == null ? null : tokens.verify(token);
-        } catch (Exception exception) {
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            // Losing a database connection is not evidence that a user's session was revoked.
+            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            response.setHeader("Retry-After","2");
+            response.setContentType("application/json;charset=UTF-8");
+            response.getWriter().write("{\"code\":\"AUTH_UNAVAILABLE\",\"message\":\"暂时无法核对登录状态，请稍后重试\"}");
+            return;
+        } catch (com.auth0.jwt.exceptions.JWTVerificationException | SecurityException exception) {
             unauthorized(response);
             return;
         }
-        if (actor == null || !accounts.exists(actor)) {
+        // verify() has already checked the current session version on an enabled account.
+        if (actor == null) {
             unauthorized(response);
             return;
         }

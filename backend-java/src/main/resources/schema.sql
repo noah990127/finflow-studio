@@ -1,7 +1,4 @@
--- Retire the experimental parallel collaboration store; native work owns all new runs.
-drop table if exists shared_work_run;
-drop table if exists shared_workspace_member;
-drop table if exists shared_workspace;
+-- Legacy collaboration tables are deliberately left untouched for administrator-led archival.
 
 create table if not exists project (
     id varchar(64) primary key,

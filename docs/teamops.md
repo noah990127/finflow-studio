@@ -4,7 +4,7 @@
 
 企业集成前请核对 [WeLink、Outlook 与 WeTask 接入条件](teamops-enterprise.md)。其中包含会议及群关联、授权自动派单、工作台进度口径和 WeTask MCP 只读检查。部署方可直接使用[内网 Agent 实施任务](teamops-agent-handoff.md)。
 
-[AI 协作复盘与上线边界](teamops-ai-native-review.md)解释了个人委派、正式进度、验收和目标的区别，也列出内网试点的验证步骤。
+[AI 协作复盘与上线边界](teamops-ai-native-review.md)解释了个人委派、正式进度、验收和目标的区别，内网部署和验收请使用[上线清单](teamops-rollout.md)。
 
 [升级与回归清单](teamops-rollout.md)串联企业登录、项目授权、会后补查、AI 成员工具、执行租约、方法效果和千账号容量测试。
 
@@ -109,7 +109,8 @@ erDiagram
 | 方法与相对路径 | 输入及响应 |
 | --- | --- |
 | GET、POST /tenants | 列出本人有效组织。平台管理员传 name、confirmed、requestId 创建 |
-| GET /inbox、/inbox/revision | filter、page、size、decisionPage，返回 items、total、counts、asOf、revision、decisions。任务和待处理决策分开计数和翻页，详见[试点清单](teamops-review.md)。仅本人跨组织事项。revision 是包含成员关系、组织版本与分钟的摘要 |
+| GET /inbox | 本人跨组织事项。filter、page、size、decisionPage 分别筛选任务和翻页。返回 items、total、counts、asOf、revision、decisions。countsOnly=true 仅读计数。刷新同一列表时传 watch=true 与since=上次响应的 revision，无变化返回 204。换页、切换筛选、首次请求或写后刷新时省略 since。详情视图省略 watch，使用覆盖范围更广的版本。见[个人刷新机制](teamops-production.md) |
+| GET /inbox/revision | 兼容旧客户端。返回包含成员关系、组织版本与分钟的 revision。勿与 watch=true 的版本混用 |
 | GET T/revision、T/directory | 返回 revision、directoryRevision 或授权后的部门、团队、成员、项目及管理范围 |
 | POST T/units、T/members、T/members/batch、T/profile、T/projects | 组织编辑、批量入组、自身档案、项目里程碑。具体字段见 TeamOrgService 的请求 record。已有账号每批至多 100 人，平台新邀请界面每批至多 50 人 |
 | POST T/members/batch/preview、T/members/batch/confirm | 组织管理员批量添加已有账号。核对时提交 members，每行含 username，可选 displayName、position、unitId、skills、manager。返回 issues、departments、fingerprint。确认时提交原名单、fingerprint、confirmed=true、requestId，事务内重新核对，整批按普通成员加入，返回 count。名单或相关状态变化时重新核对。原批量接口保留 |
@@ -178,9 +179,9 @@ PostgreSQL 脚本需要非 root 用户和 PATH 中的 initdb、pg_ctl、mvn。�
 
 ### 上线、备份与回退
 
-1. **预检**。先在脱敏副本验证现有 schema.sql。它原有的开头会删除 shared_work_run、shared_workspace_member、shared_workspace 三张历史实验表。存在依赖时先归档并迁移。业务连接不得指向应用自身主库或持有其权限。hosted 模式已禁止在数据连接里保存或使用服务器 `env:` 密钥引用，历史配置要先改成独立的受管凭据。
+1. **预检**。先在脱敏副本验证现有 schema.sql。本版已移除启动时删除 shared_work_run、shared_workspace_member、shared_workspace 三张历史实验表的语句。核对历史数据依赖后再决定是否单独归档。业务连接不得指向应用自身主库或持有其权限。hosted 模式已禁止在数据连接里保存或使用服务器 `env:` 密钥引用，历史配置要先改成独立的受管凭据。
 2. **持久化**。设置 DATABASE_URL 为 PostgreSQL JDBC 地址，DATABASE_DRIVER 为 org.postgresql.Driver，通过 Secret 注入 DATABASE_USERNAME 和 DATABASE_PASSWORD。定期备份数据库、BlobStore 与 FINFLOW_DATA_CONNECTION_KEY_FILE。为录音、任务交付副本、日志与备份分别配置保留和销毁期限。内部部署示例见 docker-compose.internal.yml。
-3. **升级**。停写后做一致备份，保留旧镜像。先启动一个 Java 实例，Spring 依次加载 schema.sql、team-org.sql、team-events.sql、team-meetings.sql、team-tasks.sql、team-notices.sql。团队脚本为增量 DDL，重复启动可复用已有数据。升级后重启同版本验证。先验证一名普通成员、一名部门经理和一个独立验收人，再开放前端。
+3. **升级**。停写后做一致备份，保留旧镜像。先启动一个 Java 实例，Spring 按 [application.yml](../backend-java/src/main/resources/application.yml) 的 schema-locations 顺序加载全部脚本。多实例首次升级请执行[集群部署检查](teamops-cluster.md)。团队脚本为增量 DDL，重复启动可复用已有数据。升级后重启同版本验证。先验证一名普通成员、一名部门经理和一个独立验收人，再开放前端。
 4. **边界**。生产使用 FINFLOW_RELEASE_MODE=hosted、FINFLOW_AUTH_ENABLED=true、FINFLOW_AUTH_SECURE_COOKIE=true、独立高强度管理员密码与至少 48 字符随机 FINFLOW_AUTH_JWT_SECRET，入口只走 HTTPS。Worker、数据库、对象存储、管理端点和浏览器调试端口仅内部可达。限制代理上传大小、请求速率和执行并发。真实部署前核验 Cookie、跨域、日志脱敏和密钥轮换。
 5. **模型和外发**。团队文本模型默认关闭，录音默认保留 30 天。外部模型路由、数据处理协议、音频同意和保留策略由组织核准。外发邮件仅在配置批准清单后启用，详见[通知运维](teamops-notifications.md)。默认不上报团队信息给第三方。
 6. **观测**。内部采集 /actuator/health、/actuator/metrics、HTTP 4xx/5xx、连接池等待、组织写锁等待、慢查询、队列积压、通知失败、Worker 耗时与存储用量。按 tenant_id、request_id、活动版本或工具 correlation_id 定位。避免记录原文、文件、登录令牌或邀请地址。通知积压、连续扫描失败、验收文件校验失败和备份失败需要配置告警接收人。

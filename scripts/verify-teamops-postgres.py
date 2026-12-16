@@ -19,7 +19,10 @@ def run(*args, **options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--collaboration", action="store_true",
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--cluster", action="store_true",
+                           help="Run multi-instance, scheduling, inbox and delivery regression tests")
+    selection.add_argument("--collaboration", action="store_true",
                         help="Limit the run to enterprise login, meetings, member execution, inbox and playbooks")
     args = parser.parse_args()
     if os.geteuid() == 0:
@@ -47,7 +50,12 @@ def main():
                        FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="",
                        FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="",
                        FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
-            tests = "Team*Test,Enterprise*Test,OidcLoginTest,!TeamS3CacheTest"
+            tests = "Team*Test,Enterprise*Test,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
+            if args.cluster:
+                tests = ("TeamFixedRuntimeTest,TeamSchedulingTest,TeamCrewLeaseTest,SpreadsheetLeaseTest,"
+                         "TeamTaskConcurrencyTest,TeamTaskTest,TeamStaffingTest,TeamDecisionsTest,TeamStagesTest,"
+                         "TeamInboxTest,TeamAgentCrewRunTest,TeamCrewArtifactsTest,TaskWriteAdmissionTest,"
+                         "CrewMaterialsTest,CrewDeliveryReviewTest")
             if args.collaboration:
                 tests = ("OidcLoginTest,EnterprisePolicyTest,TeamCrewLeaseTest,TeamCrewReportsTest,"
                          "TeamAgentCrewRunTest,TeamCrewTasksTest,TeamInboxTest,TeamDevicesTest,"

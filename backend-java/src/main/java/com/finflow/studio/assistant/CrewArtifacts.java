@@ -10,12 +10,15 @@ import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.workspace.ResourceVisibilityService;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,6 +32,46 @@ public class CrewArtifacts {
     public record Material(String name, String text) {}
     public record Output(String projectId, String resourceId, int version, String checksum, String name) {}
     private record File(Choice choice, String checksum) {}
+    private record Content(String name, String text, Map<String,BigDecimal> totals, String checksum) {}
+    public record Input(String name, int version, String checksum, String text) {}
+    public record Batch(List<Source> sources, List<Input> inputs, String comparison) {
+        public Batch {
+            validate(sources);
+            sources = List.copyOf(sources);
+            inputs = List.copyOf(inputs);
+            if (!inputs.isEmpty() && inputs.size()!=sources.size()) throw unavailable();
+            int size = comparison.length();
+            for (var item : inputs) {
+                if (item.text().length()>12000) throw new MaterialLimit();
+                size+=item.text().length();
+            }
+            if (size>24000) throw new MaterialLimit();
+        }
+
+        static void validate(List<Source> sources) {
+            if (sources==null || sources.size()<2 || sources.size()>4)
+                throw new IllegalArgumentException("交叉核对需要 2 到 4 份资料");
+            var ids = new HashSet<String>();
+            for (var source : sources) {
+                if (source==null || source.id()==null || source.id().isBlank() || source.id().length()>64
+                        || source.version()<1 || !ids.add(source.id()))
+                    throw new IllegalArgumentException("请选择互不重复的资料和有效版本");
+            }
+        }
+
+        void addInputs(Map<String,String> fields) {
+            if (inputs.isEmpty()) throw unavailable();
+            for (int i=0;i<inputs.size();i++) {
+                var item=inputs.get(i);
+                fields.put("资料 " + (i+1) + " · 第 " + item.version() + " 版",item.text());
+            }
+            if (!comparison.isBlank()) fields.put("同名列核对结果",comparison);
+        }
+    }
+
+    static final class MaterialLimit extends IllegalArgumentException {
+        MaterialLimit() { super("每份资料的解析内容限 12000 字，多份共限 24000 字。请精简资料后新建协作。"); }
+    }
 
     private final JdbcClient jdbc;
     private final ProjectService projects;
@@ -90,14 +133,77 @@ public class CrewArtifacts {
         current(projectId,source);
     }
 
+    /**
+     * Hold these locks only for the checkpoint transaction, never across inference or rendering.
+     * Project first, then files in stable order. A writer that already holds a file could need a
+     * project FK lock, so fail closed instead of waiting in reverse order. Re-read after locking.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockInputs(String projectId, Source source, Batch batch) {
+        if (!ActorContext.isBound() || (source == null) == (batch == null)) throw unavailable();
+        if (jdbc.sql("""
+                select id from project where id=:project and owner_id=:actor
+                    and status='ACTIVE' and not deleted for update
+                """).param("project",projectId).param("actor",ActorContext.current())
+                .query(String.class).optional().isEmpty()) throw unavailable();
+        var ids = batch==null ? List.of(source.id()) : batch.sources().stream().map(Source::id).sorted().toList();
+        var locked = jdbc.sql("""
+                select id from file_resource where project_id=:project and id in (:ids)
+                order by id for update nowait
+                """).param("project",projectId).param("ids",ids).query(String.class).list();
+        if (locked.size()!=ids.size()) throw unavailable();
+        if (batch==null) verify(projectId,source);
+        else verifyBatch(projectId,batch);
+    }
+
+    public void verifyBatch(String projectId, Batch batch) {
+        for (int i=0;i<batch.sources().size();i++) {
+            var source=batch.sources().get(i);
+            var file=current(projectId,source);
+            if (!batch.inputs().isEmpty()) {
+                var saved=batch.inputs().get(i);
+                if (saved.version()!=source.version() || !file.checksum().equals(saved.checksum())
+                        || !file.choice().name().equals(saved.name())) throw unavailable();
+            }
+        }
+    }
+
+    public Batch readBatch(String projectId, List<Source> sources) {
+        Batch.validate(sources);
+        var inputs = new ArrayList<Input>();
+        var tables = new ArrayList<Map<String,BigDecimal>>();
+        int length = 0;
+        for (var source : sources) {
+            if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+            var file = content(projectId,source);
+            length += file.text().length();
+            if (file.text().length()>12000 || length>24000) throw new MaterialLimit();
+            inputs.add(new Input(file.name(),source.version(),file.checksum(),file.text()));
+            tables.add(file.totals());
+        }
+        var result = new Batch(sources,inputs,CrewTable.compare(tables));
+        verifyBatch(projectId,result);
+        return result;
+    }
+
     public Material read(String projectId, Source source) {
+        var file=content(projectId,source);
+        String material="资料　" + file.name() + "　第 " + source.version() + " 版\n" + file.text();
+        if (material.length()>12000) throw new MaterialLimit();
+        return new Material(file.name(),material);
+    }
+
+    private Content content(String projectId, Source source) {
         var file = current(projectId, source);
         String name = file.choice().name();
         String lower = name.toLowerCase(Locale.ROOT);
         String content;
+        Map<String,BigDecimal> totals = Map.of();
         if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
-            content = CrewTable.summarize(files.filePath(source.id(),source.version()),file.checksum(),
+            var table = CrewTable.read(files.filePath(source.id(),source.version()),file.checksum(),
                     lower.endsWith(".tsv") ? '\t' : ',');
+            totals = table.totals();
+            content = table.text();
         } else {
             var data = json.readTree(files.versionEvidence(source.id(),source.version()));
             var text = new StringBuilder("以下为已解析的文本片段，相邻片段可能有重叠。");
@@ -113,10 +219,8 @@ public class CrewArtifacts {
             }
             content = text.toString();
         }
-        String material = "资料　" + name + "　第 " + source.version() + " 版\n" + content;
-        if (material.length() > 12000) throw new IllegalArgumentException("资料内容超过 12000 字，请缩小范围后再试");
         verify(projectId,source);
-        return new Material(name,material);
+        return new Content(name,content,totals,file.checksum());
     }
 
     public Output publish(String projectId, String runId, String title, String text) {

@@ -78,16 +78,21 @@ class BusinessServiceTest {
   var once=automation.save(project,new BusinessAutomation.Save(session,d.id(),"定时",60,true,"ONCE","","Asia/Shanghai",Instant.now().plusSeconds(600)));due(once.id());automation.tick();awaitRun(session);automation.tick();assertThat(automation.list(project).getFirst().enabled()).isFalse();
   assertThat(automation.history(project,once.id()).getFirst().status()).isEqualTo("SUCCEEDED");automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(2);
  }
- @Test void transientScheduledFailureResumesOnceAndKeepsHistory() throws Exception {
+ @Test void timeoutPausesWithoutReissuingPotentiallyBilledModelCalls() throws Exception {
   var session=assistant.createSession(project,"模型恢复").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","根据输入生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));
   var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("模型恢复",List.of(step),Map.of()),"expected_version",0));
   when(worker.fixedWorkModelStreaming(any(),any())).thenReturn(Map.of("content","已验证报告"));verify(session,d);
   when(worker.fixedWorkModelStreaming(any(),any())).thenThrow(new IllegalStateException("模型生成超时")).thenReturn(Map.of("content","恢复后生成的报告"));
   var b=automation.save(project,new BusinessAutomation.Save(session,d.id(),"调度恢复",1,true));due(b.id());
-  for(int i=0;i<200;i++){automation.tick();var history=automation.history(project,b.id());if(!history.isEmpty()&&history.getFirst().status().equals("SUCCEEDED"))break;Thread.sleep(25);}
-  var h=automation.history(project,b.id()).getFirst();assertThat(h.status()).isEqualTo("SUCCEEDED");assertThat(h.retryCount()).isEqualTo(1);assertThat(h.runId()).isNotEqualTo(h.firstRunId());
-  var runs=fixed.state(project,session).runs();assertThat(runs).hasSize(3);assertThat(runs.getFirst().parentRunId()).isEqualTo(h.firstRunId());assertThat(runs.getFirst().stages().getFirst().output()).isNotNull();
-  automation.tick();assertThat(fixed.state(project,session).runs()).hasSize(3);
+  for(int i=0;i<500;i++){automation.tick();if(!automation.list(project).getFirst().enabled())break;Thread.sleep(25);}
+  var h=automation.history(project,b.id()).getFirst();
+  assertThat(h.status()).isEqualTo("FAILED");
+  assertThat(h.retryCount()).isZero();
+  assertThat(h.runId()).isEqualTo(h.firstRunId());
+  assertThat(automation.list(project).getFirst().enabled()).isFalse();
+  due(b.id());automation.tick();automation.tick();
+  assertThat(fixed.state(project,session).runs()).hasSize(2);
+  org.mockito.Mockito.verify(worker,times(2)).fixedWorkModelStreaming(any(),any());
  }
  @Test void busyManualRunSkipsPeriodicSlotInsteadOfQueuingAnother() throws Exception {
   var session=assistant.createSession(project,"并发保护").id();var source=knowledge.importBytes(project,"输入.md","text/markdown","测试输入".getBytes(java.nio.charset.StandardCharsets.UTF_8));var step=new FixedWorkDefinition.Step("report","生成报告","PROMPT","生成报告","报告.md",List.of(new FixedWorkDefinition.Input("source",source.id(),null,null)));var d=fixed.publishDefinition(project,session,Map.of("implementation",new FixedWorkDefinition("并发保护",List.of(step),Map.of()),"expected_version",0));

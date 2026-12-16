@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.auth.ActorContext;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -25,34 +26,56 @@ public class TeamInbox {
                        String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
                        TeamDecisions.PersonalPage decisions) {}
-    private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations) {}
+    private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations,
+                              long directoryRevision, boolean hasDeputy, boolean hasDecisions, boolean otherRoles) {}
 
-    private final TeamDirectory directory;
     private final NamedParameterJdbcTemplate db;
     private final TeamNoticePolicy policy;
 
     private final TeamDecisions decisions;
 
-    public TeamInbox(TeamDirectory directory, NamedParameterJdbcTemplate db, TeamNoticePolicy policy, TeamDecisions decisions) {
+    public TeamInbox(NamedParameterJdbcTemplate db, TeamNoticePolicy policy, TeamDecisions decisions) {
         this.decisions = decisions;
-        this.directory = directory;
         this.db = db;
         this.policy = policy;
     }
 
-    private List<Membership> memberships(String actor) {
-        return db.query("""
+    private static String actor() {
+        if (!ActorContext.isBound()) throw denied();
+        return ActorContext.current();
+    }
+
+    // The enabled account and its memberships must be read from this transaction's snapshot.
+    // A left join distinguishes an enabled user with no teams from an invalidated account.
+    private List<Membership> memberships(String actor, boolean page) {
+        String routes = page ? """
+                , t.directory_revision,
+                  exists(select 1 from team_availability w where w.tenant_id=m.tenant_id and w.deputy=:actor),
+                  exists(select 1 from team_decision d where d.tenant_id=m.tenant_id
+                    and (d.decider=:actor or d.requester=:actor) and d.status not in ('CLOSED','CANCELLED')),
+                  (exists(select 1 from team_task v where v.tenant_id=m.tenant_id and v.reviewer=:actor
+                        and v.status in ('SUBMITTED','IN_PROGRESS','RETURNED_FOR_REVISION','BLOCKED','EXTENSION_REQUESTED'))
+                   or exists(select 1 from team_collaborator c where c.tenant_id=m.tenant_id and c.username=:actor)
+                   or exists(select 1 from team_task g where g.tenant_id=m.tenant_id and g.creator=:actor
+                        and g.status in ('DRAFT','PENDING_CONFIRMATION')))
+                """ : ", 0, false, false, false ";
+        var result = db.query("""
                 select m.tenant_id,m.role,m.unit_id,m.version,t.revision,
                        exists(select 1 from assistant_crew_task_session x where x.owner_id=:actor and x.tenant_id=m.tenant_id)
-                from team_member m join team_tenant t on t.id=m.tenant_id
-                where m.username=:actor and m.enabled=true order by m.tenant_id
+                """ + routes + """
+                from user_account a left join team_member m on m.username=a.username and m.enabled=true
+                left join team_tenant t on t.id=m.tenant_id
+                where a.username=:actor and a.enabled=true order by m.tenant_id
                 """, Map.of("actor", actor), (rs,i) -> new Membership(rs.getString(1), rs.getString(2),
-                blank(rs.getString(3)), rs.getInt(4), rs.getLong(5), rs.getBoolean(6)));
+                blank(rs.getString(3)), rs.getInt(4), rs.getLong(5), rs.getBoolean(6), rs.getLong(7),
+                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)));
+        if (result.isEmpty()) throw denied();
+        return result.getFirst().tenant() == null ? List.of() : result;
     }
 
     public String revision() {
-        var actor = directory.actor();
-        return revision(actor, memberships(actor), Instant.now());
+        var actor = actor();
+        return revision(actor, memberships(actor,false), Instant.now());
     }
 
     private String revision(String actor, List<Membership> memberships, Instant now) {
@@ -68,6 +91,10 @@ public class TeamInbox {
                     Map.of("actor",actor), rs -> {
                         value.append('/').append(rs.getString(1)).append(':').append(rs.getString(2));
                     });
+        return digest(value);
+    }
+
+    private static String digest(StringBuilder value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(value.toString().getBytes(StandardCharsets.UTF_8)));
@@ -123,12 +150,13 @@ public class TeamInbox {
     // Keep the common path free of joins to the private assistant history. The indexed
     // membership probe and the task list use the same repeatable-read snapshot.
     private static final String WITH_RUNS = " left join (" + DELEGATION +
-            ") d on i.relation='OWNER' and d.tenant_id=i.tenant_id and d.task_id=i.id ";
+            ") d on i.relation='OWNER' and d.tenant_id=t.tenant_id and d.task_id=t.id ";
     private static final String NO_RUNS = " cross join (select cast(null as varchar(20)) as delegation) d ";
-    private static final String FROM = """
-            from (
-                select tenant_id,id,'OWNER' as relation from team_task
-                where tenant_id in (:tenants) and owner=:actor
+    private static final String OWNER = """
+            from (select tenant_id,id,'OWNER' as relation from team_task
+                  where tenant_id in (:tenants) and owner=:actor
+            """;
+    private static final String OTHER_ROLES = """
                 union all
                 select v.tenant_id,v.id,'REVIEWER' from team_task v
                 where v.tenant_id in (:tenants) and v.reviewer=:actor and
@@ -136,18 +164,21 @@ public class TeamInbox {
                     and exists(select 1 from team_stage s where s.tenant_id=v.tenant_id and s.task_id=v.id
                     and s.submitted_by=v.owner and s.status='SUBMITTED')))
                 union all
-                select t.tenant_id,t.id,'DEPUTY' from team_availability dw
-                join team_task t on t.tenant_id=dw.tenant_id and t.reviewer=dw.username
-                where dw.tenant_id in (:tenants) and dw.deputy=:actor and dw.starts_at<=:now and dw.ends_at>:now and
-                """ + TeamStaffing.DEPUTY_REVIEW + """
-                union all
                 select tenant_id,task_id,'COLLABORATOR' from team_collaborator
                 where tenant_id in (:tenants) and username=:actor
                 union all
                 select tenant_id,id,'CREATOR' from team_task
                 where tenant_id in (:tenants) and creator=:actor and status in ('DRAFT','PENDING_CONFIRMATION')
-            ) i
-            join team_task t on t.tenant_id=i.tenant_id and t.id=i.id
+            """;
+    private static final String DEPUTY = """
+                union all
+                select t.tenant_id,t.id,'DEPUTY' from team_availability dw
+                join team_task t on t.tenant_id=dw.tenant_id and t.reviewer=dw.username
+                where dw.tenant_id in (:tenants) and dw.deputy=:actor and dw.starts_at<=:now and dw.ends_at>:now and
+                """ + TeamStaffing.DEPUTY_REVIEW;
+    private static final String ROLES_JOIN = ") i join team_task t on t.tenant_id=i.tenant_id and t.id=i.id ";
+    private static final String OWNER_ONLY = "from team_task t cross join (select 'OWNER' as relation) i ";
+    private static final String FROM = """
             join team_member m on m.tenant_id=t.tenant_id and m.username=:actor and m.enabled=true
             join team_tenant o on o.id=t.tenant_id
             left join team_unit u on u.tenant_id=t.tenant_id and u.id=t.unit_id
@@ -229,19 +260,75 @@ public class TeamInbox {
     }
 
     public Page list(String filter, int page, int size, int decisionPage, boolean countsOnly) {
+        return read(filter,page,size,decisionPage,countsOnly,false,"").orElseThrow();
+    }
+
+    // A list without a selected task can watch its own rows. Details depend on more data
+    // (e.g. a predecessor, a reassignment, a decision), so they always use the wider revision.
+    // Never cache authorization or a response across requests. Bound the probe even on big queues.
+    private String personalRevision(String actor, List<Membership> memberships, Instant now, List<String> tenants) {
+        var value = new StringBuilder("owner/").append(actor).append('/').append(now.atZone(policy.zone()).toLocalDate());
+        for (var m : memberships) value.append('/').append(m.tenant()).append(':').append(m.version())
+                .append(':').append(m.directoryRevision());
+        if (!tenants.isEmpty()) {
+            var rows = db.query("""
+                    select id,version,due_at from team_task where tenant_id in (:tenants) and owner=:actor
+                      and status not in ('DRAFT','PENDING_CONFIRMATION','ACCEPTED','CANCELLED')
+                    order by id limit 129
+                    """, Map.of("actor",actor,"tenants",tenants), (rs,i) -> {
+                var due = instant(rs,"due_at");
+                return rs.getString(1) + ":" + rs.getLong(2) + ":" + (due != null && due.isBefore(now));
+            });
+            if (rows.size() > 128) return revision(actor,memberships,now);
+            for (String row : rows) value.append('/').append(row);
+        }
+        return digest(value);
+    }
+
+    private static final String FIELDS = """
+            select t.tenant_id,o.name,t.id,t.title,t.status,t.priority,t.due_at,t.updated_at,t.progress,
+                   t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation,d.delegation
+            """;
+
+    private static Item item(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new Item(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                rs.getString(5), rs.getString(6), instant(rs,"due_at"), instant(rs,"updated_at"),
+                rs.getInt(9), rs.getString(10), blank(rs.getString(11)), rs.getString(12),
+                blank(rs.getString(13)), rs.getString(14), rs.getString(15), blank(rs.getString(16)));
+    }
+
+    private static String totals(String window) {
+        return Arrays.stream(Filter.values()).map(f -> "count(case when " + f.condition + " then 1 end)" + window)
+                .collect(Collectors.joining(","));
+    }
+
+    private static final String TOTALS = totals("");
+    private static final String FIRST_PAGE = FIELDS + ", " + totals(" over ()") + " ";
+
+    public Optional<Page> read(String filter, int page, int size, int decisionPage, boolean countsOnly,
+                               boolean watch, String since) {
         if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("每页应为 1 至 100 条，页码从 1 开始");
         Filter selected;
         try { selected = Filter.valueOf(blank(filter)); }
         catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("未知个人任务筛选条件"); }
-        String actor = directory.actor();
+        if (decisionPage < 0) throw new IllegalArgumentException("决策页码无效");
+        String actor = actor();
         var now = Instant.now();
-        var memberships = memberships(actor);
-        var revision = revision(actor, memberships, now);
+        var memberships = memberships(actor,true);
+        var tenants = memberships.stream().map(Membership::tenant).toList();
+        boolean extra = memberships.stream().anyMatch(Membership::otherRoles);
+        boolean deputy = memberships.stream().anyMatch(Membership::hasDeputy);
+        boolean runs = memberships.stream().anyMatch(Membership::hasDelegations);
+        boolean decisionsPossible = memberships.stream().anyMatch(Membership::hasDecisions);
+        boolean ownerOnly = !extra && !deputy;
+        var revision = watch && ownerOnly && !runs && !decisionsPossible
+                ? personalRevision(actor,memberships,now,tenants) : revision(actor,memberships,now);
+        if (revision.equals(since)) return Optional.empty();
         var counts = new LinkedHashMap<String,Long>();
         for (var f : Filter.values()) counts.put(f.name(), 0L);
-        var tenants = memberships.stream().map(Membership::tenant).toList();
-        var pending = decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage);
-        if (memberships.isEmpty()) return new Page(List.of(), 0, counts, now, revision, pending);
+        var pending = decisionsPossible ? decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage)
+                : new TeamDecisions.PersonalPage(0,List.of());
+        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending));
 
         var args = new HashMap<String,Object>();
         args.put("actor", actor);
@@ -252,27 +339,30 @@ public class TeamInbox {
         args.put("startTomorrow", Timestamp.from(today.plusDays(1).atStartOfDay(policy.zone()).toInstant()));
         var limit = today.plusDays(1L + policy.dueDays()).atStartOfDay(policy.zone());
         args.put("dueLimit", Timestamp.from(limit.toInstant()));
-        var where = FROM.formatted(memberships.stream().anyMatch(Membership::hasDelegations) ? WITH_RUNS : NO_RUNS)
-                + scope(memberships, args);
-        var aggregates = Arrays.stream(Filter.values()).map(f -> "count(case when " + f.condition + " then 1 end)")
-                .collect(Collectors.joining(","));
-        db.query("select " + aggregates + " " + where, args, rs -> {
+        var roles = ownerOnly ? OWNER_ONLY : OWNER + (extra ? OTHER_ROLES : "") + (deputy ? DEPUTY : "") + ROLES_JOIN;
+        var where = roles + FROM.formatted(runs ? WITH_RUNS : NO_RUNS)
+                + (ownerOnly ? " and t.tenant_id in (:tenants) and t.owner=:actor " : "") + scope(memberships,args);
+        args.put("size",size);
+        args.put("offset",(page - 1L) * size);
+        // One indexed pass returns the most common page and every badge. The window sees
+        // all authorized rows before LIMIT. A genuinely empty inbox keeps zero counts.
+        if (!countsOnly && page == 1 && selected == Filter.ALL) {
+            var rows = db.query(FIRST_PAGE + where + ORDER, args, (rs,i) -> {
+                if (i == 0) {
+                    int column = 17;
+                    for (var f : Filter.values()) counts.put(f.name(),rs.getLong(column++));
+                }
+                return item(rs);
+            });
+            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending));
+        }
+        db.query("select " + TOTALS + " " + where, args, rs -> {
             int i = 1;
             for (var f : Filter.values()) counts.put(f.name(), rs.getLong(i++));
         });
         long total = counts.get(selected.name());
-        long offset = (page - 1L) * size;
-        if (countsOnly || offset >= total) return new Page(List.of(), total, counts, now, revision, pending);
-        args.put("size", size);
-        args.put("offset", offset);
-        var rows = db.query("""
-                select t.tenant_id,o.name,t.id,t.title,t.status,t.priority,t.due_at,t.updated_at,t.progress,
-                       t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation,d.delegation
-                """ + where + " and (" + selected.condition + ") " + ORDER, args,
-                (rs,i) -> new Item(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                        rs.getString(5), rs.getString(6), instant(rs,"due_at"), instant(rs,"updated_at"),
-                        rs.getInt(9), rs.getString(10), blank(rs.getString(11)), rs.getString(12),
-                        blank(rs.getString(13)), rs.getString(14), rs.getString(15), blank(rs.getString(16))));
-        return new Page(rows, total, counts, now, revision, pending);
+        List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
+                db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
+        return Optional.of(new Page(rows,total,counts,now,revision,pending));
     }
 }

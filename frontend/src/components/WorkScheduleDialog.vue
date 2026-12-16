@@ -35,7 +35,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <label v-if="period==='ONCE'" class="schedule-field">执行日期和时间<input type="datetime-local" v-model="first" required/></label>
         <label v-if="period==='CRON'" class="schedule-field">Cron 表达式<input v-model="cron" required placeholder="0 0 9 * * *"/><small>秒、分、时、日、月、星期；秒固定为 0。</small></label>
         <label class="schedule-field">时区<input v-model="timezone" list="schedule-zones" required/><datalist id="schedule-zones"><option>Asia/Shanghai</option><option>Asia/Hong_Kong</option><option>Asia/Singapore</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></datalist></label>
-        <p class="schedule-note">自动执行使用已验证工序和最新资料，不重复并发。临时失败可安全恢复一次；暂停仅影响后续计划。</p>
+        <p class="schedule-note">使用已验证的工序和最新资料。运行失败或超时后暂停，请先核对结果再手动继续。暂停不影响已派发的执行。</p>
         <p v-if="error" role="alert" class="schedule-error">{{error}}</p>
         <div class="schedule-actions"><button type="button" :disabled="saving" @click="emit('close')">关闭</button><button class="schedule-primary" :disabled="saving||!verified||running||!definitionId">{{saving?'保存中…':'保存并启用'}}</button></div>
       </form>

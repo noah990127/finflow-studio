@@ -18,6 +18,8 @@ public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Ob
         this(title, steps, modelSnapshot, List.of());
     }
     public FixedWorkDefinition {
+        // Pure SQL, tool-only definitions and older clients may omit model settings.
+        modelSnapshot = modelSnapshot == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(modelSnapshot));
         checks = checks == null ? List.of() : List.copyOf(checks);
         businessStages = businessStages == null ? List.of() : List.copyOf(businessStages);
         results = results == null ? List.of() : List.copyOf(results);

@@ -12,11 +12,13 @@ import static com.finflow.studio.teamops.TaskModels.*;
 @RequestMapping("/api/teamops/{tenant}")
 public class TeamTaskController {
     private final TaskService tasks;
+    private final TaskWriteAdmission writes;
     private final TeamAnalysis analysis;
     private final JdbcTemplate db;
     private final TeamDirectory directory;
 
-    public TeamTaskController(TaskService tasks, TeamAnalysis analysis, JdbcTemplate db, TeamDirectory directory) {
+    public TeamTaskController(TaskService tasks, TeamAnalysis analysis, JdbcTemplate db, TeamDirectory directory, TaskWriteAdmission writes) {
+        this.writes = writes;
         this.tasks = tasks;
         this.analysis = analysis;
         this.db = db;
@@ -46,11 +48,11 @@ public class TeamTaskController {
     Detail detail(@PathVariable String tenant, @PathVariable String id) { return tasks.detail(tenant,id); }
 
     @PostMapping("/tasks")
-    Detail create(@PathVariable String tenant, @RequestBody Input request) { return tasks.create(tenant,request); }
+    Detail create(@PathVariable String tenant, @RequestBody Input request) { return writes.call(tenant,false,() -> tasks.create(tenant,request)); }
 
     @PostMapping("/tasks/{id}/actions")
     Detail act(@PathVariable String tenant, @PathVariable String id, @RequestBody Command request) {
-        return tasks.act(tenant,id,request);
+        return writes.call(tenant,TaskService.independentAction(request),() -> tasks.act(tenant,id,request));
     }
 
     @GetMapping("/suggest")

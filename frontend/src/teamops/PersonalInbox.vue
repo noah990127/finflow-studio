@@ -56,16 +56,15 @@ async function refresh(force = false) {
   loading.value = true
   try {
     const previous = result.value?.revision
-    if (!force && previous) {
-      const check = await get<{ revision: string }>('', '/inbox/revision')
-      if (round !== generation) return
-      if (check.revision === previous && !issue.value && !detailIssue.value) return
-    }
-    // Closed drawers need only a count. Fetch full pages on demand.
+    // Read and compare inside one server snapshot. Task and decision details have wider
+    // dependencies than the list. A change to the selected view always fetches its own page.
     const selected = open.value ? filter.value : 'ALL'
-    const data = await get<InboxPage>('', '/inbox', open.value
-      ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { countsOnly: 'true' })
-    if (round !== generation) return
+    const since = force || issue.value || detailIssue.value || waitingForSave.value ? '' : previous ?? ''
+    const data = await get<InboxPage | undefined>('', '/inbox', {
+      ...(open.value ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { countsOnly: 'true' }),
+      watch: target.value || decision.value ? 'false' : 'true', since,
+    })
+    if (round !== generation || !data) return
     result.value = data
     loadedFilter.value = selected
     emit('count', pending.value, inboxHint(data))

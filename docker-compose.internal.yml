@@ -2,6 +2,8 @@
 name: finflow-internal
 services:
   frontend:
+    ulimits:
+      nofile: {soft: 16384, hard: 16384}
     image: finflow-internal/frontend:${FINFLOW_IMAGE_TAG:-local}
     build: ./frontend
     ports: ["127.0.0.1:${FRONTEND_PORT:-5173}:80"]
@@ -11,6 +13,9 @@ services:
       onlyoffice-documentserver: {condition: service_healthy}
     restart: unless-stopped
   java-api:
+    deploy:
+      replicas: ${STUDIO_API_REPLICAS:-1}
+    stop_grace_period: 75s
     image: finflow-internal/java-api:${FINFLOW_IMAGE_TAG:-local}
     build: ./backend-java
     environment:
@@ -18,6 +23,10 @@ services:
       DATABASE_USERNAME: finflow
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD}
       DATABASE_DRIVER: org.postgresql.Driver
+      LANG: C.UTF-8
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${STUDIO_DB_POOL_SIZE:-10}
+      FINFLOW_TEAMOPS_MAX_PENDING_TASK_WRITES: ${FINFLOW_TEAMOPS_MAX_PENDING_TASK_WRITES:-1500}
+      FINFLOW_TEAMOPS_TASK_WRITE_WAIT_MS: ${FINFLOW_TEAMOPS_TASK_WRITE_WAIT_MS:-22000}
       WORKER_BASE_URL: http://python-worker:8001
       FINFLOW_TEAMOPS_ZONE: ${FINFLOW_TEAMOPS_ZONE:-Asia/Shanghai}
       FINFLOW_TEAMOPS_SERIES_PUBLIC_KEY: ${FINFLOW_TEAMOPS_SERIES_PUBLIC_KEY:-}

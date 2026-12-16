@@ -90,8 +90,13 @@ class FixedToolExecutorTest {
     @Test void documentRenderingUsesCurrentDataWithFixedFormatAndNoModel() {
         var worker=mock(WorkerClient.class); var files=mock(KnowledgeService.class); var docs=mock(DeliverableService.class);
         var calls=new ArrayList<CreateRequest>();
-        when(docs.create(any())).thenAnswer(inv -> {
+        var rendered=mock(DeliverableService.Rendered.class);
+        when(docs.render(any())).thenAnswer(inv -> {
             CreateRequest req=inv.getArgument(0); calls.add(req);
+            return rendered;
+        });
+        when(docs.saveRendered(rendered)).thenAnswer(inv -> {
+            CreateRequest req=calls.getLast();
             return new Response(UUID.randomUUID().toString(),"project",req.title(),req.format(),1,"READY",10,"hash",null,null);
         });
         var executor=new FixedToolExecutor(worker,files,docs,json);

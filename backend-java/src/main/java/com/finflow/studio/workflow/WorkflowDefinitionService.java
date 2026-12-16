@@ -122,6 +122,7 @@ public class WorkflowDefinitionService {
     @Transactional
     public void delete(String id) {
         get(id);
+        jdbc.sql("select id from workflow_definition where id=:id for update").param("id",id).query(String.class).single();
         var activeRuns = jdbc.sql("""
                 select count(*) from workflow_run where workflow_id = :id
                 and status in ('QUEUED', 'RUNNING', 'CANCEL_REQUESTED', 'WAITING_REVIEW')

@@ -4,7 +4,7 @@ import { Check, Copy, Download, History, Play, Plus, Square, Trash2, X } from 'l
 import { request } from '../api/client'
 import { requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
-import { appendIssue, crewInputLimit, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
+import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
   canSubmitWord, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
@@ -31,7 +31,7 @@ const posting = ref(false)
 const issue = ref('')
 const confirming = ref<'delete' | 'submit' | 'retry'>()
 const tools = ref(false)
-const source = shallowRef<WorkSource>()
+const sources = shallowRef<WorkSource[]>([])
 const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
 const draftTarget = shallowRef<WorkTarget>()
@@ -44,14 +44,14 @@ const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
 
 function resetWork() {
-  source.value = undefined
+  sources.value = []
   report.value = undefined
   autoSubmit.value = tools.value = false
   draftTarget.value = props.target ? { ...props.target } : undefined
 }
 watch(tools, enabled => {
   if (!enabled) {
-    source.value = undefined
+    sources.value = []
     report.value = undefined
   }
 })
@@ -63,13 +63,14 @@ const copied = ref('')
 const output = computed(() => finalOutput(run.value))
 const review = computed(() => run.value && output.value ? compareFigures(
   [run.value.input, run.value.work?.context].join('\n'), output.value,
-  [run.value.work?.sourceText, run.value.work?.receipt?.summary].join('\n'),
+  [run.value.work?.sourceText, run.value.work?.receipt?.summary, run.value.work?.batch?.comparison,
+    ...run.value.work?.batch?.inputs.map(item => item.text) ?? []].join('\n'),
 ) : undefined)
 const appendBlock = computed(() => appendIssue(props.draft, output.value))
 const prepared = computed(() => {
   if (stale.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
-    report: report.value, source: source.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+    report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
@@ -77,6 +78,19 @@ let ticket = 0
 let timer = 0
 const dirty = ref(false)
 const sourceDraft = ref('')
+const suggestion = computed(() => working.value && !readOnly.value && !stale.value
+  ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target) : undefined)
+watch(task, () => { autoSubmit.value = false })
+function addBrief() {
+  if (!suggestion.value || posting.value || props.disabled) return
+  const start = task.value.length
+  task.value = suggestion.value.next
+  dirty.value = true
+  void nextTick(() => {
+    taskBox.value?.focus()
+    taskBox.value?.setSelectionRange(start, task.value.length)
+  })
+}
 function useCurrentDraft() {
   task.value = sourceDraft.value = props.draft
   dirty.value = false
@@ -348,8 +362,10 @@ function append() {
             <span>生成 Word 成果</span>
           </label>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewWorkOptions v-if="working" v-model:report="report" v-model:source="source" v-model:auto-submit="autoSubmit"
+          <CrewWorkOptions v-if="working" v-model:report="report" v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
+          <button v-if="suggestion" type="button" class="flat brief" :disabled="posting || disabled"
+            @click="addBrief">补充要求 · {{ suggestion.label }}</button>
           <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与统计、前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
           <p v-else :id="id + '-scope'">服务器模型只接收本次任务文字、成员职责和前序结果。不会读取对话历史或附件、调用工具、发送消息或提交团队任务。</p>
         </template>
@@ -382,14 +398,15 @@ function append() {
             </a>
             <template v-if="run.work.target">
               <p v-if="run.work.submitted" class="complete">已提交验收，验收结果请查看原任务。</p>
-              <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权完成后自动提交验收。' : '完成后先由你核对成果，不会自动提交。' }}</p>
+              <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权自动提交，若有数字待核对会先提醒你。' : '完成后先由你核对成果，不会自动提交。' }}</p>
               <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请核对 Word 成果，确认后再提交。') }}</p>
               <p v-else>本次未提交成果。已认领的任务仍由你负责。</p>
             </template>
           </section>
           <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
           <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查模型配置。' }}</p>
-          <p v-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
+          <p v-if="run.status === 'FAILED' && run.work?.batch">如资料已更新、不可用或超出限制，请新建协作并重新选择资料。</p>
+          <p v-else-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
           <details>
             <summary>查看原任务</summary>
             <p class="crew-result">{{ run.input }}</p>
@@ -404,6 +421,17 @@ function append() {
             <p class="crew-result">{{ run.work.receipt.summary }}</p>
             <p class="ux-caption crew-result">工具回执 {{ run.work.receipt.traceId }}</p>
           </details>
+          <template v-if="run.work?.batch?.inputs.length">
+            <details v-if="run.work.batch.comparison" class="crew-compare">
+              <summary>核对同名列差额</summary>
+              <p class="crew-result">{{ run.work.batch.comparison }}</p>
+            </details>
+            <details v-for="(item, index) in run.work.batch.inputs" :key="'material-' + index" class="crew-material">
+              <summary>资料 {{ index + 1 }} · 第 {{ item.version }} 版 · {{ item.name }}</summary>
+              <p class="crew-result">{{ item.text }}</p>
+              <p class="ux-caption crew-result">文件校验值 {{ item.checksum }}</p>
+            </details>
+          </template>
           <details v-if="run.work?.sourceText">
             <summary>核对授权资料摘要和统计</summary>
             <p class="crew-result">{{ run.work.sourceText }}</p>
@@ -489,11 +517,13 @@ function append() {
 .work-log li + li { margin-top: 4px; }
 .complete { color: #07684b; }
 .tools, .artifact { display: flex; align-items: center; min-height: 36px; gap: 8px; cursor: pointer; }
+.brief { align-self: flex-start; color: #1857aa; min-height: 36px; }
 .tools input { width: 16px; height: 16px; margin: 0; }
 .tools span { color: #52627a; font-weight: 400; }
 .artifact { color: #1857aa; text-decoration: underline; }
 .artifact svg { flex: none; }
 .artifact span { min-width: 0; }
+.crew-material summary, .crew-compare summary { overflow-wrap: anywhere; }
 .review { overflow-wrap: anywhere; padding: 8px 12px; border-radius: 6px; background: #fff8eb; color: #834509; }
 .crew-desk[open] { display: flex; flex-direction: column; }
 .crew-desk::backdrop { background: #10213a52; }

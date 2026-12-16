@@ -12,11 +12,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -35,6 +40,7 @@ class TeamCrewArtifactsTest extends TeamDatabaseTest {
     @Autowired KnowledgeService files;
     @Autowired DeliverableService deliverables;
     @Autowired JdbcTemplate db;
+    @Autowired PlatformTransactionManager transactions;
 
     @Test void readsOnlyExplicitCurrentPersonalInputs() {
         try (var ignored = ActorContext.bind("default")) {
@@ -58,6 +64,65 @@ class TeamCrewArtifactsTest extends TeamDatabaseTest {
             assertThat(tools.choices(p)).extracting("id").containsExactly(doc);
             files.createTextVersion(doc,1,"新版已核对".getBytes(UTF_8));
             assertThatThrownBy(() -> tools.verify(p,new Source(doc,1))).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test void crossChecksOnlyThePinnedInputsAndInvalidatesTheWholeSetOnChange() {
+        try (var ignored=ActorContext.bind("default")) {
+            String project=projects.create("交叉核对","").id();
+            var supplied=files.importBytes(project,"供应商.csv","text/csv","品类,金额\n甲,2.10\n乙,1.50".getBytes(UTF_8));
+            var actual=files.importBytes(project,"实收.csv","text/csv","品类,金额\n甲,2.10\n乙,1.45".getBytes(UTF_8));
+            var note=files.importBytes(project,"待核对.txt","text/plain","核实含税口径".getBytes(UTF_8));
+            var excluded=files.importBytes(project,"私有.txt","text/plain","排除这条私有内容".getBytes(UTF_8));
+            await().atMost(Duration.ofSeconds(30)).pollInSameThread().until(()->tools.choices(project).size()==4);
+            var refs=List.of(new Source(supplied.id(),1),new Source(actual.id(),1),new Source(note.id(),1));
+            var saved=tools.readBatch(project,refs);
+            assertThat(saved.inputs()).extracting(CrewArtifacts.Input::name)
+                    .containsExactly("供应商.csv","实收.csv","待核对.txt");
+            assertThat(saved.comparison()).contains("资料 2 合计 3.55 减资料 1 合计 3.60，差额 -0.05");
+            assertThat(saved.inputs().getLast().text()).contains("核实含税口径");
+            assertThat(saved.toString()).doesNotContain(excluded.id(),"排除这条私有内容");
+            for (var input : saved.inputs()) assertThat(input.checksum()).startsWith("sha256:");
+            tools.verifyBatch(project,saved);
+            try (var denied=ActorContext.bind("stranger")) {
+                assertThatThrownBy(()->tools.verifyBatch(project,saved)).isInstanceOf(IllegalArgumentException.class);
+            }
+            files.createTextVersion(note.id(),1,"新版本".getBytes(UTF_8));
+            assertThatThrownBy(()->tools.verifyBatch(project,saved)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(()->tools.readBatch(project,refs)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test void aCheckpointPinsSingleAndMultipleFilesAgainstWritersOnAnotherConnection() {
+        try (var ignored=ActorContext.bind("default")) {
+            String p=projects.create("资料锁检查","").id();
+            var one=new Source(files.importBytes(p,"甲.txt","text/plain","材料一".getBytes(UTF_8)).id(),1);
+            var two=new Source(files.importBytes(p,"乙.txt","text/plain","材料二".getBytes(UTF_8)).id(),1);
+            await().atMost(Duration.ofSeconds(30)).pollInSameThread().until(()->tools.choices(p).size()==2);
+            var batch=tools.readBatch(p,List.of(two,one));
+            var checkpoint=new TransactionTemplate(transactions);
+            var peer=new TransactionTemplate(transactions);
+            peer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            String edit="select id from file_resource where id=? for update nowait";
+            for (boolean multi : List.of(false,true)) {
+                checkpoint.executeWithoutResult(status->{
+                    tools.lockInputs(p,multi ? null : one,multi ? batch : null);
+                    for (var ref : multi ? batch.sources() : List.of(one))
+                        assertThatThrownBy(()->peer.executeWithoutResult(other->
+                                db.queryForObject(edit,String.class,ref.id()))).isInstanceOf(DataAccessException.class);
+                    if (!multi) peer.executeWithoutResult(other->db.queryForObject(edit,String.class,two.id()));
+                });
+                // Opposite order: a writer already holds the file. Never wait for its project FK.
+                checkpoint.executeWithoutResult(status->{
+                    db.queryForObject(edit,String.class,one.id());
+                    assertThatThrownBy(()->peer.executeWithoutResult(other->
+                            tools.lockInputs(p,multi ? null : one,multi ? batch : null)))
+                            .isInstanceOf(DataAccessException.class);
+                });
+            }
+            files.delete(two.id());
+            assertThatThrownBy(()->checkpoint.executeWithoutResult(s->tools.lockInputs(p,null,batch)))
+                    .isInstanceOf(IllegalStateException.class);
         }
     }
 

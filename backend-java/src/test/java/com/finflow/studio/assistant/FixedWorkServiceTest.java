@@ -24,6 +24,7 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:fixed-work-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "finflow.auth.enabled=false", "finflow.ai.enabled=false", "finflow.storage.root=./target/fixed-work-test-storage"})
 class FixedWorkServiceTest {
+    @org.springframework.beans.factory.annotation.Autowired ExecutionLeases leases;
     @Autowired tools.jackson.databind.ObjectMapper json;
     @org.junit.jupiter.api.BeforeEach void resetGenerator() { worker.generate = request -> Map.of("content","result"); }
     @Autowired FixedWorkService fixed;
@@ -633,7 +634,7 @@ class FixedWorkServiceTest {
                 .param("id",id).param("s",c.session()).param("p",c.project()).update();
         jdbc.sql("insert into assistant_plan(id,session_id,context_snapshot_id,goal,summary,version,plan_hash,risk_level,status,affected_resources_json,expires_at,created_at,execution_mode) values(:id,:s,:id,'继续执行','',1,'hash','READ_ONLY','RUNNING','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'AUTO')")
                 .param("id",id).param("s",c.session()).update();
-        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token) values(:id,:s,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token')")
+        jdbc.sql("insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token,lease_token,lease_until) values(:id,:s,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token',:id,current_timestamp + interval '600' second)")
                 .param("id",id).param("s",c.session()).update();
         return new Context(c.project(),c.session(),id,c.input());
     }
@@ -1540,14 +1541,16 @@ class FixedWorkServiceTest {
                 values (:id,:session,:context,'固化工序','',1,'hash','READ_ONLY','RUNNING','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'AUTO')
                 """).param("id",maintenance).param("session",c.session()).param("context",c.run()).update();
         jdbc.sql("""
-                insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token)
-                values (:id,:session,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token')
+                insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token,lease_token,lease_until)
+                values (:id,:session,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token',:id,current_timestamp + interval '600' second)
                 """).param("id",maintenance).param("session",c.session()).update();
         jdbc.sql("""
                 insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status)
                 values(:id,:plan,1,'agent.execute','READ','自主处理任务','','{}','READ_ONLY',false,'PENDING')
                 """).param("id",UUID.randomUUID().toString()).param("plan",maintenance).update();
-        assertThat(execution.completeExistingImplementationOnly(execution.get(maintenance),"固化工序",new LinkedHashMap<>())).isTrue();
+        try (var scope=leases.callback(maintenance,"token",false)) {
+            assertThat(execution.completeExistingImplementationOnly(execution.get(maintenance),"固化工序",new LinkedHashMap<>())).isTrue();
+        }
         var completed=execution.get(maintenance);
         assertThat(completed.status()).isEqualTo("SUCCEEDED");
         assertThat(completed.resultSummary()).contains("第 1 版已发布", "尚未通过成功运行验证", "未重新执行业务");
@@ -1622,8 +1625,8 @@ class FixedWorkServiceTest {
                 values (:id,:session,:id,'测试','',1,'hash','READ_ONLY','RUNNING','[]',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'AUTO')
                 """).param("id",id).param("session",session).update();
         jdbc.sql("""
-                insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token)
-                values (:id,:session,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token')
+                insert into assistant_run(id,session_id,plan_id,idempotency_key,trace_id,status,created_at,gateway_token,lease_token,lease_until)
+                values (:id,:session,:id,:id,:id,'RUNNING',CURRENT_TIMESTAMP,'token',:id,current_timestamp + interval '600' second)
                 """).param("id",id).param("session",session).update();
         var file = files.upload(project, null, new MockMultipartFile("file","input.csv","text/csv","amount\n10\n".getBytes()));
         return new Context(project, session, id, file.id());

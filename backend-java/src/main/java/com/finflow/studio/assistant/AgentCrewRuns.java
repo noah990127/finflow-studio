@@ -224,6 +224,11 @@ public class AgentCrewRuns {
                     if (run.work().target()!=null)
                         message = "已停止自动操作。请核对任务最新状态、授权、资料和模型服务，任务有变动时请重新委派。";
                 }
+                if (e instanceof CrewArtifacts.MaterialLimit) message=e.getMessage();
+                if (e instanceof CrewWorkExecutor.MissingToolResult)
+                    message = "正文未引用本步工具的准确结果，已停止后续协作。请核对执行记录中的计算结果、符号和单位。";
+                if (e instanceof CrewWorkExecutor.InvalidToolRequest)
+                    message = "模型给出的工具请求无效，本步已停止。请明确计算方式和输入，或让成员直接生成正文，再发起协作。";
                 fail(run.id(), message);
             } finally {
                 pulse.interrupt();

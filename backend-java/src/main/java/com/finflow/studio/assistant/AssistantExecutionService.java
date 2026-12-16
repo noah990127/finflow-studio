@@ -91,6 +91,10 @@ public class AssistantExecutionService {
     private com.finflow.studio.business.BusinessAutomation automation;
     @org.springframework.beans.factory.annotation.Autowired
     private ExecutionCapacity capacity;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionLeases leases;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactions;
     private final int maxDynamicActions;
     private final AssistantInterruptions interruptions;
     private final String gatewayBaseUrl;
@@ -131,6 +135,7 @@ public class AssistantExecutionService {
         this.agentWorks = agentWorks;
     }
 
+    @Transactional
     public RunResponse start(String sessionId, String planId, String idempotencyKey) {
         var existing = jdbc.sql("select * from assistant_run where idempotency_key = :key")
                 .param("key", idempotencyKey)
@@ -169,6 +174,7 @@ public class AssistantExecutionService {
         return get(id);
     }
 
+    @Transactional
     public RunResponse resume(String runId) {
         var run = get(runId);
         var updated = jdbc.sql("update assistant_run set status = 'QUEUED' where id = :id and status = 'WAITING_CONFIRMATION'")
@@ -187,33 +193,64 @@ public class AssistantExecutionService {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    taskExecutor.execute(task);
+                    enqueue(task);
                 }
             });
             return;
         }
-        taskExecutor.execute(task);
+        enqueue(task);
     }
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${finflow.limits.queue-poll-ms:2000}")
     public void dispatchWaitingRuns() {
         var rows=jdbc.sql("select id,default_user_id from (select r.id,s.default_user_id,r.created_at,row_number() over(partition by s.default_user_id order by r.created_at,r.id) as user_position from assistant_run r join assistant_session s on s.id=r.session_id where r.status='QUEUED') pending order by user_position,created_at,id limit 20")
             .query((rs,i)->java.util.List.of(rs.getString(1),rs.getString(2))).list();
-        for(var row:rows) taskExecutor.execute(()->ActorContext.runAs(row.get(1),()->execute(row.get(0))));
+        for(var row:rows) enqueue(()->ActorContext.runAs(row.get(1),()->execute(row.get(0))));
     }
+
+    private void enqueue(Runnable task) {
+        try { taskExecutor.execute(task); }
+        catch (org.springframework.core.task.TaskRejectedException busy) { /* still queued in SQL */ }
+    }
+
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    void recoverAssistantRuns() { sweepAssistant(true); }
+
+    @org.springframework.scheduling.annotation.Scheduled(initialDelay=15000,fixedDelay=15000)
+    void sweepAssistantRuns() { sweepAssistant(false); }
+
+    private void sweepAssistant(boolean startup) {
+        String expired="(lease_until<=current_timestamp"+(startup ? " or lease_until is null" : "")+")";
+        var rows=jdbc.sql("select id,session_id,plan_id from assistant_run where status='RUNNING' and "+expired)
+                .query((rs,i)->List.of(rs.getString(1),rs.getString(2),rs.getString(3))).list();
+        for (var row:rows) transactions.executeWithoutResult(transaction -> {
+            String id=row.getFirst(), session=row.get(1), plan=row.getLast();
+            jdbc.sql("select id from assistant_plan where id=:id for update").param("id",plan).query(String.class).optional();
+            if (jdbc.sql("update assistant_run set status='FAILED',result_summary=:reason,finished_at=current_timestamp,"+
+                    "gateway_token='',active_tool=null,"+ExecutionLeases.RELEASE+" where id=:id and status='RUNNING' and "+expired)
+                    .param("id",id).param("reason",ExecutionLeases.INTERRUPTED).update()!=1) return;
+            jdbc.sql("update assistant_plan set status='FAILED' where id=:id").param("id",plan).update();
+            jdbc.sql("update assistant_plan_step set status='FAILED',error_detail=:reason where plan_id=:id and status='RUNNING'")
+                    .param("id",plan).param("reason",ExecutionLeases.INTERRUPTED).update();
+            saveAssistantMessage(session,ExecutionLeases.INTERRUPTED,id);
+            events.publish(session,id,"assistant.run.failed",Map.of("runId",id,"progress",100,"message",ExecutionLeases.INTERRUPTED));
+            runLocks.remove(id);
+        });
+    }
+
     private void execute(String runId) {
-        var actor=ActorContext.current();
-        if(!capacity.acquire("assistant",actor)) return;
-        try { executeAdmitted(runId); } finally { capacity.release("assistant",actor); }
+        var token=leases.next();
+        if (!leases.claimAssistant(runId,ActorContext.current(),token)) return;
+        try (var pulse=leases.watch(runId,token,false)) {
+            var run=get(runId);
+            try { executeAdmitted(run); }
+            catch (RuntimeException failure) { failRun(run,failure); }
+        }
     }
-    private void executeAdmitted(String runId) {
-        var run = get(runId);
-        var started = jdbc.sql("""
-                        update assistant_run set status = 'RUNNING', started_at = coalesce(started_at, :startedAt)
-                        where id = :id and status = 'QUEUED'
-                        """)
-                .param("startedAt", Instant.now()).param("id", runId).update();
-        if (started == 0) return;
+
+    private void executeAdmitted(RunResponse run) {
+        var runId=run.id();
+        if (isCanceled(runId)) return;
         var runtime = loadRuntime(run.planId());
         var effects = new LinkedHashMap<String, Object>(run.result());
         events.publish(run.sessionId(), runId, "assistant.run.started", Map.of(
@@ -360,7 +397,9 @@ public class AssistantExecutionService {
         var step=appendDynamicStep(run.planId(),proposed,"AUTO","系统正在从上次浏览器失败恢复");
         var observation=executeAndObserve(run,step,new LinkedHashMap<>(readEffects(run.id())));
         if(!Boolean.TRUE.equals(observation.get("success")))throw new IllegalStateException("只读恢复未启动："+Objects.toString(observation.get("error"),"原网站暂不可用"));
-        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status in ('PENDING','RUNNING')")
+        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status in ('PENDING','RUNNING')"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id())
                 .param("id",run.planId()).update();
         finishRun(run,"已启动只读核对，原业务不会重复提交",readEffects(run.id()));
         return true;
@@ -397,7 +436,9 @@ public class AssistantExecutionService {
         }
         if(agentWorks.stages(run.id()).stream().anyMatch(st->!"SUCCEEDED".equals(st.status()))&&
                 !(componentPlans!=null&&componentPlans.exists(run.id())&&componentPlans.allDispatched(run.id())))return false;
-        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status in ('PENDING','RUNNING')").param("id",run.planId()).update();
+        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status in ('PENDING','RUNNING')"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id()).param("id",run.planId()).update();
         finishRun(run,"已从断点完成剩余生成阶段，全部成果已保存。",readEffects(run.id()));
         return true;
     }
@@ -433,17 +474,19 @@ public class AssistantExecutionService {
                     throw new IllegalStateException("已确认操作执行失败：" + result.get("error"));
             }
             effects.putAll(readEffects(run.id()));
-            jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
+            jdbc.sql("update assistant_run set approval_count = 0 where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token()).param("id", run.id()).update();
             if (effects.get("guidedBrowserRun") instanceof String || effects.containsKey("componentRun")) {
                 // The approved terminal step has handed control to the fixed runner.
-                jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status='RUNNING'")
+                jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:id and tool_name='agent.execute' and status='RUNNING'"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id())
                         .param("id",run.planId()).update();
                 finishRun(run, "", effects);
                 return;
             }
         }
         effects.put("agentRuntime", selectedRuntime);
-        jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+        jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("effects", writeJson(effects)).param("id", run.id()).update();
 
         if (Set.of(TacitAgentTask.ORGANIZE, TacitAgentTask.CQ, TacitAgentTask.ALIGN).contains(runtime.stage()))
@@ -463,7 +506,9 @@ public class AssistantExecutionService {
                         .filter(work -> work.sessionId().equals(run.sessionId())).toList(),
                 "approvedActions", loadSteps(run.planId()).stream().filter(step -> "PENDING".equals(step.status()) && !"agent.execute".equals(step.tool()))
                         .map(step -> Map.of("tool", step.tool(), "arguments", step.arguments())).toList()));
-        jdbc.sql("update assistant_plan_step set status = 'RUNNING' where plan_id = :id and tool_name = 'agent.execute' and status = 'PENDING'")
+        jdbc.sql("update assistant_plan_step set status = 'RUNNING' where plan_id = :id and tool_name = 'agent.execute' and status = 'PENDING'"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id())
                 .param("id", run.planId()).update();
         Map<String,Object> scoped=null;
         if (!resume && fixedWorks!=null && componentPlans!=null && !componentPlans.exists(run.id())
@@ -526,15 +571,17 @@ public class AssistantExecutionService {
                 }
             }
             if (staged.isEmpty()) throw new IllegalStateException("Agent 请求确认，但没有返回有效的写入操作");
-            jdbc.sql("update assistant_run set approval_count = :count where id = :id")
+            jdbc.sql("update assistant_run set approval_count = :count where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("count", staged.size()).param("id", run.id()).update();
             pauseForConfirmation(run, staged.getFirst());
             return;
         }
         var summary = Objects.toString(result.get("content"), Objects.toString(result.get("message"), "任务已完成"));
-        jdbc.sql("update assistant_plan_step set status = 'SUCCEEDED' where plan_id = :id and tool_name = 'agent.execute' and status = 'RUNNING'")
+        jdbc.sql("update assistant_plan_step set status = 'SUCCEEDED' where plan_id = :id and tool_name = 'agent.execute' and status = 'RUNNING'"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id())
                 .param("id", run.planId()).update();
-        jdbc.sql("update assistant_run set approval_count = 0 where id = :id").param("id", run.id()).update();
+        jdbc.sql("update assistant_run set approval_count = 0 where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token()).param("id", run.id()).update();
         try {
             finishRun(run, summary, readEffects(run.id()));
         } catch (FixedWorkService.UnpublishedWork missing) {
@@ -543,7 +590,7 @@ public class AssistantExecutionService {
                 repair.put("implementationRepairOnly", true);
                 repair.put("businessCompletionSummary",summary);
                 repair.put("publicationState","FINALIZING");
-                jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+                jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                         .param("effects",writeJson(repair)).param("id",run.id()).update();
                 events.publish(run.sessionId(),run.id(),"work.finalizing",Map.of("message","业务成果已保存，独立整理固定工序；不会重新执行业务"));
                 try {
@@ -559,7 +606,7 @@ public class AssistantExecutionService {
             // checks succeeded and the missing *publication* receipt was the blocker.
             repair.put("publicationFailedAfterBusiness",true);
             repair.put("publicationState","NEEDS_REVIEW");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects",writeJson(repair)).param("id",run.id()).update();
             finishRun(run,Objects.toString(repair.get("businessCompletionSummary"),summary),repair);
         }
@@ -576,7 +623,9 @@ public class AssistantExecutionService {
                 where r.id = :id
                 """).param("id", runId).query(String.class).optional()
                 .orElseThrow(() -> new IllegalArgumentException("助手任务不存在"));
-        try (var ignored = ActorContext.bind(actor)) {
+        var tool=resolveToolName(Objects.toString(request.get("tool"),""));
+        boolean write=AssistantCapabilityRegistry.find(tool).map(cap -> !"READ".equals(cap.mode())).orElse(false);
+        try (var ignored = ActorContext.bind(actor); var attempt=leases.callback(runId,gatewayToken,write)) {
             return callContinuousToolAsActor(runId, gatewayToken, request);
         }
     }
@@ -588,7 +637,7 @@ public class AssistantExecutionService {
                 where r.id = :id
                 """).param("id", runId).query(String.class).optional()
                 .orElseThrow(() -> new IllegalArgumentException("助手任务不存在"));
-        try (var ignored = ActorContext.bind(actor)) {
+        try (var ignored = ActorContext.bind(actor); var attempt=leases.callback(runId,gatewayToken,false)) {
             var stored = jdbc.sql("select gateway_token from assistant_run where id = :id")
                     .param("id", runId).query(String.class).single();
             if (stored.isBlank() || !stored.equals(gatewayToken)) throw new SecurityException("Agent 工具网关凭证无效");
@@ -615,7 +664,7 @@ public class AssistantExecutionService {
             effects.put("workflowRunOutput", Map.of("status", status, "nodeCount", workflowRun.nodes().size(),
                     "completedNodeCount", completedNodes));
             if ("FAILED".equals(status) || "CANCELED".equals(status) || "REJECTED".equals(status)) {
-                jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+                jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                         .param("effects", writeJson(effects)).param("id", runId).update();
                 var error = Objects.toString(workflowRun.errorMessage(), "工作流未完成：" + status);
                 return Map.of("success", false, "terminal", true, "status", status, "progress", 100,
@@ -623,7 +672,7 @@ public class AssistantExecutionService {
                         "recoveryHint", "检查失败节点和输入资料后再运行工作流");
             }
             if ("WAITING_REVIEW".equals(status)) {
-                jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+                jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                         .param("effects", writeJson(effects)).param("id", runId).update();
                 return Map.of("success", false, "terminal", true, "status", status, "progress", progress,
                         "error", "工作流停在人工复核节点；Studio 不会把等待复核当作任务完成",
@@ -728,7 +777,7 @@ public class AssistantExecutionService {
             var savedEffects = new LinkedHashMap<>(readEffects(runId));
             savedEffects.put("fixedImplementationId", definition.id());
             savedEffects.put("publicationState","PUBLISHED");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(savedEffects)).param("id", runId).update();
             workflowCaptures.refreshRun(runId);
             events.publish(run.sessionId(), runId, "work.implementation_published", Map.of("version", definition.version(), "hash", definition.hash()));
@@ -750,7 +799,7 @@ public class AssistantExecutionService {
                         "result", output.get("procedureIssue"), "error", output.get("procedureIssue"));
             }
             savedEffects.put("browserFinalizationTask", taskId);
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(savedEffects)).param("id", runId).update();
             return Map.of("success", true, "output", output,
                     "result", "已请求整理原任务记录；请根据 procedureState 判断进度，未重复执行网页操作");
@@ -787,7 +836,7 @@ public class AssistantExecutionService {
             var savedEffects = new LinkedHashMap<>(readEffects(runId));
             savedEffects.put("fixedImplementationId", execution.definitionId());
             savedEffects.put("fixedRunId", execution.id());
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(savedEffects)).param("id", runId).update();
             events.publish(run.sessionId(), runId, "work.execution_started", Map.of("fixedRunId", execution.id()));
             return Map.of("success",true,"output",execution,"result","已委派固定执行，后端自动跟踪实际结果；本轮结束，不要轮询或重复派发。已启动不等于业务完成。",
@@ -905,7 +954,7 @@ public class AssistantExecutionService {
         effects.put("fixedRunId",fixed.id());
         effects.put("fixedImplementationId",fixed.definitionId());
         effects.put("componentRun",fixed.id());
-        jdbc.sql("update assistant_run set effects_json=:effects where id=:run").param("run",run.id()).param("effects",writeJson(effects)).update();
+        jdbc.sql("update assistant_run set effects_json=:effects where id=:run and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token()).param("run",run.id()).param("effects",writeJson(effects)).update();
         events.publish(run.sessionId(),run.id(),"work.execution_started",Map.of("fixedRunId",fixed.id()));
         return fixed;
     }
@@ -999,12 +1048,13 @@ public class AssistantExecutionService {
         if (!isCliRuntime(effects.get("agentRuntime"))) step = applyDeliverablePolicy(step, runtime.goal());
         var total = loadSteps(run.planId()).size();
         var progress = dynamicProgress(completedActionCount(run.planId()));
-        jdbc.sql("update assistant_run set current_step = :step where id = :id")
+        jdbc.sql("update assistant_run set current_step = :step where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("step", step.order()).param("id", run.id()).update();
         var claimed = jdbc.sql("""
                 update assistant_plan_step set status = 'RUNNING' where id = :id and status = 'PENDING'
-                and exists (select 1 from assistant_run where id = :runId and status = 'RUNNING')
-                """).param("id", step.id()).param("runId", run.id()).update();
+                and exists (select 1 from assistant_run where id = :runId and status = 'RUNNING'
+                    and lease_token=:lease and lease_until>current_timestamp)
+                """).param("lease",leases.token()).param("id", step.id()).param("runId", run.id()).update();
         if (claimed == 0) return Map.of("success", false, "error", "任务已停止");
         events.publish(run.sessionId(), run.id(), "assistant.step.started", Map.of(
                 "step", step.order(), "totalSteps", total, "title", step.title(),
@@ -1040,8 +1090,9 @@ public class AssistantExecutionService {
                 result = step.title() + "，台账版本 " + output.get("revision");
             } else if ("document.generate_bundle".equals(step.tool())) {
                 Map<String,Object> saved;
+                var attempt=leases.token();
                 try { saved=fixedWorks.generateMarkdownBundle(run.id(),step.arguments(),()->{
-                    if(!"RUNNING".equals(jdbc.sql("select status from assistant_run where id=:id").param("id",run.id()).query(String.class).single()))
+                    if(!leases.active(run.id(),attempt,false))
                         throw new java.util.concurrent.CancellationException("本轮执行已停止，已保存生成断点");
                 },event->{
                     var phase=Objects.toString(event.get("phase"),"waiting");
@@ -1123,6 +1174,7 @@ public class AssistantExecutionService {
             } else {
                 result = executeStep(step, effects);
             }
+            if (isCanceled(run.id())) return Map.of("success",false,"error","任务已停止");
             verifyStepOutcome(step, effectsBefore, effects);
             syncSessionProject(run.sessionId(), activeProjectId(runtime, step, effects));
             if (!"READ".equals(step.mode())) {
@@ -1134,8 +1186,10 @@ public class AssistantExecutionService {
                 action.put("refreshWorkspace", true);
                 effects.put("uiAction", action);
             }
-            jdbc.sql("update assistant_plan_step set status = 'SUCCEEDED' where id = :id")
-                    .param("id", step.id()).update();
+            if (jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where id=:id and status='RUNNING'"+
+                    " and exists (select 1 from assistant_run where id=:run and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                    .param("lease",leases.token()).param("run",run.id()).param("id",step.id()).update()!=1)
+                return Map.of("success",false,"error","任务已停止");
             observation.put("success", true);
             observation.put("result", result);
             observation.put("output", observationOutput(effectsBefore, effects));
@@ -1157,8 +1211,10 @@ public class AssistantExecutionService {
         } catch (RuntimeException exception) {
             var error = exception.getMessage() == null ? "工具执行失败" : exception.getMessage();
             var failure = AssistantFailurePolicy.classify(exception);
-            jdbc.sql("update assistant_plan_step set status = 'FAILED',error_detail=:error where id = :id")
-                    .param("error",error).param("id", step.id()).update();
+            if (jdbc.sql("update assistant_plan_step set status='FAILED',error_detail=:error where id=:id and status='RUNNING'"+
+                    " and exists (select 1 from assistant_run where id=:run and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                    .param("lease",leases.token()).param("run",run.id()).param("error",error).param("id",step.id()).update()!=1)
+                return Map.of("success",false,"error","任务已停止");
             observation.put("success", false);
             observation.put("error", error);
             observation.put("failureType", failure.category().name());
@@ -1175,7 +1231,7 @@ public class AssistantExecutionService {
             publicFailure.put("provenance", provenance(step, effects));
             events.publish(run.sessionId(), run.id(), "agent.observation", publicFailure);
         }
-        jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+        jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("effects", writeJson(effects)).param("id", run.id()).update();
         if(componentPlans!=null)componentPlans.finish(run.id(),step.id(),step.tool(),effects,Boolean.TRUE.equals(observation.get("success")),Objects.toString(observation.get("error"),""));
         workflowCaptures.refreshRun(run.id());
@@ -1239,7 +1295,8 @@ public class AssistantExecutionService {
     }
 
     private void pauseForConfirmation(RunResponse run, PlanStep next) {
-        var changed = jdbc.sql("update assistant_run set status = 'WAITING_CONFIRMATION', result_summary = :summary where id = :id and status = 'RUNNING'")
+        var changed = jdbc.sql("update assistant_run set status = 'WAITING_CONFIRMATION', result_summary = :summary, gateway_token='',active_tool=null,"+
+                ExecutionLeases.RELEASE+" where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("summary", "等待确认下一步：“" + next.title() + "”").param("id", run.id()).update();
         if (changed == 0) return;
         var plan = jdbc.sql("select version, plan_hash from assistant_plan where id = :id")
@@ -1319,7 +1376,9 @@ public class AssistantExecutionService {
                     && !Set.of("SCHEDULE_ONLY","IMPLEMENTATION_ONLY","REVIEW_ONLY").contains(Objects.toString(prior.get("workStatus"),""))
                     && agentWorks.stages(entry.getKey()).stream().anyMatch(stage -> !stage.outputs().isEmpty());
         })) return false;
-        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:plan and tool_name='agent.execute' and status='PENDING'")
+        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:plan and tool_name='agent.execute' and status='PENDING'"+
+                " and exists (select 1 from assistant_run where id=:execution and status='RUNNING'"+ExecutionLeases.LIVE+")")
+                .param("lease",leases.token()).param("execution",run.id())
                 .param("plan", run.planId()).update();
         effects.put("fixedImplementationId", published.id());
         effects.put("implementationOnly", true);
@@ -1349,6 +1408,7 @@ public class AssistantExecutionService {
     }
 
     private void finishRun(RunResponse run, String summary, Map<String, Object> effects) {
+        if (isCanceled(run.id())) return;
         if(fixedWorks.hasIncompleteGeneration(run.id())){
             var detail=fixedWorks.incompleteGenerationDetail(run.id());
             throw new IllegalStateException("生成阶段尚未完成"+(detail.isBlank()?"":"："+detail)+"；已保留成功成果，可继续执行未完成阶段");
@@ -1384,12 +1444,12 @@ public class AssistantExecutionService {
                     ? "请在「我的工作」按提示完成网页操作并确认结果。"
                     : "已开始办理，进度和成果会显示在「我的工作」。";
             effects.put("workStatus","FIXED_EXECUTING");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects",writeJson(effects)).param("id",run.id()).update();
         } else if(fixedCompleted) {
             safeSummary="已完成，成果已保存到「我的工作」。";
             effects.put("workStatus","FIXED_COMPLETED");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects",writeJson(effects)).param("id",run.id()).update();
         } else if (delegated) {
             // The coordinator turn is finished, not the external task. Its A2A card
@@ -1400,11 +1460,11 @@ public class AssistantExecutionService {
             safeSummary = verification ? "正在实时核对上次业务结果；本轮只读，不重新提交，原业务状态保持不变。"
                     : "正在处理网页操作，进展与需要你确认的事项会显示在当前对话中。";
             effects.put("workStatus", verification?"VERIFICATION_ONLY":"DELEGATED");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
         } else if (finalizationOnly) {
             effects.put("workStatus", "FINALIZING");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
             events.publish(run.sessionId(), run.id(), "work.finalizing", Map.of("message", "正在等待流程整理、校验和发布完成，尚未修复成功"));
             var task = BrowserFinalizationAwaiter.await(
@@ -1413,7 +1473,7 @@ public class AssistantExecutionService {
                     java.time.Duration.ofMinutes(10), java.time.Duration.ofSeconds(2));
             safeSummary = finalizationOutcome(task);
             effects.put("workStatus", "FINALIZED");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
         } else if (implementationOnly) {
             // Publication and execution are independent receipts. Do not require
@@ -1422,7 +1482,7 @@ public class AssistantExecutionService {
                     effects.get("fixedImplementationId").toString());
             safeSummary = implementationOnlySummary(definition);
             effects.put("workStatus", "IMPLEMENTATION_ONLY");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id")
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
         } else if (knowledgeTask != TacitAgentTask.OTHER) {
             safeSummary = knowledgeTask == TacitAgentTask.DISCUSS ? TacitAgentTools.discussionOutcome(safeSummary)
@@ -1430,7 +1490,7 @@ public class AssistantExecutionService {
         } else if (Boolean.TRUE.equals(effects.get("scheduleManagement")) && effects.get("fixedRunId") == null
                 && planSteps.stream().allMatch(s -> "READ".equals(s.mode()) || Set.of("work.schedule_configure","work.schedule_pause").contains(s.tool()))) {
             effects.put("workStatus", "SCHEDULE_ONLY");
-            jdbc.sql("update assistant_run set effects_json=:effects where id=:id").param("effects",writeJson(effects)).param("id",run.id()).update();
+            jdbc.sql("update assistant_run set effects_json=:effects where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token()).param("effects",writeJson(effects)).param("id",run.id()).update();
         } else if (isCliRuntime(effects.get("agentRuntime"))) {
             var stages = agentWorks.stages(run.id());
             var waiting = stages.stream().filter(s -> "WAITING_INPUT".equals(s.status())).findFirst();
@@ -1463,10 +1523,11 @@ public class AssistantExecutionService {
                     }
                 }
             }
-            jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+            jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                     .param("effects", writeJson(effects)).param("id", run.id()).update();
         }
-        var changed = jdbc.sql("update assistant_run set status = 'SUCCEEDED', result_summary = :summary, finished_at = :now where id = :id and status = 'RUNNING'")
+        var changed = jdbc.sql("update assistant_run set status = 'SUCCEEDED', result_summary = :summary, finished_at = :now, gateway_token='',active_tool=null,"+
+                ExecutionLeases.RELEASE+" where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("summary", safeSummary).param("now", Instant.now()).param("id", run.id()).update();
         if (changed == 0) return;
         jdbc.sql("update assistant_plan set status = 'COMPLETED', summary = :summary where id = :id")
@@ -1486,7 +1547,8 @@ public class AssistantExecutionService {
 
     private void failRun(RunResponse run, RuntimeException exception) {
         var failure = exception.getMessage() == null ? "执行失败" : exception.getMessage();
-        var changed = jdbc.sql("update assistant_run set status = 'FAILED', result_summary = :message, finished_at = :now where id = :id and status in ('QUEUED', 'RUNNING')")
+        var changed = jdbc.sql("update assistant_run set status = 'FAILED', result_summary = :message, finished_at = :now, gateway_token='',active_tool=null,"+
+                ExecutionLeases.RELEASE+" where id=:id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("message", failure).param("now", Instant.now()).param("id", run.id()).update();
         if (changed == 0) return;
         jdbc.sql("update assistant_plan set status = 'FAILED' where id = :id")
@@ -1577,7 +1639,7 @@ public class AssistantExecutionService {
     private void persistCompactCompletedEffects(String runId, Map<String, Object> effects) {
         var compact = new LinkedHashMap<String, Object>();
         effects.forEach((key, value) -> compact.put(key, compactObservationValue(value, 0)));
-        jdbc.sql("update assistant_run set effects_json = :effects where id = :id")
+        jdbc.sql("update assistant_run set effects_json = :effects where id = :id and status='RUNNING'"+ExecutionLeases.LIVE).param("lease",leases.token())
                 .param("effects", writeJson(compact)).param("id", runId).update();
     }
 
@@ -1982,8 +2044,7 @@ public class AssistantExecutionService {
     }
 
     private boolean isCanceled(String runId) {
-        return "CANCELED".equals(jdbc.sql("select status from assistant_run where id = :id")
-                .param("id", runId).query(String.class).single());
+        return Thread.currentThread().isInterrupted() || !leases.active(runId,leases.token(),false);
     }
 
     public RunResponse get(String id) {
@@ -2008,14 +2069,15 @@ public class AssistantExecutionService {
             return run;
         }
         var message = "已中断，后续步骤不会继续。已完成的修改会保留，正在提交的操作可能仍会完成。";
-        var changed = jdbc.sql("update assistant_run set status = 'CANCELED', result_summary = :message, finished_at = :now where id = :id and status in ('QUEUED', 'RUNNING', 'WAITING_CONFIRMATION')")
+        var changed = jdbc.sql("update assistant_run set status='CANCELED', result_summary=:message,finished_at=:now,gateway_token='',active_tool=null,"+
+                ExecutionLeases.RELEASE+" where id=:id and status in ('QUEUED','RUNNING','WAITING_CONFIRMATION')")
                 .param("message", message)
                 .param("now", Instant.now())
                 .param("id", id)
                 .update();
         if (changed == 0) return get(id);
         jdbc.sql("update assistant_plan set status = 'CANCELED' where id = :id").param("id", run.planId()).update();
-        jdbc.sql("update assistant_plan_step set status = 'CANCELED' where plan_id = :id and status = 'PENDING'")
+        jdbc.sql("update assistant_plan_step set status='CANCELED' where plan_id=:id and status in ('PENDING','RUNNING')")
                 .param("id", run.planId()).update();
         var effects = readEffects(id);
         var workflowRunId = Objects.toString(effects.get("workflowRunId"), "");
@@ -2510,8 +2572,9 @@ public class AssistantExecutionService {
                 citations.stream().map(CitationRequest::id).filter(id -> !id.isBlank()).toList(), citations);
         var pptSkill = "PPTX".equals(format) ? "guizang-huawei-style-c"
                 : "HTML_SLIDES".equals(format) ? "frontend-slides" : null;
-        var created = deliverables.create(new CreateRequest(projectId, null, title, "由 Agent 基于可追溯资料生成",
+        var rendered = deliverables.render(new CreateRequest(projectId, null, title, "由 Agent 基于可追溯资料生成",
                 format, pptSkill, true, "IEEE", List.of(section)));
+        var created = leases.persist(()->deliverables.saveRendered(rendered));
         var outputs = effects.get("deliverables") instanceof List<?> values
                 ? new ArrayList<>(values.stream().filter(Map.class::isInstance)
                     .map(value -> (Map<String, Object>) value).toList())

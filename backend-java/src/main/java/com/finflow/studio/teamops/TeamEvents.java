@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.ActorContext;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -15,7 +16,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 
-/** A short transaction serializes writes within one tenant. Never hold it while calling a worker. */
+/** Directory and cross-aggregate commands take an exclusive tenant guard. Never call a worker under it. */
 @Service
 @Transactional(propagation = Propagation.MANDATORY)
 public class TeamEvents {
@@ -28,6 +29,20 @@ public class TeamEvents {
     }
 
     public String begin(String tenant, String requestId, Object request) {
+        return begin(tenant,requestId,request,null);
+    }
+
+    // Only standalone task actions that cannot change another task's eligibility. The tenant
+    // KEY SHARE lock excludes existing FOR UPDATE writers (including membership changes) but
+    // allows other tasks to finish and bump the non-key revision. H2 keeps the exclusive guard.
+    String beginTask(String tenant, String requestId, Object request, String task) {
+        boolean postgres = Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection ->
+                "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())
+                && connection.getTransactionIsolation()==java.sql.Connection.TRANSACTION_READ_COMMITTED));
+        return begin(tenant,requestId,request,postgres ? task : null);
+    }
+
+    private String begin(String tenant, String requestId, Object request, String task) {
         if (!ActorContext.isBound()) throw new SecurityException("请先登录");
         if (requestId == null || requestId.isBlank() || requestId.length() > 128) {
             throw new IllegalArgumentException("缺少有效的请求编号");
@@ -37,21 +52,31 @@ public class TeamEvents {
                 select 1 from team_member where tenant_id=? and username=? and enabled=true
                 """,tenant,actor).isEmpty()) throw TeamDirectory.denied();
         String hash = digest(request.getClass().getName() + "\n" + json.writeValueAsString(request));
-        if (db.queryForList("select revision from team_tenant where id=? for update", tenant).isEmpty()) {
+        String lock = task==null ? "for update" : "for key share";
+        if (db.queryForList("select revision from team_tenant where id=? " + lock, tenant).isEmpty()) {
             throw new com.finflow.studio.auth.AccessDeniedException("组织不可用");
         }
-        var previous = db.query("""
-                select aggregate_id,request_hash from team_event where tenant_id=? and actor=? and request_id=?
-                """, (rs, n) -> {
-            if (!rs.getString(2).equals(hash)) throw new IllegalStateException("同一请求编号不能用于不同操作");
-            return rs.getString(1);
-        }, tenant, actor, requestId);
-        if (!previous.isEmpty()) return previous.getFirst();
+        if (task!=null) {
+            // Current state and permission checks run in fresh statements after the row lock.
+            if (db.queryForList("select 1 from team_task where tenant_id=? and id=? for no key update",
+                    tenant,task).isEmpty()) throw TeamDirectory.denied();
+        } else {
+            var previous = replay(tenant,actor,requestId,hash);
+            if (previous!=null) return previous;
+        }
         var event = UUID.randomUUID().toString();
-        db.update("""
+        String conflict = task==null ? "" : " on conflict (tenant_id,actor,request_id) do nothing";
+        int inserted = db.update("""
                 insert into team_event(id,tenant_id,actor,kind,aggregate_id,action,details,request_id,request_hash,created_at)
                 values (?,?,?,'','','','{}',?,?,?)
-                """, event, tenant, actor, requestId, hash, java.sql.Timestamp.from(Instant.now()));
+                """ + conflict, event, tenant, actor, requestId, hash, java.sql.Timestamp.from(Instant.now()));
+        if (inserted==0) {
+            // Concurrent requests may name different tasks. The unique key arbitrates across
+            // rows, and the next READ COMMITTED statement sees the winner's committed hash.
+            var previous = replay(tenant,actor,requestId,hash);
+            if (previous==null) throw new IllegalStateException("操作冲突，请重试");
+            return previous;
+        }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void beforeCommit(boolean readOnly) {
                 if (db.queryForObject("select kind from team_event where tenant_id=? and id=?", String.class, tenant, event).isBlank())
@@ -61,6 +86,16 @@ public class TeamEvents {
         return null;
     }
 
+    private String replay(String tenant, String actor, String requestId, String hash) {
+        var previous = db.query("""
+                select aggregate_id,request_hash from team_event where tenant_id=? and actor=? and request_id=?
+                """, (rs,n) -> {
+            if (!rs.getString(2).equals(hash)) throw new IllegalStateException("同一请求编号不能用于不同操作");
+            return rs.getString(1);
+        },tenant,actor,requestId);
+        return previous.isEmpty() ? null : previous.getFirst();
+    }
+
     public void emit(String tenant, String requestId, String kind, String aggregateId, String action,
                      Object details, Collection<String> recipients) {
         if (!ActorContext.isBound()) throw new SecurityException("请先登录");
@@ -68,11 +103,7 @@ public class TeamEvents {
         String event = db.queryForObject("""
                 select id from team_event where tenant_id=? and actor=? and request_id=? and kind=''
                 """, String.class, tenant, actor, requestId);
-        db.update("""
-                update team_event set kind=?,aggregate_id=?,action=?,details=?,
-                change_revision=case when ?='task' then (select revision+1 from team_tenant where id=?) end
-                where tenant_id=? and id=?
-                """, kind, aggregateId, action, json.writeValueAsString(details), kind, tenant, tenant, event);
+        String payload = json.writeValueAsString(details);
         Instant now = Instant.now();
         var receivers = recipients.stream().filter(s -> s != null && !s.isBlank() && !s.equals(actor)).distinct().toList();
         if (!receivers.isEmpty()) {
@@ -91,6 +122,13 @@ public class TeamEvents {
             int changed = Set.of("tenant","project","unit","member").contains(kind) ? 1 : 0;
             db.update("update team_tenant set revision=revision+1,directory_revision=directory_revision+? where id=?",changed,tenant);
         }
+        // Allocate the revision *before* reading it. Concurrent task writers serialize only
+        // this final section, so committed change cursors cannot skip a slower transaction.
+        db.update("""
+                update team_event set kind=?,aggregate_id=?,action=?,details=?,
+                change_revision=case when ?='task' then (select revision from team_tenant where id=?) end
+                where tenant_id=? and id=?
+                """, kind, aggregateId, action, payload, kind, tenant, tenant, event);
     }
 
     // Under the ACCEPT lock. One batch shares the acceptance revision. The event

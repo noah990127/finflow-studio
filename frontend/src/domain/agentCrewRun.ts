@@ -12,21 +12,30 @@ export type RunSummary = {
 
 export type WorkTarget = { tenantId: string; taskId: string; version: number; title: string }
 export type WorkSource = { id: string; version: number; name: string }
+export const maxCrewSources = 4
+type SourceRef = Pick<WorkSource, 'id' | 'version'>
+export type WorkBatch = {
+  sources: SourceRef[]
+  inputs: { name: string; version: number; checksum: string; text: string }[]
+  comparison: string
+}
 export type TeamReportProject = {
   tenantId: string; tenantName: string; projectId: string; projectName: string; version: number; access: 'MEMBER' | 'MANAGE'
 }
 export const teamReportTools = ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks'] as const
 export type TeamReportTool = typeof teamReportTools[number]
 export type TeamReport = Omit<TeamReportProject, 'tenantName' | 'projectName'> & { tool: TeamReportTool }
-export type WorkOptions = { source?: WorkSource; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
+export type WorkOptions = { source?: WorkSource; sources?: WorkSource[]; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
 type WorkRequest = {
-  source?: Pick<WorkSource, 'id' | 'version'>
+  source?: SourceRef
+  sources?: SourceRef[]
   report?: TeamReport
   target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT' }
 }
 export type WorkReport = WorkRequest & {
   context?: string
   sourceText?: string
+  batch?: WorkBatch
   receipt?: { projectName: string; label: string; summary: string; traceId: string }
   phase: string
   log: string[]
@@ -52,6 +61,25 @@ export function canSubmitWord(current?: WorkTarget, run?: CrewRun) {
 }
 
 export const crewInputLimit = 12000
+
+const reportBriefs: Record<TeamReportTool, [string, string]> = {
+  'team.get_weekly_report': ['整理周报', '按项目统计注明周期，分开列出已验收成果、在办事项、阻塞和下周建议。没有基线时不要推断环比。'],
+  'project.get_objective_risks': ['梳理目标风险', '按目标列出实际值、目标值、证据缺口和需要决定的事项。把任务完成度与业务指标分开。'],
+  'team.get_overview': ['准备项目简报', '先列出需要负责人决策或协调的事项，再用项目统计说明进展、阻塞和待验收情况。'],
+}
+
+// Text only. The user reviews the edited task before starting. Never infer grants from a suggestion.
+export function suggestCrewBrief(text: string, count: number, tool: TeamReportTool | undefined, team: boolean) {
+  const [label, instruction] = count > 1
+    ? ['核对多份资料', '按资料编号列出差异和待确认项。引用已有的同名列统计，注明差额方向。单位、范围或口径不一致时不要直接比较。']
+    : tool ? reportBriefs[tool]
+    : team ? ['对照验收标准', '按验收标准逐项写明交付内容、依据和缺口。没有证据的部分标为待确认，不要代替验收人判定通过。']
+    : count ? ['提炼资料要点', '先给出结论，再列依据、疑点和下一步建议。保留原文的关键数字、单位和适用范围。']
+    : ['整理行动项', '从任务文字中提取决定和行动项，列出已有的负责人、期限和交付要求。缺失信息标为待确认。']
+  const next = text ? text + '\n\n' + instruction : instruction
+  if (text.includes(instruction) || next.length > crewInputLimit) return
+  return { label, next }
+}
 export function prepareCrewRun(members: Crew[], text: string, options?: WorkOptions) {
   const input = text.trim()
   if (!input || text.length > crewInputLimit || input.includes('\0')
@@ -60,7 +88,7 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
     || members.some(m => !m.id || !Number.isSafeInteger(m.version) || m.version < 1)) return
   const command = { members: members.map(({ id, version }) => ({ id, version })), input }
   if (!options) return command
-  const { source, target, autoSubmit, report } = options
+  const { source, sources, target, autoSubmit, report } = options
   const work: WorkRequest = {}
   if (report) {
     const { tenantId, projectId, version, access, tool } = report
@@ -69,10 +97,13 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
       || (target && target.tenantId !== tenantId)) return
     work.report = { tenantId, projectId, version, access, tool }
   }
-  if (source) {
-    if (!source.id || !validVersion(source.version)) return
-    work.source = { id: source.id, version: source.version }
-  }
+  if (source && sources) return
+  const files = sources ?? (source ? [source] : [])
+  if (files.length > maxCrewSources || files.some(item => !item?.id?.trim() || item.id.length > 64 || !validVersion(item.version))
+    || new Set(files.map(item => item.id)).size !== files.length || (files.length > 1 && autoSubmit)) return
+  const refs = files.map(({ id, version }) => ({ id, version }))
+  if (refs.length === 1) work.source = refs[0]
+  if (refs.length > 1) work.sources = refs
   if (target) {
     if (!target.tenantId || !target.taskId || !validVersion(target.version)) return
     work.target = { tenantId: target.tenantId, taskId: target.taskId, version: target.version,

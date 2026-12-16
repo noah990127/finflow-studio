@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.*;
         "finflow.worker.base-url=http://127.0.0.1:1", "finflow.storage.root=./target/agent-work-test-storage"
 })
 class AgentWorkServiceTest {
+    @Autowired ExecutionLeases leases;
     @Autowired AgentWorkService works;
     @Autowired ProjectService projects;
     @Autowired AssistantService assistant;
@@ -83,8 +84,8 @@ class AgentWorkServiceTest {
             values (:id, :session, :id, '经营分析', '', 1, 'hash', 'READ_ONLY', 'RUNNING', '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'AUTO')
             """).param("id", id).param("session", session.id()).update();
         jdbc.sql("""
-            insert into assistant_run(id, session_id, plan_id, idempotency_key, trace_id, status, created_at, gateway_token)
-            values (:id, :session, :id, :id, :id, 'RUNNING', CURRENT_TIMESTAMP, 'test-token')
+            insert into assistant_run(id, session_id, plan_id, idempotency_key, trace_id, status, created_at, gateway_token,lease_token,lease_until)
+            values (:id, :session, :id, :id, :id, 'RUNNING', CURRENT_TIMESTAMP, 'test-token',:id,current_timestamp + interval '600' second)
             """).param("id", id).param("session", session.id()).update();
         return id;
     }
@@ -107,8 +108,10 @@ class AgentWorkServiceTest {
             assertThat(jdbc.sql("select effects_json from assistant_run where id=:id").param("id", run).query(String.class).single())
                     .contains("browserFinalizationTask", "original-task");
             org.mockito.Mockito.when(mock.status("original-task")).thenReturn(Map.of("procedureState", "PUBLISHED", "savedProcedure", Map.of("definitionId", "definition")));
-            org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution, "finishRun", execution.get(run),
-                    "model claims completion", new java.util.LinkedHashMap<String, Object>(Map.of("browserFinalizationTask", "original-task")));
+            try (var call=leases.callback(run,"test-token",false)) {
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution, "finishRun", execution.get(run),
+                        "model claims completion", new java.util.LinkedHashMap<String, Object>(Map.of("browserFinalizationTask", "original-task")));
+            }
             assertThat(jdbc.sql("select result_summary from assistant_run where id=:id").param("id", run).query(String.class).single())
                     .contains("固定工序已整理并发布").doesNotContain("model claims completion");
             assertThat(jdbc.sql("select effects_json from assistant_run where id=:id").param("id", run).query(String.class).single())
@@ -305,7 +308,9 @@ class AgentWorkServiceTest {
         var run=seed(project.id());
         jdbc.sql("insert into assistant_plan_step(id,plan_id,step_order,tool_name,tool_mode,title,description,arguments_json,risk_level,requires_confirmation,status,error_detail) values(:id,:plan,1,'browser.delegate','WRITE','执行浏览器任务','','{}','READ_ONLY',false,'FAILED','附件版本无法读取，未启动浏览器操作')")
                 .param("id",UUID.randomUUID().toString()).param("plan",run).update();
-        assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution,"finishRun",execution.get(run),"",new java.util.LinkedHashMap<String,Object>()))
-                .hasMessageContaining("执行浏览器任务失败","附件版本无法读取");
+        try (var call=leases.callback(run,"test-token",false)) {
+            assertThatThrownBy(()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(execution,"finishRun",execution.get(run),"",new java.util.LinkedHashMap<String,Object>()))
+                    .hasMessageContaining("执行浏览器任务失败","附件版本无法读取");
+        }
     }
 }

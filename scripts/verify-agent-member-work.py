@@ -27,6 +27,8 @@ helper, web = crew["helper"], crew["web"]
 button, get, dialog = crew["button"], crew["get"], crew["dialog"]
 MEMBER = "核对助理"
 DUTY = "用简洁中文列出核对结论和需要确认的事项，只写有依据的信息。"
+RECONCILE = "直接输出一句“资料 2 合计 ... 减资料 1 合计 ...，差额 ...”。从同名列核对结果中复制结论。无需再计算或调用工具。"
+COMPARISON = "请按以下格式用一句话报告核对结果，直接引用同名列核对结果，不需要再计算。格式为「资料 1 合计…，资料 2 合计…，差额…。」"
 FILE = "private-amounts.csv"
 GOAL = "依据个人文件的统计结果，报告采购金额。"
 PRIVATE = "LOCAL-ONLY-" + secrets.token_hex(6)
@@ -34,7 +36,7 @@ PRIVATE = "LOCAL-ONLY-" + secrets.token_hex(6)
 
 def denied(response):
     assert response.status in (400, 403, 404), (urlsplit(response.url).path, response.status)
-    assert all(secret.encode() not in response.body() for secret in (PRIVATE, GOAL, DUTY))
+    assert all(secret.encode() not in response.body() for secret in (PRIVATE, GOAL, DUTY, RECONCILE))
 
 
 def download(page, link):
@@ -68,6 +70,45 @@ def authorize_counts(page, desk, args, tag):
     if tag == "SUBMIT":
         choice.select_option("")
         expect(desk.get_by_label("自动提交验收", exact=True)).not_to_be_checked()
+
+
+def quotes_difference(text, value):
+    # 1.25 must not match the bill's 51.25, or the opposite sign.
+    return re.search(r"(?<![\d.−-])" + re.escape(value) + r"(?!\d)", text) is not None
+
+
+def add_tables(page, lead, project, session):
+    rows = []
+    for name, value in (("estimate.csv", "50.00"), ("settled.csv", "51.25")):
+        body = ("category,amount\nservices," + value + "\n").encode()
+        result = page.request.post(f"/api/projects/{project}/files",
+                                   multipart={"file": dict(name=name, mimeType="text/csv", buffer=body)})
+        assert result.status == 202, result.status
+        file = result.json()
+        rows.append(file["id"])
+        denied(lead.request.get(f"/api/files/{file['id']}/download"))
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        choices = page.request.get(f"/api/assistant/sessions/{session}/crew-runs/sources").json()
+        if all(any(item["id"] == row for item in choices) for row in rows):
+            return
+        time.sleep(0.5)
+    raise AssertionError("Second and third CSV failed to parse")
+
+
+def choose_pair(desk, primary, secondary):
+    desk.get_by_label("选择授权资料", exact=True).select_option(label=primary + " · 第 1 版")
+    extra = desk.get_by_label("添加对照资料", exact=True)
+    extra.select_option(label=secondary + " · 第 1 版")
+    rows = desk.get_by_label("本次授权资料", exact=True).get_by_role("listitem")
+    expect(rows).to_have_count(2)
+    expect(rows.nth(0)).to_contain_text(primary)
+    expect(rows.nth(1)).to_contain_text(secondary)
+    expect(desk.get_by_label("自动提交验收", exact=True)).not_to_be_visible()
+    button(desk, "移除资料 2").click()
+    expect(rows).to_have_count(1)
+    extra.select_option(label=secondary + " · 第 1 版")
+    expect(rows).to_have_count(2)
 
 
 def start_and_check(page, lead, args, tag):
@@ -108,6 +149,23 @@ def start_and_check(page, lead, args, tag):
         print("PASS " + tag + " explicit project tool, aggregate-only result and private receipt", flush=True)
     else:
         assert not work.get("report") and not work.get("receipt")
+    if args.check_multiple_sources and tag != "SUBMIT":
+        batch = work["batch"]
+        assert command["work"]["sources"] == batch["sources"] and not command["work"].get("source")
+        assert len(batch["inputs"]) == len(batch["sources"]) == 2
+        assert all(item["version"] == 1 and item["checksum"].startswith("sha256:") for item in batch["inputs"])
+        difference = "7.25" if tag == "personal" else "1.25"
+        assert "差额 " + difference in batch["comparison"]
+        assert quotes_difference(result["outputs"][-1], difference), "AI answer omitted or changed the exact difference"
+        expect(desk.locator(".crew-material")).to_have_count(2)
+        desk.locator(".crew-compare summary").click()
+        expect(desk.locator(".crew-compare")).to_contain_text("差额 " + difference)
+        desk.locator(".crew-material summary").first.click()
+        expect(desk.locator(".crew-material").first).to_contain_text(batch["inputs"][0]["checksum"])
+        crew["check_view"](page, tag + "-sources", args.screenshots)
+        print("PASS " + tag + " versioned multi-source reconciliation and scoped input receipts", flush=True)
+    else:
+        assert not work.get("batch")
     output = work["output"]
     artifact = route + "/artifact"
     link = desk.get_by_role("link", name="下载 Word", exact=True)
@@ -144,13 +202,15 @@ def personal_work(page, lead, args):
     composer = page.get_by_label("向 Agent 发送消息", exact=True)
     expect(composer).to_have_value(GOAL)
     session = crew["unsent"](page, source["projectId"])
+    if args.check_multiple_sources:
+        add_tables(page, lead, source["projectId"], session)
     composer.press("Control+End")
     composer.press("Shift+Enter")
     page.keyboard.insert_text("@")
     picker = dialog(page, "AI 成员")
     button(picker, "自定义成员").click()
     picker.get_by_label("成员名称", exact=True).fill(MEMBER)
-    picker.get_by_label("职责", exact=True).fill(DUTY)
+    picker.get_by_label("职责", exact=True).fill(RECONCILE if args.check_multiple_sources else DUTY)
     button(picker, "保存并选中").click()
     button(picker, "使用所选成员").click()
     desk = dialog(page, "AI 成员协作")
@@ -159,12 +219,19 @@ def personal_work(page, lead, args):
     tools.check()
     select = desk.get_by_label("选择授权资料", exact=True)
     expect(select.locator("option:checked")).to_have_text("仅用任务文字")
-    select.select_option(label=f"{FILE} · 第 {ref['version']} 版")
+    if args.check_multiple_sources:
+        choose_pair(desk, FILE, "estimate.csv")
+        desk.get_by_label("协作任务", exact=True).fill(COMPARISON)
+    else:
+        select.select_option(label=f"{FILE} · 第 {ref['version']} 版")
     authorize_counts(page, desk, args, "personal")
     route, command, work, _ = start_and_check(page, lead, args, "personal")
     assert route.startswith(f"/api/assistant/sessions/{session}/crew-runs/")
-    assert command["source"] == ref and not command.get("target")
-    assert not work["submitted"] and "合计 42.75" in work["sourceText"]
+    assert not command.get("target") and not work["submitted"]
+    if args.check_multiple_sources:
+        assert command["sources"][0] == ref and "合计 42.75" in work["batch"]["inputs"][0]["text"]
+    else:
+        assert command["source"] == ref and "合计 42.75" in work["sourceText"]
     assert PRIVATE in page.request.get(f"/api/files/{source['id']}/download").text()
     assert work["output"]["projectId"] == source["projectId"]
     denied(lead.request.get(f"/api/assistant/sessions/{session}/crew-runs/sources"))
@@ -179,9 +246,11 @@ def personal_work(page, lead, args):
 def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     base = "/api/teamops/" + tenant
     title = "复核验收清单 " + mode
+    comparison = args.check_multiple_sources and mode == "REVIEW"
+    description = "复核预算与实收明细的金额差异。" if comparison else "项目共三份报告，已核对两份，另一份待确认。"
+    criteria = "引用两张表的合计与差额，并注明资料编号。" if comparison else "概述已核对的报告和待确认项"
     task = admin.call(base + "/tasks", helper["approved"](
-        title=title, description="项目共三份报告，已核对两份，另一份待确认。",
-        criteria="概述已核对的报告和待确认项", priority="P1", owner="alice", unitId="", projectId=project,
+        title=title, description=description, criteria=criteria, priority="P1", owner="alice", unitId="", projectId=project,
         dueAt=(datetime.now(UTC) + timedelta(days=2)).isoformat()))["task"]
     assert task["status"] == "PENDING_CLAIM"
     task_path = base + "/tasks/" + task["id"]
@@ -201,11 +270,31 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     expect(detail).to_contain_text(title)
     button(detail, "委派 AI 成员").click()
     editor = dialog(page, "AI 成员")
-    button(editor, "选择 " + MEMBER).click()
+    if args.check_multiple_sources and mode == "SUBMIT":
+        # Restore the general-purpose role before exercising automatic submission without files.
+        button(editor, "编辑 " + MEMBER).click()
+        expect(editor.get_by_label("职责", exact=True)).to_have_value(RECONCILE)
+        editor.get_by_label("职责", exact=True).fill(DUTY)
+        button(editor, "保存并选中").click()
+    else:
+        button(editor, "选择 " + MEMBER).click()
     button(editor, "使用所选成员").click()
     desk = dialog(page, "AI 成员协作")
     auto = desk.get_by_label("自动提交验收", exact=True)
     expect(auto).not_to_be_checked()
+    if args.check_multiple_sources and mode == "REVIEW":
+        choose_pair(desk, "estimate.csv", "settled.csv")
+        instruction = desk.get_by_label("协作任务", exact=True)
+        original_task = instruction.input_value().strip()
+        assert original_task
+        guide = button(desk, "补充要求 · 核对多份资料")
+        expect(guide).to_be_enabled()
+        guide.click()
+        expect(guide).not_to_be_visible()
+        after = instruction.input_value()
+        assert after.startswith(original_task) and "同名列" in after[len(original_task):]
+        expect(desk.locator('input[aria-label="自动提交验收"]:checked')).to_have_count(0)
+        instruction.fill(COMPARISON)
     authorize_counts(page, desk, args, mode)
     if mode == "SUBMIT":
         auto.check()
@@ -225,11 +314,14 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     assert lead.request.get(attention).json()["total"] == 0
     queue = page.request.get(attention).json()
     assert queue["total"] == (1 if mode == "REVIEW" else 0)
-    assert all(value not in str(queue) for value in (PRIVATE, DUTY, FILE, work["output"]["resourceId"]))
+    assert all(value not in str(queue) for value in (PRIVATE, DUTY, RECONCILE, FILE, work["output"]["resourceId"]))
     assert PRIVATE not in str(current)
     with ZipFile(BytesIO(original)) as doc:
         body = doc.read("word/document.xml")
-        assert all(secret.encode() not in body for secret in (PRIVATE, FILE, GOAL, DUTY))
+        assert all(secret.encode() not in body for secret in (PRIVATE, FILE, GOAL, DUTY, RECONCILE))
+        if args.check_multiple_sources and mode == "REVIEW":
+            text = "".join(ElementTree.fromstring(body).itertext())
+            assert quotes_difference(text, "1.25"), "Shared Word omitted the quoted difference"
 
     if mode == "REVIEW":
         assert current["task"]["status"] == "IN_PROGRESS" and not any(h.get("attachment") for h in current["history"])
@@ -278,7 +370,11 @@ def team_work(page, lead, admin, peer, tenant, project, source, mode, args):
     assert event["actor"] == "alice" and attachment["format"] == "docx"
     assert attachment["sizeBytes"] == len(original) and attachment["checksum"] == work["output"]["checksum"]
     assert all(secret not in str(shared) for secret in (
-        source["id"], source["projectId"], work["output"]["resourceId"], work["output"]["projectId"], PRIVATE, DUTY))
+        source["id"], source["projectId"], work["output"]["resourceId"], work["output"]["projectId"], PRIVATE, DUTY, RECONCILE))
+    if args.check_multiple_sources and mode == "REVIEW":
+        for row in work["batch"]["sources"]:
+            assert row["id"] not in str(shared)
+            denied(lead.request.get("/api/files/" + row["id"] + "/download"))
     evidence = task_path + "/evidence/" + str(event["version"])
     denied(peer.request.get(evidence))
     denied(lead.request.get(route + "/artifact"))
@@ -309,11 +405,12 @@ def calculator(admin):
     project = admin.call("/api/projects", dict(name="计算核验", description=""), 201)
     session = admin.call("/api/assistant/sessions", dict(projectId=project["id"], title="计算核验"), 201)
     runs = "/api/assistant/sessions/" + session["id"] + "/crew-runs"
-    duty = '首次请仅输出 <tool>{"op":"sum","values":[23,28]}</tool>，收到工具结果后只输出实际工具结果。'
+    duty = ('首次只输出工具调用。输入为3和6时，正确格式为 <tool>{"op":"sum","values":[3,6]}</tool>。'
+            '按本次任务填写实际数字。收到工具结果后仅报告合计。')
     member = admin.call("/api/assistant/crews", dict(name="合计审核", version=0,
                         roles=[dict(name="合计审核", instructions=duty)]))
     ref = dict(id=member["id"], version=member["version"])
-    for goal, label, answer in (("采购清单中 23 和 28 两项支出的金额合计。", "合计", "51"),
+    for goal, label, answer in (("调用合计工具核对采购清单中的两笔支出 23 和 28。禁止心算，请先返回工具请求。", "合计", "51"),
                                 ("计算 7 占 16 的百分比。", "比例百分比", "43.75%")):
         request = dict(members=[ref], work={}, input=goal, requestId=secrets.token_hex(16))
         row = admin.call(runs, request)
@@ -322,7 +419,7 @@ def calculator(admin):
             time.sleep(0.4)
             row = admin.call(runs + "/" + row["id"])
         assert row["status"] == "SUCCEEDED", (row["status"], row.get("error"))
-        assert any(label + "　" + answer in entry for entry in row["work"]["log"])
+        assert any(label + "　" + answer in entry for entry in row["work"]["log"]), f"Missing verified {label} tool receipt"
         assert row["work"]["output"]["version"] == 1 and answer in row["outputs"][-1]
     print("PASS real model calculator call, tool response and direct percentage calculation", flush=True)
 
@@ -354,6 +451,7 @@ def main():
     parser.add_argument("--worker-url", required=True, help="Local Worker URL, e.g. http://127.0.0.1:17494")
     parser.add_argument("--model-url", required=True, help="Loopback model in that Worker, e.g. http://127.0.0.1:17493/v1")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--check-multiple-sources", action="store_true", help="Check personal and team file comparisons")
     parser.add_argument("--check-project-tools", action="store_true", help="Also verify scoped project tools and receipts")
     parser.add_argument("--check-calculator", action="store_true", help="Also require model/tool round-trip and percentage")
     args = parser.parse_args()

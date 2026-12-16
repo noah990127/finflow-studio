@@ -217,6 +217,9 @@ public class KnowledgeService {
     @Transactional
     public void delete(String resourceId) {
         get(resourceId);
+        // Same lock order as spreadsheet publication. Do not delete the source under a new manifest.
+        jdbc.sql("select id from file_resource where id=:id for update")
+                .param("id",resourceId).query(String.class).single();
         var locations = jdbc.sql("select storage_path from file_version where resource_id = :id")
                 .param("id", resourceId).query(String.class).list();
         var derivedLocations = jdbc.sql("select storage_path from spreadsheet_conversion_part where resource_id = :id")
