@@ -1,14 +1,59 @@
 # 内网 Agent 接入 TeamOps
 
-把 `scripts/teamops_bridge/` 复制到内网 Agent 的 Python 导入路径下。常规接入和群配对仅依赖 Python 3.11+ 标准库。可选的聊天片段转交还需 `cryptography`。Java 端先按[企业接入说明](teamops-enterprise.md)配置租户、授权、员工和项目映射，并为内网 Agent 开通工作台的 HTTPS 地址。
+企业适配器保存在 Studio 工作树之外。把 `scripts/teamops_bridge/` 打成独立 wheel，安装到该适配器自己的 Python 环境中。常规接入和群配对仅依赖 Python 3.11+ 标准库。可选的聊天片段转交还需 `cryptography`。Java 端先按[企业接入说明](teamops-enterprise.md)配置租户、授权、员工和项目映射，并为内网 Agent 开通工作台的 HTTPS 地址。
 
-**交给内网 Agent 的工作**有三项。可以按需单独启用。
+**交给内网 Agent 的工作**有三项。仅同步输入时只需第一项，启用外发时同时实现后两项。
 
 1. 验证上游身份、事件签名、权限和会议授权，读取获准的数据，按下文将每条事件转成 `dict`。由内网服务持久保存上游游标和待确认事件。
 2. 有外发需求时实现同步函数 `deliver(job) -> Receipt`，调用公司批准的发信或建单接口。独立配置上游凭证、超时和幂等措施。
 3. 实现只读核对函数 `lookup(idempotency_key) -> Receipt`，遇到无法确定的结果转人工。内部接口和 WeTask MCP 工具名由内网人员按实际清单选择。
 
 工作台处理用户审批、租约、回执和任务状态。SDK 不启动定时器、不监听网络端口、不自行登录企业系统。不要给模型开放桥接令牌、任意 HTTP 请求、发送或核对权限。
+
+## 独立安装与升级
+
+在干净的产品源码目录用 Python 3.11+、setuptools 68+ 和 wheel 构建。以下命令使用事先准备的构建工具，禁用下载。运行前将 `BRIDGE_RELEASE` 设为仓库外本次发布独占的空目录，`BRIDGE_VENV` 设为仓库外的新虚拟环境路径。正式发布应由可信构建系统签发制品清单，并在安装端核对批准的摘要。
+
+```sh
+python3 -m pip wheel --no-index --no-deps --no-build-isolation -w "$BRIDGE_RELEASE" ./scripts/teamops_bridge
+sha256sum "$BRIDGE_RELEASE"/databuddy_teamops_bridge-*.whl
+python3 -m venv "$BRIDGE_VENV"
+"$BRIDGE_VENV/bin/python" -I -m pip install --no-index --no-deps "$BRIDGE_RELEASE"/databuddy_teamops_bridge-*.whl
+"$BRIDGE_VENV/bin/python" -I -m teamops_bridge contract
+```
+
+Windows 使用虚拟环境下的 `Scripts\python.exe`。需要聊天转交时另外从获批软件源安装 `cryptography`。请勿使用可编辑安装、长期引用源码路径或直接编辑已安装包。内网的 WeTask MCP、Outlook、受信 WeLink 事件服务分别保留自己的程序、依赖、凭证、上游游标与幂等记录。员工电脑的 WeLink CLI 仍按[本地助手协议](teamops-welink-cli-intranet.md)运行，服务端不启动员工 CLI。
+
+`contract` 离线返回本包的 `protocol`、`version`、各服务的 `methods`、事件类型及必选和可选字段、外发任务字段、各服务的 `payloadFields` 和回执状态。该命令不读企业配置或领取任务。当前协议为 `teamops-bridge/v1`，包版本为 `1.0.0`。升级时先在新环境确认协议、依赖字段与能力，执行 `status` 和真实场景验收。协议不匹配应停止切换。保留旧版 wheel、虚拟环境与配置，切换时停止旧实例并核对在途回执，避免同时运行两个上游同步器。服务端数据库回退仍按[部署说明](teamops-production.md)进行。
+
+## 内网程序如何迁移
+
+旧的 `Bridge.from_env()` 接口仍可用。将原来散落在产品仓库的厂商 SDK 调用、鉴权、字段映射和事件去重移到内网专用目录的独立服务。该服务主动导入 [v1 接口](../scripts/teamops_bridge/v1.py)。不在配置中指定任意模块、命令或脚本路径。程序负责调度，SDK 每次调用只做明确的一步。
+
+```python
+from teamops_bridge.v1 import Adapter, Receipt, contract
+
+def bind_wetask(studio_tenant_id, deliver, lookup):
+    spec = contract()
+    required = {"ingest", "links", "dispatch_once", "reconcile_page"}
+    if spec["protocol"] != "teamops-bridge/v1" or not required.issubset(spec["providers"]["wetask"]["methods"]):
+        raise RuntimeError("WeTask 适配协议不兼容")
+    client = Adapter(tenant=studio_tenant_id, provider="wetask", deliver=deliver, lookup=lookup)
+    client.ready()
+    return client
+```
+
+`studio_tenant_id` 必须来自企业服务核验过的 Studio 租户映射。SDK 对照本进程的租户和服务配置，错配时在网络请求前拒绝。SDK 无法自行验证厂商账号所属租户，企业服务须独立核实。不同身份使用不同进程和授权范围。
+
+| 调用 | 行为 |
+| --- | --- |
+| `client.ingest(event)` | 将一条已验签、标准化的输入按绑定服务固定送到会议、日程或进度端点。厂商消息不能指定工作台路由。核对返回结果后再提交上游检查点 |
+| `client.links(after="", size=100)` | 仅 WeTask。读取授权任务关联，核对项目、工号和版本 |
+| `client.dispatch_once()` | 仅 WeTask、Outlook。配置外发时必须同时提供同步的 `deliver(job)` 和 `lookup(idempotency_key)`。空队列返回 `None`，否则返回工作台确认的状态。回调签名不合规时不领取任务 |
+| `client.reconcile_page(after="", size=100)` | 可只配置 `lookup`。返回 `sent`、`failed`、`unresolved`、`next_after`。查询异常、无效返回或未知结果只增加待核对数。只补交已核实回执，绝不再次调用 `deliver`。传回 `next_after` 至空字符串，每轮从头重新检查未决项 |
+| `client.pair_group(...)`、`client.share_chat(...)` | 仅 WeLink。签名与下方旧接口相同，保留用户主动分享要求和加密路径 |
+
+没有外发需求时不传两个回调。两种回调均返回 `Receipt`，其证据要求见[领取、外发与核对](#领取外发与核对)。保留原有幂等键，处理超时和下游异常时先对账。不能把 SDK 异常解释为外发失败。内网适配器不得记录凭证、完整请求或工作内容。
 
 ## 部署与连通性
 
@@ -20,17 +65,20 @@
 | TEAMOPS_BRIDGE_TENANT | 工作台租户 ID |
 | TEAMOPS_BRIDGE_PROVIDER | `welink`、`outlook` 或 `wetask` |
 | TEAMOPS_BRIDGE_TOKEN | 该租户对应服务的桥接令牌值，32–512 个字符，无 Bearer 前缀。通过密钥服务注入，不写入仓库、参数或日志 |
+| TEAMOPS_BRIDGE_TOKEN_FILE | 直接令牌的替代方式，填写受保护文件的绝对路径。只读挂载单行 ASCII 令牌，可有末尾换行。与非空 TEAMOPS_BRIDGE_TOKEN 互斥 |
 | TEAMOPS_BRIDGE_CA_FILE | 可选，内部 CA 的 PEM 文件路径。省略时使用系统信任库 |
 
-从仓库根目录执行只读检查。
+从适配器运行环境执行只读检查。
 
 ```sh
-PYTHONPATH=scripts python3 -B -m teamops_bridge status
+"$BRIDGE_VENV/bin/python" -I -m teamops_bridge status
 ```
 
 退出码 0 表示 `GET /internal/teamops/{tenant}/{provider}/ready` 通过。此检查仅验证工作台的地址、TLS 和桥接授权，不领取任务，也不检查上游企业账号。客户端直连、核验证书及主机名，禁用重定向，忽略代理环境变量。每次套接字操作超时 15 秒，单次请求和响应正文分别上限 1 MiB。按部署要求给进程另设运行时限。
 
 ## 三种输入
+
+下例供已在使用 `Bridge` 的适配器维护旧接口。使用 v1 的新程序直接调用 `client.ingest(event)` 即可。
 
 ```python
 from teamops_bridge import Bridge, BridgeError, Receipt
@@ -152,4 +200,10 @@ def reconcile_page(lookup, after=""):
 
 ```sh
 PYTHONPATH=scripts python3 -B -m unittest discover -s scripts/teamops_bridge/tests -v
+```
+
+另在已构建后端的仓库根目录执行独立安装验收。使用上文安装的 wheel、JDK 21 和 OpenSSL。脚本以随机凭据在本机启动隔离的 Spring Boot、HTTPS 和 H2，检查会议与日程重放、审批、超时后只读核对、进度回传与个人和团队页面数据一致性。测试中的厂商事件和回执是合成的，不会发送邮件或连接真实 WeTask。
+
+```sh
+"$BRIDGE_VENV/bin/python" -I -B scripts/teamops_bridge/tests/verify_installed.py
 ```

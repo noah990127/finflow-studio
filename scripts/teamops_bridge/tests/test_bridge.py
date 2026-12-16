@@ -19,6 +19,7 @@ import unittest
 from uuid import uuid4
 
 from teamops_bridge import Bridge, BridgeError, Receipt, transcript_fields
+from teamops_bridge.v1 import Adapter, Reconciliation, contract
 
 
 SCRIPTS = Path(__file__).resolve().parents[2]
@@ -87,6 +88,7 @@ class BridgeTest(unittest.TestCase):
         self.calls = self.server.calls = []
         self.replies = self.server.replies = []
         self.env = {"TEAMOPS_BRIDGE_URL": self.url, "TEAMOPS_BRIDGE_TOKEN": self.server.token,
+                    "TEAMOPS_BRIDGE_TOKEN_FILE": "",
                     "TEAMOPS_BRIDGE_CA_FILE": self.cert, "TEAMOPS_BRIDGE_TENANT": "local",
                     "TEAMOPS_BRIDGE_PROVIDER": "wetask", "HTTPS_PROXY": "http://127.0.0.1:1",
                     "NO_PROXY": ""}
@@ -102,6 +104,116 @@ class BridgeTest(unittest.TestCase):
                                 cwd=SCRIPTS, capture_output=True, timeout=10, env={**self.env, **overrides})
         self.assertNotIn(self.server.token.encode(), result.stdout + result.stderr)
         return result
+
+    def test_v1_keeps_worker_callbacks_and_input_fields_compatible(self):
+        # New optional input fields are fine. Changing a required field or callback payload
+        # breaks independently installed workers and needs a separate compatibility path.
+        spec = contract()
+        self.assertTrue(spec["version"].startswith("1."))
+        self.assertEqual(set(spec["jobFields"]),
+                         {"id", "objectId", "idempotencyKey", "payload", "version", "leaseUntil"})
+        for service, required, optional in (
+            ("welink", set(MEETING), {"projectId", "unitId", "calendarId", "agenda",
+                                       "verifiedHostLines", "verifiedSpeakerLines"}),
+            ("outlook", {"externalId", "organizerEmployeeId", "version", "cancelled"},
+             {"seriesId", "startsAt", "endsAt", "timeZone", "title"}),
+            ("wetask", {"eventId", "externalId", "projectKey", "employeeId", "action", "version", "sourceVersion"},
+             {"reason", "note", "progress", "nextStep", "eta", "evidenceUrl", "noEvidenceReason"}),
+        ):
+            provider = spec["providers"][service]
+            self.assertEqual(set(provider["required"]), required)
+            self.assertTrue(optional.issubset(provider["optional"]))
+            payload = set() if service == "welink" else set(self.job(service)["payload"])
+            self.assertEqual(set(provider["payloadFields"]), payload)
+            for name in provider["methods"]:
+                self.assertTrue(callable(getattr(Adapter, name)))
+
+    def test_contract_is_offline_and_token_file_is_exclusive(self):
+        cli = self.cli("contract", TEAMOPS_BRIDGE_URL="invalid", TEAMOPS_BRIDGE_TOKEN="")
+        self.assertEqual(cli.returncode, 0)
+        spec = json.loads(cli.stdout)
+        self.assertEqual(spec, contract())
+        self.assertEqual(spec["protocol"], "teamops-bridge/v1")
+        self.assertNotIn("dispatch_once", spec["providers"]["welink"]["methods"])
+        self.assertNotIn("lease", spec["jobFields"])
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "protected-token"
+            path.write_bytes((self.server.token + "\r\n").encode())
+            self.assertEqual(self.cli("status", TEAMOPS_BRIDGE_TOKEN_FILE=str(path)).returncode, 1)
+            env = dict(TEAMOPS_BRIDGE_TOKEN="", TEAMOPS_BRIDGE_TOKEN_FILE=str(path))
+            self.assertFalse(self.calls)
+            self.replies.append((200, {"ready": True, "provider": "wetask"}))
+            self.assertEqual(self.cli("status", **env).returncode, 0)
+            for data in (b"", b"x" * 513, b"x" * 64 + b"\n\n", b"x" * 64 + b"\xff"):
+                path.write_bytes(data)
+                self.assertEqual(self.cli("status", **env).returncode, 1)
+            for value in ("relative-secret", work, str(path) + "-missing"):
+                result = self.cli("status", TEAMOPS_BRIDGE_TOKEN_FILE=value, TEAMOPS_BRIDGE_TOKEN="")
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn(value.encode(), result.stderr)
+        self.assertEqual(self.calls, [("GET", PREFIX + "wetask/ready", None)])
+
+    def test_adapter_binds_callbacks_and_rejects_misrouting_before_claim(self):
+        def send(job):
+            return Receipt.sent("WT1")
+
+        async def async_callback(key):
+            return Receipt.failed()
+
+        def generator(key):
+            yield Receipt.failed()
+
+        with self.assertRaises(BridgeError):
+            Adapter(tenant="local", provider="outlook")
+        with self.assertRaises(BridgeError):
+            Adapter(tenant="other", provider="wetask")
+        for handler in (None, lambda: None, async_callback, generator):
+            with self.assertRaises(BridgeError):
+                Adapter(tenant="local", provider="wetask", deliver=send, lookup=handler)
+        adapter = Adapter(tenant="local", provider="wetask")
+        for call in (adapter.dispatch_once, adapter.reconcile_page, lambda: adapter.ingest(MEETING)):
+            with self.assertRaises(BridgeError):
+                call()
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "welink"
+        with self.assertRaises(BridgeError):
+            Adapter(tenant="local", provider="welink", deliver=send, lookup=send)
+        self.assertFalse(self.calls)
+        self.replies.append((200, {"ready": True, "provider": "wetask", "debug": "private"}))
+        self.assertEqual(adapter.ready(), dict(ready=True, provider="wetask"))
+
+    def test_adapter_reconciles_only_verified_outcomes_and_never_resends(self):
+        writes, reads = [], []
+
+        def lookup(key):
+            reads.append(key)
+            if key == "key-1":
+                return Receipt.sent("WT01")
+            if key == "key-2":
+                return Receipt.failed()
+            if key == "key-3":
+                raise TimeoutError(self.server.token)
+            return Receipt.uncertain()
+
+        adapter = Adapter(tenant="local", provider="wetask", deliver=writes.append, lookup=lookup)
+        self.replies.extend([(200, {"job": self.job()}), (200, {"state": "UNCERTAIN"})])
+        self.assertEqual(adapter.dispatch_once(), "UNCERTAIN")
+        self.assertEqual(set(writes[0]), set(contract()["jobFields"]))
+        rows = [dict(id=str(i), lease="private-" + str(i), idempotencyKey="key-" + str(i),
+                     version=1, objectId="local") for i in range(1, 5)]
+        for items, cursor in [([rows[0], {}], ""), (rows, "other"), ([rows[0]] * 2, "")]:
+            self.replies.append((200, {"items": items, "nextAfter": cursor}))
+            with self.assertRaises(BridgeError):
+                adapter.reconcile_page()
+            self.assertFalse(reads)
+        self.replies.extend([(200, {"items": rows, "nextAfter": "4"}),
+                             (200, {"state": "SENT"}), (200, {"state": "FAILED"})])
+        self.assertEqual(adapter.reconcile_page("0", 4), Reconciliation(1, 1, 2, "4"))
+        self.assertEqual(reads, [row["idempotencyKey"] for row in rows])
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(self.calls[-2:], [
+            ("POST", PREFIX + "wetask/reconcile", dict(id="1", lease="private-1", outcome="SENT", externalId="WT01")),
+            ("POST", PREFIX + "wetask/reconcile", dict(id="2", lease="private-2", outcome="FAILED")),
+        ])
 
     def test_cli_is_read_only_and_checks_trust_and_hostname(self):
         self.assertEqual(self.cli().returncode, 2)

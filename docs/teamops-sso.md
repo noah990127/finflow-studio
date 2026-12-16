@@ -13,7 +13,7 @@
 
 当前支持单个受信任的 OpenID Connect 提供方。向公司申请保密 Web 客户端，使用授权码、PKCE S256、`client_secret_basic` 和 `openid` 范围。注册唯一的 HTTPS 回调地址 `https://studio.company.example/api/auth/sso/callback`，使用 GET 查询参数返回。要求提供方支持 RS256、单一受众和 nonce。仅支持自有扫码或 SAML 的环境可通过公司受信任的 OIDC 网关接入。
 
-把以下结构写入仓库和 Web 根目录之外的只读私密文件。所有示例值需要替换。标识符严格区分大小写，`issuer` 应与 ID Token 完全一致。各地址须为 HTTPS，不能携带查询、片段或用户信息。公钥来自该发行方的可信发布渠道，为至少 2048 位 RSA 签名公钥的 SubjectPublicKeyInfo DER 标准 Base64，不含 PEM 头尾和换行。
+现有单文件部署可以继续使用以下结构。新部署推荐按下一节分开管理凭据和员工名单。文件均需位于仓库和 Web 根目录之外，由服务账号只读访问。所有示例值需要替换。标识符严格区分大小写，`issuer` 应与 ID Token 完全一致。各地址须为 HTTPS，不能携带查询、片段或用户信息。公钥来自该发行方的可信发布渠道，为至少 2048 位 RSA 签名公钥的 SubjectPublicKeyInfo DER 标准 Base64，不含 PEM 头尾和换行。
 
 ```json
 {
@@ -32,13 +32,52 @@
 
 - 使用提供方在本客户端签发的唯一、永久、不可重用的 `sub`，不能用姓名、邮件或浏览器传入的工号猜测。用户名用 3 至 64 个英文字母、数字、下划线、点或短横线，首字符为字母或数字。`sub` 为 1 至 255 个非空格可打印 ASCII 字符。
 - 保持 `FINFLOW_AUTH_ENABLED=true`、`FINFLOW_AUTH_SECURE_COOKIE=true`，单独安全生成 `FINFLOW_AUTH_JWT_SECRET`（至少 48 字符）和 `FINFLOW_AUTH_DEFAULT_PASSWORD`（至少 12 字符）。已有管理员密码不会被这些变量覆盖，启用前先更换旧密码并验证能独立管理。禁用测试账号并移除测试账号配置。
-- 设置 `FINFLOW_AUTH_SSO_FILE` 为私密文件绝对路径。非容器环境由 Java 服务账号直接只读访问。使用内网 Compose 时在已有环境配置下执行下列命令，宿主文件会只读挂载到 Java 容器。
+- 设置 `FINFLOW_AUTH_SSO_FILE` 为私密文件绝对路径。下方 Compose 命令适用于单文件部署，宿主文件会只读挂载到 Java 容器。
 - HTTPS 网关与浏览器同源，Java 必须信任 IdP 的证书链，所有机器校准时间。禁止外层代理、审计与追踪系统记录回调查询串、认证请求头和凭证。随附 Nginx 配置已关闭回调访问日志。建议网关对登录发起请求设置限流。
 
 ```sh
 docker compose -f docker-compose.internal.yml -f docker-compose.sso.yml config --quiet
 docker compose -f docker-compose.internal.yml -f docker-compose.sso.yml up -d
 ```
+
+## 仓库外分开维护登录设置和员工名单
+
+内网适配器可使用本地目录导出程序维护名单，程序无需访问客户端密钥。名单本身可以改变账号归属，需要与身份配置同等级的变更审批。先把导出结果写入独立候选文件，检查新增、迁移和移除的人员，审批后再整体替换。禁止直接将未经审核的目录输出交给 Studio。
+
+1. 复制上面的配置到仓库外的 `auth/oidc.json`，删除整个 `identities` 字段。保留发行方、客户端、凭据、端点、回调和公钥。不得用空数组或 null 占位。
+2. 另建 `auth/identities.json`，采用下方 v1 格式。两份文件均使用无 BOM 的 UTF-8 JSON，单个文件不超过 4 MiB。发行方和客户端 ID 必须与第一份文件逐字一致。版本号必须是整数 1，身份列表至少一条。每条记录的三个字段都必填。不接受多余字段、重复键、重复主体和不区分大小写的重名。
+
+```json
+{
+  "version": 1,
+  "issuer": "https://id.company.example",
+  "clientId": "studio",
+  "identities": [
+    {"subject": "immutable-subject-A", "username": "employee-a", "adoptExisting": false}
+  ]
+}
+```
+
+3. 使用[仓外部署配置](teamops-site.md)时，在已有 `site.json` 的 `files` 中加入这两个路径。以下片段演示最小站点清单，原有项目名、其他适配器配置和独立的 `site.env` 均需保留。
+
+```json
+{
+  "version": 1,
+  "project": "finflow-internal",
+  "requires": ["studio-site/v1", "oidc-identities/v1"],
+  "files": {"oidc": "auth/oidc.json", "identities": "auth/identities.json"}
+}
+```
+
+4. 运行 `python3 scripts/studio_site.py check --site /absolute/site`，随后按站点文档部署。直接启动 Java 时分别设置 `FINFLOW_AUTH_SSO_FILE` 和 `FINFLOW_AUTH_SSO_IDENTITIES_FILE`，两者均使用服务进程可读的绝对路径。名单文件不能单独启用统一登录。文件缺失、配置冲突或身份校验失败会阻止启动。
+
+5. 名单是完整快照。启动时先校验再按事务处理账号变更，不会监听文件更新。首次拆分时原样保留已有的主体和用户名，确认人数及绑定完全一致再重启所有副本。新员工及已绑定用户默认填写 `adoptExisting: false`。仅迁移经人工核实的本地普通用户时设为 `true`，禁止导出程序自动开启。身份配置变更时要保留撤权记录，回滚应用版本前先确认旧版本支持双文件，必要时在内网受保护位置按**当前有效名单**生成原先的单文件格式。
+
+### 站点防误停用
+
+站点部署启用 `FINFLOW_AUTH_SSO_GUARD=true`。若数据库仍有有效的企业身份绑定，而新版实例缺失登录配置或收到空的内嵌名单，实例会在写入账号映射、停用账号和撤销会话之前拒绝启动。独立名册为空或格式错误时始终拒绝加载。此保护允许从未绑定企业账号的新站点采用本地登录。非空名单仍按完整快照执行撤权，发布前须核对删除名单。
+
+出现保护提示时先停止旧实例接收流量，核实密钥和只读挂载，恢复经过审批的完整名单，再启动并复查账号。旧实例不会因新实例启动失败而自动撤销登录。不要通过关闭保护或更换数据库绕过检查。确需退役全部企业身份时，先停流量、备份和确认撤权范围，再按原手工部署流程停用统一登录。手工部署未设置此变量时保留旧版行为，关闭统一登录会停用已绑定用户。
 
 ## 迁移与撤权
 
@@ -56,6 +95,7 @@ docker compose -f docker-compose.internal.yml -f docker-compose.sso.yml up -d
 (cd backend-java && mvn -Dtest=OidcLoginTest,EnterprisePolicyTest,AccountLifecycleTest,AuthenticationIsolationTest,LoginThrottleTest package)
 (cd frontend && npm run build)
 python3 scripts/verify-teamops-sso.py
+python3 scripts/verify-teamops-sso.py --external-identities
 ```
 
 浏览器验证需 JDK 21、OpenSSL、Python 3.11+、cryptography、Playwright 和 Chromium。可通过 `--java`、`--jar`、`--dist`、`--chromium` 指定路径。脚本启动隔离的本机 HTTPS 测试发行方、实际 Spring 应用及 Chromium，覆盖窄屏、桌面、登录、越权拒绝、退出和回调重放。上线前需另用内网获准账号验证短信或扫码、密钥轮换、拒绝未登记员工、旧设备失效、两人数据隔离、真实 WeLink 与 WeTask 授权及离职撤权。

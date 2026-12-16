@@ -1,5 +1,6 @@
 package com.finflow.studio.auth;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -17,6 +18,7 @@ public final class OidcAccounts {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final SessionTokenService sessions;
+    private final boolean guard;
     // Configured identity is necessary, but the existing live team and account checks still apply.
     private volatile Set<String> employees = Set.of();
 
@@ -25,10 +27,12 @@ public final class OidcAccounts {
         return mapped==null || mapped.contains(username);
     }
 
-    OidcAccounts(JdbcTemplate db, TransactionTemplate tx, SessionTokenService sessions) {
+    OidcAccounts(JdbcTemplate db, TransactionTemplate tx, SessionTokenService sessions,
+                 @Value("${finflow.auth.sso-guard:${FINFLOW_AUTH_SSO_GUARD:false}}") boolean guard) {
         this.db=db;
         this.tx=tx;
         this.sessions=sessions;
+        this.guard=guard;
     }
 
     private record Binding(String hash,boolean active) {}
@@ -39,6 +43,11 @@ public final class OidcAccounts {
             db.query("select username,subject_hash,active from auth_enterprise_identity for update",rs->{
                 previous.put(rs.getString(1),new Binding(rs.getString(2),rs.getBoolean(3)));
             });
+            // Evaluate against the locked bindings before any provisioning, revocation or session changes.
+            if (guard && (provider==null || provider.identities().isEmpty())
+                    && previous.values().stream().anyMatch(Binding::active))
+                throw new IllegalStateException("已有有效的企业账号映射，但公司登录配置缺失或名单为空。"
+                        + "已阻止批量停用。请先停止旧实例流量，恢复配置并核对名单，再重新启动。");
             if (provider!=null) for (var identity : provider.identities()) {
                 String name=identity.username();
                 String hash=provider.identityHash(identity);

@@ -10,6 +10,13 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
+__version__ = "1.0.0"
+_PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
+_PAYLOAD_FIELDS = {
+    "outlook": frozenset(("sender", "subject", "body", "recipients")),
+    "wetask": frozenset(("title", "description", "criteria", "ownerEmployeeId", "projectKey", "dueAt", "priority")),
+}
+
 __all__ = ["Bridge", "BridgeError", "Receipt", "CalendarEvent", "Meeting", "Progress", "transcript_fields"]
 
 # Match Java Pattern's \R. Python splitlines() recognizes extra separators.
@@ -113,15 +120,13 @@ def _validate_job(job: dict, provider: str):
     except ValueError:
         raise BridgeError("租约时间无效。") from None
     payload = job.get("payload")
-    _check(isinstance(payload, dict))
+    _check(isinstance(payload, dict) and payload.keys() == _PAYLOAD_FIELDS[provider])
     if provider == "outlook":
-        _check(payload.keys() == {"sender", "subject", "body", "recipients"})
         recipients = payload.get("recipients")
         _check(all(_text(payload.get(key)) for key in ("sender", "subject", "body")))
         _check(isinstance(recipients, list) and recipients and all(_text(r) for r in recipients))
         _check(all("\r" not in s and "\n" not in s for s in [payload["sender"], payload["subject"], *recipients]))
     else:
-        _check(payload.keys() == {"title", "description", "criteria", "ownerEmployeeId", "projectKey", "dueAt", "priority"})
         _check(all(_text(payload.get(key)) for key in
                    ("title", "criteria", "ownerEmployeeId", "projectKey", "dueAt", "priority")))
         _check(isinstance(payload.get("description"), str))
@@ -140,6 +145,10 @@ class Bridge:
     @property
     def provider(self) -> str:
         return self._http.provider
+
+    @property
+    def tenant(self) -> str:
+        return self._http.tenant
 
     def _allow(self, *providers):
         _check(self.provider in providers, "当前连接不支持该操作。")
@@ -268,7 +277,7 @@ class Bridge:
         if job is None:
             return None
         # Preserve the server's id and lease separately from mutable adapter input.
-        public = {key: job[key] for key in ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")}
+        public = {key: job[key] for key in _PUBLIC_JOB}
         try:
             outcome = handler(public)
             if not isinstance(outcome, Receipt):

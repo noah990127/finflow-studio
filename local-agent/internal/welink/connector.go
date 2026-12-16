@@ -37,6 +37,7 @@ var (
 )
 
 type config struct {
+	Protocol        *string             `json:"protocol,omitempty"`
 	ExportDir       string              `json:"exportDir,omitempty"`
 	Executable      string              `json:"executable,omitempty"`
 	ExpectedAccount string              `json:"expectedAccount,omitempty"`
@@ -86,6 +87,9 @@ func Load(path string) (*Connector, error) {
 
 func (c *Connector) validate() error {
 	cfg := &c.cfg
+	if cfg.Protocol != nil && (*cfg.Protocol != ProtocolV1 || len(cfg.Commands) == 0) {
+		return ErrProtocol
+	}
 	if cfg.TimeoutSeconds == 0 {
 		cfg.TimeoutSeconds = 25
 	}
@@ -139,6 +143,15 @@ func (c *Connector) validate() error {
 }
 
 func (c *Connector) ConfigDigest() [32]byte { return c.digest }
+
+// Protocol is empty for pre-versioned configurations. Never rewrite them:
+// the local device grant covers the exact configuration bytes.
+func (c *Connector) Protocol() string {
+	if c.cfg.Protocol == nil {
+		return ""
+	}
+	return *c.cfg.Protocol
+}
 
 // MeetingSource follows the same validated LIST/IMPORT route as Execute.
 // A local SEND command never turns an export folder into a CLI meeting feed.

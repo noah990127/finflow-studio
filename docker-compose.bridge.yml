@@ -1,0 +1,40 @@
+# Optional adapter-only HTTPS origin. Use with docker-compose.internal.yml and docker-compose.teamops.yml.
+services:
+  teamops-bridge-gateway:
+    image: nginx:1.29-alpine
+    entrypoint: ["nginx"]
+    command: ["-g", "daemon off;"]
+    ports:
+      - "127.0.0.1:${STUDIO_BRIDGE_PORT:-9443}:9443"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=32m
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - type: bind
+        source: ./deploy/internal/bridge.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STUDIO_BRIDGE_TLS_CERT:?Set absolute path to the bridge TLS certificate chain}
+        target: /etc/nginx/tls/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STUDIO_BRIDGE_TLS_KEY:?Set absolute path to the bridge TLS private key}
+        target: /etc/nginx/tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      java-api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "nginx", "-t", "-q"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

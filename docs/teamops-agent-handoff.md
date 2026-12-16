@@ -1,5 +1,7 @@
 # 给内网 Agent 的实施任务
 
+首次迁出私有改动与后续升级以[内网迁移和验收任务](teamops-site-agent.md)为入口。本文补充各业务场景的上游授权要求。
+
 ## 优先确认 WeLink 部署方式
 
 本机 WeLink CLI 需使用[个人设备通道](teamops-devices.md)。先按[安装指南](teamops-device-install.md)联通员工电脑，再依据[本机连接器协议](../local-agent/CONNECTOR.md)把公司的实际 CLI 参数和返回字段转换到约定格式。不要把 WeLink CLI 装进 Java、Worker 或远程浏览器容器。不要向员工电脑下发组织桥接令牌。以下企业级接入步骤仅适用于经授权的独立服务。两种来源的身份保证不同，同一次会议只选择一种路径。

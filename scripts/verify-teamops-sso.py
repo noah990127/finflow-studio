@@ -43,7 +43,7 @@ def signed(key, issuer, nonce):
 
 
 @contextmanager
-def issuer(work, origin):
+def issuer(work, origin, external_identities=False):
     client_secret = secrets.token_urlsafe(32)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -104,6 +104,9 @@ def issuer(work, origin):
                     tokenEndpoint=issuer_url+"/token", clientId="studio", clientSecret=client_secret,
                     publicKey=b64encode(public).decode(), redirectUri=redirect,
                     identities=[dict(subject="subject-A", username="member", adoptExisting=False)])
+        if external_identities:
+            roster = dict(version=1, issuer=issuer_url, clientId=conf["clientId"], identities=conf.pop("identities"))
+            (work/"oidc-identities.json").write_text(json.dumps(roster))
         (work/"oidc.json").write_text(json.dumps(conf))
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -120,6 +123,8 @@ def studio(work, args, port):
     env.update(FINFLOW_AUTH_DEFAULT_PASSWORD=secrets.token_urlsafe(32),
                FINFLOW_AUTH_JWT_SECRET=secrets.token_hex(32), FINFLOW_AUTH_SECURE_COOKIE="true",
                FINFLOW_AUTH_SSO_FILE=str(work/"oidc.json"), WORKER_BASE_URL="http://127.0.0.1:1")
+    if args.external_identities:
+        env["FINFLOW_AUTH_SSO_IDENTITIES_FILE"] = str(work/"oidc-identities.json")
     command = [args.java, "-Djavax.net.ssl.trustStore="+str(work/"issuer.p12"),
                "-Djavax.net.ssl.trustStorePassword=changeit", "-jar", str(args.jar.resolve()),
                "--server.address=127.0.0.1", "--server.port="+str(port)]
@@ -191,6 +196,8 @@ def main():
     parser.add_argument("--jar", type=Path, default=device["web"]["helpers"]["DEFAULT_JAR"])
     parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
     parser.add_argument("--chromium")
+    parser.add_argument("--external-identities", action="store_true",
+                        help="Load the v1 identity roster outside the OIDC client settings")
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist/"index.html").is_file():
         parser.error("Build Java and Vue first, and run Python without -O")
@@ -202,7 +209,7 @@ def main():
         origin = f"https://127.0.0.1:{port}"
         cert, pin = device["configure"](work,None)
         os.environ["NODE_EXTRA_CA_CERTS"] = str(cert)
-        with issuer(work,origin) as idp, studio(work,args,port), sync_playwright() as pw:
+        with issuer(work,origin,args.external_identities) as idp, studio(work,args,port), sync_playwright() as pw:
             with pw.chromium.launch(executable_path=args.chromium,
                     args=["--ignore-certificate-errors-spki-list="+pin+","+idp[1]]) as browser:
                 for width in (360,1360):

@@ -116,3 +116,34 @@ func TestCheckCLIRefusesFolderWithSender(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictPreflightRequiresAnExplicitLocalContract(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.json")
+	args := []string{"--config", path, "--require-protocol", "welink-cli/v1", "--date", "2026-01-03"}
+	var out bytes.Buffer
+	writeCLI(t, path, "local:alice", map[string][]string{
+		"IDENTITY": {"probe-pairing"}, "LIST": {"probe-list"}, "IMPORT": {"unused"},
+	}, nil)
+	if err := checkCLI(t.Context(), args, &out); err == nil || out.Len() > 0 {
+		t.Fatal("accepted legacy configuration")
+	}
+	writeCLI(t, path, "local:alice", map[string][]string{
+		"IDENTITY": {"probe-v1"}, "LIST": {"probe-v1"}, "IMPORT": {"probe-v1"},
+	}, map[string]any{"protocol": "welink-cli/v1"})
+	for _, bad := range [][]string{
+		{"--config", path, "--require-protocol=welink-cli/v2"},
+		{"--config", path, "--require-protocol="},
+		append(args, "--require-protocol=welink-cli/v1"),
+	} {
+		if err := checkCLI(t.Context(), bad, &out); err == nil || out.Len() > 0 {
+			t.Fatal("bad protocol requirement accepted")
+		}
+	}
+	before, _ := os.ReadFile(path)
+	if err := checkCLI(t.Context(), args, &out); err != nil || out.String() != "本机 WeLink CLI 身份核验通过，会议列表校验通过，共 0 场，协议 welink-cli/v1\n" {
+		t.Fatal("versioned identity and list did not pass", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("preflight changed the device configuration")
+	}
+}

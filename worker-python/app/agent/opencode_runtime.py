@@ -30,7 +30,9 @@ def configured_providers(provider_config):
         options = providers.setdefault("deepseek", {}).setdefault("options", {})
         if not options.get("apiKey"):
             if not settings.deepseek_api_key.strip():
-                raise RuntimeError("DeepSeek 密钥未配置，请在 worker-python/.env 设置 DEEPSEEK_API_KEY 后重启工作服务")
+                raise RuntimeError("请配置 DEEPSEEK_API_KEY 或 DEEPSEEK_API_KEY_FILE 后重启工作服务")
+            if settings.deepseek_api_key_file and options.get("baseURL") != settings.deepseek_base_url:
+                raise RuntimeError("OpenCode 使用文件密钥时需显式配置与 DEEPSEEK_BASE_URL 一致的 baseURL")
             options["apiKey"] = settings.deepseek_api_key.strip()
     return providers
 

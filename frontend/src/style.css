@@ -518,6 +518,10 @@
   .project-shell { height: auto; min-height: 100vh; display: block; overflow: visible; }
   .resource-sidebar { height: auto; max-height: 42vh; }
   .workbench-brand, .project-switcher, .resource-search { display: none; }
+  .project-shell.navigation-open .workbench-brand { display: flex; flex-shrink: 0; }
+  .project-shell.navigation-open .workbench-brand > div { min-width: 0; }
+  .project-shell.navigation-open .workbench-brand .text-button { display: block; min-height: 36px;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .resource-tree { max-height: 28vh; }
   .project-main { min-height: 70vh; grid-template-rows: 48px 37px minmax(560px, 1fr); }
   .project-main.has-notice { grid-template-rows: 48px 37px auto minmax(560px, 1fr); }

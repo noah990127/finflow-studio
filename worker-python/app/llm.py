@@ -201,7 +201,8 @@ class LlmGateway:
 
     def _codex_cli_environment(self, runtime_dir: Path) -> dict[str, str]:
         """Give the embedded CLI writable ephemeral state while reusing local authentication."""
-        environment = os.environ.copy()
+        environment = {k: v for k, v in os.environ.items()
+                       if k.upper() not in {"OPENAI_API_KEY_FILE", "DEEPSEEK_API_KEY_FILE"}}
         source_home = Path(environment.get("CODEX_HOME") or (Path.home() / ".codex"))
         runtime_home = runtime_dir / "codex-home"
         runtime_home.mkdir(mode=0o700)

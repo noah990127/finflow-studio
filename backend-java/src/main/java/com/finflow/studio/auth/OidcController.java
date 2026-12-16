@@ -27,6 +27,7 @@ public class OidcController {
 
     public OidcController(OidcAccounts accounts, JdbcTemplate db,
                           @Value("${finflow.auth.sso-file:}") String file,
+                          @Value("${finflow.auth.sso-identities-file:${FINFLOW_AUTH_SSO_IDENTITIES_FILE:}}") String identitiesFile,
                           @Value("${finflow.auth.enabled:true}") boolean enabled,
                           @Value("${finflow.auth.secure-cookie:false}") boolean secure,
                           @Value("${finflow.auth.jwt-secret}") String signingKey,
@@ -34,11 +35,15 @@ public class OidcController {
                           @Value("${finflow.auth.default-password:}") String adminPassword) {
         this.accounts=accounts;
         this.db=db;
+        // A missing issuer config must not turn a roster deployment into a local-only installation
+        // or trigger deprovisioning of all existing enterprise users.
+        if (file.isBlank() && !identitiesFile.isEmpty())
+            throw new IllegalStateException("外部账号映射要求同时配置公司登录文件");
         if (!file.isBlank() && (!enabled || !secure || signingKey.strip().length()<48
                 || signingKey.toLowerCase(java.util.Locale.ROOT).contains("change")
                 || adminPassword.strip().length()<12 || adminPassword.contains("CHANGE_ME")))
             throw new IllegalStateException("公司登录要求启用认证、安全 Cookie、强会话密钥及独立的管理密码");
-        this.provider=file.isBlank() ? null : OidcProvider.load(file,bootstrap);
+        this.provider=file.isBlank() ? null : OidcProvider.load(file,identitiesFile,bootstrap);
         accounts.reconcile(provider);
     }
 

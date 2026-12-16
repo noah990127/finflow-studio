@@ -4,6 +4,7 @@ import json
 import os
 import re
 import ssl
+from pathlib import Path
 from urllib.parse import urlsplit
 
 MAX_BYTES = 1024 * 1024
@@ -29,18 +30,35 @@ def _invalid_number(_):
     raise ValueError("non-finite JSON number")
 
 
+def _token():
+    token = os.getenv("TEAMOPS_BRIDGE_TOKEN", "")
+    if path := os.getenv("TEAMOPS_BRIDGE_TOKEN_FILE"):
+        if token:
+            raise BridgeError("桥接令牌只能有一个来源。")
+        try:
+            file = Path(path)
+            if not file.is_absolute() or not file.is_file():
+                raise ValueError()
+            with file.open("rb") as stream:
+                token = stream.read(515).decode("ascii").removesuffix("\n").removesuffix("\r")
+        except (OSError, ValueError):
+            raise BridgeError("请检查 TEAMOPS_BRIDGE_TOKEN_FILE。") from None
+    if len(token) > 512 or not re.fullmatch(r"[A-Za-z0-9._~+/-]{32,512}=*", token):
+        raise BridgeError("请检查 TEAMOPS_BRIDGE_TOKEN 或令牌文件。")
+    return token
+
+
 class Transport:
     def __init__(self):
         origin = os.getenv("TEAMOPS_BRIDGE_URL", "")
         self.provider = os.getenv("TEAMOPS_BRIDGE_PROVIDER", "")
         tenant = os.getenv("TEAMOPS_BRIDGE_TENANT", "")
-        token = os.getenv("TEAMOPS_BRIDGE_TOKEN", "")
+        self.tenant = tenant
         if self.provider not in ("outlook", "welink", "wetask"):
             raise BridgeError("请检查 TEAMOPS_BRIDGE_PROVIDER。")
         if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,159}", tenant):
             raise BridgeError("请检查 TEAMOPS_BRIDGE_TENANT。")
-        if len(token) > 512 or not re.fullmatch(r"[A-Za-z0-9._~+/-]{32,512}=*", token):
-            raise BridgeError("请检查 TEAMOPS_BRIDGE_TOKEN。")
+        token = _token()
         try:
             if not re.fullmatch(r"https://(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:]+\])(?::[0-9]{1,5})?/?", origin):
                 raise ValueError()

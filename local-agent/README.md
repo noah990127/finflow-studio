@@ -2,7 +2,7 @@
 
 在本人登录的电脑运行，通过 HTTPS 主动连接工作台。网页默认选择「本机 WeLink CLI」，配对前须在本机配置并登录公司批准的程序。仅使用导出文件时，网页选择「转写文件夹」并用相应配对码，详见[本机连接器协议](CONNECTOR.md)。用户安装、首次导入与分发包说明见[安装指南](../docs/teamops-device-install.md)。
 
-内网首次实施请参见[本机 CLI 适配任务书](../docs/teamops-welink-cli-intranet.md)。配对前可运行 `./local-agent check-cli` 校验登录身份，或加 `--date YYYY-MM-DD` 查询本人该日的会议数量。可用 `--config` 指定个人配置的绝对路径。此命令不读写配对、不连接工作台，不返回标题、身份或正文。
+内网首次实施请参见[本机 CLI 适配任务书](../docs/teamops-welink-cli-intranet.md)。配对前可运行 `./local-agent check-cli` 校验登录身份，或加 `--date YYYY-MM-DD` 查询本人该日的会议数量。可用 `--config` 指定个人配置的绝对路径。此命令不读写配对、不连接工作台，不返回标题、身份或正文。已有个人配置保持原样即可。新接入的企业适配器可启用[独立版本校验](CONNECTOR.md#维护独立的适配器版本)，用 `./local-agent check-cli --require-protocol welink-cli/v1` 检查程序版本协议、已配置操作及当前账号。
 
 ## 开发与试用
 

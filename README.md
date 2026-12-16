@@ -1,5 +1,7 @@
 # Nexus studio
 
+[企业接入与无覆盖升级](docs/teamops-site.md) · [交给内网 Agent 的迁移和验收任务](docs/teamops-site-agent.md)
+
 Databuddy 支持个人和团队两种工作方式。在个人工作台，用户提出目标、提供资料并检查成果，Agent 安排业务工序、调用工具和生成文件。团队通过同一条任务协调分工、进展与验收。
 
 首次使用可按[个人与团队快速上手](docs/workbench-quickstart.md)从一个目标、一份资料或一条待办开始。团队工作台里按 Ctrl/⌘ + K 即可找人、找任务或打开「绑定例会」「我的周报」等操作。

@@ -8,12 +8,15 @@ import com.finflow.studio.teamops.TeamDevices;
 import com.finflow.studio.teamops.TeamOrgService;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.file.Files;
@@ -24,6 +27,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -31,7 +35,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties={"spring.datasource.url=jdbc:h2:mem:oidc;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
-        "finflow.auth.enabled=true","finflow.storage.root=./target/oidc","finflow.auth.sso-file="})
+        "finflow.auth.enabled=true","finflow.storage.root=./target/oidc","finflow.auth.sso-file=",
+        "finflow.auth.sso-identities-file=","finflow.auth.sso-guard=false"})
 @AutoConfigureMockMvc
 class OidcLoginTest extends TeamDatabaseTest {
     private static final String ISSUER="https://idp.example.test";
@@ -45,6 +50,7 @@ class OidcLoginTest extends TeamDatabaseTest {
     @Autowired FixedAccountService accounts;
     @Autowired SessionTokenService sessions;
     @Autowired JdbcTemplate db;
+    @Autowired TransactionTemplate transactions;
     @Autowired MockMvc mvc;
     @Autowired TeamDevices devices;
     @Autowired TeamOrgService org;
@@ -63,6 +69,18 @@ class OidcLoginTest extends TeamDatabaseTest {
     }
     private OidcProvider provider(OidcProvider.Identity... identities) throws Exception {
         return new OidcProvider(config(identities),"bootstrap");
+    }
+    private String clientSettings() {
+        ObjectNode settings=JSON.valueToTree(config());
+        settings.remove("identities");
+        return JSON.writeValueAsString(settings);
+    }
+    private String roster(OidcProvider.Identity... identities) {
+        return JSON.writeValueAsString(Map.of("version",1,"issuer",ISSUER,"clientId",CLIENT,
+                "identities",List.of(identities)));
+    }
+    private void restart(String settings, String roster) {
+        new OidcController(managed,db,settings,roster,true,true,SECRET.repeat(2),"default",SECRET);
     }
     private String token(String issuer, String client, String user, Instant issued, Instant expires) {
         return JWT.create().withIssuer(issuer).withAudience(client).withSubject(user)
@@ -89,6 +107,134 @@ class OidcLoginTest extends TeamDatabaseTest {
             assertThatThrownBy(()->provider(new OidcProvider.Identity(name,"A",true))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->provider(user,new OidcProvider.Identity("other","A",false))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->provider(user,new OidcProvider.Identity("TESTER","B",false))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void splitSettingsBindAnExclusiveTypedRosterToTheExactClient(@TempDir Path dir) throws Exception {
+        var file=Files.writeString(dir.resolve("oidc.json"),clientSettings());
+        var list=dir.resolve("identities.json");
+        var user=new OidcProvider.Identity("tester","unique-key",false);
+        String valid=roster(user);
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable check=()->
+                OidcProvider.load(file.toString(),list.toString(),"bootstrap");
+        assertThatThrownBy(check).isInstanceOf(IllegalStateException.class).hasNoCause();
+        Files.writeString(list,valid);
+        var provider=OidcProvider.load(file.toString(),list.toString(),"bootstrap");
+        assertThat(provider.identities()).containsExactly(user);
+        assertThat(provider.identityHash(user)).isEqualTo(provider(user).identityHash(user));
+        assertThatThrownBy(()->OidcProvider.load(file.toString(),"","bootstrap"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->OidcProvider.load(file.toString(),"./identities.json","bootstrap"))
+                .isInstanceOf(IllegalStateException.class);
+        for (var invalid : List.of(
+                roster(), valid+"{}", valid.replace(ISSUER,ISSUER+"/other"),valid.replace(CLIENT,"another"),
+                valid.replace("\"version\":1","\"version\":2"),valid.replace("\"version\":1","\"version\":1.0"),
+                valid.replace("\"version\":1","\"version\":\"1\""),
+                valid.replace("\"version\":1","\"version\":1,\"version\":1"),
+                valid.replace("\"version\":1","\"version\":1,\"role\":\"ADMIN\""),
+                valid.replace("\"unique-key\"","999"),valid.replace("\"tester\"","888"),
+                valid.replace("false","\"false\""),valid.replace("false","null"),
+                valid.replace("\"adoptExisting\"","\"typo\""),
+                valid.replace("\"adoptExisting\":false","\"adoptExisting\":false,\"enabled\":false"),
+                roster(user,user),roster(user,new OidcProvider.Identity("other","unique-key",false)),
+                roster(user,new OidcProvider.Identity("TESTER","second",false)),
+                roster(new OidcProvider.Identity("default","unique-key",false)),
+                roster(new OidcProvider.Identity("bootstrap","unique-key",false)))) {
+            assertThat(invalid).isNotEqualTo(valid);
+            Files.writeString(list,invalid);
+            assertThatThrownBy(check).isInstanceOf(IllegalStateException.class)
+                    .hasMessageNotContaining("unique-key").hasMessageNotContaining(SECRET).hasNoCause();
+        }
+        Files.write(list,new byte[]{(byte)0xff});
+        assertThatThrownBy(check).isInstanceOf(IllegalStateException.class).hasNoCause();
+        Files.writeString(list," ".repeat(4*1024*1024)+valid);
+        assertThatThrownBy(check).isInstanceOf(IllegalStateException.class).hasNoCause();
+        Files.writeString(list,valid);
+        Files.writeString(file,JSON.writeValueAsString(config(user)));
+        assertThatThrownBy(check).isInstanceOf(IllegalStateException.class);
+        Files.writeString(file,clientSettings().replaceFirst("\\{","{\"identities\":null,"));
+        assertThatThrownBy(check).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void splitUpgradePreservesExistingBindingsAndRevokesRemovedEmployeesOnRestart(@TempDir Path dir)
+            throws Exception {
+        var keep=new OidcProvider.Identity("u"+UUID.randomUUID(),"kept",false);
+        var departing=new OidcProvider.Identity("u"+UUID.randomUUID(),"departing",false);
+        var settings=Files.writeString(dir.resolve("oidc.json"),JSON.writeValueAsString(config(keep,departing)));
+        var list=dir.resolve("identities.json");
+        try {
+            restart(settings.toString(),"");
+            String current=sessions.issue(keep.username()), revoked=sessions.issue(departing.username());
+            Files.writeString(settings,clientSettings());
+            Files.writeString(list,roster(keep,departing));
+            restart(settings.toString(),list.toString());
+            assertThat(sessions.verify(current)).isEqualTo(keep.username());
+            assertThat(sessions.verify(revoked)).isEqualTo(departing.username());
+            assertThatThrownBy(()->restart("",list.toString())).isInstanceOf(IllegalStateException.class);
+            Files.writeString(list,roster());
+            assertThatThrownBy(()->restart(settings.toString(),list.toString())).isInstanceOf(IllegalStateException.class);
+            assertThat(sessions.verify(revoked)).isEqualTo(departing.username());
+            Files.writeString(list,roster(keep));
+            restart(settings.toString(),list.toString());
+            assertThat(managed.allowsEmployee(departing.username())).isFalse();
+            assertThatThrownBy(()->sessions.verify(revoked)).isInstanceOf(SecurityException.class);
+            Files.writeString(list,roster(keep,departing));
+            restart(settings.toString(),list.toString());
+            assertThat(accounts.exists(departing.username())).isFalse();
+            assertThat(sessions.verify(current)).isEqualTo(keep.username());
+        } finally { managed.reconcile(null); }
+    }
+
+    @Test void siteGuardRejectsMissingSettingsOrEmptyRosterBeforeRevokingExistingAccounts(@TempDir Path dir)
+            throws Exception {
+        managed.reconcile(null);
+        var site=new OidcAccounts(db,transactions,sessions,true);
+        var first=new OidcProvider.Identity("u"+UUID.randomUUID(),"guard-1",false);
+        var second=new OidcProvider.Identity("u"+UUID.randomUUID(),"guard-2",false);
+        try {
+            // Sites without any active enterprise bindings can still run local-only.
+            site.reconcile(null);
+            site.reconcile(provider(first,second));
+            String session=sessions.issue(first.username()), other=sessions.issue(second.username());
+            var empty=Files.writeString(dir.resolve("empty.json"),JSON.writeValueAsString(config()));
+            for (var settings : List.of("",empty.toString())) {
+                assertThatThrownBy(()->new OidcController(site,db,settings,"",true,true,SECRET.repeat(2),"default",SECRET))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("阻止批量停用");
+                assertThat(site.allowsEmployee("not-an-employee")).isFalse();
+                assertThat(sessions.verify(session)).isEqualTo(first.username());
+                assertThat(sessions.verify(other)).isEqualTo(second.username());
+                assertThat(db.queryForObject("select count(*) from auth_enterprise_identity where active",
+                        Integer.class)).isEqualTo(2);
+            }
+            // A valid nonempty roster must still remove departing employees.
+            site.reconcile(provider(first));
+            assertThat(sessions.verify(session)).isEqualTo(first.username());
+            assertThatThrownBy(()->sessions.verify(other)).isInstanceOf(SecurityException.class);
+            // The explicit, manual decommissioning path is unchanged.
+            managed.reconcile(null);
+            assertThatThrownBy(()->sessions.verify(session)).isInstanceOf(SecurityException.class);
+            site.reconcile(null);
+        } finally { managed.reconcile(null); }
+    }
+
+    @Test void approveAdoptionExplicitlyAndAbortTheWholeRosterOnConflicts(@TempDir Path dir) throws Exception {
+        var settings=Files.writeString(dir.resolve("oidc.json"),clientSettings()).toString();
+        var list=dir.resolve("identities.json");
+        var local="u"+UUID.randomUUID();
+        var fresh=new OidcProvider.Identity("u"+UUID.randomUUID(),"fresh",false);
+        try (var admin=ActorContext.bind("default")) {
+            accounts.accept(accounts.invite(local,false).token(),SECRET);
+            String session=sessions.issue(local);
+            Files.writeString(list,roster(fresh,new OidcProvider.Identity(local,"adopt",false)));
+            assertThatThrownBy(()->restart(settings,list.toString())).isInstanceOf(IllegalStateException.class);
+            assertThat(accounts.exists(fresh.username())).isFalse();
+            assertThat(sessions.verify(session)).isEqualTo(local);
+            Files.writeString(list,roster(fresh,new OidcProvider.Identity(local,"adopt",true)));
+            restart(settings,list.toString());
+            assertThat(accounts.exists(fresh.username())).isTrue();
+            assertThatThrownBy(()->sessions.verify(session)).isInstanceOf(SecurityException.class);
+            assertThat(accounts.authenticate(local,SECRET)).isFalse();
+            assertThat(accounts.admin(local)).isFalse();
+        } finally { managed.reconcile(null); }
     }
 
     @Test void approvedAdoptionInvalidatesLocalLoginsSessionsAndResetLinksWithoutTakingOverAnotherUser() throws Exception {
@@ -172,7 +318,7 @@ class OidcLoginTest extends TeamDatabaseTest {
         Path path=Files.createTempFile("oidc-test",".json");
         try {
             Files.write(path,JSON.writeValueAsBytes(config(new OidcProvider.Identity("sso-only","other",false))));
-            var controller=new OidcController(managed,db,path.toString(),true,true,SECRET.repeat(2),"default",SECRET);
+            var controller=new OidcController(managed,db,path.toString(),"",true,true,SECRET.repeat(2),"default",SECRET);
             var response=new org.springframework.mock.web.MockHttpServletResponse();
             URI url=URI.create(controller.start(response).get("url"));
             assertThat(url.getQuery()).contains("scope=openid","code_challenge_method=S256","nonce=").doesNotContain(SECRET);

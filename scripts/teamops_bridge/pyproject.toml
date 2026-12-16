@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "databuddy-teamops-bridge"
+dynamic = ["version"]
+description = "Versioned TeamOps client for independently deployed intranet adapters"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+chat = ["cryptography>=41"]
+
+[tool.setuptools]
+packages = ["teamops_bridge"]
+package-dir = {teamops_bridge = "."}
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "teamops_bridge.__version__"}

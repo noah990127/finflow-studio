@@ -14,6 +14,12 @@ import (
 
 const maxJSON = 512 << 10
 
+// ProtocolV1 belongs only to the private, local adapter interface. It is
+// independent of the version of the web device API and the release number.
+const ProtocolV1 = "welink-cli/v1"
+
+var ErrProtocol = &Error{Code: "INCOMPATIBLE_PROTOCOL", Message: "本机 WeLink 适配器协议版本或操作不兼容，请核对配置和适配器版本"}
+
 var (
 	timePattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:(?:0\d|1[0-7]):[0-5]\d|18:00))$`)
 	idPattern    = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
@@ -83,6 +89,7 @@ func uniqueValues(d *json.Decoder, depth int) bool {
 }
 
 type request struct {
+	Protocol           string `json:"protocol,omitempty"`
 	RequestAttestation bool   `json:"requestAttestation,omitempty"` // Only the explicitly authorized series path.
 	JobID              string `json:"jobId"`
 	ExpectedAccount    string `json:"expectedAccount,omitempty"`
@@ -129,6 +136,42 @@ func (c *Connector) request(jobID, op string, raw []byte) (request, error) {
 
 type identity struct {
 	Account string `json:"account"`
+}
+
+// Only IDENTITY may reply with local protocol details. Declaring an extra
+// operation can never grant it. Commands and targets still come from the
+// exact approved profile, never the adapter's response.
+func (c *Connector) checkIdentity(raw []byte) error {
+	var active identity
+	if c.Protocol() == ProtocolV1 {
+		var reply struct {
+			identity
+			Protocol   string   `json:"protocol"`
+			Operations []string `json:"operations"`
+		}
+		if !decode(raw, &reply) || reply.Protocol != ProtocolV1 || len(reply.Operations) > 3 {
+			return ErrProtocol
+		}
+		supported := make(map[string]bool)
+		for _, op := range reply.Operations {
+			if supported[op] || (op != "LIST" && op != "IMPORT" && op != "SEND") {
+				return ErrProtocol
+			}
+			supported[op] = true
+		}
+		for op := range c.cfg.Commands {
+			if op != "IDENTITY" && !supported[op] {
+				return ErrProtocol
+			}
+		}
+		active = reply.identity
+	} else if !decode(raw, &active) {
+		return identityMismatch
+	}
+	if active.Account != c.cfg.ExpectedAccount {
+		return identityMismatch
+	}
+	return nil
 }
 
 type meeting struct {

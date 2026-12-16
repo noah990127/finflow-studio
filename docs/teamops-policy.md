@@ -1,5 +1,7 @@
 # TeamOps 企业连接的授权与人员映射
 
+部署时可把该文件登记在[独立站点](teamops-site.md)的 `files.connectors`。适配进程经[专用 HTTPS 入口](teamops-bridge-gateway.md)访问，网页和桌面端继续使用原地址。
+
 未设置 `FINFLOW_TEAMOPS_CONNECTORS` 时，Java 后端关闭全部企业连接。该环境变量对应 `finflow.teamops.connectors`，值为服务进程可读的 **JSON 文件路径**。文件只在启动时读取。建议将它作为只读 Secret 挂载到 Java 容器，例如 `/run/secrets/teamops-connectors.json`。仅授予该服务账号读取权限，禁止放入仓库、前端、模型上下文或日志。
 
 ## 试点配置

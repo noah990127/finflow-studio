@@ -128,11 +128,7 @@ func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
 	if err != nil {
 		return err
 	}
-	var active identity
-	if !decode(raw, &active) || active.Account != c.cfg.ExpectedAccount {
-		return identityMismatch
-	}
-	return nil
+	return c.checkIdentity(raw)
 }
 
 func (c *Connector) authorizedCall(ctx context.Context, r *request) ([]byte, error) {
@@ -160,6 +156,7 @@ func (c *Connector) run(ctx context.Context, r request) ([]byte, error) {
 	if !ok || !os.SameFile(c.executableInfo, info) || info.Size() != c.executableInfo.Size() || !info.ModTime().Equal(c.executableInfo.ModTime()) {
 		return nil, failed
 	}
+	r.Protocol = c.Protocol()
 	body, err := json.Marshal(r)
 	if err != nil {
 		return nil, badInput

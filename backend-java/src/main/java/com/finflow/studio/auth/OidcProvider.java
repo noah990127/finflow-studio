@@ -5,12 +5,15 @@ import com.auth0.jwt.algorithms.Algorithm;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
@@ -37,14 +40,52 @@ final class OidcProvider {
     private final HttpClient client;
     private final Map<String, Identity> users = new LinkedHashMap<>();
 
-    static OidcProvider load(String file, String bootstrap) {
+    private static final int FILE_LIMIT = 4 * 1024 * 1024;
+
+    private static byte[] read(Path path) throws IOException {
+        if (!Files.isRegularFile(path) || Files.size(path)>FILE_LIMIT) throw new IllegalArgumentException();
+        try (var input=Files.newInputStream(path)) {
+            var data=input.readNBytes(FILE_LIMIT+1);
+            if (data.length>FILE_LIMIT) throw new IllegalArgumentException();
+            return data;
+        }
+    }
+
+    private static ObjectNode readObject(Path path) throws IOException {
+        if (!path.isAbsolute()) throw new IllegalArgumentException();
+        // Reject malformed UTF-8 rather than silently replacing bytes in identifiers.
+        var text=UTF_8.newDecoder().decode(ByteBuffer.wrap(read(path))).toString();
+        if (!(JSON.readTree(text) instanceof ObjectNode node)) throw new IllegalArgumentException();
+        return node;
+    }
+
+    // Separate, operator-approved snapshot. Never select an IdP, credentials or endpoints from a roster.
+    private static void attachIdentities(ObjectNode settings, ObjectNode roster) {
+        var entries=roster.path("identities");
+        if (settings.has("identities") || roster.size()!=4
+                || !roster.path("version").isInt() || roster.path("version").intValue()!=1
+                || !roster.path("issuer").isString() || !roster.get("issuer").equals(settings.get("issuer"))
+                || !roster.path("clientId").isString() || !roster.get("clientId").equals(settings.get("clientId"))
+                || !entries.isArray() || entries.isEmpty()) throw new IllegalArgumentException();
+        for (var item : entries) {
+            if (item.size()!=3 || !item.path("subject").isString() || !item.path("username").isString()
+                    || !item.path("adoptExisting").isBoolean()) throw new IllegalArgumentException();
+        }
+        settings.set("identities",entries);
+    }
+
+    static OidcProvider load(String file, String identitiesFile, String bootstrap) {
         try {
-            Path path = Path.of(file);
-            if (!Files.isRegularFile(path) || Files.size(path)>4_194_304) throw new IllegalArgumentException();
-            return new OidcProvider(JSON.readValue(Files.readAllBytes(path), Config.class), bootstrap);
+            var path=Path.of(file);
+            if (identitiesFile.isEmpty())
+                return new OidcProvider(JSON.readValue(read(path),Config.class),bootstrap);
+            var settings=readObject(path);
+            attachIdentities(settings,readObject(Path.of(identitiesFile)));
+            return new OidcProvider(JSON.treeToValue(settings,Config.class), bootstrap);
         } catch (Exception invalid) {
             // Do not attach parser exceptions: a line excerpt could contain the OIDC client secret.
-            throw new IllegalStateException("请检查公司登录文件、HTTPS 地址、签名公钥和账号映射");
+            throw new IllegalStateException("请检查公司登录文件、HTTPS 地址、签名公钥和账号映射"
+                    + (identitiesFile.isEmpty() ? "" : "，外部名单须单独提供且与登录配置匹配"));
         }
     }
 

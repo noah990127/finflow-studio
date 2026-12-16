@@ -4,7 +4,7 @@
 
 Java 服务启动时按 application.yml 中的 schema-locations 加载 team-events.sql、team-notices.sql 等增量脚本。站内投递不依赖邮件或模型。任务、会议、组织变更与站内收件记录在同一数据库事务中提交。先做整库备份，再在预发布环境执行启动、重启和账号撤权检查。回退应用时保留通知与投递记录，避免恢复旧事件后重复发送邮件。若恢复的备份早于最后一次外发，先禁用邮件，核对供应商日志并设置新的授权起始时间，再恢复外发。
 
-在 backend-java 目录运行 `mvn -Dtest=TeamNoticePolicyTest,TeamNoticeIntegrationTest,TeamProjectSubscriptionsTest test`。集成测试使用隔离 H2 数据库，真实创建账号、组织、指派和改派任务，调用定时扫描逻辑，验证重复请求、跨租户及改派后的收件箱。邮件测试只与本机回环 HTTP 监听器通信，验证失败后的重试键、进程重建后的续投和停用后的抑制。测试不能证明外部服务已接收或邮件已送达。
+在 backend-java 目录运行 `mvn -Dtest=TeamNoticePolicyTest,TeamNoticeIntegrationTest,TeamProjectSubscriptionsTest,TeamNoticeGatewayTest test`。集成测试使用隔离 H2 数据库，真实创建账号、组织、指派和改派任务，调用定时扫描逻辑，验证重复请求、跨租户及改派后的收件箱。邮件测试只与本机回环 HTTP 和 HTTPS 监听器通信，验证失败后的重试键、进程重建后的续投、通道变更后的抑制以及异常回执。测试不能证明企业服务已接收或邮件已送达。
 
 ## 自选项目提醒
 
@@ -39,7 +39,42 @@ Java 服务启动时按 application.yml 中的 schema-locations 加载 team-even
 
 ## 经批准后启用邮件
 
-邮件默认关闭。需要企业管理员确认提供商、收件人白名单与开始时间。将配置文件作为只读 Secret 挂载到 Java 容器，权限仅授予服务账号。设置 `FINFLOW_TEAMOPS_MAIL_POLICY` 为**文件路径**，重启生效。密钥、邮箱地址和完整文件都不得提交 Git。配置项如下。
+邮件默认关闭。需要企业管理员确认提供商、收件人白名单与开始时间。将配置文件作为只读 Secret 挂载到 Java 容器，权限仅授予服务账号。设置 `FINFLOW_TEAMOPS_MAIL_POLICY` 为**容器内文件路径**，重启生效。密钥、邮箱地址和完整文件都不得提交产品仓库。此通道仅用于未读通用提醒，会议纪要可按[企业桥协议](teamops-bridge.md)单独审批和投递。
+
+### 企业通知网关 v1
+
+内网部署请在 Java 服务设置 `FINFLOW_TEAMOPS_MAIL_REQUIRE_INTERNAL=true`。该开关要求配置文件存在且明确指定内网通道。文件缺失、仅提供旧版字段、版本错误等情况均阻止启动。若要关闭邮件，需要撤销该开关并取消文件配置。企业内部的目录查询、委托登录、邮件系统接口与凭证保存在独立服务中。Java 不加载企业代码，也不需要公司的邮箱密码或 MCP 令牌。
+
+下列内容只展示格式。请在仓库和构建目录外替换所有示例值，并用企业密钥系统注入实际网关凭据。
+
+```json
+{
+  "version": 1,
+  "provider": "internal-https",
+  "endpoint": "https://mail.corp.example/v1/notifications",
+  "apiKey": "<由密钥管理系统注入的独立凭据>",
+  "from": "notice@corp.example",
+  "workspaceUrl": "https://studio.corp.example/#/team",
+  "tenants": {
+    "tenant-id": {
+      "approvedSince": "2026-01-01T00:00:00Z",
+      "recipients": {"employee-a": "employee-a@corp.example"}
+    }
+  }
+}
+```
+
+- 文件最大 4 MiB，禁止多余字段、重复键及尾随数据。凭据为 32 至 512 个英文字母、数字、下划线或短横线。工作台 HTTPS 地址禁止账号、密码和查询串，片段可省略或为 `#/team`。
+- 网关使用固定 HTTPS 路径 `/v1/notifications`，可指定端口，禁止账号、密码、查询串或片段。证书必须匹配主机名，由 Java 所信任的 CA 签发。请求直连，不跟随重定向。每次建立连接时校验最终目标，只允许 IPv4 私网、IPv6 ULA 或回环地址。容器内的回环地址只指该容器。请在网络层再限制允许访问的主机与端口。
+- 请求为 `POST`，使用 `Authorization: Bearer <apiKey>` 与 `Idempotency-Key: teamops/<通知编号>`。JSON 正文只包含整数 `version`（值为 1）、`template`（值为 `unread-v1`）、`from`、单一地址字符串 `to`、`subject` 和 `text`。只发送固定标题、通用提示及工作台地址。网关应拒绝未授权模板、发件人、收件人及站点，禁止记录请求头和正文。
+- 企业网关要先持久化幂等键与内容摘要，至少 24 小时内同键同内容仅允许受理一次。并发重放要返回首次受理的编号，同键异内容禁止发件。若下游超时且状态未知，先核对回执，不得直接重发。
+- 网关成功受理后返回 HTTP 200 或 202 及 `Content-Type: application/json`。响应上限 4096 字节，格式严格为 `{"version":1,"id":"mail_42","idempotencyKey":"teamops/<通知编号>"}`。编号仅含英文字母、数字、下划线和短横线，长度 1 至 128。必须原样回显请求的幂等键。成功响应里缺失或不匹配的回执转为 `UNCERTAIN` 并留待人工核对。
+
+切换网关前，停止所有实例的旧投递进程，核对在途回执后再统一变更配置。通道变化或网关 URL 变化会抑制旧队列，单独轮换密钥不会改变幂等键。共享网关 URL 的后端必须共享幂等记录。历史发送状态未知时，禁止通过删除交付记录重新触发邮件。
+
+### 保留既有 Resend 部署
+
+仅原有四个根字段的配置文件沿用旧版行为。新增内网部署请使用上面的 v1 网关。配置项如下。
 
 | JSON 字段 | 含义 |
 | --- | --- |
@@ -50,7 +85,7 @@ Java 服务启动时按 application.yml 中的 schema-locations 加载 team-even
 | tenants.<租户>.approvedSince | 管理员批准的 UTC 起始时间，ISO 8601 格式 |
 | tenants.<租户>.recipients | 以既有账号 username 为键，以已核对的企业邮箱为值的对象 |
 
-仅对获准时间之后、仍未读的白名单通知启用邮件。每次发送前重新核验租户、账号启用状态、可见性以及邮件内容摘要。外发只含通用提示和工作台链接，无任务、会议、人员或组织明细。发件人、收件邮箱、链接或授权时间变化会抑制旧队列。撤销配置后须重启所有实例，正在发送的邮件不能召回。任何替代实现均应注册 TeamNoticeMailProvider 并保证同一幂等键在至少 24 小时内只接受一次。
+仅对获准时间之后、仍未读的白名单通知启用邮件。每次发送前重新核验租户、账号启用状态、可见性以及邮件内容摘要。外发只含通用提示和工作台链接，无任务、会议、人员或组织明细。发件人、收件邮箱、链接或授权时间变化会抑制旧队列。撤销配置后须重启所有实例，正在发送的邮件不能召回。旧 Java 扩展 `TeamNoticeMailProvider` 只在旧策略下生效，迁移时将企业逻辑移到独立网关。
 
 ## 观测与处置
 

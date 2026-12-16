@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build unsigned, portable Databuddy workstation ZIPs and their SHA-256 manifest."""
+"""Build portable workstation ZIPs and SHA-256 manifest, optionally signing both Windows EXEs."""
 import argparse
 import hashlib
 import json
@@ -45,14 +45,39 @@ def notices(env):
     return "\n\n".join(parts).encode()
 
 
-def executable(env, output, flags):
+def sign_windows(signer, output, unsigned):
+    """The trusted, separately installed signer owns the PKI policy and verification."""
+    # Do not pass the build environment (e.g. registry and service tokens) to the signer.
+    keys = {"PATH", "HOME", "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "TEMP", "TMP", "TMPDIR", "LANG"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keys}
+    path = output.resolve(strict=True)
+    previous = unsigned
+    for action in ("sign-v1", "verify-v1"):
+        try:
+            subprocess.run([str(signer), action, str(path)], env=env, cwd=signer.parent,
+                           check=True, timeout=300, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if path.is_symlink() or not path.is_file():
+                raise ValueError()
+            data = path.read_bytes()
+            if (action == "sign-v1" and (data == unsigned or not data.startswith(b"MZ"))) or (
+                    action == "verify-v1" and data != previous):
+                raise ValueError()
+            previous = data
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit(f"Enterprise {action} failed for {path.name}; refusing to publish") from None
+    return previous
+
+
+def executable(env, output, flags, signer=None):
     go(env, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
        f"-ldflags={flags}", "-o", str(output), ".")
-    # Enterprise builds must sign and timestamp each EXE here, before hashing it.
-    return output.read_bytes()
+    data = output.read_bytes()
+    return sign_windows(signer, output, data) if signer else data
 
 
-def build(directory, target, version):
+def build(directory, target, version, windows_signer=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -62,7 +87,7 @@ def build(directory, target, version):
     helper_digest = None
     if system == "windows":
         # The interactive installer only accepts its own release's GUI helper.
-        helper = executable(env, directory / WINDOWS_HELPER, flags + " -H windowsgui")
+        helper = executable(env, directory / WINDOWS_HELPER, flags + " -H windowsgui", windows_signer)
         files[WINDOWS_HELPER] = helper
         helper_digest = hashlib.sha256(helper).hexdigest()
         flags += f" -X main.helperSHA256={helper_digest}"
@@ -75,7 +100,7 @@ def build(directory, target, version):
     sample = json.loads((AGENT / "welink.example.json").read_text(encoding="utf-8"))
     if sample != {"exportDir": "/absolute/path/to/private/welink-exports"}:
         raise SystemExit("Restore the clean, export-only welink.example.json before packaging")
-    files[binary] = executable(env, directory / binary, flags)
+    files[binary] = executable(env, directory / binary, flags, windows_signer if system == "windows" else None)
     # Go's -X ignores missing symbols. Catch a stale linker variable before release.
     if helper_digest and helper_digest.encode("ascii") not in files[binary]:
         raise SystemExit("Windows installer is missing the packaged helper's SHA-256")
@@ -103,15 +128,26 @@ def main():
     parser.add_argument("--target", action="append", choices=TARGETS,
                         help="Repeat to select platforms. Default: Windows and Linux amd64.")
     parser.add_argument("--version", default="dev", help="Release identifier embedded in --version")
+    parser.add_argument("--windows-signer", type=Path,
+                        help="Absolute external program implementing sign-v1 and verify-v1 for each Windows EXE")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}", args.version):
         parser.error("invalid version identifier")
+    targets = dict.fromkeys(args.target or DEFAULT)
+    signer = args.windows_signer
+    if signer:
+        if not any(target.startswith("windows-") for target in targets):
+            parser.error("--windows-signer requires a Windows target")
+        if (not signer.is_absolute() or signer.is_symlink() or not signer.is_file()
+                or not os.access(signer, os.X_OK) or signer.resolve().is_relative_to(ROOT)
+                or signer.suffix.lower() in (".cmd", ".bat")):
+            parser.error("--windows-signer must be an absolute executable outside this checkout")
+        signer = signer.resolve()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as staging:
         directory = Path(staging)
-        archives = [build(directory, target, args.version)
-                    for target in dict.fromkeys(args.target or DEFAULT)]
+        archives = [build(directory, target, args.version, signer) for target in targets]
         manifest = directory / "SHA256SUMS"
         with manifest.open("w", encoding="ascii", newline="\n") as stream:
             for file in archives:

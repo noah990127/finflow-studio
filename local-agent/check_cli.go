@@ -15,11 +15,18 @@ import (
 // checkCLI is intentionally independent of pairing, saved grants and the
 // workstation service. Output may be redirected into deployment logs.
 func checkCLI(ctx context.Context, args []string, out io.Writer) error {
-	var path, date string
-	usageError := errors.New("用法 local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD]")
+	var path, date, required string
+	usageError := errors.New("用法 local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD] [--require-protocol 协议版本]")
 	configError := errors.New("请检查本人 WeLink CLI 配置、文件权限和本机程序")
 	flags := flag.NewFlagSet("check-cli", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.Func("require-protocol", "", func(value string) error {
+		if required != "" || value != welink.ProtocolV1 {
+			return usageError
+		}
+		required = value
+		return nil
+	})
 	flags.Func("config", "", func(value string) error {
 		if path != "" || !filepath.IsAbs(value) {
 			return usageError
@@ -49,23 +56,37 @@ func checkCLI(ctx context.Context, args []string, out io.Writer) error {
 		return configError
 	}
 	connector, err := welink.Load(path)
+	if errors.Is(err, welink.ErrProtocol) {
+		return welink.ErrProtocol
+	}
 	if err != nil {
 		return configError
+	}
+	if required != "" && connector.Protocol() != required {
+		return welink.ErrProtocol
 	}
 	if connector.MeetingSource() != "CLI" {
 		return errors.New("会议来源为转写文件夹，请使用本机 WeLink CLI 会议配置")
 	}
 	message := "本机 WeLink CLI 身份核验通过"
 	if date == "" {
-		if connector.VerifyPairing(ctx) != nil {
+		if err := connector.VerifyPairing(ctx); errors.Is(err, welink.ErrProtocol) {
+			return welink.ErrProtocol
+		} else if err != nil {
 			return errors.New("本机 WeLink CLI 身份核验失败，请检查登录状态和预期账号")
 		}
 	} else {
 		count, err := connector.CheckMeetingList(ctx, date)
+		if errors.Is(err, welink.ErrProtocol) {
+			return welink.ErrProtocol
+		}
 		if err != nil {
 			return errors.New("本机 WeLink CLI 自检失败，请检查登录状态、账号和会议列表协议")
 		}
 		message += fmt.Sprintf("，会议列表校验通过，共 %d 场", count)
+	}
+	if protocol := connector.Protocol(); protocol != "" {
+		message += "，协议 " + protocol
 	}
 	if _, err := fmt.Fprintln(out, message); err != nil {
 		return errors.New("无法写入自检结果")

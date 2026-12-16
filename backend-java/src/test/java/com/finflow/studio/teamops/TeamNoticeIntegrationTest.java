@@ -212,6 +212,34 @@ class TeamNoticeIntegrationTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void aProviderChangeCannotReplayAnOldNoticeOnTheNewRoute(@TempDir Path temp) throws Exception {
+        var mailbox = new TeamNoticeMailer.Mailbox(now.minusSeconds(60), Map.of(recipient, "staff@example.org"));
+        var root = new LinkedHashMap<String, Object>();
+        root.put("apiKey", id());
+        root.put("from", "notice@example.org");
+        root.put("workspaceUrl", "https://example.org/#/team");
+        root.put("tenants", Map.of(tenant, mailbox));
+        var path = temp.resolve("policy.json");
+        Files.writeString(path, json.writeValueAsString(root));
+        var providers = new StaticListableBeanFactory();
+        providers.addBean("site", (TeamNoticeMailProvider) (key, message) -> {
+            throw new AssertionError("Old provider may not receive this delivery");
+        });
+        var services = providers.getBeanProvider(TeamNoticeMailProvider.class);
+        var original = new TeamNoticeMailer(db, notices, json, path.toString(), services);
+        original.enqueue(tenant, mailbox, now);
+        root.put("version", 1);
+        root.put("provider", "internal-https");
+        root.put("endpoint", "https://127.0.0.1:9443/v1/notifications");
+        Files.writeString(path, json.writeValueAsString(root));
+        var current = new TeamNoticeMailer(db, notices, json, path.toString(), services);
+        var old = current.due(tenant, now).getFirst();
+        current.deliver(tenant, mailbox, old, now);
+        assertThat(state(notice)).isEqualTo("SUPPRESSED");
+        assertThat(db.sql("select result_code from team_mail_delivery where tenant_id=? and notice_id=?")
+                .params(tenant, notice).query(String.class).single()).isEqualTo("POLICY_CHANGED");
+    }
+
     private String state(String noticeId) {
         return db.sql("select state from team_mail_delivery where tenant_id=? and notice_id=?")
                 .params(tenant, noticeId).query(String.class).single();

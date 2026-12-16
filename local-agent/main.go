@@ -26,7 +26,7 @@ var version = "dev"
 
 const usage = `用法
   local-agent start
-  local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD]
+  local-agent check-cli [--config 绝对路径] [--date YYYY-MM-DD] [--require-protocol welink-cli/v1]
   local-agent pair --server https://host --config welink.json [--name 名称] [--ca root.pem]
   local-agent run
   local-agent status

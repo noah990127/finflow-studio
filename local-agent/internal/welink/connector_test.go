@@ -276,6 +276,9 @@ func runTestCLI(op, action string) int {
 	if err != nil || !decode(raw, &r) || r.Op != op || !jobPattern.MatchString(r.JobID) || os.Getenv("ADAPTER_SENSITIVE") != "" {
 		return 2
 	}
+	if action == "versioned" && r.Protocol != "welink-cli/v1" {
+		return 9
+	}
 	if op == "IDENTITY" {
 		if r.ExpectedAccount != "" || r.Target != "" || r.Date != "" || r.MeetingID != "" || r.Text != "" {
 			return 7
@@ -284,7 +287,9 @@ func runTestCLI(op, action string) int {
 			fmt.Print(`{"account":"corp:alice"}`)
 			return 9
 		}
-		if action == "wrong-account" {
+		if action == "versioned" {
+			fmt.Print(`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["IMPORT","LIST","SEND"]}`)
+		} else if action == "wrong-account" {
 			fmt.Print(`{"account":"corp:bob"}`)
 		} else {
 			fmt.Print(`{"account":"corp:alice"}`)
@@ -312,7 +317,7 @@ func runTestCLI(op, action string) int {
 		fmt.Fprintln(os.Stderr, "do-not-forward")
 		fmt.Print(`{"account":"corp:alice","receipt":"ignored"}`)
 		return 3
-	case "ok":
+	case "ok", "versioned":
 		switch op {
 		case "LIST":
 			if r.Date != "2026-03-15" {
@@ -332,6 +337,64 @@ func runTestCLI(op, action string) int {
 		}
 	}
 	return 0
+}
+
+func TestVersionedAdapterNeverWidensTheLocalGrant(t *testing.T) {
+	protocol := ProtocolV1
+	cfg := cliConfig(t, "versioned")
+	cfg.Protocol = &protocol
+	c := load(t, cfg)
+	if c.VerifyPairing(t.Context()) != nil {
+		t.Fatal("versioned identity rejected")
+	}
+	if got := execute(t, c, "SEND", sendRequest, nil); got != `{"receipt":"ack-01"}` {
+		t.Fatal(got)
+	}
+	delete(cfg.Commands, "SEND")
+	cfg.Targets = nil
+	c = load(t, cfg)
+	if !slices.Equal(c.Capabilities(), []string{"LIST", "IMPORT"}) {
+		t.Fatal("adapter controls advertised operations")
+	}
+	execute(t, c, "SEND", sendRequest, denied)
+	execute(t, c, "LIST", dateRequest, nil)
+	if got := execute(t, c, "IMPORT", importRequest, nil); got != `{"text":"转写"}` {
+		t.Fatal(got)
+	}
+	execute(t, c, "LIST", `{"date":"2026-03-15","protocol":"welink-cli/v1"}`, badInput)
+}
+
+func TestVersionedIdentityRejectsDowngradeAndExtraData(t *testing.T) {
+	protocol := ProtocolV1
+	cfg := cliConfig(t, "ok")
+	cfg.Protocol = &protocol
+	c := load(t, cfg)
+	if err := c.VerifyPairing(t.Context()); err != ErrProtocol {
+		t.Fatal("legacy adapter accepted as versioned", err)
+	}
+	execute(t, c, "LIST", dateRequest, ErrProtocol)
+	execute(t, c, "IMPORT", importRequest, ErrProtocol)
+	execute(t, c, "SEND", sendRequest, ErrProtocol)
+	for _, raw := range []string{
+		`{"account":"corp:alice","protocol":"welink-cli/v2","operations":["LIST","IMPORT","SEND"]}`,
+		`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["LIST","IMPORT"]}`,
+		`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["LIST","LIST","SEND"]}`,
+		`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["LIST","IMPORT","EXEC"]}`,
+		`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["LIST","IMPORT","SEND"],"token":"test"}`,
+	} {
+		if err := c.checkIdentity([]byte(raw)); err != ErrProtocol {
+			t.Fatal("expected rejection", err)
+		}
+	}
+	if err := c.checkIdentity([]byte(`{"account":"corp:bob","protocol":"welink-cli/v1","operations":["LIST","IMPORT","SEND"]}`)); err != identityMismatch {
+		t.Fatal("protocol must not bypass identity check")
+	}
+	for _, value := range []string{"", "welink-cli/v2"} {
+		cfg.Protocol = &value
+		if err := (&Connector{cfg: cfg}).validate(); err != ErrProtocol {
+			t.Fatal("unsupported local protocol accepted", err)
+		}
+	}
 }
 
 func TestPairingSourceAndIdentity(t *testing.T) {
