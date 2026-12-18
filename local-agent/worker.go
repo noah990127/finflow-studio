@@ -44,6 +44,7 @@ func (w *worker) run(parent context.Context) error {
 	if c.ConfigDigest() != w.d.ConfigDigest {
 		return errChanged
 	}
+	updates := startUpdater(ctx, w)
 	var browser browserChild
 	defer browser.stop()
 	var retry backoff
@@ -94,6 +95,9 @@ func (w *worker) run(parent context.Context) error {
 				if more {
 					continue
 				}
+			}
+			if next.State == "ACTIVE" && w.d.Pending == nil && len(series.plan.Rules) == 0 && updates.handoff(ctx, &browser) {
+				return nil
 			}
 			wait(ctx, 13*time.Second+rand.N(4*time.Second), wake)
 			continue

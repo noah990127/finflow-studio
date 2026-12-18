@@ -138,8 +138,9 @@ def build(stage, args, lite, enterprise=None):
     payload = stage/"payload"
     payload.mkdir()
     digest = runtime(payload,args.cache,args.offline,lite)
-    policy = None
+    policy = update = None
     if enterprise is not None:
+        update = args.update_stamp + ("-lite" if lite else "-full")
         root = payload/"enterprise"
         root.mkdir()
         for name, data in enterprise.items():
@@ -148,20 +149,21 @@ def build(stage, args, lite, enterprise=None):
             (root/name).write_bytes(data)
         policy = sha(root/"policy.json")
     bundle = PACKAGE["build"](stage,"windows-amd64",args.version,args.windows_signer,args.studio,
-                              digest,lite=lite,enterprise=policy)
+                              digest,lite=lite,enterprise=policy,update=update)
     with zipfile.ZipFile(bundle) as archive:
         for name in ("local-agent.exe","Databuddy-Assistant.exe","README.md",
                      "THIRD-PARTY-NOTICES.txt","CONNECTOR.md"):
             data = archive.read(name)
             if name.endswith(".exe") and digest.encode() not in data:
                 raise ValueError("Runtime digest missing from helper")
-            if policy and name.endswith(".exe") and (policy.encode() not in data or args.studio.encode() not in data):
+            if policy and name.endswith(".exe") and (policy.encode() not in data or args.studio.encode() not in data or update.encode() not in data):
                 raise ValueError("Missing enterprise policy pin")
             (payload/name).write_bytes(data)
     shutil.copyfile(FILES/"setup.nsi",stage/"setup.nsi")
     switch="/" if os.name=="nt" else "-"
     subprocess.run(["makensis",switch+"V2",switch+"INPUTCHARSET","UTF8",
-                    switch+"DVERSION="+args.version,*([switch+"DLITE"] if lite else []),"setup.nsi"],cwd=stage,check=True)
+                    switch+"DVERSION="+args.version,*([switch+"DUPDATE="+update] if update else []),
+                    *([switch+"DLITE"] if lite else []),"setup.nsi"],cwd=stage,check=True)
     installer=stage/(LITE_NAME if lite else NAME)
     if args.windows_signer:
         PACKAGE["sign_windows"](args.windows_signer,installer,installer.read_bytes())

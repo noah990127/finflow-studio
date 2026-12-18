@@ -62,6 +62,17 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(process.exitValue()).isZero();
         properties.add("server.ssl.key-store", () -> store.toUri().toString());
         properties.add("server.ssl.key-store-password", () -> "changeit");
+        var packages=Files.createDirectory(store.getParent().resolve("packages"));
+        var file=Files.writeString(packages.resolve("databuddy-local-agent-windows-amd64-lite.exe"),"MZrelease");
+        var sums=Files.writeString(packages.resolve("SHA256SUMS"),digest(file)+"  "+file.getFileName()+"\n");
+        for (var p:List.of(packages,file,sums)) p.toFile().deleteOnExit();
+        var pin=digest(sums);
+        properties.add("finflow.teamops.device-package-path",packages::toString);
+        properties.add("finflow.teamops.device-manifest-sha256",()->pin);
+    }
+
+    private static String digest(Path path) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)));
     }
 
     @BeforeEach void connect() throws Exception {
@@ -115,6 +126,9 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         var auth = "Bearer " + id + "." + secret;
         devicePost("status", null, "{}", 401);
         devicePost("status", auth + "x", "{}", 401);
+        var target="{\"target\":\"windows-amd64-lite\"}";
+        devicePost("update",null,target,401);
+        devicePost("update",auth,target,401);
         assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"PENDING\"}"));
         post(path + "/" + id + "/approve", Map.of("confirmed", true, "fingerprint", paired.get("fingerprint")));
         var job = post(path + "/" + id + "/jobs", Map.of("requestId", "presence-list", "confirmed", true,
@@ -124,6 +138,19 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         devicePost("claim", auth, "{\"mode\":\"STOPPED\",\"mode\":\"LOGIN\"}", 400);
         devicePost("status", auth, "{\"mode\":\"LOGIN\"}", 400);
         assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"ACTIVE\"}"));
+        var offer=devicePost("update",auth,target,200);
+        assertThat(offer.get("size").asInt()).isEqualTo(9);
+        devicePost("update",auth,"{\"target\":\"windows-amd64-lite\",\"url\":\"external\"}",401);
+        var download=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/update"))
+                .header("Content-Type","application/json").header("Authorization",auth)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                        "target","windows-amd64-lite","sha256",offer.get("sha256").asString()))));
+        var binary=client.send(download.build(),HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(binary.statusCode()).isEqualTo(200);
+        assertThat(binary.headers().firstValue("Content-Length")).contains("9");
+        assertThat(binary.body()).isEqualTo("MZrelease".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(client.send(download.header("Cookie","session=x").build(),HttpResponse.BodyHandlers.discarding())
+                .statusCode()).isEqualTo(401);
         var before = panel(path);
         assertThat(before.at("/devices/0/lastSeenAt").isNull()).isTrue();
         assertThat(before.at("/jobs/0/state").asString()).isEqualTo("QUEUED");
@@ -143,6 +170,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(panel(path).at("/devices/0/runtimeMode").asString()).isEqualTo("MANUAL");
         post(path + "/" + id + "/revoke", Map.of("confirmed", true));
         devicePost("status", auth, "{}", 401);
+        devicePost("update",auth,target,401);
     }
 
     @Test void webBindingsUseOnlyMetadataFromTheApprovedDevice() throws Exception {

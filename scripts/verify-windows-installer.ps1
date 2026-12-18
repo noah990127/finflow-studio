@@ -62,6 +62,12 @@ foreach ($package in $sequence) {
     }
     $company = Join-Path "$base\app" 'enterprise'
     if ($EnterprisePolicySHA256) {
+        $installed = Get-Content -Raw -LiteralPath "$base\app\installed.sha256"
+        if ($installed -ne (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash) {
+            throw 'Auto-update baseline does not match the signed installer.'
+        }
+        & "$base\app\local-agent.exe" check-update $package
+        if ($LASTEXITCODE -ne 0) { throw 'Enterprise update stamp, signer or trust chain mismatch.' }
         $policy = Join-Path $company 'policy.json'
         if ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash -ne $EnterprisePolicySHA256) {
             throw 'Private desktop policy mismatch.'

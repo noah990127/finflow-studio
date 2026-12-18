@@ -53,11 +53,30 @@ def configure(root):
         os.environ["BROWSER_MODEL_API_KEY"]=key.read_text(encoding="utf-8").strip()
 
 
+# One managed session per process. The idle decision and request admission run
+# on the same event loop, including when the websocket is reconnecting.
+_inflight = set()
+
+
+def idle_for_update():
+    if _inflight:
+        return False
+    agent = sys.modules.get("app.browser_agent.service")
+    runner = sys.modules.get("app.browser_runner.app")
+    finalization = sys.modules.get("app.browser_agent.finalization_jobs")
+    if runner and runner.browsers.sessions:
+        return False
+    if agent and any(e.task.status.state not in agent.TERMINAL or (e.job and not e.job.done())
+                     for e in agent.executor.executions.values()):
+        return False
+    return not finalization or all(job.done() for job in finalization.jobs.values())
+
+
 async def session(ws, owner):
     from .browser_agent import service as agent
     from .browser_runner import app as runner
     write = asyncio.Lock()
-    active = set()
+    active = _inflight
 
     async def reply(msg):
         path, body = msg["path"], msg["body"]
@@ -94,6 +113,8 @@ async def session(ws, owner):
         heartbeat=asyncio.create_task(pulse())
         try:
             async for raw in ws:
+                if asyncio.current_task().cancelling():
+                    break
                 msg=json.loads(raw)
                 if not isinstance(msg,dict) or set(msg)!={"id","path","body"} or len(active)>=12:
                     break
@@ -171,9 +192,14 @@ async def supervised(settings, home):
     loop = asyncio.get_running_loop()
     task = asyncio.create_task(run(settings["origin"],home,False,managed=settings))
 
+    def drain():
+        if idle_for_update():
+            task.cancel()
+
     def watch():
         try:
-            os.read(0,1)
+            while os.read(0,1) == b"U":
+                loop.call_soon_threadsafe(drain)
         finally:
             loop.call_soon_threadsafe(task.cancel)
 

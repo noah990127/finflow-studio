@@ -21,6 +21,12 @@ func (s store) status() error {
 	}
 	fmt.Println("本机已保存配对")
 	d.showOwner()
+	if updateStamp != "" && d.Enterprise && d.Unified {
+		fmt.Println("企业桌面助手版本", version)
+		if d.AutoStart {
+			fmt.Println("自动更新已开启。后台运行时检查，任务空闲后安装。")
+		}
+	}
 	if d.AutoStart {
 		exe, err := loginDestination(s)
 		if err == nil {

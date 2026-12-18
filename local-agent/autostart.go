@@ -151,6 +151,9 @@ func (s store) manage(ctx context.Context, op string) error {
 		}
 		fmt.Println("请核对网页上的组织、账号、设备指纹和权限。")
 		fmt.Println("同意后将安装到个人目录，登录电脑时自动在后台连接。可在助手设置中暂停或关闭自启。")
+		if updateStamp != "" {
+			fmt.Println("企业助手将在任务空闲时自动安装同一签名公钥、同一版型的更新。")
+		}
 		fmt.Print("同意并开启登录自启请输入 YES，仅在本窗口运行请输入 ONCE，其他输入退出：")
 		answer, err := readPrompt(ctx, bufio.NewReader(os.Stdin))
 		if err != nil {

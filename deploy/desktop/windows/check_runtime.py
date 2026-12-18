@@ -1,4 +1,5 @@
 """Installer smoke check. No user profile, network target, credentials or pair requests."""
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -19,13 +20,18 @@ def main():
     if not workstation():
         return 2
     browser_path = root/"chromium/chrome.exe"
-    if sys.argv[1:] == ["--lite"]:
+    args = sys.argv[1:]
+    if args[:1] == ["--installer"]:
+        with open(args[1], "rb") as installer:
+            (root/"installed.sha256").write_bytes(hashlib.file_digest(installer, "sha256").hexdigest().encode())
+        args = args[2:]
+    if args == ["--lite"]:
         from app.browser_agent.installed_chrome import resolve_chrome
         try:
             browser_path = resolve_chrome()
         except FileNotFoundError:
             return 4
-    elif sys.argv[1:]:
+    elif args:
         return 1
     os.environ["BROWSER_EXECUTABLE_PATH"] = str(browser_path)
     with tempfile.TemporaryDirectory() as work:

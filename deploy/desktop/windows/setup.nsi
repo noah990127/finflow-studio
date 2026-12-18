@@ -13,6 +13,16 @@ SetCompressor zlib
 !define EDITION "完整版"
 OutFile "databuddy-local-agent-windows-amd64.exe"
 !endif
+!ifdef UPDATE
+VIProductVersion "1.0.0.0"
+VIAddVersionKey /LANG=1033 "DatabuddyUpdate" "${UPDATE}"
+VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "FileDescription" "Databuddy Desktop"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "Databuddy"
+!define STAMP_ARGS ' --installer "$EXEPATH"'
+!else
+!define STAMP_ARGS ""
+!endif
 SetDatablockOptimize off
 CRCCheck force
 Name "Databuddy 桌面助手 ${EDITION}"
@@ -34,7 +44,11 @@ InstallDir "$LOCALAPPDATA\Databuddy\Desktop"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\local-agent.exe"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "start"
 !define MUI_FINISHPAGE_RUN_TEXT "启动助手，连接工作台"
+!ifdef UPDATE
+!define MUI_FINISHPAGE_TEXT "首次配对时输入 YES 同意登录自启。后台助手会在任务空闲时自动安装同一企业签名的同版型更新。"
+!else
 !define MUI_FINISHPAGE_TEXT "安装完成。以后可从开始菜单打开助手或调整设置。首次配对时输入 YES 同意登录电脑后自动运行。"
+!endif
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载将停止桌面助手，取消登录自启并清除本机设备凭据。个人浏览器资料、会议文件及企业配置将保留。请另行在工作台撤销设备。"
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -82,7 +96,7 @@ fresh:
   File /r "payload\*.*"
   IfErrors failed
   DetailPrint "正在验证本机 Python、浏览器和自动化组件…"
-  nsExec::ExecToStack /TIMEOUT=90000 '"$stage\python\python.exe" -I -B "$stage\check_runtime.py"${CHECK_ARGS}'
+  nsExec::ExecToStack /TIMEOUT=90000 '"$stage\python\python.exe" -I -B "$stage\check_runtime.py"${STAMP_ARGS}${CHECK_ARGS}'
   Pop $0
   Pop $1
   StrCmp $0 "0" verified
@@ -100,6 +114,24 @@ fresh:
   Abort
 verified:
   SetOutPath "$INSTDIR"
+!ifdef UPDATE
+  ; A background install must never fall through to the manual pause path.
+  ReadEnvStr $0 "DATABUDDY_AUTO_UPDATE"
+  StrCmp $0 "1" auto
+  StrCmp "$EXEFILE" "studio-update.exe" failed manual
+auto:
+  StrCmp "$EXEFILE" "studio-update.exe" 0 failed
+  IfSilent 0 failed
+  InitPluginsDir
+  ClearErrors
+  CopyFiles /SILENT "$stage\local-agent.exe" "$PLUGINSDIR\commit.exe"
+  IfErrors failed
+  nsExec::ExecToStack '"$PLUGINSDIR\commit.exe" commit-update "$stage" "$EXEDIR"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" installed failed
+manual:
+!endif
   nsExec::ExecToStack /TIMEOUT=20000 '"$stage\local-agent.exe" pause'
   Pop $0
   Pop $1
@@ -156,6 +188,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Databuddy 助手设置.lnk"
   DeleteRegKey HKCU "${UNKEY}"
   RMDir /r "$INSTDIR\app"
+  Delete "$INSTDIR\last-update-attempt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

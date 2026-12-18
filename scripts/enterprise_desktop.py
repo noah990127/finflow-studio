@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -140,7 +141,11 @@ def guard():
 
 
 def build(p, version, revision, payload, work):
-    args = SimpleNamespace(cache=p.cache, offline=True, studio=p.studio, version=version, windows_signer=p.signer)
+    # Product version labels may be commit hashes. Only compare signed build order
+    # within the same consent scope. File rotations do not expand that scope.
+    policy = json.loads(p.policy)
+    scope = digest(canonical([p.studio, policy["protocol"], sorted(policy["aliases"])]))
+    args = SimpleNamespace(update_stamp=f"db1-{scope}-{time.time_ns()}", cache=p.cache, offline=True, studio=p.studio, version=version, windows_signer=p.signer)
     packages = work/"packages"
     packages.mkdir()
     os.environ["GOPROXY"]="off"

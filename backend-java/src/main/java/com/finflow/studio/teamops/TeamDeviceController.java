@@ -101,7 +101,9 @@ class TeamDeviceTransport {
     private final TeamDeviceResults results;
     private final TeamSeriesAutomation series;
     private final ObjectMapper json;
-    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,TeamSeriesAutomation series) {
+    private final TeamDevicePackages packages;
+    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,TeamSeriesAutomation series,TeamDevicePackages packages) {
+        this.packages=packages;
         this.series=series;
         this.devices=devices;
         this.jobs=jobs;
@@ -152,6 +154,15 @@ class TeamDeviceTransport {
     Map<String,String> status(HttpServletRequest request) {
         var auth=bearer(request);
         return Map.of("state",devices.status(auth,requestedMode(request,"STOPPED")));
+    }
+    @PostMapping("/update")
+    org.springframework.http.ResponseEntity<?> update(HttpServletRequest request) throws IOException {
+        if (!devices.authenticate(bearer(request),false).active()) throw invalid();
+        var body=read(request,Map.class,512);
+        if (!(body.get("target") instanceof String target) || (body.size()!=1 &&
+                (body.size()!=2 || !(body.get("sha256") instanceof String hash) || !hash.matches("[0-9a-f]{64}"))))
+            throw invalid();
+        return packages.update(target,(String)body.get("sha256"));
     }
     @PostMapping("/claim")
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {

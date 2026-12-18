@@ -46,7 +46,7 @@ func main() {
 	stop()
 	// Provisioning may rely on the exit status. An interrupted check never
 	// counts as a successful verification.
-	checking := len(os.Args) > 1 && os.Args[1] == "check-cli"
+	checking := len(os.Args) > 1 && (os.Args[1] == "check-cli" || os.Args[1] == "commit-update" || os.Args[1] == "check-update")
 	if err != nil && (!cancelled || checking) {
 		fmt.Fprintln(os.Stderr, err)
 		if embeddedManifest != "" && len(os.Args) == 2 && (os.Args[1] == "start" || os.Args[1] == "settings") && term.IsTerminal(int(os.Stdin.Fd())) {
@@ -78,6 +78,16 @@ func command(ctx context.Context, args []string) error {
 		return nil
 	}
 	op := args[0]
+	if op == "check-update" && len(args) == 2 {
+		return checkUpdate(args[1])
+	}
+	if op == "commit-update" && len(args) == 3 {
+		s, err := defaultStore()
+		if err != nil {
+			return err
+		}
+		return s.commitUpdate(ctx, args[1], args[2])
+	}
 	if op == "check-cli" {
 		return checkCLI(ctx, args[1:], os.Stdout)
 	}

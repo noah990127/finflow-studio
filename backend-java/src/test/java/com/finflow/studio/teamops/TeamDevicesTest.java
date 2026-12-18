@@ -774,6 +774,12 @@ class TeamDevicesTest extends TeamDatabaseTest {
                     .isInstanceOf(IllegalArgumentException.class);
             java.nio.file.Files.writeString(liteSource,"MZchanged");
             assertThat(java.nio.file.Files.readString(liteCopy.getFile().toPath())).isEqualTo("MZlite");
+            assertThat(server.update("windows-amd64-lite",null).getBody())
+                    .isEqualTo(Map.of("sha256",hash("MZlite"),"size",6L));
+            assertThat(server.update("windows-amd64-lite",hash("MZlite")).getBody()).isSameAs(liteCopy);
+            assertThat(server.update("windows-amd64",hash("MZlite")).getStatusCode().value()).isEqualTo(409);
+            assertThat(server.update("windows-amd64",hash("MZapproved")).getBody()).isSameAs(snapshot);
+            assertThat(server.update("../windows-amd64",null).getStatusCode().value()).isEqualTo(400);
             server.cleanup();
             assertThat(liteCopy.exists()).isFalse();
             assertThat(snapshot.exists()).isFalse();

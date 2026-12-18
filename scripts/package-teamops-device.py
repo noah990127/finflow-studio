@@ -100,7 +100,7 @@ def browser_bundle():
                ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
 
 
-def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False, enterprise=None):
+def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False, enterprise=None, update=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -110,6 +110,10 @@ def build(directory, target, version, windows_signer=None, studio=None, embedded
         flags += f" -X main.studioOrigin={studio}"
     if embedded:
         flags += f" -X main.embeddedManifest={embedded}"
+    if update:
+        if not enterprise or not re.fullmatch(r"db1-[0-9a-f]{64}-[1-9][0-9]{18}-(lite|full)", update):
+            raise ValueError("Invalid enterprise update stamp")
+        flags += " -X main.updateStamp="+update
     if enterprise:
         if not (embedded and studio and windows_signer and system == "windows"
                 and re.fullmatch(r"[0-9a-f]{64}", enterprise)):

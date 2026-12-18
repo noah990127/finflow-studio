@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReleaseRequiresSameScopeEditionAndIncreasingOrder(t *testing.T) {
+	prefix := "db1-" + strings.Repeat("a", 64) + "-"
+	old := prefix + "1770000000000000000-lite"
+	next := prefix + "1770000000000000001-lite"
+	if !newer(old, next) {
+		t.Fatal("compatible update rejected")
+	}
+	for _, invalid := range []string{old, "", prefix + "1769999999999999999-lite", strings.Replace(next, "a", "b", 1),
+		strings.Replace(next, "lite", "full", 1), next + "\n", strings.Replace(next, "db1", "db2", 1)} {
+		if newer(old, invalid) || newer("", next) {
+			t.Fatalf("accepted %q", invalid)
+		}
+	}
+}
+
+func TestUpdateDownloadOnlyFromPairedTLSOrigin(t *testing.T) {
+	w := fixture(t)
+	const binary = "MZinstaller"
+	good := updateInfo{fmt.Sprintf("%x", sha256.Sum256([]byte(binary))), int64(len(binary))}
+	if (updateInfo{good.SHA256, 512<<20 + 1}).valid() || (updateInfo{"", 123}).valid() {
+		t.Fatal("invalid release accepted")
+	}
+	for _, kind := range []string{"ok", "short", "digest", "rotated", "redirect"} {
+		t.Run(kind, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.RequestURI() != apiPath+"/update" || r.Header.Get("Authorization") != w.d.authorization() {
+					t.Error("unsafe update request")
+				}
+				switch kind {
+				case "short":
+					fmt.Fprint(rw, "MZ")
+				case "digest":
+					fmt.Fprint(rw, strings.ToUpper(binary))
+				case "rotated":
+					rw.WriteHeader(409)
+				case "redirect":
+					http.Redirect(rw, r, "/unsafe", 307)
+				default:
+					fmt.Fprint(rw, binary)
+				}
+			}))
+			defer srv.Close()
+			w.api.base = srv.URL + apiPath
+			w.api.client.Transport = srv.Client().Transport
+			dest := filepath.Join(t.TempDir(), "installer")
+			err := w.api.download(t.Context(), "windows-amd64", good, dest)
+			if kind == "ok" {
+				if err != nil || !matchesFile(dest, good.SHA256) {
+					t.Fatal("download failed", err)
+				}
+				if w.api.download(t.Context(), "windows-amd64", good, dest) == nil {
+					t.Fatal("overwrote destination")
+				}
+			} else if err == nil || private(dest, false) {
+				t.Fatalf("unsafe file after %s", kind)
+			}
+		})
+	}
+}
+
+func TestHandoffAndTimeoutAreExclusive(t *testing.T) {
+	dir := t.TempDir()
+	queue := updateQueue{dir: dir}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if awaitHandoff(ctx, dir) || queue.handoff(t.Context(), &browserChild{}) {
+		t.Fatal("stale handoff")
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() { result <- awaitHandoff(ctx, dir) }()
+	for !private(filepath.Join(dir, "ready"), false) && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if !queue.handoff(ctx, &browserChild{}) || !<-result || queue.handoff(ctx, &browserChild{}) {
+		t.Fatal("handoff must be consumed exactly once")
+	}
+}
+
+func TestCrashedInstallerCannotStopWorker(t *testing.T) {
+	q := updateQueue{dir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(q.dir, "ready"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	if q.handoff(ctx, &browserChild{}) || private(filepath.Join(q.dir, "commit"), false) {
+		t.Fatal("abandoned offer stopped worker")
+	}
+}
+
+func TestRuntimeSwapRollbackPreservesPrivateState(t *testing.T) {
+	dir := t.TempDir()
+	r := runtimeSwap{filepath.Join(dir, "app"), filepath.Join(dir, "stage"), filepath.Join(dir, "backup")}
+	write := func(dir, name, value string) {
+		if os.MkdirAll(dir, 0700) != nil || os.WriteFile(filepath.Join(dir, name), []byte(value), 0600) != nil {
+			t.Fatal("write")
+		}
+	}
+	check := func(dir, name, value string) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(data) != value {
+			t.Fatalf("failed to preserve %s", name)
+		}
+	}
+	write(dir, "device.dat", "private")
+	write(r.app, "version", "old")
+	if r.install() == nil {
+		t.Fatal("missing stage accepted")
+	}
+	check(r.app, "version", "old")
+	write(r.stage, "version", "new")
+	if err := r.install(); err != nil {
+		t.Fatal(err)
+	}
+	check(r.app, "version", "new")
+	if err := r.restore(); err != nil {
+		t.Fatal(err)
+	}
+	check(r.app, "version", "old")
+	check(dir, "device.dat", "private")
+}
