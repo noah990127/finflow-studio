@@ -19,13 +19,13 @@ import java.util.regex.Pattern;
 class TeamDevicePackages {
     private static final int MAX_SIZE=16*1024*1024;
     private static final Pattern LINE=Pattern.compile(
-            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\\.(zip|exe)");
+            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64)|windows-amd64-lite)\\.(zip|exe)");
     record Item(String target,String sha256,String format) {
         String name() {return "databuddy-local-agent-"+target+"."+format;}
     }
     private final TeamDevices devices;
     private final Map<Item,Object> files=new LinkedHashMap<>();
-    private Path installer;
+    private final List<Path> installers=new ArrayList<>();
 
     TeamDevicePackages(TeamDevices devices,
             @Value("${finflow.teamops.device-package-path:}") String path,
@@ -40,18 +40,24 @@ class TeamDevicePackages {
             var m=LINE.matcher(line);
             if (!m.matches() || !targets.add(m.group(2))) throw error();
             var item=new Item(m.group(2),m.group(1),m.group(3));
-            if (item.format().equals("exe") && !item.target().equals("windows-amd64")) throw error();
+            if (item.target().equals("windows-amd64-lite") ? !item.format().equals("exe")
+                    : item.format().equals("exe") && !item.target().equals("windows-amd64")) throw error();
             files.put(item,null);
         }
         if (files.isEmpty()) throw error();
         for (var item:files.keySet()) {
             if (item.format().equals("zip")) files.put(item,checked(root.resolve(item.name()),item.sha256(),MAX_SIZE));
         }
-        for (var item:files.keySet()) {
-            if (item.format().equals("exe")) files.put(item,snapshot(root.resolve(item.name()),item.sha256()));
+        try {
+            for (var item:files.keySet()) {
+                if (item.format().equals("exe")) files.put(item,snapshot(root.resolve(item.name()),item.sha256()));
+            }
+        } catch (IOException | RuntimeException failure) {
+            try { cleanup(); } catch (IOException e) { failure.addSuppressed(e); }
+            throw failure;
         }
     }
-    // Pin one disk copy at startup. Concurrent downloads and HTTP ranges never
+    // Pin one disk copy per installer at startup. Concurrent downloads and HTTP ranges never
     // allocate the full installer on the heap or reopen a replaced release file.
     private FileSystemResource snapshot(Path file,String expected) throws IOException {
         long max=512L*1024*1024;
@@ -71,14 +77,21 @@ class TeamDevicePackages {
                 if (total==0 || !HexFormat.of().formatHex(sha.digest()).equals(expected)) throw error();
             }
             temp.toFile().deleteOnExit();
-            installer=temp;
+            installers.add(temp);
             return new FileSystemResource(temp);
         } catch(NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
-        finally { if (installer==null) Files.deleteIfExists(temp); }
+        finally { if (!installers.contains(temp)) Files.deleteIfExists(temp); }
     }
     @PreDestroy
     void cleanup() throws IOException {
-        if (installer!=null) Files.deleteIfExists(installer);
+        IOException failure=null;
+        for (Path path:installers) {
+            try { Files.deleteIfExists(path); } catch (IOException e) {
+                if (failure==null) failure=e;
+                else failure.addSuppressed(e);
+            }
+        }
+        if (failure!=null) throw failure;
     }
     private static IllegalArgumentException error() {
         return new IllegalArgumentException("请核对桌面助手分发目录、安装包及 SHA256SUMS 清单摘要");

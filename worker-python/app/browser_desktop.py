@@ -188,6 +188,11 @@ def managed_main():
     try:
         settings=json.loads(sys.stdin.buffer.readline(2**21))
         home=Path.home()/".databuddy"/"desktop-assistant"
+        if os.environ.pop("DATABUDDY_SYSTEM_CHROME", None) == "1":
+            from .browser_agent.installed_chrome import resolve_chrome
+            os.environ["BROWSER_EXECUTABLE_PATH"] = str(resolve_chrome())
+            # Do not let different browser versions upgrade each other's profile.
+            home = home/"system-chrome"
         home.mkdir(mode=0o700,parents=True,exist_ok=True)
         asyncio.run(supervised(settings, home))
     except (asyncio.CancelledError, KeyboardInterrupt):

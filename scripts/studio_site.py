@@ -136,8 +136,12 @@ def check_packages(root):
     names = {"SHA256SUMS"}
     targets = set()
     for line in manifest.read_text(encoding="ascii").splitlines():
-        entry = re.fullmatch(r"([0-9a-f]{64})  (databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\.(zip|exe))", line)
-        require(entry and entry[3] not in targets and (entry[4] == "zip" or entry[3] == "windows-amd64"), "桌面清单条目无效或重复")
+        entry = re.fullmatch(r"([0-9a-f]{64})  (databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64)|windows-amd64-lite)\.(zip|exe))", line)
+        require(entry and entry[3] not in targets, "桌面清单条目无效或重复")
+        if entry[4] == "exe":
+            require(entry[3] in ("windows-amd64", "windows-amd64-lite"), "安装程序平台错误")
+        else:
+            require(entry[3] != "windows-amd64-lite", "轻量版需要使用安装程序")
         archive = root / entry[2]
         targets.add(entry[3])
         maximum = 512 if entry[4] == "exe" else 16

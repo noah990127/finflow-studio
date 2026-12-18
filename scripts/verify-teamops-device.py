@@ -85,6 +85,19 @@ def check_packages(page, drawer, origin, path, packages):
     other = drawer.get_by_text("其他系统", exact=True)
     if other.count():
         other.click()
+    if {"windows-amd64-lite","windows-amd64"} <= {i["target"] for i in items if i.get("format")=="exe"}:
+        lite = drawer.get_by_role("link", name="下载 Windows x64 轻量版")
+        full = drawer.get_by_role("link", name="下载 Windows x64 完整版")
+        original = page.viewport_size
+        for width in (360,1280):
+            page.set_viewport_size(dict(width=width,height=840))
+            expect(lite).to_be_visible()
+            expect(full).to_be_visible()
+            web["fits"](page)
+            for button in (lite,full):
+                assert button.evaluate("e=>e.getBoundingClientRect().right <= window.innerWidth")
+        if original:
+            page.set_viewport_size(original)
     with page.context.browser.new_context(base_url=origin) as anonymous:
         assert anonymous.request.get(path).status == 401
         for item in items:
@@ -392,7 +405,7 @@ def main():
     parser.add_argument("--agent", type=Path, required=True)
     parser.add_argument("--chromium")
     parser.add_argument("--screenshots", type=Path, help="Optional directory for desktop and mobile meeting lists")
-    parser.add_argument("--packages", type=Path, help="Optional local directory of ZIPs and SHA256SUMS")
+    parser.add_argument("--packages", type=Path, help="Optional local directory of EXEs or ZIPs and SHA256SUMS")
     args = parser.parse_args()
     if not __debug__ or not all(p.is_file() for p in (args.agent, args.jar, args.dist / "index.html")):
         parser.error("Build local-agent, Java and Vue first, and run Python without -O")

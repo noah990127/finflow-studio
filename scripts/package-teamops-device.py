@@ -100,7 +100,7 @@ def browser_bundle():
                ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
 
 
-def build(directory, target, version, windows_signer=None, studio=None, embedded=None):
+def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -110,6 +110,10 @@ def build(directory, target, version, windows_signer=None, studio=None, embedded
         flags += f" -X main.studioOrigin={studio}"
     if embedded:
         flags += f" -X main.embeddedManifest={embedded}"
+    if lite:
+        if system != "windows" or not embedded:
+            raise ValueError("Lite requires an embedded Windows runtime")
+        flags += " -X main.systemChrome=1"
     files = browser_bundle()
     flags += " -X main.browserSHA256="+hashlib.sha256(files["runtime.pyz"]).hexdigest()
     if system != "windows":

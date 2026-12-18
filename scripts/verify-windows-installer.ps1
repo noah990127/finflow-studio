@@ -3,15 +3,31 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSHA256,
-    [switch]$RequireSignature
+    [switch]$RequireSignature,
+    [string]$OtherInstaller,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$OtherSHA256
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Installer).Path
-if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $ExpectedSHA256) {
-    throw 'Package digest mismatch.'
+function Assert-Installer([string]$Path, [string]$Digest) {
+    if ((Split-Path -Leaf $Path) -notmatch '^databuddy-local-agent-windows-amd64(-lite)?\.exe$') {
+        throw 'Keep the original installer filename.'
+    }
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Digest) {
+        throw 'Package digest mismatch.'
+    }
+    if ($RequireSignature -and (Get-AuthenticodeSignature -LiteralPath $Path).Status -ne 'Valid') {
+        throw 'Package signature is not valid.'
+    }
 }
-if ($RequireSignature -and (Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'Valid') {
-    throw 'Package signature is not valid.'
+Assert-Installer $exe $ExpectedSHA256
+$sequence = @($exe,$exe)
+if ($OtherInstaller -or $OtherSHA256) {
+    if (-not $OtherInstaller -or -not $OtherSHA256) { throw 'Provide both the other installer and digest.' }
+    $other = (Resolve-Path -LiteralPath $OtherInstaller).Path
+    Assert-Installer $other $OtherSHA256
+    if ((Split-Path -Leaf $exe) -eq (Split-Path -Leaf $other)) { throw 'Supply both editions.' }
+    $sequence += @($other,$other,$exe)
 }
 if (-not [Environment]::Is64BitOperatingSystem -or -not [Environment]::UserInteractive) {
     throw 'Use a Windows x64 desktop session.'
@@ -27,9 +43,12 @@ if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $profileDir) -or 
     throw 'Existing user state detected. Run only under a clean, disposable test account.'
 }
 $before = [Environment]::GetEnvironmentVariable('Path','User')
-$paths = 'python\python.exe','chromium\chrome.exe','python\Lib\site-packages\playwright\driver\node.exe','runtime.pyz','local-agent.exe','Databuddy-Assistant.exe'
-foreach ($iteration in 1,2) {
-    $p = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
+$paths = 'python\python.exe','python\Lib\site-packages\playwright\driver\node.exe','runtime.pyz','local-agent.exe','Databuddy-Assistant.exe'
+$iteration = 0
+foreach ($package in $sequence) {
+    $iteration++
+    $lite = $package.EndsWith('-lite.exe')
+    $p = Start-Process -FilePath $package -ArgumentList '/S' -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Setup failed at iteration $iteration with exit $($p.ExitCode)" }
     foreach ($rel in $paths) {
         if (-not (Test-Path -LiteralPath (Join-Path "$base\app" $rel) -PathType Leaf)) { throw "Missing $rel" }
@@ -40,10 +59,29 @@ foreach ($iteration in 1,2) {
             throw "Installed component digest mismatch: $($entry.Name)"
         }
     }
-    & "$base\app\python\python.exe" -I -B "$base\app\check_runtime.py"
-    if ($LASTEXITCODE -ne 0) { throw 'Embedded browser failed to open and operate an offline page.' }
+    $browser = Join-Path "$base\app" 'chromium\chrome.exe'
+    $libraries = Join-Path "$base\app" 'python\Lib\site-packages'
+    $options = @()
+    if ($lite) {
+        if ((Test-Path "$base\app\chromium") -or (Test-Path "$libraries\googleapiclient")) {
+            throw 'Lite contains full-only components.'
+        }
+        $options += '--lite'
+    } elseif (-not (Test-Path $browser) -or -not (Test-Path "$libraries\googleapiclient")) {
+        throw 'Full runtime is incomplete.'
+    }
+    if ($RequireSignature) {
+        foreach ($helper in 'local-agent.exe','Databuddy-Assistant.exe') {
+            if ((Get-AuthenticodeSignature -LiteralPath "$base\app\$helper").Status -ne 'Valid') {
+                throw "Invalid signature for $helper"
+            }
+        }
+    }
+    & "$base\app\python\python.exe" -I -B "$base\app\check_runtime.py" @options
+    if ($LASTEXITCODE -ne 0) { throw 'Desktop browser failed to open and operate an offline page.' }
     if ((Test-DesktopLogin) -or (Test-Path -LiteralPath "$profileDir\device.dat")) { throw 'Unapproved device or startup registration' }
+    Write-Output "PASS iteration $iteration $(Split-Path -Leaf $package)"
 }
 if ($before -ne [Environment]::GetEnvironmentVariable('Path','User')) { throw 'Setup modified user PATH' }
-Write-Output 'PASS offline install, repeat installation, embedded browser interaction, isolation and default-off startup.'
+Write-Output 'PASS offline install, repeat installation, desktop browser interaction, isolation and default-off startup.'
 Write-Output 'Next: open Databuddy from Start, pair once, check login startup, then remove from Windows Settings.'

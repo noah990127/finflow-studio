@@ -754,10 +754,16 @@ class TeamDevicesTest extends TeamDatabaseTest {
     @Test void onlyWindowsX64InstallersAreStreamedFromAPinnedSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
         String file="databuddy-local-agent-windows-amd64.exe";
         var source=java.nio.file.Files.writeString(temp.resolve(file),"MZapproved");
-        String manifest=hash("MZapproved")+"  "+file+"\n";
+        String lite="databuddy-local-agent-windows-amd64-lite.exe";
+        var liteSource=java.nio.file.Files.writeString(temp.resolve(lite),"MZlite");
+        String manifest=hash("MZlite")+"  "+lite+"\n"+hash("MZapproved")+"  "+file+"\n";
         var sums=java.nio.file.Files.writeString(temp.resolve("SHA256SUMS"),manifest);
         var server=new TeamDevicePackages(devices,temp.toString(),hash(manifest));
         try {
+            var liteResponse=server.download(tenant,"windows-amd64-lite");
+            assertThat(liteResponse.getHeaders().getContentDisposition().getFilename()).isEqualTo(lite);
+            var liteCopy=(org.springframework.core.io.FileSystemResource)liteResponse.getBody();
+            assertThatThrownBy(()->server.download("other","windows-amd64-lite")).isInstanceOf(AccessDeniedException.class);
             java.nio.file.Files.writeString(source,"MZchanged");
             var response=server.download(tenant,"windows-amd64");
             assertThat(response.getHeaders().getContentDisposition().getFilename()).isEqualTo(file);
@@ -766,6 +772,11 @@ class TeamDevicesTest extends TeamDatabaseTest {
             assertThatThrownBy(()->server.download("other","windows-amd64")).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(manifest)))
                     .isInstanceOf(IllegalArgumentException.class);
+            java.nio.file.Files.writeString(liteSource,"MZchanged");
+            assertThat(java.nio.file.Files.readString(liteCopy.getFile().toPath())).isEqualTo("MZlite");
+            server.cleanup();
+            assertThat(liteCopy.exists()).isFalse();
+            assertThat(snapshot.exists()).isFalse();
             String wrong=manifest.replace("windows","linux");
             java.nio.file.Files.writeString(sums,wrong);
             assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(wrong)))

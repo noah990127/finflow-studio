@@ -75,6 +75,12 @@ func browserEnv() []string {
 			env = append(env, key+"="+value)
 		}
 	}
+	if embeddedManifest != "" {
+		env = append(env, "PLAYWRIGHT_BROWSERS_PATH=0")
+		if systemChrome == "1" {
+			env = append(env, "DATABUDDY_SYSTEM_CHROME=1")
+		}
+	}
 	return env
 }
 
@@ -120,9 +126,8 @@ func (b *browserChild) sync(w *worker, enabled bool) {
 	hideBrowserConsole(cmd)
 	cmd.Dir = filepath.Dir(archive)
 	cmd.Env = browserEnv()
-	if embeddedManifest != "" {
-		cmd.Env = append(cmd.Env, "BROWSER_EXECUTABLE_PATH="+filepath.Join(cmd.Dir, "chromium", "chrome.exe"),
-			"PLAYWRIGHT_BROWSERS_PATH=0")
+	if embeddedManifest != "" && systemChrome != "1" {
+		cmd.Env = append(cmd.Env, "BROWSER_EXECUTABLE_PATH="+filepath.Join(cmd.Dir, "chromium", "chrome.exe"))
 	}
 	pipe, err := cmd.StdinPipe()
 	if err != nil {

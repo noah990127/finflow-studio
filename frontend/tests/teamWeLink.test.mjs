@@ -22,6 +22,16 @@ const list = {
   meetings: [{ id: 'meeting', title: '转写内容由助手单独读取', heldAt: '2026-04-30T00:00:00Z' }],
 }
 
+test('Windows offers Lite first alongside full and only as an approved executable', () => {
+  const sha256 = 'b'.repeat(64)
+  const links = packageLinks('org', ['windows-amd64','windows-amd64-lite','linux-amd64-lite'].map(target =>
+    ({target, sha256, format:'exe'})))
+  const {primary} = packageGroups(links, 'Windows NT 10.0')
+  assert.deepEqual(primary.map(link => link.label), ['Windows x64 轻量版','Windows x64 完整版'])
+  assert.equal(primary[0].href, '/api/teamops/org/devices/packages/windows-amd64-lite')
+  assert.deepEqual(packageLinks('org', [{target:'windows-amd64-lite',format:'zip',sha256}]), [])
+})
+
 test('new browsers require explicit selection, offline and revoked grants never redirect', () => {
   const other = { ...device, id: 'other', online: true }
   const chosen = desktopChoice(device)
@@ -90,7 +100,7 @@ test('only an approved Windows x64 installer gets the direct setup action', () =
   const sha256 = 'd0'.repeat(32)
   const result = packageLinks('org', ['linux-amd64','windows-amd64','windows-arm64'].map(target =>
     ({target, sha256, format:'exe', href:'https://untrusted.invalid'})))
-  assert.deepEqual(result, [{ target:'windows-amd64', label:'Windows x64 安装程序',
+  assert.deepEqual(result, [{ target:'windows-amd64', label:'Windows x64 完整版',
     sha256, href:'/api/teamops/org/devices/packages/windows-amd64', installer:true }])
 })
 

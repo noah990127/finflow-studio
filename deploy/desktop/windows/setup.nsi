@@ -1,11 +1,21 @@
 Unicode True
 RequestExecutionLevel user
 ManifestDPIAware true
+!ifdef LITE
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
+!define CHECK_ARGS " --lite"
+!define EDITION "轻量版"
+OutFile "databuddy-local-agent-windows-amd64-lite.exe"
+!else
 SetCompressor zlib
+!define CHECK_ARGS ""
+!define EDITION "完整版"
+OutFile "databuddy-local-agent-windows-amd64.exe"
+!endif
 SetDatablockOptimize off
 CRCCheck force
-Name "Databuddy 桌面助手"
-OutFile "databuddy-local-agent-windows-amd64.exe"
+Name "Databuddy 桌面助手 ${EDITION}"
 InstallDir "$LOCALAPPDATA\Databuddy\Desktop"
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -13,8 +23,12 @@ InstallDir "$LOCALAPPDATA\Databuddy\Desktop"
 !include "WinVer.nsh"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DatabuddyDesktop"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "安装 Databuddy 桌面助手"
+!define MUI_WELCOMEPAGE_TITLE "安装 Databuddy 桌面助手 ${EDITION}"
+!ifdef LITE
+!define MUI_WELCOMEPAGE_TEXT "轻量版包含 Python，使用本机 Google Chrome 和独立的浏览器资料。不会接管你正在使用的 Chrome 窗口。$\r$\n$\r$\n请先结束助手任务。安装将检查本机 Chrome，无需管理员权限。没有 Chrome 请使用完整版。"
+!else
 !define MUI_WELCOMEPAGE_TEXT "已包含独立的 Python 和 Chromium，无需管理员权限。安装时会在本机检查浏览器，不访问业务网站。$\r$\n$\r$\n安装前请结束正在进行的助手任务。首次启动后，在工作台核对设备并选择需要的权限。"
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\local-agent.exe"
@@ -68,13 +82,21 @@ fresh:
   File /r "payload\*.*"
   IfErrors failed
   DetailPrint "正在验证本机 Python、浏览器和自动化组件…"
-  nsExec::ExecToStack /TIMEOUT=90000 '"$stage\python\python.exe" -I -B "$stage\check_runtime.py"'
+  nsExec::ExecToStack /TIMEOUT=90000 '"$stage\python\python.exe" -I -B "$stage\check_runtime.py"${CHECK_ARGS}'
   Pop $0
   Pop $1
   StrCmp $0 "0" verified
   SetOutPath "$INSTDIR"
   RMDir /r "$stage"
+!ifdef LITE
+  ${If} $0 == "4"
+    MessageBox MB_OK|MB_ICONSTOP "未找到通过签名验证的 Google Chrome。请从工作台下载完整版。原安装未替换。" /SD IDOK
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "轻量版自检未通过（$0）。请检查本机 Chrome 和终端策略，或从工作台下载完整版。原安装未替换。" /SD IDOK
+  ${EndIf}
+!else
   MessageBox MB_OK|MB_ICONSTOP "内置浏览器检查未通过（$0）。请使用普通用户登录电脑，检查系统版本、磁盘空间和终端安全策略。原安装未替换。" /SD IDOK
+!endif
   Abort
 verified:
   SetOutPath "$INSTDIR"
@@ -113,7 +135,7 @@ installed:
   SetOutPath "$INSTDIR\app"
   CreateShortcut "$SMPROGRAMS\Databuddy 桌面助手.lnk" "$INSTDIR\app\local-agent.exe" "start"
   CreateShortcut "$SMPROGRAMS\Databuddy 助手设置.lnk" "$INSTDIR\app\local-agent.exe" "settings"
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Databuddy 桌面助手"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Databuddy 桌面助手 ${EDITION}"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\app\local-agent.exe"

@@ -18,14 +18,27 @@ def main():
     from app.browser_desktop import configure, workstation
     if not workstation():
         return 2
+    browser_path = root/"chromium/chrome.exe"
+    if sys.argv[1:] == ["--lite"]:
+        from app.browser_agent.installed_chrome import resolve_chrome
+        try:
+            browser_path = resolve_chrome()
+        except FileNotFoundError:
+            return 4
+    elif sys.argv[1:]:
+        return 1
+    os.environ["BROWSER_EXECUTABLE_PATH"] = str(browser_path)
     with tempfile.TemporaryDirectory() as work:
+        os.environ["BROWSER_USE_CONFIG_DIR"] = str(Path(work)/"browser-use")
         configure(Path(work))
-        import browser_use
+        # Force lazy imports needed by the actual AI runner before swapping versions.
+        from browser_use import Agent, Browser, ChatOpenAI, Tools
+        from browser_use.llm.deepseek.chat import ChatDeepSeek
         from app.browser_agent import service
         from app.browser_runner import app
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=str(root/"chromium/chrome.exe"),
+            browser = pw.chromium.launch(executable_path=str(browser_path),
                                          headless=True, chromium_sandbox=True, timeout=25000)
             try:
                 page = browser.new_context(offline=True).new_page()

@@ -12,6 +12,7 @@ import (
 
 func TestOfflineRuntimePinnedAndIsolated(t *testing.T) {
 	old, prev := embeddedManifest, browserSHA256
+	defer func() { systemChrome = "" }()
 	defer func() { embeddedManifest, browserSHA256 = old, prev }()
 	dir := t.TempDir()
 	manifest := map[string]string{}
@@ -46,6 +47,31 @@ func TestOfflineRuntimePinnedAndIsolated(t *testing.T) {
 	}
 	if _, _, err := embeddedRuntime(dir); err == nil {
 		t.Fatal("replacement browser accepted")
+	}
+	t.Setenv("DATABUDDY_SYSTEM_CHROME", "1")
+	if strings.Contains(strings.Join(browserEnv(), "\n"), "DATABUDDY_SYSTEM_CHROME") {
+		t.Fatal("environment selected Lite in a full build")
+	}
+	systemChrome = "1"
+	if _, _, err := embeddedRuntime(dir); err == nil {
+		t.Fatal("Lite accepted a full manifest")
+	}
+	delete(manifest, "chromium/chrome.exe")
+	data, _ = json.Marshal(manifest)
+	embeddedManifest = fmt.Sprintf("%x", sha256.Sum256(data))
+	if err := os.WriteFile(pin, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := embeddedRuntime(dir); err != nil {
+		t.Fatal(err)
+	}
+	env := strings.Join(browserEnv(), "\n")
+	if !strings.Contains(env, "DATABUDDY_SYSTEM_CHROME=1") || strings.Contains(env, "unexpected-program") {
+		t.Fatal("Lite browser environment")
+	}
+	systemChrome = ""
+	if _, _, err := embeddedRuntime(dir); err == nil {
+		t.Fatal("full accepted a Lite manifest")
 	}
 	if err := os.WriteFile(pin, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)

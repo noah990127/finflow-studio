@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// Set at link time only for the Windows Lite installer.
+var systemChrome string
+
 // Use the same immutable, user-local installation for the console and the
 // separately copied login helper. Never consult PATH or browser/python.path.
 func embeddedRuntime(base string) (string, string, error) {
@@ -20,7 +23,7 @@ func embeddedRuntime(base string) (string, string, error) {
 	var files map[string]string
 	if err != nil || embeddedManifest != hex.EncodeToString(digest[:]) ||
 		json.Unmarshal(data, &files) != nil || files["runtime.pyz"] != browserSHA256 ||
-		files["python/python.exe"] == "" || files["chromium/chrome.exe"] == "" {
+		files["python/python.exe"] == "" || (files["chromium/chrome.exe"] == "") != (systemChrome == "1") {
 		return "", "", errBrowser
 	}
 	for name, want := range files {

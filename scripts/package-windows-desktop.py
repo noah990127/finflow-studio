@@ -19,6 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = ROOT/"deploy/desktop/windows"
 PACKAGE = runpy.run_path(str(ROOT/"scripts/package-teamops-device.py"))
 NAME = "databuddy-local-agent-windows-amd64.exe"
+LITE_NAME = NAME.replace(".exe", "-lite.exe")
+# Only used by browser-use's standalone Gmail integration, never registered
+# by the desktop runner. Re-audit when updating browser-use.
+GMAIL_ONLY = {"google-api-python-client", "google-auth-httplib2", "google-auth-oauthlib",
+              "httplib2", "oauthlib", "pyparsing", "requests-oauthlib", "uritemplate"}
 CHROMIUM = "159.0.8154.58-1.1"
 ASSETS = {
     "python.zip": ("https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip",
@@ -65,17 +70,28 @@ def unpack(archive, dest, prefix=""):
                 shutil.copyfileobj(src, out)
 
 
-def runtime(root, cache, offline):
+def requirements(lite):
+    lines = (FILES/"requirements.lock").read_text(encoding="ascii").splitlines()
+    if lite:
+        if not GMAIL_ONLY.issubset({line.split("==")[0] for line in lines}):
+            raise ValueError("Re-audit Windows Lite dependencies")
+        lines = [line for line in lines if line.split("==")[0] not in GMAIL_ONLY]
+    return "\n".join(lines)+"\n"
+
+
+def runtime(root, cache, offline, lite):
     py = root/"python"
     unpack(asset(cache, "python.zip", offline), py)
-    unpack(asset(cache, "chromium.zip", offline), root/"chromium",
-           f"ungoogled-chromium_{CHROMIUM}_windows_x64/")
+    if not lite:
+        unpack(asset(cache, "chromium.zip", offline), root/"chromium",
+               f"ungoogled-chromium_{CHROMIUM}_windows_x64/")
     # Embedded Python ignores PYTHONPATH. List the app archive explicitly so
     # Python's isolated mode and the installer smoke check resolve the same code.
     (py/"python313._pth").write_text("python313.zip\n.\nLib/site-packages\n../runtime.pyz\nimport site\n",
                                       encoding="ascii")
     libs = py/"Lib/site-packages"
-    lock = FILES/"requirements.lock"
+    lock = root/"requirements.lock"
+    lock.write_text(requirements(lite), encoding="ascii", newline="\n")
     wheels = cache/"wheels"
     flags = ["--disable-pip-version-check","--no-cache-dir","--no-deps","--require-hashes",
              "--only-binary=:all:","--platform","win_amd64","--implementation","cp",
@@ -94,27 +110,35 @@ def runtime(root, cache, offline):
             raise ValueError(f"Missing {package}")
     if not (libs/"pydantic_core/_pydantic_core.cp313-win_amd64.pyd").is_file():
         raise ValueError("Expected native Windows wheels")
-    shutil.copyfile(lock,root/"requirements.lock")
+    if lite:
+        (libs/"PyWin32.chm").unlink(missing_ok=True)
+        for sub in ("win32/Demos", "win32/test", "win32com/demos", "win32com/test",
+                    "win32com/HTML", "pythonwin/pywin/Demos", "browser_use/integrations/gmail"):
+            if (libs/sub).is_dir():
+                shutil.rmtree(libs/sub)
     shutil.copyfile(FILES/"check_runtime.py",root/"check_runtime.py")
     (root/"runtime.pyz").write_bytes(PACKAGE["browser_bundle"]()["runtime.pyz"])
     (root/"databuddy.desktop").write_text("Databuddy desktop x64\n",encoding="ascii")
     (root/"RUNTIME-SOURCES.txt").write_text(
-        "\n".join(f"{digest}  {url}" for url,digest in ASSETS.values())+
-        "\nChromium licenses: chrome://credits\nPython: python/LICENSE.txt\n"
+        "\n".join(f"{digest}  {url}" for name,(url,digest) in ASSETS.items()
+                  if not lite or name != "chromium.zip")+
+        ("\nSystem Google Chrome (not included)" if lite else "\nChromium licenses: chrome://credits")+
+        "\nPython: python/LICENSE.txt\n"
         "Python packages: requirements.lock and python/Lib/site-packages/*.dist-info\n",encoding="ascii")
     important = ["runtime.pyz","python/python.exe","python/python313.dll","python/python313.zip",
-                 "python/python313._pth","python/Lib/site-packages/playwright/driver/node.exe",
-                 "chromium/chrome.exe","chromium/chrome.dll","chromium/chrome_elf.dll"]
+                 "python/python313._pth","python/Lib/site-packages/playwright/driver/node.exe"]
+    if not lite:
+        important += ["chromium/chrome.exe","chromium/chrome.dll","chromium/chrome_elf.dll"]
     summary = root/"runtime.json"
     summary.write_text(json.dumps({file:sha(root/file) for file in important}),encoding="ascii")
     return sha(summary)
 
 
-def build(stage, args):
+def build(stage, args, lite):
     payload = stage/"payload"
     payload.mkdir()
-    digest = runtime(payload,args.cache,args.offline)
-    bundle = PACKAGE["build"](stage,"windows-amd64",args.version,args.windows_signer,args.studio,digest)
+    digest = runtime(payload,args.cache,args.offline,lite)
+    bundle = PACKAGE["build"](stage,"windows-amd64",args.version,args.windows_signer,args.studio,digest,lite=lite)
     with zipfile.ZipFile(bundle) as archive:
         for name in ("local-agent.exe","Databuddy-Assistant.exe","README.md",
                      "THIRD-PARTY-NOTICES.txt","CONNECTOR.md"):
@@ -125,17 +149,16 @@ def build(stage, args):
     shutil.copyfile(FILES/"setup.nsi",stage/"setup.nsi")
     switch="/" if os.name=="nt" else "-"
     subprocess.run(["makensis",switch+"V2",switch+"INPUTCHARSET","UTF8",
-                    switch+"DVERSION="+args.version,"setup.nsi"],cwd=stage,check=True)
-    installer=stage/NAME
+                    switch+"DVERSION="+args.version,*([switch+"DLITE"] if lite else []),"setup.nsi"],cwd=stage,check=True)
+    installer=stage/(LITE_NAME if lite else NAME)
     if args.windows_signer:
         PACKAGE["sign_windows"](args.windows_signer,installer,installer.read_bytes())
-    if not 100*1024**2 < installer.stat().st_size <= 512*1024**2:
+    minimum, maximum = (25, 100) if lite else (100, 512)
+    if not minimum*1024**2 < installer.stat().st_size <= maximum*1024**2:
         raise ValueError("Unexpected installer size")
-    manifest=stage/"SHA256SUMS"
-    manifest.write_text(f"{sha(installer)}  {NAME}\n",encoding="ascii",newline="\n")
-    for path in (installer,manifest):
-        path.replace(args.output/path.name)
-    print((args.output/"SHA256SUMS").read_text().strip())
+    result = installer.replace(stage.parent/installer.name)
+    print(f"{result.name}: {result.stat().st_size} bytes", flush=True)
+    return result
 
 
 def main():
@@ -144,7 +167,8 @@ def main():
     parser.add_argument("--output",type=Path,default=ROOT/"artifacts/windows-desktop")
     parser.add_argument("--offline",action="store_true")
     parser.add_argument("--studio",help="Approved workplace HTTPS origin. Otherwise prompt once on first launch.")
-    parser.add_argument("--version",default="1.0.0")
+    parser.add_argument("--edition", choices=("lite","full","both"), default="both")
+    parser.add_argument("--version",default="1.1.0")
     parser.add_argument("--windows-signer",type=Path,help="Approved external sign-v1/verify-v1 provider")
     args=parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}",args.version):
@@ -170,10 +194,20 @@ def main():
         parser.error("Keep build inputs outside distribution")
     args.cache.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True,exist_ok=True)
-    if any(p.name not in (NAME,"SHA256SUMS") for p in args.output.iterdir()):
-        parser.error("Use a separate installer distribution directory")
+    names = {"both": [LITE_NAME, NAME], "lite": [LITE_NAME], "full": [NAME]}[args.edition]
+    if any(p.name not in (*names,"SHA256SUMS") or p.is_symlink() or not p.is_file()
+           for p in args.output.iterdir()):
+        parser.error("Use a separate installer distribution directory for these editions")
     with tempfile.TemporaryDirectory(dir=args.output) as work:
-        build(Path(work),args)
+        results = []
+        for name in names:
+            with tempfile.TemporaryDirectory(dir=work) as stage:
+                results.append(build(Path(stage), args, name == LITE_NAME))
+        manifest = Path(work)/"SHA256SUMS"
+        manifest.write_text("".join(f"{sha(p)}  {p.name}\n" for p in results), encoding="ascii", newline="\n")
+        for path in (*results, manifest):
+            path.replace(args.output/path.name)
+        print((args.output/"SHA256SUMS").read_text().strip())
 
 
 if __name__=="__main__":
