@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSHA256,
     [switch]$RequireSignature,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$EnterprisePolicySHA256,
     [string]$OtherInstaller,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$OtherSHA256
 )
@@ -58,6 +59,33 @@ foreach ($package in $sequence) {
         if ((Get-FileHash -LiteralPath (Join-Path "$base\app" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value) {
             throw "Installed component digest mismatch: $($entry.Name)"
         }
+    }
+    $company = Join-Path "$base\app" 'enterprise'
+    if ($EnterprisePolicySHA256) {
+        $policy = Join-Path $company 'policy.json'
+        if ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash -ne $EnterprisePolicySHA256) {
+            throw 'Private desktop policy mismatch.'
+        }
+        $settings = Get-Content -Raw -LiteralPath $policy | ConvertFrom-Json
+        if ($settings.protocol -ne 'welink-cli/v1' -or -not $settings.files.'adapter.exe') {
+            throw 'Missing enterprise adapter or incompatible protocol.'
+        }
+        $entries = @($settings.files.PSObject.Properties)
+        if (@(Get-ChildItem -LiteralPath $company -Force).Count -ne (1 + $entries.Count)) {
+            throw 'Unexpected enterprise artifacts.'
+        }
+        foreach ($entry in $entries) {
+            if ($entry.Name -notin 'adapter.exe','welink.exe','root.pem') { throw 'Unexpected component' }
+            $item = Join-Path $company $entry.Name
+            if ((Get-FileHash -LiteralPath $item -Algorithm SHA256).Hash -ne $entry.Value) {
+                throw 'Private component digest mismatch.'
+            }
+            if ($entry.Name.EndsWith('.exe') -and (Get-AuthenticodeSignature -LiteralPath $item).Status -ne 'Valid') {
+                throw 'Untrusted enterprise component.'
+            }
+        }
+    } elseif (Test-Path -LiteralPath $company) {
+        throw 'Provide -EnterprisePolicySHA256 from the approved build receipt.'
     }
     $browser = Join-Path "$base\app" 'chromium\chrome.exe'
     $libraries = Join-Path "$base\app" 'python\Lib\site-packages'

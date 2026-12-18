@@ -16,11 +16,12 @@
 
 ## 员工终端
 
+- 企业发行按 [专用发行任务](enterprise-desktop-prompt.md) 执行。只有通用版才按下面两条准备独立安装包和固定清单。企业验收命令增加 `-EnterprisePolicySHA256`，值取自受信发行记录的 policy。
 - 在受控构建机准备 Go 1.26 或更新版本。使用 `python3 scripts/package-windows-desktop.py --cache "$BUILD_CACHE" --studio "$STUDIO_ORIGIN" --version "$VERSION" --windows-signer "$SIGNER"` 构建实际目标架构。STUDIO_ORIGIN 使用员工访问的 HTTPS 根地址，无尾斜线。按本地制度签署、校验 EXE 和 SHA256SUMS，通过受信渠道下发。完成企业代码签名和端点安全检查后再推广。不要再单独分发浏览器包。
 - 构建机需要 NSIS 3。默认同时产出 Windows x64 轻量版和完整版。按 docs/windows-desktop-release.md 升级前端、Java 和校验脚本，分发两份 EXE、统一 SHA256SUMS 并固定清单摘要。验证工作台默认突出轻量版，完整版仍能直接下载，匿名请求和篡改的包均被拒绝。
 - 两版都自带 Python、Playwright。在干净的 Windows 10/11 x64 普通账号下，断网且无系统 Python 进行实测。预装正式版 Chrome 时用下一条命令验证两个版本。无 Chrome 时单独验证完整版内置浏览器，再尝试覆盖安装轻量版，确认提示改用完整版且原程序、配对和自启未损坏。另测 Chrome 签名无效、PATH 同名程序、企业策略限制和 Chrome 自动升级，记录签名与浏览器版本。不得关闭安全策略。核对开始菜单和卸载项。恢复联网后按 docs/browser-desktop.md 配置获准的模型地址、型号、个人模型授权文件和企业 CA。验证重启后仍可读取配置。不得把密钥写进安装包。
 - 先用干净的 Windows 普通用户运行仓内 `scripts/verify-windows-installer.ps1 -Installer <轻量版绝对路径> -ExpectedSHA256 <轻量版受信摘要> -OtherInstaller <完整版绝对路径> -OtherSHA256 <完整版受信摘要> -RequireSignature`。脚本会双向切换并验证真实浏览器点击、用户 PATH 未修改和未授权时无自启。然后从开始菜单配对，分别在开启与关闭自启时覆盖切换，验证设备指纹、分项授权和项目绑定不变，重启后只有一个已授权的助手运行。保持日常 Chrome 窗口打开，确认助手使用独立资料、日常标签和 Cookie 不受影响。卸载 Chrome 后重启助手，网页操作应离线，WeLink 可独立工作。最后按策略卸载助手。安装器没有个人登录态，通用包未预置工作台地址时由用户首次输入。
-- 仅在员工电脑部署已对接的 WeLink CLI、适配器和个人私有配置 welink-cli.json。核实 IDENTITY 返回当前本人账号，LIST 与 IMPORT 使用真实会议，SEND 仅配置专用测试目标。预先验证 `local-agent.exe check-cli`。没有真实 CLI 不得将文件导入结果写为 WeLink 通过。
+- 企业安装版使用已签名的内置适配器及受管身份校验。仅在员工电脑部署获批的 WeLink CLI。个人私有配置 welink-cli.json 仅供通用版或旧配对使用。核实 IDENTITY 返回当前本人账号，LIST 与 IMPORT 使用真实会议，SEND 仅配置专用测试目标。预先验证 `local-agent.exe check-cli`。没有真实 CLI 不得将文件导入结果写为 WeLink 通过。
 - 旧独立客户端先核对在途操作和周期绑定，获准后撤销旧授权并清理旧自启。旧 WeLink 配对不会自动获得浏览器权限。清除旧配对会影响绑定，先保留可恢复的配置清单。用统一包重新配对一次，按需恢复项目绑定与周期自动处理。不要复制旧密钥、网站资料或个人 Cookie。
 
 ## 实际验收

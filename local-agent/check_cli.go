@@ -51,24 +51,25 @@ func checkCLI(ctx context.Context, args []string, out io.Writer) error {
 		if path != "" {
 			return usageError
 		}
-		p, e := enterprise()
-		if e != nil {
-			return e
-		}
-		account := ""
 		s, e := defaultStore()
 		if e != nil {
 			return configError
 		}
 		if d, e := s.load(); e == nil {
-			if !d.Enterprise {
-				return configError
+			// An existing personal grant keeps its approved connector on upgrade.
+			connector, err = d.connector()
+			if err == nil && connector.ConfigDigest() != d.ConfigDigest {
+				return errChanged
 			}
-			account = d.Actor
-		} else if e != errNotPaired {
+		} else if e == errNotPaired {
+			p, e := enterprise()
+			if e != nil {
+				return e
+			}
+			connector, err = p.connector(ctx, "")
+		} else {
 			return configError
 		}
-		connector, err = p.connector(ctx, account)
 	} else {
 		if path == "" {
 			s, err := defaultStore()

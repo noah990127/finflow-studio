@@ -250,6 +250,29 @@ class SiteTest(unittest.TestCase):
         self.env.write_text(self.env.read_text().replace("model-gateway.example.internal","llm.corp.example")
                             .replace("REPLACE_WITH_APPROVED_MODEL","approved"))
         self.cli("check")
+        # The trusted pointer is outside the package mount. The digest and bind
+        # change together without editing corporate site.env on every release.
+        old_env = self.env.read_text()
+        self.manifest["files"]["devicePackages"] = "desktop/current.json"
+        self.save()
+        channel = self.dir/"desktop"
+        dest = channel/"releases"/"build1"/"packages"
+        dest.parent.mkdir(parents=True)
+        packages.rename(dest)
+        pointer = channel/"current.json"
+        record = dict(version=1,release="build1",sha256=hashlib.sha256(manifest).hexdigest(),previous=None)
+        pointer.write_text(json.dumps(record))
+        pointer.chmod(0o600)
+        self.cli("check",ok=False)  # conflicting legacy digest
+        self.env.write_text("\n".join(line for line in old_env.splitlines()
+                                      if not line.startswith("FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256="))+"\n")
+        self.cli("check")
+        pointer.write_text(json.dumps(dict(record,sha256="0"*64)))
+        self.cli("check",ok=False)
+        dest.rename(packages)
+        self.manifest["files"]["devicePackages"] = "packages"
+        self.save()
+        self.env.write_text(old_env)
         for field, bad in [
             ("oidc", binding), ("oidc", dict(login, publicKey="invalid")),
             ("oidc", dict(login, identities=[person])), ("oidc", dict(login, redirectUri=login["issuer"])),

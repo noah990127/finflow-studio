@@ -266,6 +266,9 @@ func cliConfig(t *testing.T, action string) config {
 // Run the test binary itself as a native subprocess so stdin, fixed argv,
 // cancellation, exit status and environment isolation exercise the real runner.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && (os.Args[1] == "identity" || os.Args[1] == "list" || os.Args[1] == "import") {
+		os.Exit(runTestCLI(strings.ToUpper(os.Args[1]), "versioned"))
+	}
 	if len(os.Args) == 4 && os.Args[1] == "test-cli" {
 		os.Exit(runTestCLI(os.Args[2], os.Args[3]))
 	}

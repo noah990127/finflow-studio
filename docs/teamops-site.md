@@ -58,7 +58,7 @@ python3 scripts/studio_site.py init --site "$STUDIO_SITE" --project "$OLD_PROJEC
 | `mail` | [internal-https/v1](teamops-notifications.md) 通知网关，开启后锁定内网通道。Outlook 的会议纪要审批外发仍走企业桥接。原 Resend 部署可继续沿用原编排 |
 | `javaTrust`、`workerCa` | Java 只读 JKS 信任库与 Worker PEM 信任包。用包含全部获准根证书的独立文件，无客户端私钥。两者会替换对应默认信任来源。浏览器、桌面和桥接进程分别配置其信任链 |
 | `openaiKey`、`deepseekKey` | [模型网关](teamops-model-configuration.md) 的 Worker 文件密钥。显式设置批准的 HTTPS 地址、模型、提供方以及各功能允许的基址。旧明文与文件不能并存，浏览器 Agent 的授权单独管理 |
-| `devicePackages` | [本机 WeLink](teamops-welink-cli-intranet.md) 助手分发目录，仅包含 `SHA256SUMS` 和其列出的官方命名 zip。经审核的清单摘要单独填写 `FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256`。已有桌面管理系统分发时可省略 |
+| `devicePackages` | [企业双版发行](enterprise-desktop-release.md) 设为 `desktop/current.json`，清单摘要随受保护指针传入。旧的固定目录模式仍支持 EXE、ZIP 和 SHA256SUMS，使用该模式才在 site.env 指定 `FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256`。已有桌面管理系统时可省略 |
 | `taskCli`、`taskProgram` | 仅限已审查的[个人项目任务 CLI](task-cli.md) `studio-task-v1`。两项成对配置，配置中 `executable` 固定为 `/opt/studio/task-adapter`，程序须能在 Java 容器内执行。这会授予服务端执行能力。默认关闭，禁止在此放置 WeLink CLI，不用于团队 WeTask MCP |
 
 企业账号绑定页面可由内网服务独立托管。以下是 `portals` 文件结构，删除未提供的服务。使用不含用户信息、查询和片段的固定 HTTPS 地址。账号与隐私页面只展示入口和域名，链接不传工作台令牌。企业页面须自行验证用户、租户、授权及撤销，模型不能设置这些链接。若现有私有页面依赖内部 API，请先迁移到内网适配工程并重新验证权限。

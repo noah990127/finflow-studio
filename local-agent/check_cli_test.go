@@ -147,3 +147,37 @@ func TestStrictPreflightRequiresAnExplicitLocalContract(t *testing.T) {
 		t.Fatal("preflight changed the device configuration")
 	}
 }
+
+func TestEnterpriseUpgradeChecksOriginalGrant(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(key, home)
+	}
+	s, err := defaultStore()
+	if err != nil || os.MkdirAll(s.dir, 0700) != nil {
+		t.Fatal("cannot isolate device")
+	}
+	path := filepath.Join(s.dir, "welink-cli.json")
+	commands := map[string][]string{"IDENTITY": {"probe-pairing"}, "LIST": {"probe-list"}, "IMPORT": {"probe-list"}}
+	writeCLI(t, path, "local:alice", commands, nil)
+	d := &device{ID: "c61562aa-e345-4c16-8ef7-1a489e7bd2ab", Actor: "alice", TenantName: "private", ConfigPath: path, Secret: strings.Repeat("A", 43)}
+	c, err := d.connector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ConfigDigest = c.ConfigDigest()
+	if err := s.save(d); err != nil {
+		t.Fatal(err)
+	}
+	original := enterpriseDigest
+	defer func() { enterpriseDigest = original }()
+	enterpriseDigest = "enterprise-upgrade"
+	var out bytes.Buffer
+	if err := checkCLI(t.Context(), nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	writeCLI(t, path, "local:bob", commands, nil)
+	if err := checkCLI(t.Context(), nil, &out); err != errChanged {
+		t.Fatal("changed account accepted")
+	}
+}

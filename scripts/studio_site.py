@@ -18,7 +18,7 @@ BASE = ROOT / "docker-compose.internal.yml"
 BRIDGE = "teamops-bridge-gateway"
 JAVA, WORKER = "java-api", "python-worker"
 CONTRACTS = ("studio-site/v1", "teamops-bridge/v1", "welink-cli/v1", "oidc-identities/v1",
-             "studio-task-v1", "company-portals/v1", "internal-https/v1")
+             "studio-task-v1", "company-portals/v1", "internal-https/v1", "desktop-release/v1")
 # Only these capabilities can introduce host files. Never mount the profile directory.
 BINDINGS = {
     "oidc": (JAVA, "FINFLOW_AUTH_SSO_FILE", "/opt/databuddy/auth/oidc.json"),
@@ -134,7 +134,7 @@ def active_desktop(channel):
     # The site administrator controls this small file outside the read-only
     # package mount. Never accept a digest supplied by the download directory.
     current = channel / "current.json"
-    require(not current.is_symlink() and current.is_file() and not current.stat().st_mode & 0o022,
+    require(not current.is_symlink() and current.is_file() and (os.name=="nt" or not current.stat().st_mode & 0o022),
             "当前桌面发行指针缺失或权限过宽")
     record = document(current, "current.json")
     require(set(record)=={"version","release","sha256","previous"} and version_one(record)
@@ -494,6 +494,7 @@ class Deployment:
         config = json.loads(self.compose("config","--format","json"))
         services = config["services"]
         check_server_services(services, self.mounts)
+        self.api_replicas = services[JAVA].get("deploy",{}).get("replicas",1)
         require(config["name"]==self.project, "Compose 项目名不匹配")
         for endpoint, path in self.mounts.items():
             service, target = endpoint

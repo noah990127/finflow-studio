@@ -151,6 +151,12 @@ def build(p, version, revision, payload, work):
     sums = packages/"SHA256SUMS"
     sums.write_bytes("".join(f"{sha(packages/name)}  {name}\n" for name in NAMES).encode("ascii"))
     SITE["check_packages"](packages)
+    # Docker mounts just this leaf, read-only, for the unprivileged API UID.
+    # Its parents stay private, including the release receipt and pointer.
+    if os.name == "posix":
+        for item in packages.iterdir():
+            item.chmod(0o644)
+        packages.chmod(0o755)
     receipt = dict(schema=PROTOCOL, version=version, revision=revision, studio=digest(p.studio.encode()),
                    policy=digest(p.policy), sha256=sha(sums))
     (work/"receipt.json").write_bytes(canonical(receipt))
@@ -167,6 +173,8 @@ def release(p, version, expected=None):
         return path,None
     receipt = document(path/"receipt.json","receipt.json")
     packages = path/"packages"
+    sums = packages/"SHA256SUMS"
+    require(not sums.is_symlink() and sums.is_file() and sums.stat().st_size<=2048, "发行清单异常")
     require(receipt.get("schema")==PROTOCOL and receipt.get("version")==version and
             receipt.get("studio")==digest(p.studio.encode()) and
             receipt.get("sha256")==sha(packages/"SHA256SUMS") and
@@ -232,6 +240,18 @@ def site_deployment(channel):
     return deployment
 
 
+def verify_live(d, checksum):
+    # Compare the actual running replicas with the intended package digest.
+    # Docker's format expression emits only the digest, never other credentials.
+    containers = d.compose("ps","-q",SITE["JAVA"]).decode().splitlines()
+    require(containers and len(containers)==d.api_replicas, "Java 实例数与站点配置不一致")
+    for cid in containers:
+        actual = d.docker("inspect","--format",
+            '{{.State.Health.Status}} {{range .Config.Env}}{{if eq (index (split . "=") 0) "FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256"}}{{.}}{{end}}{{end}}',cid)
+        require(actual.strip()=="healthy FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256="+checksum,
+                "Java 实例未加载预期清单或尚未就绪")
+
+
 def refresh(p, packages, checksum):
     if p.publisher:
         invoke(p.publisher,"activate-v1",packages,checksum)
@@ -240,6 +260,7 @@ def refresh(p, packages, checksum):
         d = site_deployment(p.channel)
         require(d.files["devicePackages"]==packages,"站点指向其他安装包")
         d.compose("up","-d","--no-build","--pull","never","--no-deps","--wait","--wait-timeout","180",SITE["JAVA"])
+        verify_live(d,checksum)
 
 
 def candidate(p, version, expected=None):
@@ -274,6 +295,10 @@ def promote(p, action, version):
     checksum = receipt["sha256"]
     if old and old["release"]==version:
         require(checksum==old["sha256"], "同一版本的摘要不一致")
+        if p.publisher:
+            invoke(p.publisher,"health-v1",packages,checksum)
+        else:
+            verify_live(site_deployment(p.channel),checksum)
         print("当前已是该版本",version)
         return
     if p.acceptance:
