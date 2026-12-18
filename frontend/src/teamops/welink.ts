@@ -46,13 +46,17 @@ const packageLabels = {
   'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64',
   'darwin-amd64': 'macOS Intel', 'darwin-arm64': 'macOS Apple 芯片',
 }
-export type AgentPackage = { target: string; sha256: string }
+export type AgentPackage = { target: string; sha256: string; format?: 'zip' | 'exe' }
 
 export function packageLinks(tenant: string, items: AgentPackage[]) {
   return Object.entries(packageLabels).flatMap(([target, label]) => {
     const item = items.find(i => i.target === target && /^[0-9a-f]{64}$/i.test(i.sha256))
     if (!item) return []
     const href = '/api/teamops/' + encodeURIComponent(tenant) + '/devices/packages/' + target
+    if (item.format === 'exe' && target === 'windows-amd64') {
+      return [{ target, label: 'Windows x64 安装程序', href, sha256: item.sha256, installer: true }]
+    }
+    if (item.format && item.format !== 'zip') return []
     return [{ target, label, href, sha256: item.sha256 }]
   })
 }

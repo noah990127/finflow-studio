@@ -100,7 +100,7 @@ def browser_bundle():
                ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
 
 
-def build(directory, target, version, windows_signer=None, studio=None):
+def build(directory, target, version, windows_signer=None, studio=None, embedded=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -108,6 +108,8 @@ def build(directory, target, version, windows_signer=None, studio=None):
     flags = f"-s -w -X main.version={version}"
     if studio:
         flags += f" -X main.studioOrigin={studio}"
+    if embedded:
+        flags += f" -X main.embeddedManifest={embedded}"
     files = browser_bundle()
     flags += " -X main.browserSHA256="+hashlib.sha256(files["runtime.pyz"]).hexdigest()
     if system != "windows":

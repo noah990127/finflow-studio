@@ -331,7 +331,7 @@ async function addDevice() {
             <details :key="device.id">
               <summary>设备管理</summary>
               <div class="tf-stack">
-                <p>在电脑上打开助手设置，可查看转写文件夹、暂停或恢复助手、关闭登录自启。Windows 双击 <code>Settings.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./local-agent settings</code>。</p>
+                <p>在电脑上打开助手设置，可查看转写文件夹、暂停或恢复助手、关闭登录自启。Windows 安装版从开始菜单打开「Databuddy 助手设置」，ZIP 版双击 <code>Settings.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./local-agent settings</code>。</p>
                 <p v-if="!device.grants">已授权 · {{ device.capabilities.map(kind => operationNames[kind]).join('、') }}</p>
                 <p class="ux-caption">授权有效期至 {{ dateTime(device.expiresAt) }}</p>
                 <code class="fingerprint">{{ device.fingerprint }}</code>

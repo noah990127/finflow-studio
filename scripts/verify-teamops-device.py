@@ -89,7 +89,7 @@ def check_packages(page, drawer, origin, path, packages):
         assert anonymous.request.get(path).status == 401
         for item in items:
             target = item["target"]
-            name = f"databuddy-local-agent-{target}.zip"
+            name = f"databuddy-local-agent-{target}.{item.get('format','zip')}"
             digest = files.pop(name)
             assert item["sha256"] == digest
             expect(drawer.get_by_text(digest, exact=True)).to_be_visible()
@@ -99,7 +99,10 @@ def check_packages(page, drawer, origin, path, packages):
                 link.click()
             archive = download.value
             assert anonymous.request.get(archive.url).status == 401
-            assert archive.suggested_filename == name and sha256(archive.path().read_bytes()).hexdigest() == digest
+            assert archive.suggested_filename == name
+            with archive.path().open("rb") as stream:
+                from hashlib import file_digest
+                assert file_digest(stream,"sha256").hexdigest() == digest
     assert not files
     print("PASS authenticated Chromium downloads and SHA-256 for", len(items), "packages", flush=True)
 

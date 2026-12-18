@@ -49,6 +49,10 @@ func main() {
 	checking := len(os.Args) > 1 && os.Args[1] == "check-cli"
 	if err != nil && (!cancelled || checking) {
 		fmt.Fprintln(os.Stderr, err)
+		if embeddedManifest != "" && len(os.Args) == 2 && (os.Args[1] == "start" || os.Args[1] == "settings") && term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Println("按回车关闭窗口。")
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 		os.Exit(1)
 	}
 }
@@ -94,6 +98,8 @@ func command(ctx context.Context, args []string) error {
 	}
 	if len(args) == 1 {
 		switch op {
+		case "refresh-embedded":
+			return s.refreshEmbedded(ctx)
 		case "settings":
 			return s.settings(ctx)
 		case "pause", "resume", "background":

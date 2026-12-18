@@ -86,6 +86,14 @@ test('agent downloads use only known platforms, valid checksums and the current 
   ]), [{ target: 'windows-amd64', label: 'Windows x64', href: '/api/teamops/a%2Fb/devices/packages/windows-amd64', sha256 }])
 })
 
+test('only an approved Windows x64 installer gets the direct setup action', () => {
+  const sha256 = 'd0'.repeat(32)
+  const result = packageLinks('org', ['linux-amd64','windows-amd64','windows-arm64'].map(target =>
+    ({target, sha256, format:'exe', href:'https://untrusted.invalid'})))
+  assert.deepEqual(result, [{ target:'windows-amd64', label:'Windows x64 安装程序',
+    sha256, href:'/api/teamops/org/devices/packages/windows-amd64', installer:true }])
+})
+
 test('desktop downloads show all architectures for the current OS and keep other systems accessible', () => {
   const systems = ['windows', 'linux', 'darwin']
   const links = packageLinks('team', systems.flatMap(os => ['amd64', 'arm64'].map(arch =>

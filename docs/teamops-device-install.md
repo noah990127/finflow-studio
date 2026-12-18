@@ -8,14 +8,17 @@
 
 ## 在本机打开助手
 
-在团队工作台打开「桌面助手」，下载适合系统和处理器的 ZIP。网页优先显示当前电脑系统的版本，其他平台可展开「其他系统」。展开「核对安装包 SHA-256」按文末说明校验。没有下载入口时，请从公司认可的渠道取得安装包和摘要。将整个包解压到个人目录，勿在压缩包内运行。
+在团队工作台打开「桌面助手」，下载适合系统和处理器的安装包。网页优先显示当前电脑系统的版本，其他平台可展开「其他系统」。展开「核对安装包 SHA-256」按文末说明校验。没有下载入口时，请从公司认可的渠道取得安装包和摘要。Windows x64 安装程序直接双击运行，按向导完成安装，首次启动后输入配对码。该版本包含 Python、所有浏览器组件及独立 Chromium，安装和自检不需要联网，无需单独安装 Python、Chrome 或配置环境变量。连接工作台需要网络。其他 ZIP 版本先完整解压再启动。
 
 | 系统 | 启动或首次配对 | 查看状态和更改设置 |
 | --- | --- | --- |
-| Windows | 双击 **Start.cmd** | 双击 **Settings.cmd** |
+| Windows x64 安装版 | 双击 **databuddy-local-agent-windows-amd64.exe** | 开始菜单 → Databuddy 助手设置 |
+| Windows ZIP 版 | 双击 **Start.cmd** | 双击 **Settings.cmd** |
 | macOS、Linux | 在解压目录运行 `./Start.sh` | 在解压目录运行 `./local-agent settings` |
 
-**从旧版迁移**时，先核对尚未结束的任务。原 WeLink 设备保留已有权限，不会自动得到网页操作权限。换用统一版前，记下项目绑定和周期授权，撤销旧设备并在本机设置中清除配对。撤销会移除原绑定。旧独立浏览器助手请在切换前解除绑定、停止进程并运行其 `desktop_start.py forget` 移除旧自启。不要复制设备文件或网站 Cookie。用统一版重新配对一次，再按需恢复绑定。
+**升级统一助手**时先结束在途任务，再运行新版安装程序，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
+
+**从旧版独立助手迁移**时，先核对尚未结束的任务。原 WeLink 设备保留已有权限，不会自动得到网页操作权限。换用统一版前，记下项目绑定和周期授权，撤销旧设备并在本机设置中清除配对。撤销会移除原绑定。旧独立浏览器助手请在切换前解除绑定、停止进程并运行其 `desktop_start.py forget` 移除旧自启。不要复制设备文件或网站 Cookie。用统一版重新配对一次，再按需恢复绑定。
 
 ## 首次配对
 
@@ -30,7 +33,7 @@
 | `YES` | 同意连接并开启登录自启。助手收到网页授权后才会为本人添加登录启动项。看到已在后台运行的提示后即可关闭窗口，今后登录这台电脑的同一系统账号时会自动启动。 |
 | `ONCE` | 只在本次前台运行，使用时保留窗口，按 Ctrl+C 停止。不添加登录启动项，配对仍保留。 |
 
-登录自启仅在本人登录系统桌面后生效。电脑刚开机但无人登录时不会启动，登录工作台也不会启动本机程序。无需安装系统服务。请保留解压目录，以便日后打开设置。
+登录自启仅在本人登录系统桌面后生效。电脑刚开机但无人登录时不会启动，登录工作台也不会启动本机程序。无需安装系统服务。ZIP 版请保留解压目录，以便日后打开设置。
 
 配对或选定后，同一浏览器会按工作台账号和组织记住执行电脑。换浏览器、清除网站数据或从手机操作时，请先手动选择并核对电脑。助手离线时，会议和消息任务只在该设备队列中等待，上线后处理仍有效的请求。浏览器任务离线时拒绝派发，不自动重放。
 
@@ -42,7 +45,7 @@
 
 ## 本机 CLI 自检
 
-IT 发放配置后，可在解压目录打开终端，运行 `./local-agent check-cli` 核对登录身份。再运行 `./local-agent check-cli --date 2026-06-18`，日期换成本人有会议的一天。Windows PowerShell 使用 `.\local-agent.exe`。自检无需配对，不连接工作台。日期查询只显示会议数量，不导入正文、不发送消息。自检失败时，先核对当前系统账号、WeLink 登录状态和公司适配器。
+IT 发放配置后，可在助手目录（Windows 安装版为 `%LOCALAPPDATA%\Databuddy\Desktop\app`）打开终端，运行 `./local-agent check-cli` 核对登录身份。再运行 `./local-agent check-cli --date 2026-06-18`，日期换成本人有会议的一天。Windows PowerShell 使用 `.\local-agent.exe`。自检无需配对，不连接工作台。日期查询只显示会议数量，不导入正文、不发送消息。自检失败时，先核对当前系统账号、WeLink 登录状态和公司适配器。
 
 ## 试一次导入
 
@@ -70,7 +73,7 @@ IT 发放配置后，可在解压目录打开终端，运行 `./local-agent chec
 
 ## 暂停、恢复和关闭登录自启
 
-在本人电脑双击 `Settings.cmd` 或运行 `./local-agent settings`，查看配对、登录自启和后台运行状态。输入菜单序号并回车，直接回车可退出。
+Windows 安装版打开开始菜单「Databuddy 助手设置」。其他版本在本人电脑双击 `Settings.cmd` 或运行 `./local-agent settings`，查看配对、登录自启和后台运行状态。输入菜单序号并回车，直接回车可退出。
 
 - 选 **2 暂停至下次登录** 可停止后台助手，保留启动项。想提前恢复可选 **1 恢复后台运行**，也可重新打开启动程序。
 - 选 **4 停止并关闭自启** 可移除启动项并保留配对。下次登录电脑不会自动启动。本机已同意连接且网页授权仍有效时，可选 **3 开启登录自启** 重新启用。
@@ -86,6 +89,7 @@ IT 发放配置后，可在解压目录打开终端，运行 `./local-agent chec
 
 ## 给 IT 的分发说明
 
+- **Windows x64 优先使用离线安装版**。在构建机上执行 `python3 scripts/package-windows-desktop.py --cache "$CACHE" --studio "$STUDIO_ORIGIN"`。需要 Python 3.11+、pip、Go 1.26+ 和 NSIS 3。生成的 `artifacts/windows-desktop/` 可直接作为工作台分发目录。以下运行环境说明仅适用于 ZIP 版。
 - 使用 `python3 scripts/package-teamops-device.py --studio "$STUDIO_ORIGIN"` 构建统一包，地址为不带路径的 HTTPS 源。预装受信的 Python 3.12、Chrome/Chromium、企业 CA 和用户模型配置。建议 IT 将 `DATABUDDY_DESKTOP_PYTHON` 设为已装好 `desktop-browser-requirements.txt` 的专用 Python 绝对路径。未设置时安装程序通过系统 Python 3.12 创建用户虚拟环境，经 pip 安装二进制依赖。内网需预设受控 wheel 源或离线目录，禁止访问未批准的包源。
 - **先升级服务端，再分发新版助手**。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready` 和 `series/checked`。保留 `X-Databuddy-Series` 版本头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
 - **预装本机 CLI**。先按[本机连接器说明](../local-agent/CONNECTOR.md)部署已批准的原生程序。为每个系统用户单独准备 `welink-cli.json`，放在上表默认路径的 `exports` 上一级。Windows 例如 `%APPDATA%\Databuddy\local-agent\welink-cli.json`。限制 Windows 目录及文件的访问控制。Unix 下由该用户持有，目录权限 0700、文件权限 0600。配置 `expectedAccount`、`executable`、`commands.IDENTITY`、`LIST` 和 `IMPORT`，按审批选配 `SEND` 与 `targets`。账号由适配器在配对前和每次调用时核验，启动时显示的是预期值。登录凭据由本机受信程序管理，禁止写入配置、参数和发行包。
@@ -105,10 +109,10 @@ python3 scripts/package-teamops-device.py --version pilot-1
 
 Windows 包包含无控制台窗口的后台程序 `Databuddy-Assistant.exe`。安装前，主程序 `local-agent.exe` 会核对后台程序的 SHA-256。企业签名时，先签署后台程序，再将其最终摘要编入 `local-agent.exe`，随后签署主程序并打包。单独替换后台程序会导致校验失败。
 
-通过独立可信渠道发布摘要。下载者在解压前核对对应 ZIP 的完整 SHA-256。Windows PowerShell 运行 `Get-FileHash .\databuddy-local-agent-windows-amd64.zip -Algorithm SHA256`，Linux 运行 `sha256sum databuddy-local-agent-linux-amd64.zip`，macOS 使用 `shasum -a 256` 加文件名。摘要不一致时停止运行。摘要本身不能证明发布者身份。
+通过独立可信渠道发布摘要。下载者在运行前核对安装包 的完整 SHA-256。Windows PowerShell 运行 `Get-FileHash .\databuddy-local-agent-windows-amd64.exe -Algorithm SHA256`，Linux 运行 `sha256sum databuddy-local-agent-linux-amd64.zip`，macOS 使用 `shasum -a 256` 加文件名。摘要不一致时停止运行。摘要本身不能证明发布者身份。
 
 ### 可选的工作台下载入口
 
-1. 将获准的 ZIP 和最终版 `SHA256SUMS` 放入独立目录，保持构建时的包名。清单每行包含小写 SHA-256、两个空格和 ZIP 文件名。不要把本机 CLI、个人配置或设备文件放入分发目录。
+1. 将获准的 EXE 或 ZIP 和最终版 `SHA256SUMS` 放入独立目录，保持构建时的包名。清单每行包含小写 SHA-256、两个空格和安装包文件名。每个系统和架构只能提供一个包。Windows x64 的 EXE 限 512 MiB，其他 ZIP 限 16 MiB。不要把本机 CLI、个人配置或设备文件放入分发目录。
 2. 在受信的发布环境执行 `sha256sum SHA256SUMS`，将输出的 64 位小写摘要单独固定为部署变量 `FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256`。用 `FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH` 指向已审批目录的绝对路径。
-3. 在现有 Compose 部署参数后追加 `-f docker-compose.devices.yml`，确认 Java 服务能以只读方式访问文件。启动时服务验证清单和每个 ZIP 的摘要，校验失败会中止启动。发布新版时同步更换目录和已核准的清单摘要，再重启服务。未启用下载入口时，仍可通过公司软件中心分发。
+3. 在现有 Compose 部署参数后追加 `-f docker-compose.devices.yml`，确认 Java 服务能以只读方式访问文件。为每个 Java 实例预留至少一个安装包大小的临时磁盘空间。启动时服务验证清单和每个安装包的摘要，校验失败会中止启动。发布新版时同步更换目录和已核准的清单摘要，再重启服务。未启用下载入口时，仍可通过公司软件中心分发。

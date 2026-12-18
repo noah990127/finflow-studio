@@ -27,7 +27,9 @@ const groups = computed(() => packageGroups(props.packages, navigator.userAgent)
       <p v-for="item in packages" :key="item.href">{{ item.label }} · <code>{{ item.sha256 }}</code></p>
     </details>
   </template>
-  <p>解压{{ packages.length ? '下载' : '公司分发' }}的桌面助手。Windows 双击 <code>Start.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./Start.sh</code>。</p>
+  <p v-if="groups.primary.some(item => 'installer' in item)">Windows x64 用户双击安装程序即可。已包含 Python 和独立浏览器，安装完成后按提示配对。</p>
+  <p v-else-if="!packages.length">请从公司分发渠道获取桌面助手。Windows 安装程序可直接运行。</p>
+  <p v-else>解压{{ packages.length ? '下载' : '公司分发' }}的桌面助手。Windows 双击 <code>Start.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./Start.sh</code>。</p>
 </template>
 
 <style scoped>

@@ -5,6 +5,8 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
+import jakarta.annotation.PreDestroy;
+import org.springframework.core.io.FileSystemResource;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
@@ -17,10 +19,13 @@ import java.util.regex.Pattern;
 class TeamDevicePackages {
     private static final int MAX_SIZE=16*1024*1024;
     private static final Pattern LINE=Pattern.compile(
-            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\\.zip");
-    record Item(String target,String sha256) {}
+            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\\.(zip|exe)");
+    record Item(String target,String sha256,String format) {
+        String name() {return "databuddy-local-agent-"+target+"."+format;}
+    }
     private final TeamDevices devices;
-    private final Map<Item,byte[]> files=new LinkedHashMap<>();
+    private final Map<Item,Object> files=new LinkedHashMap<>();
+    private Path installer;
 
     TeamDevicePackages(TeamDevices devices,
             @Value("${finflow.teamops.device-package-path:}") String path,
@@ -34,12 +39,47 @@ class TeamDevicePackages {
         for (var line:new String(manifest,java.nio.charset.StandardCharsets.US_ASCII).lines().toList()) {
             var m=LINE.matcher(line);
             if (!m.matches() || !targets.add(m.group(2))) throw error();
-            var item=new Item(m.group(2),m.group(1));
-            files.put(item,checked(root.resolve(name(item.target())),item.sha256(),MAX_SIZE));
+            var item=new Item(m.group(2),m.group(1),m.group(3));
+            if (item.format().equals("exe") && !item.target().equals("windows-amd64")) throw error();
+            files.put(item,null);
         }
         if (files.isEmpty()) throw error();
+        for (var item:files.keySet()) {
+            if (item.format().equals("zip")) files.put(item,checked(root.resolve(item.name()),item.sha256(),MAX_SIZE));
+        }
+        for (var item:files.keySet()) {
+            if (item.format().equals("exe")) files.put(item,snapshot(root.resolve(item.name()),item.sha256()));
+        }
     }
-    private static String name(String target) { return "databuddy-local-agent-"+target+".zip"; }
+    // Pin one disk copy at startup. Concurrent downloads and HTTP ranges never
+    // allocate the full installer on the heap or reopen a replaced release file.
+    private FileSystemResource snapshot(Path file,String expected) throws IOException {
+        long max=512L*1024*1024;
+        if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || Files.size(file)>max) throw error();
+        Path temp=Files.createTempFile("databuddy-desktop-",".exe");
+        try {
+            var sha=MessageDigest.getInstance("SHA-256");
+            try (var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS);
+                 var out=new DigestOutputStream(Files.newOutputStream(temp),sha)) {
+                byte[] block=new byte[128*1024];
+                long total=0;
+                for (int n;(n=in.read(block))!=-1;) {
+                    if (total==0 && (n<2 || block[0]!='M' || block[1]!='Z')) throw error();
+                    if ((total+=n)>max) throw error();
+                    out.write(block,0,n);
+                }
+                if (total==0 || !HexFormat.of().formatHex(sha.digest()).equals(expected)) throw error();
+            }
+            temp.toFile().deleteOnExit();
+            installer=temp;
+            return new FileSystemResource(temp);
+        } catch(NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        finally { if (installer==null) Files.deleteIfExists(temp); }
+    }
+    @PreDestroy
+    void cleanup() throws IOException {
+        if (installer!=null) Files.deleteIfExists(installer);
+    }
     private static IllegalArgumentException error() {
         return new IllegalArgumentException("请核对桌面助手分发目录、安装包及 SHA256SUMS 清单摘要");
     }
@@ -58,15 +98,18 @@ class TeamDevicePackages {
         return Map.of("items",Collections.unmodifiableSet(files.keySet()));
     }
     @GetMapping("/{target}")
-    ResponseEntity<byte[]> download(@PathVariable String tenant,@PathVariable String target) {
+    ResponseEntity<?> download(@PathVariable String tenant,@PathVariable String target) {
         devices.owner(tenant);
         for (var entry:files.entrySet()) {
-            if (entry.getKey().target().equals(target))
-                return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip"))
-                        .cacheControl(CacheControl.noStore())
+            if (entry.getKey().target().equals(target)) {
+                var response=ResponseEntity.ok().cacheControl(CacheControl.noStore())
                         .header("X-Content-Type-Options","nosniff")
-                        .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+name(target)+"\"")
-                        .contentLength(entry.getValue().length).body(entry.getValue());
+                        .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+entry.getKey().name()+"\"");
+                if (entry.getValue() instanceof FileSystemResource file)
+                    return response.contentType(MediaType.APPLICATION_OCTET_STREAM).body(file);
+                byte[] bytes=(byte[])entry.getValue();
+                return response.contentType(MediaType.parseMediaType("application/zip")).contentLength(bytes.length).body(bytes);
+            }
         }
         return ResponseEntity.notFound().build();
     }

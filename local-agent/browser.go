@@ -19,9 +19,19 @@ import (
 // Both the installer and the login helper pin the same zipapp. No executable,
 // arguments, environment, or runtime directory can be supplied by the server.
 var browserSHA256 string
+
+// Set only in the offline Windows release, in both foreground and login EXEs.
+var embeddedManifest string
 var errBrowser = errors.New("请通过完整桌面助手安装包运行 Start.cmd 或 Start.sh，检查本机浏览器组件")
 
 func (s store) browserRuntime() (string, string, error) {
+	if embeddedManifest != "" {
+		base, err := loginDestination(s)
+		if err != nil {
+			return "", "", errBrowser
+		}
+		return embeddedRuntime(filepath.Join(filepath.Dir(base), "..", "Desktop", "app"))
+	}
 	dir := filepath.Join(s.dir, "browser", browserSHA256)
 	archive := filepath.Join(dir, "runtime.pyz")
 	config := filepath.Join(dir, "python.path")
@@ -58,6 +68,9 @@ func browserEnv() []string {
         WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS SSL_CERT_FILE SSL_CERT_DIR
         BROWSER_MODEL_BASE_URL BROWSER_MODEL_NAME BROWSER_MODEL_API_KEY_FILE BROWSER_MODEL_API_KEY
         BROWSER_EXECUTABLE_PATH BROWSER_SITES_JSON PLAYWRIGHT_BROWSERS_PATH`) {
+		if embeddedManifest != "" && (key == "BROWSER_EXECUTABLE_PATH" || key == "PLAYWRIGHT_BROWSERS_PATH") {
+			continue
+		}
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
@@ -107,6 +120,10 @@ func (b *browserChild) sync(w *worker, enabled bool) {
 	hideBrowserConsole(cmd)
 	cmd.Dir = filepath.Dir(archive)
 	cmd.Env = browserEnv()
+	if embeddedManifest != "" {
+		cmd.Env = append(cmd.Env, "BROWSER_EXECUTABLE_PATH="+filepath.Join(cmd.Dir, "chromium", "chrome.exe"),
+			"PLAYWRIGHT_BROWSERS_PATH=0")
+	}
 	pipe, err := cmd.StdinPipe()
 	if err != nil {
 		return

@@ -751,6 +751,28 @@ class TeamDevicesTest extends TeamDatabaseTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void onlyWindowsX64InstallersAreStreamedFromAPinnedSnapshot(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        String file="databuddy-local-agent-windows-amd64.exe";
+        var source=java.nio.file.Files.writeString(temp.resolve(file),"MZapproved");
+        String manifest=hash("MZapproved")+"  "+file+"\n";
+        var sums=java.nio.file.Files.writeString(temp.resolve("SHA256SUMS"),manifest);
+        var server=new TeamDevicePackages(devices,temp.toString(),hash(manifest));
+        try {
+            java.nio.file.Files.writeString(source,"MZchanged");
+            var response=server.download(tenant,"windows-amd64");
+            assertThat(response.getHeaders().getContentDisposition().getFilename()).isEqualTo(file);
+            var snapshot=(org.springframework.core.io.FileSystemResource)response.getBody();
+            assertThat(java.nio.file.Files.readString(snapshot.getFile().toPath())).isEqualTo("MZapproved");
+            assertThatThrownBy(()->server.download("other","windows-amd64")).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(manifest)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            String wrong=manifest.replace("windows","linux");
+            java.nio.file.Files.writeString(sums,wrong);
+            assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(wrong)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        } finally {server.cleanup();}
+    }
+
     @Test void changedMemberAndMissingMeetingRoleAreEnforcedAtEveryStep() {
         try (var ignored=ActorContext.bind(other)) {
             var c=pair();

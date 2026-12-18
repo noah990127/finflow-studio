@@ -134,12 +134,20 @@ def check_packages(root):
     manifest = root / "SHA256SUMS"
     require(not manifest.is_symlink() and 0 < manifest.stat().st_size <= 2048, "桌面清单无效")
     names = {"SHA256SUMS"}
+    targets = set()
     for line in manifest.read_text(encoding="ascii").splitlines():
-        entry = re.fullmatch(r"([0-9a-f]{64})  (databuddy-local-agent-(?:windows|linux|darwin)-(?:amd64|arm64)\.zip)", line)
-        require(entry and entry[2] not in names, "桌面清单条目无效或重复")
+        entry = re.fullmatch(r"([0-9a-f]{64})  (databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\.(zip|exe))", line)
+        require(entry and entry[3] not in targets and (entry[4] == "zip" or entry[3] == "windows-amd64"), "桌面清单条目无效或重复")
         archive = root / entry[2]
-        require(not archive.is_symlink() and archive.is_file() and 0 < archive.stat().st_size <= 16 * 1024 * 1024
-                and hashlib.sha256(archive.read_bytes()).hexdigest() == entry[1], "桌面安装包错误或摘要不匹配")
+        targets.add(entry[3])
+        maximum = 512 if entry[4] == "exe" else 16
+        require(not archive.is_symlink() and archive.is_file() and 0 < archive.stat().st_size <= maximum * 1024 * 1024,
+                "桌面安装包大小或类型错误")
+        with archive.open("rb") as stream:
+            if entry[4] == "exe":
+                require(stream.read(2) == b"MZ", "安装程序格式错误")
+                stream.seek(0)
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == entry[1], "桌面安装包错误或摘要不匹配")
         names.add(entry[2])
     require(len(names) > 1 and names == {item.name for item in root.iterdir()},
             "桌面分发目录仅允许包含清单和已批准的安装包")
