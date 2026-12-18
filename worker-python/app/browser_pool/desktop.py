@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing, suppress
 import hashlib
+import httpx
 import json
 import re
 import secrets
@@ -65,7 +66,9 @@ class DesktopRouter:
     """Pair from an authenticated web session and confirm owner at the keyboard.
     Only a digest of the per-device grant survives a restart. No task spool or retries.
     """
-    def __init__(self, routes):
+    def __init__(self, routes, grant_url="", token=""):
+        self.grant_url = grant_url
+        self.token = token
         self.routes = routes
         self.online = {}
         self.codes = {}
@@ -79,10 +82,37 @@ class DesktopRouter:
                              (credential, time.time())).fetchone()
             return row[0] if row else None
 
+    async def grant(self, **query):
+        # No cache. A stale socket is not proof of current authorization.
+        async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+            answer = await client.post(self.grant_url, json=query,
+                                       headers={"Authorization":"Bearer "+self.token})
+            answer.raise_for_status()
+            return answer.json()
+
+    async def authorized(self, credential):
+        if not self.grant_url:
+            return self.owner(credential)
+        try:
+            return (await self.grant(digest=credential)).get("owner")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+
     async def manage(self, actor, body):
         if actor.casefold()=="default" or not re.fullmatch(r"[a-zA-Z0-9._@-]{1,128}",actor):
             return JSONResponse({"error":"请使用本人账号"},403)
         op = body.get("operation")
+        if self.grant_url:
+            if op != "status":
+                return JSONResponse({"error":"请在桌面助手中管理设备授权"},409)
+            try:
+                grant = await self.grant(actor=actor)
+            except (httpx.HTTPError, ValueError):
+                return JSONResponse({"error":"授权服务暂不可用"},503)
+            peer = self.online.get(actor)
+            return JSONResponse(dict(mode="desktop", unified=True, paired=bool(grant),
+                                     online=bool(peer and grant and peer.device == grant["device"]),
+                                     device=grant.get("device"), tenant=grant.get("tenant"), expires=grant.get("expires",0)))
         with closing(self.routes.connect()) as db, db:
             if op == "revoke":
                 db.execute("DELETE FROM browser_desktop WHERE owner=?", (actor,))
@@ -119,7 +149,7 @@ class DesktopRouter:
         if not allowed(path,body):
             return JSONResponse({"error":"禁止此操作"},403)
         peer=self.online.get(actor)
-        if not peer or self.owner(peer.credential)!=actor:
+        if not peer or await self.authorized(peer.credential)!=actor or self.online.get(actor) is not peer:
             return JSONResponse({"error":"本机浏览器未配对或离线，请在网站授权中检查连接"},503)
         if path in RUNNER and "owner" in body and body["owner"]!=actor:
             return JSONResponse({"error":"身份不一致"},403)
@@ -140,7 +170,19 @@ class DesktopRouter:
                     r"[A-Za-z0-9_-]{43}",intro["secret"]):
                 return
             peer.credential=digest(intro["secret"])
-            owner=self.owner(peer.credential)
+            if self.grant_url:
+                if intro.get("pair") is not False or intro.get("unified") is not True:
+                    return
+                try:
+                    grant=await self.grant(digest=peer.credential)
+                except (httpx.HTTPError, ValueError):
+                    return
+                owner=grant.get("owner")
+                peer.device=grant.get("device")
+            elif intro.get("unified"):
+                return
+            else:
+                owner=self.owner(peer.credential)
             if intro.get("pair") is True and not owner:
                 code=secrets.token_urlsafe(12)
                 key=digest(code)
@@ -163,7 +205,7 @@ class DesktopRouter:
             await ws.send_json(dict(owner=owner))
             while True:
                 msg=await asyncio.wait_for(ws.receive_json(),45)
-                if self.owner(peer.credential)!=owner:
+                if await self.authorized(peer.credential)!=owner:
                     break
                 if msg=={"heartbeat":True}:
                     continue

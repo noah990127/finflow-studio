@@ -26,8 +26,8 @@ func loginEntry(exe string) (loginFile, error) {
 		path: filepath.Join(base, "autostart", loginLabel+".desktop"),
 		content: `[Desktop Entry]
 Type=Application
-Name=Databuddy WeLink Desktop Assistant
-Name[zh_CN]=Databuddy WeLink 桌面助手
+Name=Databuddy Desktop Assistant
+Name[zh_CN]=Databuddy 桌面助手
 Exec="` + quoted + `" background
 Terminal=false
 `,

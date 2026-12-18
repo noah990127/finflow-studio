@@ -259,7 +259,7 @@ def check_fresh_browser(page, origin, dist, password, errors, tenant, device_id)
     other = web["workbench"](page.context.browser, origin, dist, "organizer", password, 360, errors)
     try:
         other.goto("/#/team?tenant=" + tenant)
-        button(other, "WeLink 助手").click()
+        button(other, "桌面助手").click()
         drawer = other.locator(".welink-assistant")
         selector = drawer.get_by_label("执行电脑", exact=True)
         expect(selector).to_have_value("")
@@ -268,7 +268,7 @@ def check_fresh_browser(page, origin, dist, password, errors, tenant, device_id)
         expect(button(drawer, "获取会议列表")).to_be_visible()
         web["fits"](other)
         other.reload()
-        button(other, "WeLink 助手").click()
+        button(other, "桌面助手").click()
         expect(button(drawer, "获取会议列表")).to_be_visible()
         assert not other.request.get("/api/teamops/" + tenant + "/devices").json()["jobs"]
         print("PASS a fresh browser requires explicit selection even with a single paired computer", flush=True)
@@ -328,7 +328,7 @@ def verify(page, member, args, work, cert, origin, password, errors):
     base = "/api/teamops/" + tenant
     devices = base + "/devices"
     page.goto("/#/team?tenant=" + tenant)
-    button(page, "WeLink 助手").click()
+    button(page, "桌面助手").click()
     drawer = page.locator(".welink-assistant")
     if packages:
         check_packages(page, drawer, origin, devices + "/packages", packages)

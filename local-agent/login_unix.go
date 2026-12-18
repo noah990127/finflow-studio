@@ -78,8 +78,12 @@ func (f loginFile) registered() (bool, error) {
 	if !private(f.path, false) {
 		return false, errLoginConflict
 	}
-	b, err := readLimited(f.path, int64(len(f.content)))
-	if err != nil || string(b) != f.content {
+	// Accept only the exact former display names when migrating the Linux
+	// entry. The executable, arguments and disabled/hidden policy stay pinned.
+	legacy := strings.ReplaceAll(f.content, "Name=Databuddy Desktop Assistant", "Name=Databuddy WeLink Desktop Assistant")
+	legacy = strings.ReplaceAll(legacy, "Name[zh_CN]=Databuddy 桌面助手", "Name[zh_CN]=Databuddy WeLink 桌面助手")
+	b, err := readLimited(f.path, int64(len(legacy)))
+	if err != nil || (string(b) != f.content && string(b) != legacy) {
 		return false, errLoginConflict
 	}
 	return true, nil

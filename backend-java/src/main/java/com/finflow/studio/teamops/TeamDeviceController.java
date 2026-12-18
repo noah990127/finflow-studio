@@ -18,7 +18,7 @@ import static com.finflow.studio.teamops.TeamDevices.*;
 @RequestMapping("/api/teamops/{tenant}/devices")
 class TeamDeviceController {
     record PairRequest(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String meetingSource) {}
-    record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint) {}
+    record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint,Grants grants) {}
     private final TeamDevices devices;
     private final TeamDeviceQueue jobs;
     private final TeamDeviceBindings bindings;
@@ -46,7 +46,13 @@ class TeamDeviceController {
     @PostMapping(value="/{id}/approve",consumes="application/json")
     Map<String,Boolean> approve(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
         confirmed(body.confirmed());
-        devices.approve(tenant,id,body.fingerprint());
+        devices.approve(tenant,id,body.fingerprint(),body.grants());
+        return Map.of("ok",true);
+    }
+    @PostMapping(value="/{id}/permissions",consumes="application/json")
+    Map<String,Boolean> permissions(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
+        confirmed(body.confirmed());
+        devices.permissions(tenant,id,body.fingerprint(),body.grants());
         return Map.of("ok",true);
     }
     @PostMapping(value="/{id}/revoke",consumes="application/json")

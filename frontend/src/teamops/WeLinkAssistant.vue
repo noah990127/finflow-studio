@@ -8,8 +8,9 @@ import type { Directory } from './types'
 import {
   desktopChoice, desktopPreferenceKey, operationNames, packageLinks, pairingApproval, pairingRequest, pending, runtimeLabel,
   selectedDesktop, sourceLabel, stateNames, usableList, verifyPairing,
-  type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
+  type DesktopGrants, type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
 } from './welink'
+import DevicePermissions from './DevicePermissions.vue'
 import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
 import './forms.css'
@@ -34,6 +35,10 @@ const pairing = shallowRef<Pairing>()
 const copied = ref('')
 const adding = ref(false)
 const checked = shallowRef<DesktopDevice>()
+const permissions = new Map<string, DesktopGrants>()
+function savePermissions(item: DesktopDevice, grants: DesktopGrants) {
+  return mutate(() => post(tenant, path(item.id) + '/permissions', { confirmed: true, fingerprint: item.fingerprint, grants }))
+}
 const removing = ref('')
 const now = ref(Date.now())
 const justApproved = shallowRef<{ id: string; until: number }>()
@@ -177,7 +182,10 @@ function approve(item: DesktopDevice) {
   if (!checked.value || desktopChoice(checked.value) !== desktopChoice(item)) return
   const fingerprint = checked.value.fingerprint
   return mutate(async () => {
-    await post(tenant, path(item.id) + '/approve', pairingApproval(item, fingerprint))
+    const approval = pairingApproval(item, fingerprint)
+    await post(tenant, path(item.id) + '/approve', item.grants
+      ? { ...approval, grants: permissions.get(item.id) ?? item.grants } : approval)
+    permissions.delete(item.id)
     remember(item)
     justApproved.value = { id: item.id, until: Date.now() + 15000 }
     checked.value = undefined
@@ -216,7 +224,7 @@ async function addDevice() {
 </script>
 
 <template>
-  <el-drawer :model-value="true" :title="projectId ? '从 WeLink 选择会议' : 'WeLink 桌面助手'" class="tf-drawer" append-to-body size="min(560px, 100vw)"
+  <el-drawer :model-value="true" :title="projectId ? '从 WeLink 选择会议' : '桌面助手'" class="tf-drawer" append-to-body size="min(560px, 100vw)"
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" :before-close="() => emit('close')">
     <div class="ux-surface tf-form tf-stack welink-assistant">
       <div ref="owner" class="tf-row tf-between identity">
@@ -233,16 +241,17 @@ async function addDevice() {
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
         <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
+          <p>安装一次，会议、消息和本机浏览器共用一次配对。核对指纹时只开启需要的权限。</p>
           <fieldset class="source-options tf-row">
             <legend>会议来源</legend>
             <label class="tf-check"><input v-model="source" type="radio" value="CLI" @change="changeSource"/>本机 WeLink CLI</label>
             <label class="tf-check"><input v-model="source" type="radio" value="EXPORT" @change="changeSource"/>转写文件夹</label>
           </fieldset>
-          <p v-if="source === 'CLI'">先在本人电脑上配置并登录 WeLink CLI，再启动桌面助手。助手核对账号后在该电脑调用 CLI，服务器不会启动 WeLink CLI。</p>
+          <p v-if="source === 'CLI'">已配置 WeLink CLI 时，请先在本机登录。未配置且只使用浏览器时，选择「转写文件夹」，配对时只勾选网页操作。</p>
           <p v-else>桌面助手从本人电脑的专用文件夹读取已导出的会议转写。请确认助手显示的是转写文件夹模式。</p>
           <div class="tf-stack tf-card">
             <WeLinkInstaller :packages="packages"/>
-            <p>在这台电脑的助手中输入工作台地址、设备名和一次性配对码。请勿转发配对码。开启登录自启后，登录电脑即可使用。</p>
+            <p>在助手中核对工作台地址，粘贴一次性配对码。请勿转发。首次确认时输入 YES，以后登录电脑即可使用。</p>
             <strong v-if="origin.startsWith('https://')" class="address">{{ origin }}</strong>
             <p v-else class="tf-alert">桌面助手需要 HTTPS 地址。请向管理员获取本工作台的安全访问地址。</p>
             <template v-if="pairing">
@@ -262,8 +271,10 @@ async function addDevice() {
         <section v-for="item in waiting" :key="item.id" class="tf-card tf-stack">
           <h3 class="ux-section-title">核对设备 · {{ item.name }}</h3>
           <p>会议来源 · <strong>{{ sourceLabel(item.meetingSource) }}</strong></p>
-          <p>允许{{ item.capabilities.map(kind => operationNames[kind]).join('、') }}。配对后授权有效期为 90 天，可随时撤销。</p>
-          <p v-if="item.targets.length">接收对象 · {{ item.targets.join('、') }}</p>
+          <DevicePermissions v-if="item.grants" :key="item.id" :device="item" :grants="item.grants"
+            @change="permissions.set(item.id, $event)"/>
+          <p v-else>允许{{ item.capabilities.map(kind => operationNames[kind]).join('、') }}。配对后授权有效期为 90 天，可随时撤销。</p>
+          <p v-if="!item.grants && item.targets.length">接收对象 · {{ item.targets.join('、') }}</p>
           <p v-if="!item.meetingSource || item.meetingSource === 'UNKNOWN'" role="alert" class="tf-alert">无法核对会议来源，请拒绝配对并更新桌面助手。</p>
           <p v-else>请核对这台电脑的助手显示的组织、账号、来源、设备指纹和权限。如有差异，请拒绝配对。</p>
           <code class="fingerprint">{{ item.fingerprint }}</code>
@@ -301,7 +312,10 @@ async function addDevice() {
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
-            <p v-if="device.meetingSource === 'CLI'">会议由「{{ device.name }}」上的 WeLink CLI 读取。服务器不会启动 CLI。</p>
+            <DevicePermissions v-if="device.grants" :key="device.id + device.grants.version" :device="device" :grants="device.grants"
+              @save="savePermissions(device, $event)"/>
+            <p v-if="device.grants && !device.grants.meetings" class="ux-caption">本机会议读取未开启。</p>
+            <p v-else-if="device.meetingSource === 'CLI'">会议由「{{ device.name }}」上的 WeLink CLI 读取。服务器不会启动 CLI。</p>
             <p v-else-if="device.meetingSource === 'EXPORT'">会议来源 · 「{{ device.name }}」的转写文件夹</p>
             <p v-else class="tf-alert">{{ sourceLabel(device.meetingSource) }}。请到这台电脑的助手设置核对，更新助手并重新配对后可显示来源。</p>
             <p v-if="connecting" class="tf-hint" role="status">配对已确认，正在等待助手连接。若已选择登录自启，请等助手提示已在后台运行后再关闭窗口。</p>
@@ -318,7 +332,7 @@ async function addDevice() {
               <summary>设备管理</summary>
               <div class="tf-stack">
                 <p>在电脑上打开助手设置，可查看转写文件夹、暂停或恢复助手、关闭登录自启。Windows 双击 <code>Settings.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./local-agent settings</code>。</p>
-                <p>已授权 · {{ device.capabilities.map(kind => operationNames[kind]).join('、') }}</p>
+                <p v-if="!device.grants">已授权 · {{ device.capabilities.map(kind => operationNames[kind]).join('、') }}</p>
                 <p class="ux-caption">授权有效期至 {{ dateTime(device.expiresAt) }}</p>
                 <code class="fingerprint">{{ device.fingerprint }}</code>
                 <template v-if="removing === device.id">
@@ -335,7 +349,7 @@ async function addDevice() {
               </div>
             </details>
           </section>
-          <WeLinkTasks ref="tasks" :key="device.id" :directory="directory" :jobs="state.jobs" :device="device" :now="now" :queue="queue"
+          <WeLinkTasks v-if="device.capabilities.length" ref="tasks" :key="device.id + (device.grants?.version ?? 0)" :directory="directory" :jobs="state.jobs" :device="device" :now="now" :queue="queue"
             :project-id="projectId" :bindings="state.bindings ?? []" :bind="bind"
             @refresh="visibility" @meeting="emit('meeting', $event)"/>
         </template>

@@ -38,7 +38,9 @@ class TeamDeviceQueue {
     record Panel(List<Summary> devices,List<Job> jobs,
                  @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TeamDeviceBindings.Binding> bindings) {}
     record Lease(String id,String kind,String lease,Map<String,String> input) {}
-    record Claim(String state,Lease job) {}
+    record Claim(String state,Lease job,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            Grants grants) {}
     record Work(String id,String kind,String state,String lease,Instant leaseUntil,Instant expiresAt,String project,
                 String unit,int projectVersion,String payload,String target,String resultHash,String ruleId,int ruleVersion) {
         boolean automatic() { return ruleId!=null; }
@@ -131,7 +133,7 @@ class TeamDeviceQueue {
         String prior=events.begin(tenant,c.requestId(),new Order(deviceId,c));
         var user=devices.owner(tenant);
         var device=devices.owned(user,deviceId);
-        if (!device.active() || !device.capabilities().contains(c.kind())) throw TeamDirectory.denied();
+        if (!device.active() || !device.allowed().contains(c.kind())) throw TeamDirectory.denied();
         if (prior!=null) return prior;
         if (db.queryForObject("""
                 select count(*) from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
@@ -196,7 +198,7 @@ class TeamDeviceQueue {
     }
 
     boolean permitted(Device device,Work work) {
-        if (!device.active()) return false;
+        if (!device.active() || !device.allowed().contains(work.kind())) return false;
         if (!"IMPORT".equals(work.kind())) return true;
         var tenant=device.owner().tenant();
         var scope=directory.scope(tenant);
@@ -271,9 +273,9 @@ class TeamDeviceQueue {
         var d=devices.authenticate(authorization,true);
         var now=Instant.now();
         db.update("update team_device set last_seen=?,runtime_mode=? where id=?",time(now),login?"LOGIN":"MANUAL",d.id());
-        if (!d.active()) return new Claim("PENDING",null);
+        if (!d.active()) return new Claim("PENDING",null,null);
         recover(now,d.id());
-        var idle=new Claim("ACTIVE",null);
+        var idle=new Claim("ACTIVE",null,d.grants());
         var rows=db.query("""
                 select * from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
                 order by case when state='RUNNING' then 0 else 1 end,created_at,id limit 12 for update
@@ -301,7 +303,7 @@ class TeamDeviceQueue {
                         update team_device_job set state='RUNNING',attempts=attempts+1,lease=?,lease_until=?,
                           payload=case when kind='SEND' then '{}' else payload end where id=?
                         """,lease,time(now.plusSeconds(180)),w.id());
-                return new Claim("ACTIVE",new Lease(w.id(),w.kind(),lease,input));
+                return new Claim("ACTIVE",new Lease(w.id(),w.kind(),lease,input),d.grants());
             }
         }
         return idle;

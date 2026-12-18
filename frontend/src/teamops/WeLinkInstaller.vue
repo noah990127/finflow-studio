@@ -27,7 +27,7 @@ const groups = computed(() => packageGroups(props.packages, navigator.userAgent)
       <p v-for="item in packages" :key="item.href">{{ item.label }} · <code>{{ item.sha256 }}</code></p>
     </details>
   </template>
-  <p>解压{{ packages.length ? '下载' : '公司分发' }}的桌面助手。Windows 双击 <code>Start.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./local-agent start</code>。</p>
+  <p>解压{{ packages.length ? '下载' : '公司分发' }}的桌面助手。Windows 双击 <code>Start.cmd</code>，macOS 和 Linux 在解压目录运行 <code>./Start.sh</code>。</p>
 </template>
 
 <style scoped>

@@ -7,7 +7,10 @@ export const stateNames = {
 }
 type Operation = keyof typeof operationNames
 export type MeetingSourceMode = 'CLI' | 'EXPORT'
+export type DesktopGrants = { meetings: boolean; send: boolean; browser: boolean; version: number }
 export type DesktopDevice = {
+  grants?: DesktopGrants | null
+  available?: Operation[]
   meetingSource?: MeetingSourceMode | 'UNKNOWN'
   id: string; name: string; fingerprint: string; state: 'PENDING' | 'ACTIVE' | 'REVOKED'
   capabilities: Operation[]; targets: string[]; online: boolean; lastSeenAt: string | null; createdAt: string; expiresAt: string

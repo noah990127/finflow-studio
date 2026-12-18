@@ -2,7 +2,7 @@
 Use desktop-browser requirements, OpenSSL and Java 21. Test only on an isolated Linux desktop.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import http.server
 import json
 import os
@@ -64,7 +64,7 @@ def eventually(read):
     raise AssertionError("Desktop did not reach expected state")
 
 
-def verify(root,args):
+def verify(root,args,stack):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port=sock.getsockname()[1]
@@ -89,6 +89,12 @@ def verify(root,args):
               DATABUDDY_SERVER="browser-pool",BROWSER_POOL_ROUTE_FILE=str(root/"routes.db"))
     gateway=[sys.executable,"-B","-m","uvicorn","app.browser_pool.service:create_app","--factory",
              "--port",str(port),"--ssl-keyfile",key,"--ssl-certfile",cert,"--no-access-log"]
+    api=stack.enter_context(helper["backend"](str(java),args.jar.resolve(),root,password))
+    if args.unified_zip:
+        from unified_desktop_check import unified
+        pool.update(TEST_JAVA_PORT=str(api),BROWSER_DESKTOP_GRANT_URL=f"http://127.0.0.1:{api}/internal/desktop/browser")
+        gateway[gateway.index("app.browser_pool.service:create_app")]="unified_desktop_check:gateway"
+        gateway.extend(["--app-dir",str(ROOT/"scripts")])
     with http.server.ThreadingHTTPServer(("127.0.0.1",0),LocalPage) as target, process(gateway,pool), \
             httpx.Client(base_url=origin,verify=str(cert),trust_env=False,timeout=30) as service:
         threading.Thread(target=target.serve_forever,daemon=True).start()
@@ -104,19 +110,23 @@ def verify(root,args):
                 "X-Finflow-Owner":owner,"Authorization":"Bearer "+token})
             assert r.status_code==status,(path,r.status_code,r.text[:180])
             return r.json()
-        archive=root/"desktop.zip"
-        subprocess.run([sys.executable,ROOT/"scripts/package-desktop-browser.py",archive,"--studio",origin],check=True)
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(root/"client")
-        cli=[sys.executable,"-B","-I",str(root/"client/desktop_start.py")]
-        with helper["backend"](str(java),args.jar.resolve(),root,password) as api:
+        with ExitStack() as clients:
             actor=helper["Client"](api).login("organizer",password)
             def manage(operation="status",code=""):
                 return actor.call("/api/browser/agent-tasks/desktop",dict(operation=operation,code=code))
             assert not manage()["paired"]
             post("runner/sites",{},status=503)
-            with process(cli+["pair","--studio",origin,"--autostart"],env,stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE,text=True) as desktop:
+            if args.unified_zip:
+                clients.enter_context(unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually))
+                post("desktop/manage",dict(operation="pair",code="A"*16),"bob",409)
+            else:
+                archive=root/"desktop.zip"
+                subprocess.run([sys.executable,ROOT/"scripts/package-desktop-browser.py",archive,"--studio",origin],check=True)
+                with zipfile.ZipFile(archive) as bundle:
+                    bundle.extractall(root/"client")
+                cli=[sys.executable,"-B","-I",str(root/"client/desktop_start.py")]
+                desktop=clients.enter_context(process(cli+["pair","--studio",origin,"--autostart"],env,stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE,text=True))
                 code=desktop.stdout.readline().strip().split()[-1]
                 assert re.fullmatch("[A-Za-z0-9_-]{16}",code)
                 web=runpy.run_path(str(ROOT/"scripts/verify-teamops-handoff.py"))
@@ -146,37 +156,38 @@ def verify(root,args):
                 assert "desktop_start.py" in startup.read_text()
                 print("PASS built Vue pairing dialog and packaged client login startup",flush=True)
                 post("desktop/manage",dict(operation="pair",code=code),"bob",409)
-                post("runner/sites",{},"bob",503)
-                post("runner/session/open",dict(owner="bob",site="desk"),status=403)
-                post("",dict(method="shell"),status=403)
-                print("PASS Java owner, desktop approval, no server fallback or cross-owner route",flush=True)
-                opened=post("runner/session/open",dict(owner="organizer",site="desk"))
-                session=dict(owner="organizer",session=opened["session"])
-                assert "Welcome" in str(opened)
-                clicked=post("runner/session/act",dict(session,action="click",
-                    target=dict(by="role",role="button",name="Check in")))
-                if clicked.get("pending"):
-                    post("runner/session/commit",dict(session,pending=clicked["pending"]))
-                assert "Checked in" in str(post("runner/session/observe",session))
-                post("runner/session/close",session)
-                print("PASS local headed Chromium opened, clicked and read the changed page",flush=True)
-                def rpc(method,params):
-                    data=post("",dict(jsonrpc="2.0",id=secrets.token_hex(8),method=method,params=params))
-                    assert "result" in data, data.get("error",{}).get("code")
-                    return data["result"]
-                job=secrets.token_hex(16)
-                goal=dict(url=f"http://127.0.0.1:{target.server_port}/login",goal="Open sign-in and wait")
-                task=rpc("message/send",dict(message=dict(kind="message",role="user",messageId=job,
-                    parts=[dict(kind="text",text=goal["goal"])],
-                    metadata=dict(approved=True,requestKey=job,browserGoal=goal))))
-                def paused():
-                    current=rpc("tasks/get",dict(id=task["id"]))
-                    assert current["status"]["state"]!="failed",current["status"]
-                    return (current["status"]["state"]=="input-required" and current["metadata"]["desktop"]
-                            and current["metadata"]["interaction"]["kind"]=="LOGIN")
-                eventually(paused)
-                rpc("tasks/cancel",dict(id=task["id"]))
-                print("PASS native browser-use A2A login handoff and cancellation before inference",flush=True)
+            post("runner/sites",{},"bob",503)
+            post("runner/session/open",dict(owner="bob",site="desk"),status=403)
+            post("",dict(method="shell"),status=403)
+            print("PASS Java owner, desktop approval, no server fallback or cross-owner route",flush=True)
+            opened=post("runner/session/open",dict(owner="organizer",site="desk"))
+            session=dict(owner="organizer",session=opened["session"])
+            assert "Welcome" in str(opened)
+            clicked=post("runner/session/act",dict(session,action="click",
+                target=dict(by="role",role="button",name="Check in")))
+            if clicked.get("pending"):
+                post("runner/session/commit",dict(session,pending=clicked["pending"]))
+            assert "Checked in" in str(post("runner/session/observe",session))
+            post("runner/session/close",session)
+            print("PASS local headed Chromium opened, clicked and read the changed page",flush=True)
+            def rpc(method,params):
+                data=post("",dict(jsonrpc="2.0",id=secrets.token_hex(8),method=method,params=params))
+                assert "result" in data, data.get("error",{}).get("code")
+                return data["result"]
+            job=secrets.token_hex(16)
+            goal=dict(url=f"http://127.0.0.1:{target.server_port}/login",goal="Open sign-in and wait")
+            task=rpc("message/send",dict(message=dict(kind="message",role="user",messageId=job,
+                parts=[dict(kind="text",text=goal["goal"])],
+                metadata=dict(approved=True,requestKey=job,browserGoal=goal))))
+            def paused():
+                current=rpc("tasks/get",dict(id=task["id"]))
+                assert current["status"]["state"]!="failed",current["status"]
+                return (current["status"]["state"]=="input-required" and current["metadata"]["desktop"]
+                        and current["metadata"]["interaction"]["kind"]=="LOGIN")
+            eventually(paused)
+            rpc("tasks/cancel",dict(id=task["id"]))
+            print("PASS native browser-use A2A login handoff and cancellation before inference",flush=True)
+        if not args.unified_zip:
             eventually(lambda: not manage()["online"])
             post("runner/sites",{},status=503)
             with process(cli+["run"],env):
@@ -192,8 +203,9 @@ if __name__=="__main__":
     parser.add_argument("--java",default="java")
     parser.add_argument("--keytool",default="keytool")
     parser.add_argument("--chromium",default="/usr/bin/chromium")
+    parser.add_argument("--unified-zip",type=Path)
     parser.add_argument("--jar",type=Path,default=helper["DEFAULT_JAR"])
     if not __debug__:
         parser.error("Do not disable assertions")
-    with tempfile.TemporaryDirectory() as tmp:
-        verify(Path(tmp),parser.parse_args())
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        verify(Path(tmp),parser.parse_args(),stack)

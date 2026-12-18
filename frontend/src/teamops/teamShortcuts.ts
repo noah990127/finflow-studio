@@ -48,7 +48,7 @@ export function actionsFor(directory: Directory, platformAdmin: boolean) {
   if (manage || ['ADMIN','LEADER'].includes(directory.tenant.role))
     offer('capture', '整理会议', '录音或导入转写，提取行动项', '记录会议', '开会', '生成纪要', '整理纪要', '录音')
   offer('meetings', '查看会议', '查找日程、会议记录和纪要', '会议纪要', '我的会议')
-  offer('device', 'WeLink 助手', '连接本机 WeLink CLI 或导入转写', '配对电脑', '绑定电脑', '连接WeLink', '绑定WeLink', '从WeLink导入', 'WeLink CLI')
+  offer('device', '桌面助手', '管理本机 WeLink 和浏览器权限', '浏览器助手', 'WeLink 助手', '配对电脑', '绑定电脑', '连接WeLink', '绑定WeLink', '从WeLink导入', 'WeLink CLI')
   offer('methods', '项目方法库', '查找团队已沉淀的经验', '方法库', '复用方法')
   return actions
 }

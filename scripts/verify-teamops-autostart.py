@@ -290,7 +290,7 @@ def project_meetings(page, member, tenant, project, path, exports):
     assert saved["projectId"] == project and saved["status"] == "DRAFT"
     close(panel)
     button(nav, "管理概览").click()
-    button(page, "WeLink 助手").click()
+    button(page, "桌面助手").click()
     print("PASS removed both bindings, cleared cached matches and preserved the imported draft", flush=True)
 
 
@@ -302,7 +302,7 @@ def verify(browser, origin, dist, password, desktop, member):
 
     def open_assistant(page):
         page.goto("/#/team?tenant=" + tenant)
-        button(page, "WeLink 助手").click()
+        button(page, "桌面助手").click()
         return page.locator(".welink-assistant")
 
     page = sign_in()

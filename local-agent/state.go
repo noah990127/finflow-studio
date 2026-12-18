@@ -28,6 +28,7 @@ type device struct {
 	Secret       string   `json:"secret"`
 	Actor        string   `json:"actor"`
 	TenantName   string   `json:"tenantName"`
+	Unified      bool     `json:"unified,omitempty"`
 	Approved     bool     `json:"approved"`
 	AutoStart    bool     `json:"autoStart,omitempty"`
 	LoginDigest  string   `json:"loginDigest,omitempty"`

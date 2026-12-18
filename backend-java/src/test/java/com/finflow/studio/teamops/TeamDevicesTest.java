@@ -82,6 +82,32 @@ class TeamDevicesTest extends TeamDatabaseTest {
         results.submit(c.auth(),result);
         return id;
     }
+    @Test void onePairSeparateGrantsAndImmediateRevocation() {
+        try (var ignored=ActorContext.bind(other)) {
+            var req=enrol(devices.pairing(tenant,null).code());
+            var d=devices.pair(new Enrol(req.code(),req.name(),req.secret(),req.capabilities(),req.targets(),"CLI",true));
+            var id=d.deviceId();
+            String auth="Bearer "+id+"."+req.secret(), digest=hash(browserKey(req.secret()));
+            assertThat(devices.browserDevice(null,digest)).isEmpty();
+            assertThatThrownBy(()->devices.approve(tenant,id,d.fingerprint())).isInstanceOf(IllegalArgumentException.class);
+            devices.approve(tenant,id,d.fingerprint(),new Grants(false,false,true,0));
+            assertThat(devices.browserDevice(null,digest).orElseThrow().owner().actor()).isEqualTo(other);
+            assertThat(devices.browserDevice(null,hash(req.secret()))).isEmpty();
+            assertThatThrownBy(()->queue.submit(tenant,id,date())).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->queue.submit(tenant,id,send("core"))).isInstanceOf(AccessDeniedException.class);
+            devices.permissions(tenant,id,d.fingerprint(),new Grants(true,false,false,1));
+            assertThat(devices.browserDevice(null,digest)).isEmpty();
+            assertThatThrownBy(()->devices.permissions(tenant,id,d.fingerprint(),new Grants(true,true,true,1)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            queue.submit(tenant,id,date());
+            devices.permissions(tenant,id,d.fingerprint(),new Grants(false,false,true,2));
+            assertThat(queue.claim(auth).job()).isNull();
+            assertThat(devices.browserDevice(other,null)).isPresent();
+            devices.revoke(tenant,id);
+            assertThat(devices.browserDevice(null,digest)).isEmpty();
+        }
+    }
+
     @Test void singleListingIsPrivateBoundToTheDeviceAndRevocable() {
         var desktop=pair();
         var id=list(desktop);
@@ -186,7 +212,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
         String auth="Bearer "+pair.deviceId()+"."+req.secret();
         assertThatThrownBy(()->devices.pair(req)).isInstanceOf(SecurityException.class);
         assertThatThrownBy(()->devices.approve(tenant,pair.deviceId(),"incorrect")).isInstanceOf(IllegalArgumentException.class);
-        assertThat(queue.claim(auth)).isEqualTo(new Claim("PENDING",null));
+        assertThat(queue.claim(auth)).isEqualTo(new Claim("PENDING",null,null));
         assertThatThrownBy(()->queue.submit(tenant,pair.deviceId(),date())).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(()->queue.claim(auth+"x")).isInstanceOf(SecurityException.class);
         assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain(req.secret(),req.code());

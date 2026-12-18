@@ -32,7 +32,7 @@ async function readDesktop() {
     const panel = await get<DesktopState>(props.tenant, '/devices')
     const device = selectedDesktop(panel.devices, choice)
     if (!device || !(device.meetingSource === 'CLI' || device.meetingSource === 'EXPORT') || !canUse(device,'LIST')) {
-      status.value = '请在 WeLink 助手中核对所选设备和查询授权。'; return
+      status.value = '请在 桌面助手中核对所选设备和查询授权。'; return
     }
     if (!device.online) { status.value = '所选电脑离线，暂时无法核对 WeLink。'; return }
     if (closed || localStorage.getItem(key) !== choice) return
@@ -55,7 +55,7 @@ async function readDesktop() {
       expire = setTimeout(() => { local.value = []; status.value = '本次 WeLink 列表已过期，请重新查询。' }, 5*60_000)
       return
     }
-    status.value = '电脑尚未返回列表，可在 WeLink 助手中查看进度。'
+    status.value = '电脑尚未返回列表，可在 桌面助手中查看进度。'
   } catch {
     status.value = '未能读取 WeLink，请核对电脑连接和本人授权后重试。'
   } finally { busy.value = false }
@@ -79,7 +79,7 @@ onMounted(() => { if (props.live) void readDesktop() })
     <div class="actions">
       <button type="button" @click="emit('meetings')">打开会议</button>
       <button v-if="result.deviceDay" type="button" :disabled="busy" @click="readDesktop">查 {{ result.deviceDay }} 的本机会议</button>
-      <button v-if="result.deviceDay" type="button" @click="emit('device')">WeLink 助手</button>
+      <button v-if="result.deviceDay" type="button" @click="emit('device')">桌面助手</button>
     </div>
   </div>
 </template>

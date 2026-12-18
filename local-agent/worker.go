@@ -44,6 +44,8 @@ func (w *worker) run(parent context.Context) error {
 	if c.ConfigDigest() != w.d.ConfigDigest {
 		return errChanged
 	}
+	var browser browserChild
+	defer browser.stop()
 	var retry backoff
 	var series seriesScan
 	last := ""
@@ -63,6 +65,18 @@ func (w *worker) run(parent context.Context) error {
 		if next.State != "ACTIVE" && (next.State != "PENDING" || next.Job != nil) {
 			return errProtocol
 		}
+		if w.d.Unified && next.State == "ACTIVE" {
+			if next.Grants == nil {
+				return errProtocol
+			}
+			if !next.Grants.Meetings {
+				series = seriesScan{}
+			}
+			browser.sync(w, next.Grants.Browser)
+			if next.Job != nil && ((next.Job.Kind == "SEND" && !next.Grants.Send) || (next.Job.Kind != "SEND" && !next.Grants.Meetings)) {
+				return errProtocol
+			}
+		}
 		if next.State != last {
 			last = next.State
 			if last == "ACTIVE" {
@@ -72,7 +86,7 @@ func (w *worker) run(parent context.Context) error {
 			}
 		}
 		if next.Job == nil {
-			if next.State == "ACTIVE" && c.MeetingSource() == "CLI" {
+			if next.State == "ACTIVE" && (!w.d.Unified || next.Grants.Meetings) && c.MeetingSource() == "CLI" {
 				more, err := series.step(ctx, w, c)
 				if err != nil {
 					return err

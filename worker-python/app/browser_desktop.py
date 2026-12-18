@@ -107,10 +107,15 @@ async def session(ws, owner):
             await asyncio.gather(*tasks,return_exceptions=True)
 
 
-async def run(origin, home, pair, autostart=False):
+async def run(origin, home, pair, autostart=False, managed=None):
     address=endpoint(origin)
     state=home/"browser.json"
-    if pair:
+    tls=ssl.create_default_context()
+    if managed is not None:
+        secret,owner=managed["secret"],managed["owner"]
+        if managed.get("ca"):
+            tls.load_verify_locations(cadata=managed["ca"])
+    elif pair:
         if state.exists():
             raise ValueError("已有配对，请先在网页解除绑定，再在本机执行 forget")
         secret=secrets.token_urlsafe(32)
@@ -128,9 +133,9 @@ async def run(origin, home, pair, autostart=False):
     delay=1
     while True:
         try:
-            async with connect(address,ssl=ssl.create_default_context(),proxy=None,compression=None,
+            async with connect(address,ssl=tls,proxy=None,compression=None,
                                max_size=LIMIT,open_timeout=12,ping_interval=10,ping_timeout=12) as ws:
-                await ws.send(json.dumps(dict(version=1,pair=pair,secret=secret)))
+                await ws.send(json.dumps(dict(version=1,pair=pair,secret=secret,unified=managed is not None)))
                 hello=json.loads(await asyncio.wait_for(ws.recv(),12))
                 if pair:
                     print("在个人工作台「网站授权 → 本机浏览器」输入此码，3 分钟内有效",hello["code"],flush=True)
@@ -157,6 +162,39 @@ async def run(origin, home, pair, autostart=False):
                 raise ValueError("配对超时或连接失败，请核对授权与企业证书") from None
         await asyncio.sleep(delay)
         delay=min(30,delay*2)
+
+
+async def supervised(settings, home):
+    # The parent holds the pipe for the lifetime of its grant. Also works on Windows
+    # where the default event loop cannot add_reader() for an anonymous pipe.
+    import threading
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(run(settings["origin"],home,False,managed=settings))
+
+    def watch():
+        try:
+            os.read(0,1)
+        finally:
+            loop.call_soon_threadsafe(task.cancel)
+
+    threading.Thread(target=watch,daemon=True).start()
+    await task
+
+
+def managed_main():
+    os.umask(0o077)
+    if not workstation() or sys.stdin.isatty():
+        sys.exit(1)
+    try:
+        settings=json.loads(sys.stdin.buffer.readline(2**21))
+        home=Path.home()/".databuddy"/"desktop-assistant"
+        home.mkdir(mode=0o700,parents=True,exist_ok=True)
+        asyncio.run(supervised(settings, home))
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
+    except Exception:
+        # Never print stdin, environment or browser artifacts on startup failure.
+        sys.exit(1)
 
 
 def main():

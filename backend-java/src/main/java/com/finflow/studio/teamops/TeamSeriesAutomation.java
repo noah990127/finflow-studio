@@ -93,7 +93,7 @@ class TeamSeriesAutomation {
     }
 
     private static void cli(Device d) {
-        if (!d.active() || !"CLI".equals(d.meetingSource()) || !d.capabilities().containsAll(List.of("LIST","IMPORT")))
+        if (!d.active() || !"CLI".equals(d.meetingSource()) || !d.allowed().containsAll(List.of("LIST","IMPORT")))
             throw TeamDirectory.denied();
     }
 

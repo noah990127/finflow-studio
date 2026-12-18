@@ -347,7 +347,7 @@ function subtask(parent: Task) {
           <ExecutionPlan ref="plan" v-if="manager && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
           <button v-if="['overview','mine','tasks','meetings'].includes(tab)" type="button" class="team-btn assistant"
             aria-haspopup="dialog" @click="assistant = true">
-            <Laptop :size="16"/>{{ tab === 'meetings' ? '从 WeLink 导入' : 'WeLink 助手' }}
+            <Laptop :size="16"/>{{ tab === 'meetings' ? '从 WeLink 导入' : '桌面助手' }}
           </button>
           <button v-if="manager && ['overview','mine','tasks'].includes(tab)" type="button" class="team-btn primary" @click="explorer?.create()">
             <Plus :size="16"/>新建任务

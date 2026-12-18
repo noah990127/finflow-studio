@@ -490,6 +490,9 @@ class Deployment:
         require(not services[JAVA].get("ports"), "禁止直接发布 Java 企业接口")
         require(java.get("BROWSER_EXECUTION_MODE") == services["browser-pool"]["environment"].get("BROWSER_EXECUTION_MODE") == "desktop",
                 "企业站点的个人浏览器必须只在员工电脑执行")
+        require(services["browser-pool"]["environment"].get("BROWSER_DESKTOP_GRANT_URL")
+                == "http://java-api:8080/internal/desktop/browser",
+                "企业站点必须经 Java 复核桌面助手授权，不可使用独立浏览器配对")
         self.check_models(java,worker,services.get("browser-agent-a",{}).get("environment",{}))
         print("PASS 站点契约、Compose 服务与只读挂载。启用项为 " + (", ".join(sorted(self.files)) or "基础服务"))
         print("尚未验证容器 UID 读取权限、业务授权和内网连通性。", flush=True)

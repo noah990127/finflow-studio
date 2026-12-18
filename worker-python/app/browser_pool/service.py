@@ -73,7 +73,7 @@ class BrowserPool:
     def __init__(self,slots,route_file,token,*,clock=time.monotonic,transport=None,desktop=False):
         self.slots=slots;self.routes=OwnerRoutes(route_file,slots);self.token=token;self.clock=clock
         self.tickets={};self.transport=transport
-        self.desktop = DesktopRouter(self.routes) if desktop else None
+        self.desktop = DesktopRouter(self.routes, os.environ.get("BROWSER_DESKTOP_GRANT_URL",""), token) if desktop else None
 
     def actor(self,request):
         auth=request.headers.get('authorization','');actor=request.headers.get('x-finflow-owner','')

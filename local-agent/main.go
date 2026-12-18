@@ -260,6 +260,13 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		return err
 	}
 	defer api.client.CloseIdleConnections()
+	if browserSHA256 != "" {
+		if _, _, err := s.browserRuntime(); err != nil {
+			return err
+		}
+		d.Unified = true
+		fmt.Println("桌面助手已就绪。会议、消息发送和本机网页操作由你在工作台分别授权。")
+	}
 	source := c.MeetingSource()
 	if source == "EXPORT" {
 		fmt.Fprintln(os.Stderr, "会议仅从本机专用文件夹导入，请使用网页「转写文件夹」的配对码。")
@@ -280,6 +287,9 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	}
 	body := map[string]any{"code": code, "name": name, "secret": d.Secret, "capabilities": c.Capabilities(),
 		"targets": c.Targets(), "meetingSource": source}
+	if d.Unified {
+		body["unified"] = true
+	}
 	var paired struct{ DeviceID, Fingerprint, Actor, TenantName string }
 	if err := api.post(ctx, "/pair", body, &paired); err != nil {
 		if errors.Is(err, errRefused) {

@@ -94,11 +94,15 @@ func showSettings(s store, connector *welink.Connector) {
 			fmt.Printf("转写文件夹：%q\n", exports)
 		}
 	}
-	fmt.Println("允许操作：获取会议列表、导入转写")
+	fmt.Println("可选操作：获取会议列表、导入转写")
 	if targets := connector.Targets(); len(targets) != 0 {
 		fmt.Printf("可发送消息的目标别名：%s\n", strings.Join(targets, "、"))
 	}
 }
+
+// Set only by an IT-built, signed package. Never read an origin from a
+// downloaded sidecar, network payload or environment variable.
+var studioOrigin string
 
 // start only selects a connector on first pairing. Subsequent launches use
 // the exact path and digest already approved for this device.
@@ -116,23 +120,28 @@ func start(ctx context.Context) error {
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("首次启动请在终端中操作")
 		}
-		fmt.Println("Databuddy WeLink 桌面助手")
-		fmt.Print("输入工作台 HTTPS 地址（仅域名和可选端口，如 https://team.example.com）：")
-		input := bufio.NewReader(os.Stdin)
-		server, err := readPrompt(ctx, input)
-		if err != nil {
-			return err
+		fmt.Println("Databuddy 桌面助手")
+		server, name := studioOrigin, "我的电脑"
+		if server == "" {
+			fmt.Print("输入工作台 HTTPS 地址（仅域名和可选端口，如 https://team.example.com）：")
+			input := bufio.NewReader(os.Stdin)
+			server, err = readPrompt(ctx, input)
+			if err != nil {
+				return err
+			}
+			fmt.Print("设备名称（回车使用「我的电脑」）：")
+			custom, err := readPrompt(ctx, input)
+			if err != nil {
+				return err
+			}
+			if custom != "" {
+				name = custom
+			}
+		} else {
+			fmt.Printf("请核对工作台地址 %s，地址不符请退出。\n", server)
 		}
 		if _, err = newAPI(&device{Server: server}, false); err != nil {
 			return err
-		}
-		fmt.Print("设备名称（回车使用「我的电脑」）：")
-		name, err := readPrompt(ctx, input)
-		if err != nil {
-			return err
-		}
-		if name == "" {
-			name = "我的电脑"
 		}
 		opts, err := initialConfig(s)
 		if err != nil {

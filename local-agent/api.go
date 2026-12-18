@@ -37,9 +37,16 @@ type job struct {
 	Input json.RawMessage `json:"input"`
 }
 
+type permissions struct {
+	Meetings bool
+	Send     bool
+	Browser  bool
+}
+
 type claim struct {
-	State string `json:"state"`
-	Job   *job   `json:"job"`
+	Grants *permissions `json:"grants"`
+	State  string       `json:"state"`
+	Job    *job         `json:"job"`
 }
 
 type receipt struct {

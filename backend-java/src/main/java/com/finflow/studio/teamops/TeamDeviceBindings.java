@@ -134,7 +134,7 @@ class TeamDeviceBindings {
         String prior=events.begin(tenant,request.requestId(),new Create(deviceId,request));
         var owner=devices.owner(tenant);
         var device=devices.owned(owner,deviceId);
-        if (!device.active() || !device.capabilities().contains("LIST")) throw TeamDirectory.denied();
+        if (!device.active() || !device.allowed().contains("LIST")) throw TeamDirectory.denied();
         var scope=directory.scope(tenant);
         String project=blank(request.projectId()),unit=blank(request.unitId());
         check(!project.isEmpty(),"请选择项目");

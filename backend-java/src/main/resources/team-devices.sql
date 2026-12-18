@@ -107,3 +107,12 @@ alter table team_device_job add column if not exists auto_result varchar(16);
 alter table team_device_job add column if not exists assigned integer default 0 not null;
 create index if not exists team_series_attempt on team_device_job(auto_source,created_at);
 create index if not exists team_series_binding_jobs on team_device_job(series_binding,state);
+
+-- Null browser_hash marks a pre-unification device, with its original grants.
+alter table team_device add column if not exists browser_hash varchar(64);
+alter table team_device add column if not exists browser_enabled boolean default false not null;
+alter table team_device add column if not exists meeting_enabled boolean default true not null;
+alter table team_device add column if not exists send_enabled boolean default true not null;
+alter table team_device add column if not exists grant_version integer default 0 not null;
+create unique index if not exists team_browser_credential on team_device(browser_hash);
+create index if not exists team_browser_owner on team_device(username,browser_enabled);

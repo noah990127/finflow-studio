@@ -2,6 +2,7 @@
 """Build portable workstation ZIPs and SHA-256 manifest, optionally signing both Windows EXEs."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "local-agent"
@@ -77,13 +79,39 @@ def executable(env, output, flags, signer=None):
     return sign_windows(signer, output, data) if signer else data
 
 
-def build(directory, target, version, windows_signer=None):
+def browser_bundle():
+    root = ROOT/"worker-python"
+    files = ["app/__init__.py","app/_desktop_boundary.py","app/browser_desktop.py",
+             "app/browser_pool/__init__.py","app/browser_pool/desktop.py",
+             "app/runtime/__init__.py","app/runtime/interruptions.py"]
+    for folder in ("browser_agent","browser_runner"):
+        files.extend(sorted(f.relative_to(root).as_posix() for f in (root/"app"/folder).glob("*.py")))
+    data = io.BytesIO()
+    with zipfile.ZipFile(data,"w") as archive:
+        archive.writestr(zipfile.ZipInfo("__main__.py"),
+                         "from app.browser_desktop import managed_main\nmanaged_main()\n")
+        for name in files:
+            path = root/name
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                raise SystemExit("Refusing linked browser component")
+            archive.writestr(zipfile.ZipInfo(name),path.read_bytes())
+    return {"runtime.pyz":data.getvalue(),"install.py":(ROOT/"deploy/desktop/install.py").read_bytes(),
+            **{name:(root/name).read_bytes() for name in
+               ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
+
+
+def build(directory, target, version, windows_signer=None, studio=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
     binary = "local-agent.exe" if system == "windows" else "local-agent"
     flags = f"-s -w -X main.version={version}"
-    files = {}
+    if studio:
+        flags += f" -X main.studioOrigin={studio}"
+    files = browser_bundle()
+    flags += " -X main.browserSHA256="+hashlib.sha256(files["runtime.pyz"]).hexdigest()
+    if system != "windows":
+        files["Start.sh"]=(ROOT/"deploy/desktop/Start.sh").read_bytes()
     helper_digest = None
     if system == "windows":
         # The interactive installer only accepts its own release's GUI helper.
@@ -117,7 +145,7 @@ def build(directory, target, version, windows_signer=None):
             # Fixed metadata keeps independent builds comparable.
             item = zipfile.ZipInfo(name)
             item.create_system = 3
-            item.external_attr = (0o100755 if name in (binary, WINDOWS_HELPER) else 0o100644) << 16
+            item.external_attr = (0o100755 if name in (binary, WINDOWS_HELPER, "Start.sh") else 0o100644) << 16
             package.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
     return archive
 
@@ -127,12 +155,21 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/teamops-device")
     parser.add_argument("--target", action="append", choices=TARGETS,
                         help="Repeat to select platforms. Default: Windows and Linux amd64.")
+    parser.add_argument("--studio",help="Pin the employee-facing Studio HTTPS origin in this release")
     parser.add_argument("--version", default="dev", help="Release identifier embedded in --version")
     parser.add_argument("--windows-signer", type=Path,
                         help="Absolute external program implementing sign-v1 and verify-v1 for each Windows EXE")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}", args.version):
         parser.error("invalid version identifier")
+    if args.studio is not None:
+        if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?",args.studio):
+            parser.error("--studio must be an HTTPS origin without path, query or credentials")
+        try:
+            if urlsplit(args.studio).port == 0:
+                parser.error("Invalid HTTPS port")
+        except ValueError:
+            parser.error("Invalid HTTPS port")
     targets = dict.fromkeys(args.target or DEFAULT)
     signer = args.windows_signer
     if signer:
@@ -147,7 +184,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as staging:
         directory = Path(staging)
-        archives = [build(directory, target, args.version, signer) for target in targets]
+        archives = [build(directory, target, args.version, signer, args.studio) for target in targets]
         manifest = directory / "SHA256SUMS"
         with manifest.open("w", encoding="ascii", newline="\n") as stream:
             for file in archives:

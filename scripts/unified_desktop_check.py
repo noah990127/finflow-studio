@@ -1,0 +1,154 @@
+"""Linux acceptance helpers for verify-browser-desktop.py --unified-zip."""
+import asyncio
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import zipfile
+
+from playwright.sync_api import expect, sync_playwright
+import httpx
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def gateway():
+    # Loopback-only TLS edge. Both transports share one origin, just as in nginx.
+    from app.browser_pool.service import create_app
+    from starlette.routing import Route, WebSocketRoute
+    from starlette.responses import Response
+    from websockets.asyncio.client import connect
+
+    app=create_app()
+    host="127.0.0.1:"+os.environ["TEST_JAVA_PORT"]
+
+    async def proxy(request):
+        headers={k:v for k,v in request.headers.items() if k in {"authorization","content-type","x-databuddy-series"}}
+        async with httpx.AsyncClient(trust_env=False) as client:
+            result=await client.post("http://"+host+request.url.path,content=await request.body(),headers=headers)
+            return Response(result.content,result.status_code,media_type="application/json")
+
+    async def wake(ws):
+        from websockets.exceptions import InvalidStatus
+        try:
+            await relay(ws)
+        except InvalidStatus as exc:
+            if exc.response.status_code not in (401,403):
+                raise
+            await ws.close(4403)
+
+    async def relay(ws):
+        async with connect("ws://"+host+ws.url.path,proxy=None,
+                           additional_headers={"Authorization":ws.headers["authorization"]}) as upstream:
+            await ws.accept()
+            async def read():
+                async for line in upstream:
+                    await ws.send_text(line)
+            async def watch():
+                while (await ws.receive())["type"]!="websocket.disconnect":
+                    pass
+            tasks=[asyncio.create_task(f()) for f in (read,watch)]
+            try:
+                await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
+
+    app.routes.extend([Route("/device/teamops/{op:path}",proxy,methods=["POST"]),
+                       WebSocketRoute("/device/teamops/wake",wake)])
+    return app
+
+
+@contextmanager
+def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually):
+    auto=runpy.run_path(str(ROOT/"scripts/verify-teamops-autostart.py"))
+    web,button=auto["web"],auto["button"]
+    tenant=actor.call("/api/teamops/tenants",web["helpers"]["approved"](name="设备验收"))["id"]
+    devices="/api/teamops/"+tenant+"/devices"
+    release=root/"release"
+    with zipfile.ZipFile(args.unified_zip) as archive:
+        archive.extractall(release)
+    for name in ["Start.sh","local-agent"]:
+        (release/name).chmod(0o700)
+    desk=auto["Desktop"](root,release/"local-agent",cert)
+    desk.env.update({k:v for k,v in env.items() if k!="HOME"})
+    desk.env["DATABUDDY_DESKTOP_PYTHON"]=sys.executable
+    desk.agent=release/"Start.sh"
+    errors=[]
+    try:
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=args.chromium,chromium_sandbox=True)
+            page=web["workbench"](browser,f"http://127.0.0.1:{api}",ROOT/"frontend/dist","organizer",password,1280,errors)
+            page.goto("/#/")
+            panel=page.locator(".project-manager-panel")
+            panel.get_by_label("个人工作目标",exact=True).fill("统一桌面助手验收")
+            button(panel,"准备草稿").click()
+            page.get_by_role("button",name="网站授权与审计").first.click()
+            card=page.get_by_label("本机浏览器",exact=True)
+            expect(card.get_by_label("浏览器配对码")).to_have_count(0)
+            card.get_by_text("管理桌面助手").click()
+            drawer=page.locator(".welink-assistant")
+            drawer.get_by_role("radio",name="转写文件夹",exact=True).check()
+            button(drawer,"生成配对码").click()
+            code=drawer.locator(".pairing-code").inner_text().strip()
+            with auto["start"](desk) as (child,prompt,output):
+                prompt("HTTPS 地址",origin)
+                prompt("设备名称","")
+                prompt("一次性配对码",code)
+                prompt("YES","YES")
+                prompt("等待网页确认配对")
+                state=json.loads((desk.profile/"device.dat").read_text())
+                assert code.encode() not in output and state["secret"].encode() not in output
+                button(drawer,"刷新助手状态").click()
+                pending,=actor.call(devices)["devices"]
+                path=devices+"/"+pending["id"]
+                assert pending["fingerprint"].encode() in output and pending["grants"]["version"]==0
+                meetings=drawer.get_by_label("读取专用文件夹中的会议转写")
+                browser_grant=drawer.get_by_label("在本机独立浏览器操作网页")
+                expect(meetings).not_to_be_checked()
+                expect(browser_grant).not_to_be_checked()
+                browser_grant.check()
+                drawer.get_by_label("我已核对设备指纹").check()
+                auto["click_post"](page,button(drawer,"确认配对"),path+"/approve")
+                prompt("已在后台运行")
+                assert child.wait(timeout=12)==0
+            desk.agent=release/"local-agent"
+            desk.check_entry(code,state["secret"])
+            assert not list(desk.home.rglob("browser.json"))
+            eventually(lambda: manage()["online"])
+            assert actor.call(devices)["devices"][0]["capabilities"]==[]
+            for width in (1280,360):
+                page.set_viewport_size({"width":width,"height":780})
+                web["fits"](page)
+                assert drawer.evaluate("el=>el.scrollWidth <= el.clientWidth+1")
+            meetings.check()
+            browser_grant.uncheck()
+            auto["click_post"](page,button(drawer,"保存权限"),path+"/permissions")
+            assert not manage()["paired"]
+            post("runner/sites",{},status=503)
+            job=actor.call(path+"/jobs",web["helpers"]["approved"](kind="LIST",date="2026-05-13"))["id"]
+            eventually(lambda:any(j["id"]==job and j["state"]=="SUCCEEDED" for j in actor.call(devices)["jobs"]))
+            browser_grant.check()
+            auto["click_post"](page,button(drawer,"保存权限"),path+"/permissions")
+            eventually(lambda:manage()["online"])
+            assert not errors,errors
+            browser.close()
+        print("PASS one ZIP / one code / independent revocation / real folder LIST / 360px",flush=True)
+        desk.command("pause")
+        eventually(lambda:not manage()["online"])
+        desk.login()
+        eventually(lambda:manage()["online"])
+        print("PASS single XDG entry resumed browser after login without a code",flush=True)
+        yield
+        actor.call(path+"/revoke",dict(confirmed=True))
+        assert not manage()["paired"]
+        post("runner/sites",{},status=503)
+        eventually(lambda:not desk.worker())
+        print("PASS full revocation and no fallback",flush=True)
+    finally:
+        if desk.worker():
+            subprocess.run([release/"local-agent","pause"],env=desk.env,timeout=20,capture_output=True)
