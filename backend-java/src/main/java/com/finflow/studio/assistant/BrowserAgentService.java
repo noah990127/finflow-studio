@@ -35,14 +35,45 @@ public class BrowserAgentService implements FixedInteractionHandler {
     @org.springframework.beans.factory.annotation.Autowired
     private TechnicalArtifactService technicalArtifacts;
 
+    private final boolean desktopMode;
+    BrowserAgentService(JdbcClient jdbc, ObjectMapper json, AssistantEventService events,String url,String token) {
+        this(jdbc,json,events,url,token,"server");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public BrowserAgentService(JdbcClient jdbc, ObjectMapper json, AssistantEventService events,
             @Value("${BROWSER_AGENT_URL:http://127.0.0.1:8003}") String url,
-            @Value("${BROWSER_AGENT_TOKEN:}") String token) {
+            @Value("${BROWSER_AGENT_TOKEN:}") String token,
+            @Value("${BROWSER_EXECUTION_MODE:desktop}") String mode) {
+        if (!Set.of("server","desktop").contains(mode)) throw new IllegalArgumentException("Invalid BROWSER_EXECUTION_MODE");
+        this.desktopMode=mode.equals("desktop");
+        if (desktopMode) url = url.replaceAll("/+$","") + "/desktop-route";
         this.jdbc = jdbc; this.json = json; this.events = events;
         this.client = WebClient.builder().baseUrl(url).codecs(c -> c.defaultCodecs().maxInMemorySize(32 * 1024 * 1024)).build(); this.token = token;
     }
 
     @SuppressWarnings("unchecked")
+    public Map<String,Object> desktop(String operation,String code) {
+        if (!desktopMode) return Map.of("mode","server");
+        if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current()))
+            throw new IllegalArgumentException("请使用本人企业账号配对浏览器");
+        if (!Set.of("status","pair","revoke").contains(operation) || ("pair".equals(operation)
+                && (code==null || !code.matches("[a-zA-Z0-9_-]{16}"))))
+            throw new IllegalArgumentException("请在电脑上打开浏览器助手，输入 16 位配对码");
+        if (token.length()<32) throw new IllegalStateException("浏览器网关尚未配置");
+        try {
+            return client.post().uri("/desktop/manage").header("Authorization","Bearer "+token)
+                    .header("X-Finflow-Owner",ActorContext.current())
+                    .bodyValue(Map.of("operation",operation,"code","pair".equals(operation)?code:""))
+                    .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String,Object>>() {})
+                    .timeout(Duration.ofSeconds(6)).block();
+        } catch (org.springframework.web.reactive.function.client.WebClientResponseException.Conflict invalid) {
+            throw new IllegalArgumentException("配对码已失效或绑定已改变，请刷新后重试");
+        } catch (RuntimeException unavailable) {
+            throw new IllegalStateException("本机浏览器网关暂不可用，请检查连接");
+        }
+    }
+
     private Map<String, Object> rpc(String method, Map<String, Object> params) {
         if (token.length() < 32) throw new IllegalStateException("独立浏览器 Agent 未配置 BROWSER_AGENT_TOKEN；不会切回旧浏览器实现");
         Map<String, Object> response;
@@ -53,6 +84,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
                     .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
                     .timeout(Duration.ofSeconds(20)).block();
         } catch (RuntimeException e) {
+            if (desktopMode) throw new IllegalStateException("本机浏览器未连接或响应中断。请在「网站授权」核对本机及任务结果，不会在服务器重试",e);
             throw new IllegalStateException("独立浏览器 Agent 连接失败，请检查浏览器资源池、执行节点与模型配置；不会重新执行或切回旧实现", e);
         }
         if (response != null && response.get("error") instanceof Map<?,?> failure && Objects.toString(failure.get("message"), "").contains("浏览器执行资源已满"))

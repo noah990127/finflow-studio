@@ -1,0 +1,5 @@
+-r browser-agent-requirements.txt
+playwright>=1.56,<2
+fastapi>=0.115,<1
+websockets>=15,<16
+httpx>=0.28,<1

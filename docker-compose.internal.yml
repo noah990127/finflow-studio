@@ -40,6 +40,7 @@ services:
       FINFLOW_FIXED_WORK_MAX_RUN_SECONDS: ${FINFLOW_FIXED_WORK_MAX_RUN_SECONDS:-3600}
       FINFLOW_FIXED_MODEL_TRANSPORT_SECONDS: ${FINFLOW_FIXED_MODEL_TRANSPORT_SECONDS:-330}
       BROWSER_AGENT_URL: http://browser-pool:8004
+      BROWSER_EXECUTION_MODE: ${BROWSER_EXECUTION_MODE:-desktop}
       BROWSER_AGENT_TOKEN: ${BROWSER_AGENT_TOKEN:?Set independent browser service secret}
       FINFLOW_AGENT_GATEWAY_BASE_URL: http://java-api:8080
       FINFLOW_RELEASE_MODE: hosted
@@ -128,13 +129,11 @@ services:
       args: {PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"}
     environment:
       BROWSER_AGENT_TOKEN: ${BROWSER_AGENT_TOKEN:?Set independent browser service secret}
+      BROWSER_EXECUTION_MODE: ${BROWSER_EXECUTION_MODE:-desktop}
       BROWSER_POOL_SLOTS: ${BROWSER_POOL_SLOTS:-slot-a=http://browser-agent-a:8003,slot-b=http://browser-agent-b:8003}
       BROWSER_VIEW_ALLOWED_ORIGINS: ${BROWSER_VIEW_ALLOWED_ORIGINS:-}
     volumes: ["browser-pool-data:/data"]
     networks: [default, browser-network]
-    depends_on:
-      browser-agent-a: {condition: service_healthy}
-      browser-agent-b: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/health')"]
       interval: 10s
@@ -142,6 +141,7 @@ services:
       retries: 12
     restart: unless-stopped
   browser-agent-a: &browser-slot
+    profiles: ["server-browser"]
     image: finflow-internal/browser-agent:${FINFLOW_IMAGE_TAG:-local}
     build:
       context: .

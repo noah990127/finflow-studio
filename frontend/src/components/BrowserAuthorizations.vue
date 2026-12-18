@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ShieldCheck, X, RefreshCw, Ban, Hand, Play } from 'lucide-vue-next'
+import DesktopBrowserPairing from './DesktopBrowserPairing.vue'
 import { api } from '../api/client'
 
+const opened = ref(false)
 const dialog = ref<HTMLDialogElement | null>(null)
 const tab = ref<'connections' | 'grants' | 'history'>('connections')
 const connections = ref<Awaited<ReturnType<typeof api.browserConnections>>>([])
@@ -28,7 +30,7 @@ async function load() {
   catch (e) { error.value = e instanceof Error ? e.message : '读取授权记录失败' }
   finally { busy.value = false }
 }
-function open() { dialog.value?.showModal(); void load() }
+function open() { opened.value = true; dialog.value?.showModal(); void load() }
 async function control(session: string, action: 'login' | 'restart_login' | 'resume' | 'close') {
   busy.value = true; error.value = ''; notice.value = ''
   try {
@@ -55,13 +57,14 @@ async function revoke(id: string) {
 <template>
   <button class="icon-button" title="网站授权与审计" aria-label="网站授权与审计" @click="open"><ShieldCheck :size="16" /></button>
   <Teleport to="body">
-    <dialog ref="dialog" class="browser-grants-dialog" aria-labelledby="browser-grants-title">
+    <dialog ref="dialog" @close="opened=false" class="browser-grants-dialog" aria-labelledby="browser-grants-title">
       <header><h2 id="browser-grants-title">网站授权</h2><button class="icon-button" title="刷新" :disabled="busy" @click="load"><RefreshCw :size="16" /></button><button class="icon-button" title="关闭" @click="dialog?.close()"><X :size="18" /></button></header>
       <nav aria-label="授权记录视图"><button :aria-pressed="tab === 'connections'" @click="tab = 'connections'">浏览器</button><button :aria-pressed="tab === 'grants'" @click="tab = 'grants'">已授权</button><button :aria-pressed="tab === 'history'" @click="tab = 'history'">审计历史</button></nav>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="notice" role="status">{{ notice }}</p>
       <p v-if="busy" role="status">正在处理…</p>
       <section v-if="tab === 'connections'" aria-label="我的浏览器连接">
+        <DesktopBrowserPairing v-if="opened" />
         <p v-if="!busy && !connections.length">暂无活动连接</p>
         <article v-for="item in connections" :key="item.session">
           <div><strong>{{ item.origin }}</strong><small>{{ item.loginWindowExpired ? '人工操作时间已到，可重新接管' : item.status === 'HUMAN_CONTROL' ? '由你操作' : '由 Agent 操作' }}</small></div>

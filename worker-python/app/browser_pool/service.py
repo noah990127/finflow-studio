@@ -4,6 +4,8 @@ A2A and procedure contracts are unchanged. The pool does not expose worker API,
 VNC or browser debugging ports. Add slots without changing assigned user routes.
 """
 import asyncio
+from .._desktop_boundary import enforce as _server_boundary
+_server_boundary()
 from contextlib import suppress, closing
 import hmac
 import json
@@ -21,6 +23,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 import websockets
+from .desktop import DesktopRouter, CAPABILITIES
 
 PATHS={'/','/viewer/status','/procedures/export','/procedures/validate','/procedures/repair','/procedures/progress','/procedures/source-assessment'}
 
@@ -67,9 +70,10 @@ def configured_slots(text):
 
 
 class BrowserPool:
-    def __init__(self,slots,route_file,token,*,clock=time.monotonic,transport=None):
+    def __init__(self,slots,route_file,token,*,clock=time.monotonic,transport=None,desktop=False):
         self.slots=slots;self.routes=OwnerRoutes(route_file,slots);self.token=token;self.clock=clock
         self.tickets={};self.transport=transport
+        self.desktop = DesktopRouter(self.routes) if desktop else None
 
     def actor(self,request):
         auth=request.headers.get('authorization','');actor=request.headers.get('x-finflow-owner','')
@@ -82,6 +86,8 @@ class BrowserPool:
             return await client.post(self.slots[slot]+path,json=body,headers={'Authorization':'Bearer '+self.token,'X-Finflow-Owner':actor})
 
     async def health(self,request):
+        if self.desktop:
+            return JSONResponse(dict(status="ok",engine="browser-use",capabilities=CAPABILITIES))
         async def ready(url):
             try:
                 async with httpx.AsyncClient(transport=self.transport,trust_env=False,timeout=3) as client:
@@ -100,6 +106,13 @@ class BrowserPool:
     async def forward(self,request):
         actor=self.actor(request)
         if not actor:return JSONResponse({'error':'Unauthorized'},403)
+        if self.desktop:
+            try:
+                data = await request.json()
+                if not isinstance(data,dict):raise ValueError
+                return await self.desktop.forward(actor,request.url.path.removeprefix("/desktop-route"),data)
+            except ValueError:return JSONResponse({"error":"Invalid request"},400)
+        if request.url.path=="/desktop/manage":return JSONResponse({"mode":"server"})
         if request.url.path not in PATHS:return JSONResponse({'error':'Not found'},404)
         try:
             body=await request.json();slot=self.routes.route(actor)
@@ -109,6 +122,7 @@ class BrowserPool:
         except httpx.HTTPError:return JSONResponse({'error':'浏览器节点连接异常，任务状态需核对，不会自动重新派发'},503)
 
     async def ticket(self,request):
+        if self.desktop:return JSONResponse({"error":"请查看本人电脑的浏览器窗口"},409)
         actor=self.actor(request)
         if not actor:return JSONResponse({'error':'Unauthorized'},403)
         try:
@@ -162,10 +176,15 @@ class BrowserPool:
             with suppress(Exception):await ws.close()
 
     def app(self):
-        return Starlette(routes=[Route('/health',self.health),Route('/viewer/ticket',self.ticket,methods=['POST']),Route('/viewer/status',self.forward,methods=['POST']),WebSocketRoute('/browser-view/socket',self.view),Route('/',self.forward,methods=['POST']),Route('/procedures/{path}',self.forward,methods=['POST'])])
+        desktop_routes = [WebSocketRoute("/browser-desktop/socket", self.desktop.socket),
+                          Route("/desktop-route/health",self.health),
+                          Route("/desktop-route/{operation:path}",self.forward,methods=["POST"])] if self.desktop else []
+        return Starlette(routes=desktop_routes+[Route("/desktop/manage",self.forward,methods=["POST"]),Route('/health',self.health),Route('/viewer/ticket',self.ticket,methods=['POST']),Route('/viewer/status',self.forward,methods=['POST']),WebSocketRoute('/browser-view/socket',self.view),Route('/',self.forward,methods=['POST']),Route('/procedures/{path}',self.forward,methods=['POST'])])
 
 
 def create_app():
     slots=configured_slots(os.environ['BROWSER_POOL_SLOTS']);token=os.environ.get('BROWSER_AGENT_TOKEN','')
     if len(token)<32:raise ValueError('BROWSER_AGENT_TOKEN must have at least 32 characters')
-    return BrowserPool(slots,os.environ.get('BROWSER_POOL_ROUTE_FILE','/data/routes.sqlite3'),token).app()
+    mode=os.environ.get("BROWSER_EXECUTION_MODE","desktop")
+    if mode not in ("desktop","server"):raise ValueError("Invalid BROWSER_EXECUTION_MODE")
+    return BrowserPool(slots,os.environ.get('BROWSER_POOL_ROUTE_FILE','/data/routes.sqlite3'),token,desktop=mode=="desktop").app()

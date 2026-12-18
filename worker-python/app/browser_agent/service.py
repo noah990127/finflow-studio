@@ -231,6 +231,7 @@ class BrowserExecutor(AgentExecutor):
         self.human_poll_interval = 10
         from .remote_view import RemoteView
         self.remote_view = RemoteView()
+        self.desktop = os.environ.get("BROWSER_DESKTOP_SESSION") == "1" and "DATABUDDY_SERVER" not in os.environ
         self.slot = asyncio.Semaphore(1)
         self.slot_queue_limit = max(1,int(os.environ.get("BROWSER_SLOT_QUEUE_LIMIT","16")))
         self.slot_queue_timeout = max(60,int(os.environ.get("BROWSER_SLOT_QUEUE_TIMEOUT_SECONDS","1800")))
@@ -248,6 +249,9 @@ class BrowserExecutor(AgentExecutor):
         execution.task.metadata = {**(execution.task.metadata or {}), "promptId": execution.prompt_id,
                                    "canFocus": state == TaskState.input_required and execution.focus is not None,
                                    "interaction": execution.interaction if state == TaskState.input_required else None}
+        if self.desktop:
+            execution.task.metadata["desktop"] = True
+            execution.task.metadata["pauseRequested"] = execution.takeover_requested
         if self.remote_view.enabled:
             execution.task.metadata['remoteViewer'] = self.remote_view.status(execution)
         if execution.task.metadata.get("executionProgress"):
@@ -278,7 +282,8 @@ class BrowserExecutor(AgentExecutor):
                     raise ValueError("任务已失效，请重新发起；不会自动重跑旧操作")
                 metadata = context.message.metadata or {}
                 if metadata.get("command") == "takeover":
-                    if not self.remote_view.status(execution).get('canTakeover'):
+                    local = self.desktop and execution.task.status.state == TaskState.working and not execution.takeover_requested
+                    if not local and not self.remote_view.status(execution).get('canTakeover'):
                         raise ValueError("当前任务不能请求接管；请等待明确人工待办")
                     execution.takeover_requested = True
                     await self.status(execution, TaskState.working, "已请求接管，将在当前步骤安全结束后暂停")
@@ -325,6 +330,8 @@ class BrowserExecutor(AgentExecutor):
                     return
                 if any(e.owner == owner.get() and e.task.status.state not in TERMINAL for e in self.executions.values()):
                     raise ValueError("请先完成或中止当前浏览器任务，避免操作多个窗口")
+                if self.desktop and any(e.task.status.state not in TERMINAL for e in self.executions.values()):
+                    raise ValueError("本机已有活动中的浏览器任务，请结束后再操作")
                 if self.remote_view.enabled and sum(e.task.status.state not in TERMINAL for e in self.executions.values()) >= self.slot_queue_limit:
                     raise ValueError("浏览器执行资源已满，请稍后重试；任务尚未派发")
                 model_settings()
@@ -386,7 +393,7 @@ class BrowserExecutor(AgentExecutor):
         deadline = None
         async def pause_at_boundary(recovery=None,prepare_eligible=False,result_review=False,replay_preparation=False):
             """Only runtime-confirmed idle action boundaries can grant control."""
-            if not self.remote_view.status(execution).get('available'):
+            if not self.desktop and not self.remote_view.status(execution).get('available'):
                 return None
             if not execution.takeover_requested and not recovery:
                 return None

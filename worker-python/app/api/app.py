@@ -1,4 +1,6 @@
 import asyncio
+from .._desktop_boundary import enforce as _server_boundary
+_server_boundary()
 import tempfile
 import shutil
 import subprocess

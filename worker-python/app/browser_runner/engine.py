@@ -130,7 +130,7 @@ def locate(page, target):
 
 async def open_context(playwright, config):
     executable = os.environ.get("BROWSER_EXECUTABLE_PATH")
-    browser = await playwright.chromium.launch(headless=True, chromium_sandbox=True,
+    browser = await playwright.chromium.launch(headless=os.environ.get("BROWSER_INTERACTIVE_HEADED") != "true", chromium_sandbox=True,
                                                 **({"executable_path": executable} if executable else {}))
     context = await browser.new_context(accept_downloads=True, service_workers="block", viewport={"width": 1280, "height": 800})
 

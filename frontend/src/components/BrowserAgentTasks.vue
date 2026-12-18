@@ -41,7 +41,7 @@ async function refresh() {
     if (version !== generation) void refresh()
   }
 }
-async function control(id: string, action: 'resume' | 'approve' | 'cancel' | 'focus' | 'finalize', promptId?: number) {
+async function control(id: string, action: 'resume' | 'approve' | 'cancel' | 'focus' | 'finalize' | 'takeover', promptId?: number) {
   if (busy.value) return
   busy.value = id
   const version = generation
@@ -73,6 +73,10 @@ onUnmounted(() => { generation++; if (timer) clearInterval(timer) })
       </details>
       <a v-for="file in task.files?.filter(file => !file.name.startsWith('browser-procedure')) || []" :key="file.url" :href="file.url" :download="file.name" :title="file.name" class="download"><Download :size="14" />{{ file.name }}</a>
       <button v-if="task.status.state === 'input-required' && !isApproval(task)" class="continue-action" :disabled="!!busy" @click="control(task.id, browserInteraction(task.metadata?.interaction?.kind).action, task.metadata?.promptId)"><Play :size="14" />{{ browserInteraction(task.metadata?.interaction?.kind).label }}</button>
+      <template v-if="task.metadata?.desktop && !props.items && ['working','submitted','input-required'].includes(task.status.state)">
+        <span class="ux-caption">{{ task.status.state === 'input-required' ? '请在本机浏览器操作，完成后再继续。' : task.metadata.pauseRequested ? '正在等待当前步骤结束，请暂勿操作。' : '正在你的电脑上执行，可直接查看独立窗口。' }}</span>
+        <button v-if="task.status.state === 'working' && !task.metadata.pauseRequested" class="continue-action" :disabled="!!busy" @click="control(task.id, 'takeover', task.metadata.promptId)">暂停并接管</button>
+      </template>
       <button v-if="task.metadata?.remoteViewer?.available" class="continue-action" @click="emit('openViewer',task.id)"><Monitor :size="14" />查看实时浏览器</button>
       <button v-else-if="task.status.state === 'input-required' && task.metadata?.canFocus" class="continue-action" :disabled="!!busy" @click="control(task.id, 'focus', task.metadata?.promptId)"><ExternalLink :size="14" />打开操作窗口</button>
       <BrowserApprovalDialog v-if="isApproval(task) && !props.items" :key="`${task.id}-${task.metadata?.promptId}`" :content="message(task)" :busy="!!busy" :error="error" @approve="control(task.id, 'approve', task.metadata?.promptId)" @cancel="control(task.id, 'cancel', task.metadata?.promptId)" />

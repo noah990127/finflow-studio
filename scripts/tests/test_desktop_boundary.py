@@ -36,7 +36,7 @@ class BoundaryTest(unittest.TestCase):
     def test_real_process_boundary(self):
         setup = ['import app', 'from teamops_bridge._desktop_boundary import enforce; enforce()']
         for path, init in zip(["worker-python", "scripts"],setup):
-            env=dict(PATH=os.environ["PATH"],LANG="C.UTF-8")
+            env=dict(PATH=os.environ["PATH"],LANG="C.UTF-8",DATABUDDY_SERVER="worker")
             start = subprocess.run([sys.executable,"-B","-c",init],cwd=ROOT/path,
                                    env=dict(env,WELINK_CLI_PATH="private-credential"),capture_output=True)
             self.assertNotEqual(start.returncode,0)

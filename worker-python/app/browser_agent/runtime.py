@@ -83,6 +83,13 @@ class BrowserGoal(BaseModel):
 
 
 def model_settings():
+    if os.environ.get("BROWSER_DESKTOP_SESSION") == "1":
+        base=os.environ.get("BROWSER_MODEL_BASE_URL","")
+        url=urlsplit(base)
+        if (url.scheme!="https" or not url.hostname or url.username or url.password or url.query or url.fragment
+                or url.hostname.rstrip(".") in {"api.deepseek.com","api.openai.com"} or not os.environ.get("BROWSER_MODEL_NAME")
+                or not os.environ.get("BROWSER_MODEL_API_KEY")):
+            raise ValueError("请在本机配置已批准的企业 HTTPS 浏览器模型和个人授权")
     key = os.environ.get("BROWSER_MODEL_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
     if not key:
         raise ValueError("浏览器 Agent 尚未配置 BROWSER_MODEL_API_KEY（或 DEEPSEEK_API_KEY）")
@@ -126,12 +133,17 @@ class BrowserUseRuntime:
                 "平台附件文件名和准确字节数：" + json.dumps([{"name":f.name,"bytes":f.size} for f in spec.attachment_manifest],ensure_ascii=False)+
                 "。平台已核验本轮实际上传字节，外部页面没有平台版本号属于正常情况。页面展示近似KB时按可合理匹配的舍入范围核对，不将同名但大小明显不同的附件判断为本轮结果。")
         profile_dir = profile_directory.get() or Path(workspace) / "browser-use-user-data-dir-profile"
+        domains = list(dict.fromkeys([urlsplit(spec.url).hostname, *spec.allowed_domains]))
+        # Chromium 156 may create this internal blank page before the first
+        # navigation. Closing it during browser-use startup loses the focus target.
+        if os.environ.get("BROWSER_DESKTOP_SESSION") == "1":
+            domains.append("chrome://new-tab-page-third-party/")
         browser = Browser(
             headless=False, keep_alive=True,
             enable_default_extensions=False,
             # The disposable automation profile must not access the macOS login keychain.
             args=["--use-mock-keychain"] if sys.platform == "darwin" else [],
-            allowed_domains=list(dict.fromkeys([urlsplit(spec.url).hostname, *spec.allowed_domains])),
+            allowed_domains=domains,
             user_data_dir=str(profile_dir),
             downloads_path=str(Path(workspace) / "downloads"),
             **({"executable_path": os.environ["BROWSER_EXECUTABLE_PATH"]}

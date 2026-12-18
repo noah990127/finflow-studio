@@ -9,4 +9,4 @@ ENV DATABUDDY_SERVER=browser-pool
 USER browser
 ENV PYTHONUNBUFFERED=1 BROWSER_POOL_ROUTE_FILE=/data/routes.sqlite3
 EXPOSE 8004
-CMD ["python","-m","uvicorn","app.browser_pool.service:create_app","--factory","--host","0.0.0.0","--port","8004","--no-access-log"]
+CMD ["python","-m","uvicorn","app.browser_pool.service:create_app","--factory","--host","0.0.0.0","--port","8004","--ws-max-size","33554432","--no-access-log"]

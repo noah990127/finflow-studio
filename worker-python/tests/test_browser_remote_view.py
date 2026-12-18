@@ -92,10 +92,13 @@ async def test_one_browser_per_slot_and_owner_queue(setup,monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_voluntary_takeover_only_at_completed_step_boundary(setup,monkeypatch):
+@pytest.mark.parametrize("desktop", [False,True])
+async def test_voluntary_takeover_only_at_completed_step_boundary(setup,monkeypatch,desktop):
     from app.browser_agent.recovery import register_focus
     from app.browser_agent.teaching import register_teaching
-    store,executor,runtime=setup;executor.remote_view.enabled=True
+    store,executor,runtime=setup
+    executor.remote_view.enabled=not desktop
+    executor.desktop=desktop
     class FakeDisplay:
         async def __aenter__(self):return self
         async def __aexit__(self,*_):pass
@@ -107,12 +110,19 @@ async def test_voluntary_takeover_only_at_completed_step_boundary(setup,monkeypa
         register_focus.get()(lambda:None);await progress('正在执行当前步骤');entered.set();await step_complete.wait()
         await progress('浏览器 Agent 已处理 1 步');return '本地模拟结果'
     runtime.run=run;task=await start(executor);await entered.wait();task=await store.get(task.id)
-    assert task.metadata['remoteViewer']['available']
+    if desktop:
+        assert task.metadata['desktop'] and 'remoteViewer' not in task.metadata
+    else:
+        assert task.metadata['remoteViewer']['available']
     await executor.execute(request(task,command='takeover',promptId=0),Queue())
     assert (await store.get(task.id)).status.state==TaskState.working
     step_complete.set();paused=await wait_state(store,task.id,TaskState.input_required)
-    assert paused.metadata['remoteViewer']['interactive'] and paused.metadata['interaction']['kind']=='INPUT'
-    assert paused.metadata['remoteViewer']['teaching'] is True
+    assert paused.metadata['interaction']['kind']=='INPUT'
+    if desktop:
+        assert 'remoteViewer' not in paused.metadata and not paused.metadata['pauseRequested']
+    else:
+        assert paused.metadata['remoteViewer']['interactive']
+        assert paused.metadata['remoteViewer']['teaching'] is True
     assert teaching.await_count==1
     await executor.execute(request(paused,command='resume',promptId=paused.metadata['promptId']),Queue())
     complete=await wait_state(store,task.id,TaskState.completed)

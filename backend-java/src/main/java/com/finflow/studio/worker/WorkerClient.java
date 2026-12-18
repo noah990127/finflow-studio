@@ -30,11 +30,22 @@ public class WorkerClient {
     @Value("${BROWSER_RUNNER_TOKEN:}")
     private String browserRunnerToken;
 
+    @Value("${BROWSER_EXECUTION_MODE:desktop}")
+    private String browserMode;
+    @Value("${BROWSER_AGENT_URL:http://127.0.0.1:8003}")
+    private String browserPool;
+    @Value("${BROWSER_AGENT_TOKEN:}")
+    private String browserPoolToken;
+
     public Map<String, Object> browser(String operation, Object request) {
         if (!List.of("inspect", "run", "explore", "sites", "session/open", "session/observe", "session/act", "session/commit", "session/preview", "session/close", "session/login", "session/restart_login", "session/resume", "session/status").contains(operation)) throw new IllegalArgumentException("Invalid browser operation");
-        if (browserRunnerToken == null || browserRunnerToken.length() < 32) throw new IllegalStateException("浏览器执行服务未配置授权凭证");
-        var result = WebClient.builder().baseUrl(browserRunnerUrl).codecs(c -> c.defaultCodecs().maxInMemorySize(20 * 1024 * 1024)).build()
-                .post().uri("/" + operation).header("Authorization", "Bearer " + browserRunnerToken)
+        boolean desktop="desktop".equals(browserMode);
+        String token=desktop?browserPoolToken:browserRunnerToken;
+        String base=desktop?browserPool.replaceAll("/+$","")+"/desktop-route/runner":browserRunnerUrl;
+        if (token == null || token.length() < 32) throw new IllegalStateException("浏览器执行服务未配置授权凭证");
+        var result = WebClient.builder().baseUrl(base).codecs(c -> c.defaultCodecs().maxInMemorySize(20 * 1024 * 1024)).build()
+                .post().uri("/" + operation).header("Authorization", "Bearer " + token)
+                .headers(headers -> { if (desktop) headers.set("X-Finflow-Owner",com.finflow.studio.auth.ActorContext.current()); })
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(request).retrieve()
                 .onStatus(status -> status.isError(), response -> response.bodyToMono(String.class).defaultIfEmpty("")
                         .map(body -> new IllegalStateException(response.statusCode().value() == 401 || response.statusCode().value() == 403

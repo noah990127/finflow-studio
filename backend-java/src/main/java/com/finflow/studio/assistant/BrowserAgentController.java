@@ -9,6 +9,11 @@ import java.util.Map;
 public class BrowserAgentController {
     private final BrowserAgentService service;
     public BrowserAgentController(BrowserAgentService service) { this.service = service; }
+    public record DesktopRequest(String operation, String code) {}
+    @PostMapping("/desktop")
+    public Map<String,Object> desktop(@RequestBody DesktopRequest request) {
+        return service.desktop(request.operation(),request.code());
+    }
     @GetMapping public List<Map<String, Object>> list(@RequestParam String sessionId) { return service.list(sessionId); }
     @GetMapping("/{id}/files/{artifact}/{part}") public org.springframework.http.ResponseEntity<byte[]> download(
             @PathVariable String id, @PathVariable int artifact, @PathVariable int part) {

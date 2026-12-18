@@ -1,6 +1,10 @@
 """Exclusive ownership and crash recovery for persistent Chromium profiles."""
 import errno
-import fcntl
+import sys
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 import logging
 import os
 import socket
@@ -36,14 +40,20 @@ class ProfileLease:
     def acquire(self):
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
-            self.fd = os.open(self.directory / ".finflow-profile.lease",
-                              os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock = self.directory / ".finflow-profile.lease"
+            if lock.is_symlink() or self.directory.is_symlink():
+                raise _unsafe()
+            self.fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            if sys.platform == "win32":
+                msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             self.release()
             raise (_busy() if exc.errno in (errno.EAGAIN, errno.EACCES) else _unsafe()) from exc
         try:
-            self.recover()
+            if sys.platform != "win32":
+                self.recover()
         except BaseException:
             self.release()
             raise
