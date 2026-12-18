@@ -13,7 +13,7 @@ import type { Destination } from './teamShortcuts'
 import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
+const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
 const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
 const manager = computed(() => !!(props.directory.managedUnits.length || props.directory.managedProjects.length))
 const dashboard = props.mode === 'overview'
@@ -113,7 +113,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
 
 <template>
   <div class="explorer ux-surface">
-    <TeamBrief ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
+    <TeamBrief :actor="actor" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')">
       <button v-if="!filtered" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel"
         @click="filterPanel = !filterPanel">

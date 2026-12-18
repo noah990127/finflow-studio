@@ -69,6 +69,27 @@ class TeamDeviceQueue {
                 r.getInt("project_version"),r.getString("payload"),r.getString("send_target"),r.getString("result_hash"),
                 r.getString("series_binding"),r.getInt("series_version"));
     }
+    record MeetingTime(String title,Instant start) {}
+    record Listing(String state,List<MeetingTime> items) {}
+    // Poll exactly one list request. Do not return other jobs, external IDs, payloads or device credentials.
+    @Transactional(readOnly=true)
+    public Listing listing(String tenant,String deviceId,String jobId) {
+        var user=devices.owner(tenant);
+        var now=time(Instant.now());
+        return db.query("""
+                select j.state,j.listing from team_device_job j join team_device d on j.device_id=d.id
+                where j.id=? and j.device_id=? and j.kind='LIST' and j.expires_at>?
+                  and d.tenant_id=? and d.username=? and d.member_version=? and d.session_version=?
+                  and d.state='ACTIVE' and d.expires_at>?
+                """,(r,n)->{
+            var state=r.getString("state");
+            return new Listing(state,"SUCCEEDED".equals(state) ?
+                    Arrays.stream(json.readValue(r.getString("listing"),Item[].class))
+                            .map(row -> new MeetingTime(row.title(),row.heldAt())).toList() : List.of());
+        },jobId,deviceId,now,tenant,user.actor(),user.member(),user.session(),now)
+                .stream().findFirst().orElseThrow(TeamDirectory::denied);
+    }
+
     @Transactional(readOnly=true)
     public Panel panel(String tenant) {
         var user=devices.owner(tenant);

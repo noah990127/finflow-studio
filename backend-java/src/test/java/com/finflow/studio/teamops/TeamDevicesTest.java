@@ -82,6 +82,21 @@ class TeamDevicesTest extends TeamDatabaseTest {
         results.submit(c.auth(),result);
         return id;
     }
+    @Test void singleListingIsPrivateBoundToTheDeviceAndRevocable() {
+        var desktop=pair();
+        var id=list(desktop);
+        var view=queue.listing(tenant,desktop.id(),id);
+        assertThat(view.state()).isEqualTo("SUCCEEDED");
+        assertThat(view.items()).extracting(MeetingTime::title).containsExactly("季度复盘");
+        assertThat(json.writeValueAsString(view)).doesNotContain("mtg-1",desktop.id(),desktop.auth());
+        assertThatThrownBy(()->queue.listing(tenant,uuid(),id)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+        try(var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->queue.listing(tenant,desktop.id(),id)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+        }
+        devices.revoke(tenant,desktop.id());
+        assertThatThrownBy(()->queue.listing(tenant,desktop.id(),id)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+    }
+
     String seriesList(Client c) {
         return list(c,Map.of("id","mtg-1","title","季度复盘","heldAt","2026-03-20T10:00:00+08:00","seriesId","Series-1"));
     }

@@ -179,7 +179,26 @@ export interface TaskScope {
   projectId?: string
   owner?: string
 }
+export interface AgendaEntry {
+  title: string
+  start: string
+  end?: string | null
+  meetingId?: string
+  source: string
+}
+export interface MeetingResult {
+  label: string
+  zone: string
+  start: string
+  end: string
+  deviceDay: string
+  next: boolean
+  items: AgendaEntry[]
+  truncated: boolean
+  related?: string
+}
 export interface Brief extends TaskScope {
+  meetings?: MeetingResult
   answer: string
   asOf: string
   filter: string

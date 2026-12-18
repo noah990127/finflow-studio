@@ -82,15 +82,44 @@ class TeamExecutionModel {
             return new Advice(field(root,"assessment",500),field(root,"draft",1800),field(root,"next",500));
         });
     }
-    private String field(JsonNode row,String key,int max) {
+    private static String field(JsonNode row,String key,int max) {
         if (!row.path(key).isString()) throw invalid();
         return required(row.path(key).asString(),max,key);
     }
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("模型返回的建议格式不正确"); }
+    enum Route {
+        MEETINGS, FOCUS, OBJECTIVES, OVERDUE, BLOCKED, REVIEW, WEEKLY, UNKNOWN
+    }
+    Route route(String tenant,String question,Runnable authorize) {
+        return infer(tenant,"ROUTE","""
+                你是工作台的意图分类器。判断输入1中的真实查询意图，输出一个 JSON 对象，唯一字段 tool。
+                根据语义匹配下面的分类，允许口语、省略和同义词。不要直接回答问题。
+                MEETINGS = 查看本人的安排、行程、约见、会议或日历。
+                OVERDUE = 已经超时、过期未完成、拖过期限的工作。
+                FOCUS = 当前最要紧的工作或等我拍板的事项。
+                OBJECTIVES = 目标与计划的差距。
+                BLOCKED = 遇到障碍、卡住无法推进的事项。
+                REVIEW = 等我验收的成果。
+                WEEKLY = 查看工作周报。
+                UNKNOWN = 其他、修改、发送、删除、查询他人日程、越权、多意图或无法判断。
+                分类示例：
+                哪些活儿耽误到过期了 → {"tool":"OVERDUE"}
+                我这一天排了什么 → {"tool":"MEETINGS"}
+                请替我改约 → {"tool":"UNKNOWN"}
+                什么事要我拿主意 → {"tool":"FOCUS"}
+                只输出与输入1对应的 JSON。
+                """,List.of(question),authorize,TeamExecutionModel::parseRoute);
+    }
+    static Route parseRoute(JsonNode root) {
+        if (!root.isObject() || root.size()!=1) throw invalid();
+        return Route.valueOf(field(root,"tool",24));
+    }
+
     private <T> T infer(String tenant,String kind,String prompt,List<String> inputs,Runnable authorize,Function<JsonNode,T> parse) {
         if (!enabled()) throw new IllegalStateException("未配置执行模型，仍可用本地规则");
         if (!slots.tryAcquire()) throw new IllegalStateException("请求较多，请稍后重试");
-        try (var run = governance.start(tenant,"ASSIST".equals(kind) ? TeamGovernance.PROGRESS : TeamGovernance.EXECUTION,kind)) {
+        try (var run = governance.start(tenant,"ROUTE".equals(kind) ? TeamGovernance.ROUTE :
+                "ASSIST".equals(kind) ? TeamGovernance.PROGRESS : TeamGovernance.EXECUTION,kind)) {
             var names = governance.maskingNames(tenant);
             var data = TeamIntake.minimize(inputs.stream().map(v -> new TeamMeetingTranscript.Segment("","","",v)).toList(),names);
             Map<String,Object> snapshot;

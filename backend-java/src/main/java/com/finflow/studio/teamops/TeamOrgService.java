@@ -230,6 +230,25 @@ public class TeamOrgService {
         events.emit(tenant, requestId, "tenant", tenant, "ENROLL", Map.of("count", members.size()), List.of());
     }
 
+    void addEmployeeMembers(String tenant,String requestId,List<Member> members,String team) {
+        for (var member:members) {
+            if (member.version()==1) {
+                if (!"MEMBER".equals(member.role()) || !member.enabled()) throw denied();
+                saveMember(tenant,member);
+            } else {
+                // Only append this affiliation. Never replace the primary assignment, role, skills or reporting line.
+                if (team.isEmpty() || !member.teamIds().contains(team)) throw denied();
+                int updated=jdbc.sql("update team_member set version=version+1 where tenant_id=? and username=? and version=? and enabled=true")
+                        .params(tenant,member.username(),member.version()-1).update();
+                if (updated!=1) throw new IllegalStateException("成员已变更，请重新核对");
+                jdbc.sql("insert into team_affiliation(tenant_id,username,unit_id) values(?,?,?)")
+                        .params(tenant,member.username(),team).update();
+                history(tenant,"member",member.username(),member.version(),member);
+            }
+        }
+        events.emit(tenant,requestId,"tenant",tenant,"ENROLL",Map.of("count",members.size()),List.of());
+    }
+
     private void saveMember(String tenant, Member member) {
         var user = member.username();
         if (member.version() == 1) {

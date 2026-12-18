@@ -49,6 +49,7 @@ public class TeamTools {
     }
 
     public static final List<Tool> TOOLS = List.of(
+            tool("meeting.list_mine","查询本人可见的会议记录和本人组织的已同步日历。q 支持今天、明天、本周、下一场或具体日期。不读取转写或操作设备",List.of(),"q","projectId","unitId"),
             tool("team.get_today","按当前身份读取优先事项、变化、待决策和目标偏差",List.of()),
             tool("task.get_stages","读取可见任务的核验计划与证据索引",List.of("id"),"id"),
             tool("decision.search","查询决策，filter 为 TODO、MINE、HISTORY 或 ALL，id 为关联任务",List.of(),"id","projectId","filter","q","page","size"),
@@ -76,6 +77,7 @@ public class TeamTools {
                 var mine = Boolean.TRUE.equals(args.get("mine"));
                 var q = (String) args.getOrDefault("q","");
                 Object data = switch (name) {
+                    case "meeting.list_mine" -> analysis.meetings(tenant,q,unit,project,"");
                     case "team.get_today" -> today.today(tenant);
                     case "task.get_stages" -> stages.read(tenant,(String) args.get("id"));
                     case "decision.search" -> decisions.list(tenant,(String) args.getOrDefault("filter","TODO"),q,

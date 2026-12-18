@@ -225,7 +225,7 @@ class SiteTest(unittest.TestCase):
                      authorizationEndpoint="https://id.company.example/authorize",
                      tokenEndpoint="https://id.company.example/token",
                      redirectUri="https://studio.corp.example/api/auth/sso/callback")
-        person = dict(username="employee",subject="s1",adoptExisting=False)
+        person = dict(username="employee",subject="s1",adoptExisting=False, employeeId="00071", displayName="员工甲")
         roster = dict(binding, version=1, identities=[person])
         self.add("oidc",login)
         self.add("identities",roster)
@@ -255,6 +255,8 @@ class SiteTest(unittest.TestCase):
             ("oidc", dict(login, identities=[person])), ("oidc", dict(login, redirectUri=login["issuer"])),
             ("identities", dict(roster, clientId="other")), ("identities", dict(roster, identities=[])),
             ("identities", dict(roster, identities=[dict(person, username="ADMIN")])),
+            ("identities", dict(roster, identities=[dict(person, employeeId=71)])),
+            ("identities", dict(roster, identities=[person,dict(person,username="other",subject="s2")])),
             ("identities", dict(roster, identities=[person, dict(person, username="Employee",subject="s2")])),
             ("mail", dict(version=1, provider="internal-https")), ("mail", dict(mail, tenants={})),
             ("mail", dict(mail, endpoint="https://notify.corp.example/send")),

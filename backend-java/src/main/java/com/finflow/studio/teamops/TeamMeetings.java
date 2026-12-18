@@ -345,6 +345,19 @@ public class TeamMeetings {
     }
 
     @Transactional(readOnly = true)
+    public List<TeamMeetingLookup.Entry> scheduled(TeamDirectory.Scope scope, Instant start, Instant end, String project, String unit) {
+        var filter = visibility(scope);
+        return jdbc.sql("select m.title,m.held_at,m.id,m.status from team_meeting m " + filter.where() + """
+                and m.held_at>=:start and m.held_at<:end
+                and (:project='' or m.project_id=:project) and (:unit='' or m.unit_id=:unit)
+                order by m.held_at,m.id limit 51
+                """).params(filter.params()).param("start",Timestamp.from(start)).param("end",Timestamp.from(end))
+                .param("project",project).param("unit",unit).query((r,n) -> new TeamMeetingLookup.Entry(
+                        r.getString(1),r.getTimestamp(2).toInstant(),null,r.getString(3),
+                        "CONFIRMED".equals(r.getString(4)) ? "会议记录" : "我的草稿")).list();
+    }
+
+    @Transactional(readOnly = true)
     public Set<String> visibleIds(String tenant, Collection<String> ids) {
         if (ids.isEmpty()) return Set.of();
         var filter = visibility(directory.scope(tenant));

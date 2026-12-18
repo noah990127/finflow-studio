@@ -28,7 +28,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** One trusted IdP per installation. Never resolve keys or destinations from an inbound token. */
 final class OidcProvider {
-    record Identity(String username, String subject, boolean adoptExisting) {}
+    record Identity(String username, String subject, boolean adoptExisting, String employeeId, String displayName) {
+        Identity(String username,String subject,boolean adoptExisting) { this(username,subject,adoptExisting,null,null); }
+    }
     record Config(String issuer, String clientId, String clientSecret, String authorizationEndpoint,
                   String tokenEndpoint, String redirectUri, String publicKey, List<Identity> identities) {}
     record Grant(String username, String identityHash, Instant expiresAt) {}
@@ -68,7 +70,7 @@ final class OidcProvider {
                 || !roster.path("clientId").isString() || !roster.get("clientId").equals(settings.get("clientId"))
                 || !entries.isArray() || entries.isEmpty()) throw new IllegalArgumentException();
         for (var item : entries) {
-            if (item.size()!=3 || !item.path("subject").isString() || !item.path("username").isString()
+            if (item.size()<3 || item.size()>5 || !item.path("subject").isString() || !item.path("username").isString()
                     || !item.path("adoptExisting").isBoolean()) throw new IllegalArgumentException();
         }
         settings.set("identities",entries);
@@ -104,7 +106,13 @@ final class OidcProvider {
         if (!"/api/auth/sso/callback".equals(endpoint(config.redirectUri()).getRawPath())
                 || config.clientId().isBlank() || config.clientSecret().isBlank()) throw new IllegalArgumentException();
         var names = new HashSet<String>();
+        var numbers = new HashSet<String>();
         for (var user : config.identities()) {
+            if (user.employeeId()!=null && (!user.employeeId().matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+                    || !numbers.add(user.employeeId()))) throw new IllegalArgumentException();
+            if (user.displayName()!=null && (user.employeeId()==null || user.displayName().isBlank()
+                    || user.displayName().length()>80 || user.displayName().chars().anyMatch(Character::isISOControl)))
+                throw new IllegalArgumentException();
             if (!user.username().matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}") || user.subject().isBlank()
                     || !user.subject().matches("[!-~]{1,255}") || user.username().equalsIgnoreCase(bootstrap)
                     || user.username().equalsIgnoreCase("default") || !names.add(user.username().toLowerCase(Locale.ROOT))

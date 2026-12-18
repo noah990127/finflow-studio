@@ -276,6 +276,52 @@ def check_fresh_browser(page, origin, dist, password, errors, tenant, device_id)
         other.context.close()
 
 
+def check_assistant(page,tenant,device,errors):
+    # Same approved browser profile. Both surfaces must list metadata without importing or posting to a project.
+    other=page.context.new_page()
+    other.on("pageerror",lambda error: errors.append(str(error)))
+    other.set_default_timeout(14000)
+    writes=[]
+    other.on("request",lambda req: writes.append(req.url) if req.method=="POST" else None)
+    try:
+        other.goto("/#/team?tenant="+tenant)
+        prompt=other.get_by_label("查询团队进展",exact=True)
+        prompt.fill("看一下我现在有哪些会议")
+        prompt.press("Enter")
+        expect(other.locator(".answer-list")).to_contain_text("已核对",timeout=18000)
+        for width in (360,1280):
+            other.set_viewport_size(dict(width=width,height=840))
+            prompt.fill("2026-05-13有哪些会议")
+            prompt.press("Enter")
+            result=other.locator(".answer-list")
+            expect(result).to_contain_text(MEETING["title"],timeout=18000)
+            expect(result).not_to_contain_text("行动项")
+            expect(result).to_contain_text(OTHER_TITLE)
+            assert result.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+            web["fits"](other)
+        prompt.fill("那明天呢？")
+        prompt.press("Enter")
+        expect(other.locator(".response h2")).to_contain_text("明天有哪些会议")
+        expect(other.locator(".answer-list")).to_contain_text("已核对",timeout=18000)
+        other.goto("/#/")
+        panel=other.locator(".project-manager-panel")
+        panel.get_by_label("个人工作目标",exact=True).fill("只读日程核对")
+        button(panel,"准备草稿").click()
+        composer=other.get_by_label("向 Agent 发送消息",exact=True)
+        expect(composer).to_have_value("只读日程核对",timeout=15000)
+        writes.clear()
+        composer.fill("2026-05-13有哪些会议")
+        composer.press("Enter")
+        expect(other.locator(".personal-answer")).to_contain_text(MEETING["title"],timeout=18000)
+        assert len([url for url in writes if url.endswith(device+"/jobs")])==1, writes
+        assert not any("/messages" in url or "/runs" in url or "/meetings" in url for url in writes)
+        expect(composer).to_have_value("")
+        assert not errors,errors
+        print("PASS private team and personal queries, real desktop listing, follow-up, no import or project run",flush=True)
+    finally:
+        other.close()
+
+
 def verify(page, member, args, work, cert, origin, password, errors):
     agent, packages, screenshots = args.agent.resolve(), args.packages, args.screenshots
     tenant, project = setup(page.request, member)
@@ -323,6 +369,7 @@ def verify(page, member, args, work, cert, origin, password, errors):
                 page.screenshot(path=screenshots / f"welink-{width}.png", animations="disabled",
                                 mask=[drawer.locator(".pairing-code")])
         print("PASS WSS wake, metadata-only TXT and JSON listing, desktop and 360px mobile layout", flush=True)
+        check_assistant(page,tenant,device,errors)
         check_draft(page, member, drawer, base, project, device)
         button(page, "从 WeLink 导入").click()
         drawer.get_by_text("设备管理", exact=True).click()

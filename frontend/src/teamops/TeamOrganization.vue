@@ -12,6 +12,7 @@ import StaffingPanel from './StaffingPanel.vue'
 import TeamGovernance from './TeamGovernance.vue'
 import OrgHistory from './OrgHistory.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
+import EmployeeEnrollment from './EmployeeEnrollment.vue'
 import TeamRosterDialog from './TeamRosterDialog.vue'
 import AccountInvitations from './AccountInvitations.vue'
 
@@ -59,6 +60,12 @@ const mode = ref<Editor>()
 const employee = ref<Member>()
 const skills = ref('')
 const enrolling = ref(false)
+const numberSeed = ref<string>()
+function employees(seed = '') {
+  if (!canManage.value) return
+  close()
+  numberSeed.value = seed
+}
 const draftUnit = ref<Unit>()
 const accounts = ref<{ label: string, value: string }[]>()
 const titles = { unit: '新增部门或团队', edit: '编辑成员', add: '添加成员', profile: '编辑个人资料' }
@@ -104,6 +111,7 @@ function batch() {
   enrolling.value = true
 }
 defineExpose({
+  employees,
   add: () => { if (canManage.value) void openMember() },
   batch,
   invite: () => { if (canManage.value && props.admin) inviting.value = true },
@@ -247,6 +255,8 @@ async function save() {
       </footer>
     </section>
 
+    <EmployeeEnrollment v-if="canManage && numberSeed !== undefined" :directory="directory" :selected="selected" :seed="numberSeed"
+      @close="numberSeed = undefined" @saved="numberSeed = undefined; search = role = ''; page = 1; emit('changed')" />
     <TeamRosterDialog v-if="canManage && enrolling" :index="index" :tenant="tenant" :selected="selected"
       @close="enrolling = false" @saved="enrolling = false; search = role = ''; page = 1; emit('changed')" />
     <AccountInvitations v-if="admin && canManage && inviting" @close="inviting = false" @accounts="emit('accounts')" />
@@ -263,7 +273,7 @@ async function save() {
       </template>
       <template v-else-if="employee">
         <div v-if="mode === 'add'" class="full multiple">
-          <span>添加多位同事一起工作</span>
+          <button type="button" class="team-link" @click="employees()">按工号添加</button>
           <button type="button" class="team-link" @click="batch">批量添加</button>
         </div>
         <label>系统账号

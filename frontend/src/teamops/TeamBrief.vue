@@ -3,18 +3,21 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
 import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
 import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
+import MeetingAnswer from './MeetingAnswer.vue'
+import { followup, meetingLookup, teamInvite } from './assistantQuery'
 import TeamPublications from './TeamPublications.vue'
 import { post } from './api'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
-const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; admin?: boolean; revision: number }>()
+const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; admin?: boolean; revision: number }>()
 const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
 const mode = ref<BriefMode>('auto')
 const shortcuts = computed(() => actionsFor(props.directory, !!props.admin))
 const shortcut = computed(() => mode.value === 'auto' && !props.scope.projectId && !props.scope.owner && !props.scope.unitId
+  && !/^(?:我|本人)的会议[?？。]*$/.test(prompt.value.trim())
   ? shortcutFor(prompt.value, shortcuts.value) : undefined)
 const draft = computed(() => !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
 const inferred = computed(() => draft.value ? draftScope(props.directory, prompt.value, props.scope) : {})
@@ -23,6 +26,8 @@ const manualText = ref('')
 const copyField = ref<HTMLTextAreaElement>()
 const asking = ref(false)
 const question = ref('')
+const desktopRequested = ref(false)
+const inferredByModel = ref(false)
 const answer = shallowRef<Brief>()
 const issue = ref('')
 const isReport = computed(() => ['WEEK', 'THIS_WEEK', 'DAILY'].includes(answer.value?.filter ?? ''))
@@ -51,7 +56,8 @@ defineExpose({
 })
 watch(() => props.scope, clear, { deep: true })
 watch(() => props.revision, () => {
-  if (answer.value && !asking.value) void run(question.value, true, true)
+  if (answer.value && !asking.value && !inferredByModel.value && !answer.value.meetings && !['GUIDE','ASK_AI'].includes(answer.value.filter))
+    void run(question.value, true, true)
 })
 watch(() => props.canCreate, allowed => { if (!allowed) mode.value = 'auto' })
 watch(answer, () => { copyMessage.value = manualText.value = '' })
@@ -76,13 +82,27 @@ async function copyReport() {
   }
 }
 function submit() {
+  if (mode.value === 'auto') {
+    const seed = teamInvite(prompt.value)
+    if (seed || prompt.value.trim() === '按工号添加') {
+      if (props.directory.tenant.role !== 'ADMIN') {
+        clear()
+        issue.value = '仅组织管理员可以按工号添加成员。'
+        return
+      }
+      emit('shortcut',{ action:'employees',seed })
+      clear()
+      prompt.value = ''
+      return
+    }
+  }
   if (!shortcut.value) return run(prompt.value)
   emit('shortcut', { action: shortcut.value.action })
   clear()
   prompt.value = ''
 }
-async function run(input: string, query = !draft.value, refresh = false) {
-  const text = input.trim()
+async function run(input: string, query = !draft.value, refresh = false, useModel = false) {
+  const text = followup(input, query && !!answer.value?.meetings)
   if (!text || asking.value) return
   if (!query) {
     emit('create', text, inferred.value)
@@ -114,12 +134,16 @@ async function run(input: string, query = !draft.value, refresh = false) {
   if (!refresh) clear()
   const version = sequence
   asking.value = true
-  if (!refresh) prompt.value = text
+  if (!refresh) {
+    prompt.value = text
+    desktopRequested.value = !useModel && meetingLookup(text)
+    inferredByModel.value = useModel
+  }
   question.value = text
   try {
     const { unitId, projectId, owner, mine } = props.scope
     const result = await post<Brief>(props.directory.tenant.id, '/brief', {
-      unitId, projectId, owner, mine: mine === 'true', q: text,
+      unitId, projectId, owner, mine: mine === 'true', q: text, ...(useModel ? {useModel:true} : {}),
     })
     if (version === sequence) answer.value = result
   } catch (e) {
@@ -136,12 +160,12 @@ async function run(input: string, query = !draft.value, refresh = false) {
       <Sparkles :size="19" aria-hidden="true"/>
       <select v-if="canCreate" v-model="mode" aria-label="工作助手模式" @change="clear">
         <option value="auto">自动识别</option>
-        <option value="query">查进展</option>
+        <option value="query">查询</option>
         <option value="draft">拟任务</option>
       </select>
       <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问进展、直接交办，或输入「绑定例会」' : scope.mine ? '今天有哪些待办？' : '哪些任务待跟进？'">
+        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问会议、查进展，或直接交办' : '查会议、待办或今日重点'">
       <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
         <X :size="15"/>
       </button>
@@ -167,14 +191,20 @@ async function run(input: string, query = !draft.value, refresh = false) {
       <slot />
     </div>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>
-    <div v-if="asking && !answer" class="team-box team-empty" role="status">正在汇总已授权的任务数据…</div>
+    <div v-if="asking && !answer" class="team-box team-empty" role="status">正在查询你有权查看的信息…</div>
     <section v-if="answer" ref="response" class="team-box response" aria-live="polite">
       <header>
         <h2 class="team-heading">{{ question }}</h2>
         <button class="team-icon" title="关闭回答" aria-label="关闭回答" @click="clear"><X :size="17"/></button>
       </header>
       <strong v-if="isReport">{{ reportScope }}</strong>
-      <p>{{ answer.answer }}</p>
+      <MeetingAnswer v-if="answer.meetings" :actor="actor" :tenant="directory.tenant.id" :result="answer.meetings" :live="desktopRequested"
+        @device="emit('shortcut',{action:'device'})" @meetings="emit('shortcut',{action:'meetings'})"/>
+      <p v-else>{{ answer.answer }}</p>
+      <div v-if="answer.filter === 'ASK_AI'">
+        <button type="button" class="team-link" @click="run(question,true,false,true)">让 AI 理解这句话</button>
+        <p class="ux-caption">仅将脱敏后的问题交给已配置的模型选择查询工具。</p>
+      </div>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
         <details v-if="answer.sources.length">
@@ -186,6 +216,8 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <button v-if="isReport" type="button" class="team-link" @click="copyReport">
           <Copy :size="15"/>复制简报
         </button>
+        <button v-if="answer.filter === 'GUIDE' || answer.filter === 'ASK_AI'" type="button" class="team-link" @click="run('今天有哪些会议',true)">查今天的会议</button>
+        <button v-if="answer.filter === 'FOCUS'" type="button" class="team-link" @click="emit('decisions')">查看待决策事项</button>
         <button v-if="answer.filter === 'DECISION'" type="button" class="team-link" @click="emit('decisions')">查看我的待处理决策</button>
         <button v-if="filterLabels[answer.filter]" class="team-link" @click="emit('drill', answer.filter, answer)">
           查看{{ filterLabels[answer.filter] }}明细<ArrowRight :size="15"/>
@@ -212,6 +244,7 @@ input::placeholder { color: #728198; }
 .response { margin-top: 12px; padding: 18px 22px; overflow-wrap: anywhere; }
 header, footer { justify-content: space-between; gap: 12px; }
 .suggest strong { color: #215fc8; overflow-wrap: anywhere; }
+header h2 { min-width: 0; overflow-wrap:anywhere; }
 .response p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; }
 footer { margin-top: 12px; flex-wrap: wrap; align-items: flex-start; border-top: 1px solid #e7ecf4; padding-top: 12px; }
 details { flex: 1; min-width: 180px; }

@@ -83,6 +83,25 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void assistantSelectsRealReadToolsAndNeverTreatsCommandsAsAListing() {
+        for (String q:List.of("看一下我现在有哪些会议","明天下午有会吗","接下来有什么会","今天的日程","下周一有哪些会议","my meetings today")) {
+            var result=analytics.brief(tenant,q,"","","",true);
+            assertThat(result.filter()).as(q).isEqualTo("MEETINGS");
+            assertThat(result.meetings().deviceDay()).isNotBlank();
+        }
+        assertThat(analytics.brief(tenant,"帮我取消明天的会议","","","",true).filter()).isEqualTo("GUIDE");
+        assertThat(analytics.brief(tenant,"今天先做什么","","","",false).filter()).isEqualTo("FOCUS");
+        assertThat(analytics.brief(tenant,"哪些目标落后了","","","",false).filter()).isEqualTo("FOCUS");
+        assertThat(analytics.brief(tenant,"会议上的任务进展","","","",false).meetings()).isNull();
+        assertThat(analytics.brief(tenant,"今天有哪些会议和待办","","","",true).meetings().related()).contains("优先事项");
+        assertThat(analytics.brief(tenant,"帮我找一下预算的会议纪要","","","",false).filter()).isEqualTo("SEARCH");
+        assertThat(analytics.brief(tenant,"你好","","","",false).answer()).contains("会议");
+        assertThatThrownBy(()->analytics.brief(tenant,"查看会议","","",other,false)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(tools.invoke(tenant,"meeting.list_mine",Map.of("q","明天"),"")).containsEntry("success",true);
+        assertThatThrownBy(()->tools.invoke(tenant,"meeting.list_mine",Map.of("owner",other),""))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void currentWeekUpdatesUseMondayForTasksAndEventsWhileRollingReportsKeepSevenDays(@Autowired TeamNoticePolicy policy) {
         var monday = LocalDate.now(policy.zone()).with(DayOfWeek.MONDAY).atStartOfDay(policy.zone());
         var inside = tasks.create(tenant,input(true,key())).task();

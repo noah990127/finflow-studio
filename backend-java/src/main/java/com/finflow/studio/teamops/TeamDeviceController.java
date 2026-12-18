@@ -55,6 +55,10 @@ class TeamDeviceController {
         devices.revoke(tenant,id);
         return Map.of("ok",true);
     }
+    @GetMapping("/{id}/jobs/{jobId}/listing")
+    TeamDeviceQueue.Listing listing(@PathVariable String tenant,@PathVariable String id,@PathVariable String jobId) {
+        return jobs.listing(tenant,id,jobId);
+    }
     @PostMapping(value="/{id}/jobs",consumes="application/json")
     Map<String,String> submit(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceQueue.Command command) {
         return Map.of("id",jobs.submit(tenant,id,command));

@@ -4,6 +4,7 @@ export type Action = 'goal' | 'task' | 'decide' | 'review' | 'help' | 'claim' | 
   | 'connect' | 'project' | 'capture' | 'meetings' | 'batch' | 'invite' | 'member' | 'device' | 'methods' | 'myWeek' | 'teamWeek'
 export type Destination =
   | { action: Action }
+  | { action: 'employees'; seed: string }
   | { action: 'openProject' | 'connectProject'; id: string }
   | { action: 'tasks'; scope: TaskScope; query?: string }
 
@@ -23,7 +24,7 @@ export function actionsFor(directory: Directory, platformAdmin: boolean) {
     actions.push({ action, label, detail, terms })
   if (admin) {
     offer('batch', '批量添加成员', '粘贴已有账号名单，先核对再添加', '批量导入成员', '批量添加', '导入名单', '导入团队')
-    offer('member', '添加成员', '将已有账号加入组织', '加人', '加同事', '添加同事', '添加团队成员')
+    offer('member', '添加成员', '按工号或已开通账号加入组织', '加人', '加同事', '添加同事', '添加团队成员')
     if (platformAdmin) offer('invite', '邀请新账号', '为没有账号的同事生成邀请链接', '邀请同事', '邀请账号', '新建账号')
   }
   if (manage) {

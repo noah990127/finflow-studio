@@ -9,6 +9,8 @@
 
 未配置统一登录的本地部署继续保留原有登录、设备和连接方式。
 
+团队管理员可用企业工号精确添加员工。名册支持可选的 `employeeId` 与 `displayName`，字段配置、权限和验收见[工号入队与工作助手](teamops-assistant-handoff.md)。
+
 ## 给内网管理员
 
 当前支持单个受信任的 OpenID Connect 提供方。向公司申请保密 Web 客户端，使用授权码、PKCE S256、`client_secret_basic` 和 `openid` 范围。注册唯一的 HTTPS 回调地址 `https://studio.company.example/api/auth/sso/callback`，使用 GET 查询参数返回。要求提供方支持 RS256、单一受众和 nonce。仅支持自有扫码或 SAML 的环境可通过公司受信任的 OIDC 网关接入。

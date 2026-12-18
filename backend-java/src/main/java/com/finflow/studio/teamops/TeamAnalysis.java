@@ -19,8 +19,17 @@ public class TeamAnalysis {
     private final TeamNoticePolicy policy;
 
     private final TeamStaffing staffing;
+    private final TeamMeetingLookup meetingLookup;
+    private final TeamToday today;
+    private final TeamReportSources reports;
+    private final TeamExecutionModel model;
 
-    public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy, TeamStaffing staffing) {
+    public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy, TeamStaffing staffing,
+                        TeamMeetingLookup meetingLookup, TeamToday today, TeamExecutionModel model, TeamReportSources reports) {
+        this.reports=reports;
+        this.meetingLookup=meetingLookup;
+        this.today=today;
+        this.model=model;
         this.staffing = staffing;
         this.query = query;
         this.directory = directory;
@@ -121,12 +130,13 @@ public class TeamAnalysis {
             if (yesterday) return new Intent("ACCEPTED_YESTERDAY","昨天验收通过");
             if (thisWeek) return new Intent("ACCEPTED_THIS_WEEK","本周验收通过（周一至今）");
         }
+        if (match == null && !required && !due) return null;
         if (yesterday || (thisWeek && !filter.equals("WEEK")) || required || (due && !filter.equals("DUE"))
                 || (today && (filter.isEmpty() || filter.equals("ALL")))
                 || (match != COMPLETED && (q.contains("已完成") || q.contains("已验收") || q.contains("完成了"))))
             throw new IllegalArgumentException("暂不支持这个组合，请改问“今天截止的待办”“昨天已完成的任务”或“本周进展”。");
         if (match == null)
-            throw new IllegalArgumentException("请指定想看的任务范围，例如“本周进展”“谁有逾期任务”或“需要我拍板的事”");
+            return null;
         if (today && filter.equals("OPEN")) return new Intent("OPEN","当前未结任务（含其他截止日）");
         if (thisWeek && filter.equals("WEEK")) return new Intent("THIS_WEEK","本周更新（周一至今）");
         return match;
@@ -143,16 +153,96 @@ public class TeamAnalysis {
         return id.apply(matches.getFirst());
     }
 
-    /** Parse a limited query vocabulary; all numbers and source links come from the authorized read model. */
+    TaskModels.Brief meetings(String tenant,String q,String unit,String project,String owner) {
+        return meetingLookup.read(tenant,q,unit,project,owner);
+    }
+
+    private Brief search(TeamDirectory.Scope scope,String project,String q,TeamReportSources.Kind kind) {
+        var data=reports.search(scope,project,q,q.isEmpty()?7:0,kind,1);
+        var out=new StringBuilder(q.isEmpty() ? "最近七天的可见资料" : "查找“"+q+"”");
+        for (var section:data.sections()) {
+            var label=switch(section.kind()) {
+                case TASK -> "任务";
+                case MEETING -> "会议纪要";
+                case OBJECTIVE -> "目标";
+                case DECISION -> "决策";
+            };
+            out.append("\n").append(label).append(" ").append(section.total()).append(" 项");
+            section.items().stream().limit(3).forEach(item->out.append("\n· ").append(item.title()));
+        }
+        return new Brief(out.toString(),data.asOf(),"SEARCH",List.of(),"按本人可见范围，每类最多展示 3 条标题","",project,"");
+    }
+
+    private Brief focus(String tenant,boolean objectivesOnly) {
+        var digest=today.today(tenant);
+        var out=new StringBuilder();
+        if (!objectivesOnly) {
+            out.append("优先事项 ").append(digest.queue().total()).append(" 项，待决策 ").append(digest.decisionCount()).append(" 项。");
+            digest.queue().items().stream().limit(4).forEach(item -> out.append("\n· ").append(item.title()).append(" · ").append(item.reason()));
+            digest.decisions().stream().limit(3).forEach(item -> out.append("\n待决策 · ").append(item.question()));
+            out.append("\n");
+        }
+        var goals=digest.objectives();
+        out.append("目标落后 ").append(goals.behindCount()).append(" 项，逾期 ").append(goals.overdueCount())
+                .append(" 项，待填报 ").append(goals.unreportedCount()).append(" 项。");
+        goals.items().stream().limit(4).forEach(item -> out.append("\n· ").append(item.projectName()).append(" · ").append(item.name()));
+        return new Brief(out.toString(),digest.asOf(),"FOCUS",List.of(),"按本人工作台权限汇总，待填报不等于未达标","","","");
+    }
+
+    private Brief guide(String message,boolean allowModel) {
+        return new Brief(message,java.time.Instant.now(),allowModel && model.enabled() ? "ASK_AI" : "GUIDE",List.of(),
+                "没有执行任何写入操作","","","");
+    }
+
+    /** All actual reads retain the signed-in actor. No date, user or project comes from model output. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Brief brief(String tenant, String question, String unitId, String projectId, String owner, boolean mine) {
         String q = text(question,500,"问题");
         var scope = directory.scope(tenant);
+        boolean scoped=!clean(unitId).isEmpty() || !clean(projectId).isEmpty() || !clean(owner).isEmpty();
+        var search=java.util.regex.Pattern.compile("^(?:请)?(?:帮我)?(?:找一下|查一下|搜一下|搜索|查找|检索|搜搜|找找)(?:有关|关于)?(.{1,100}?)(?:相关的|的)?(会议纪要|纪要|决策|团队资料|相关资料|任务)[？?。]?$").matcher(q);
+        if (search.matches() && !q.matches(".*(哪些|什么|几条|今天|本周|多少|我|逾期|未完成|风险|待办|已完成).*")) {
+            if (!clean(owner).isEmpty() || !clean(unitId).isEmpty()) return guide("资料检索支持项目筛选，请清除其他筛选项。",false);
+            return search(scope,clean(projectId),search.group(1).strip(),switch(search.group(2)) {
+                case "会议纪要","纪要" -> TeamReportSources.Kind.MEETING;
+                case "决策" -> TeamReportSources.Kind.DECISION;
+                case "任务" -> TeamReportSources.Kind.TASK;
+                default -> null;
+            });
+        }
+        if (!scoped && q.matches("(?s).*(今天|今日|接下来|一天).*") &&
+                (q.matches("(?s).*(今天|今日).*(什么安排|哪些安排|怎么安排|工作安排|一天安排).*")
+                    || TeamMeetingLookup.mentions(q) && q.matches("(?s).*(和|以及|还有|、|同时).*(待办|重点|会议|日程|任务).*")
+                    && q.matches("(?s).*(待办|重点|任务).*")) && !q.matches("(?s).*(创建|取消|删除|发送|指派|交办|安排一场|明天|下周).*")) {
+            var calendar=meetingLookup.read(tenant,"今天的会议","","","");
+            var priorities=focus(tenant,false);
+            return new Brief(priorities.answer()+"\n"+calendar.answer(),calendar.asOf(),"DAY",List.of(),
+                    "当前工作重点及"+calendar.method(),"","","",calendar.meetings().withFocus(priorities.answer()));
+        }
+        if (q.matches("(?s).*(会议纪要|查看纪要|有哪些纪要|最近的决策|近期决策|最近做了哪些决策).*")
+                && !q.matches("(?s).*(任务|生成|整理|发送|转发|发布|制作|导入|编辑|删除).*")
+                && clean(unitId).isEmpty() && clean(owner).isEmpty())
+            return search(scope,clean(projectId),"",q.contains("决策")?TeamReportSources.Kind.DECISION:TeamReportSources.Kind.MEETING);
+        if (TeamMeetingLookup.matches(q)) {
+            if (q.matches("(?s).*(取消|删除|改期|预约|创建|新建|发起|邀请|预订|转发|发送|安排一场|安排一个|帮我安排|帮我约).*"))
+                return guide("可以查询会议和整理已有纪要。预约、改期或取消请在原日历中操作。",false);
+            if (q.matches("(?s).*(他人|别人|其他人|同事|他们|她们|他|她)的(日程|会议).*"))
+                return guide("我只能查询本人的日程和你有权查看的会议记录。",false);
+            return meetingLookup.read(tenant,q,unitId,projectId,owner);
+        }
+        if (q.matches("(?s).*(会议纪要|整理纪要|会议转写|查看纪要).*") && !q.contains("任务"))
+            return guide("打开「会议」查看有权访问的记录，或用「搜索纪要：关键词」查找已发布的内容。",false);
+        boolean objectives=q.matches("(?s).*(目标偏差|目标落后|目标风险|目标进展|目标达成|目标完成|目标情况|目标.*没达标).*");
+        if (objectives || q.matches("(?s).*(今日重点|今天的重点|今天重点|今天.*(先做|做什么|做哪些|优先|干什么)|优先事项|工作重点|最重要的事|今日概览|早报).*")) {
+            if (scoped) return guide("重点和目标按本人工作台汇总。请先清除任务筛选。",false);
+            return focus(tenant,objectives);
+        }
+        var intent=intent(q);
+        if (intent==null) return guide("还没确定你想查什么。可以问“今天有哪些会议”“今天先做什么”“哪些目标落后了”，或直接描述要交办的任务。",true);
         var data = directory.directory(scope);
         var unit = resolve(q,data.units(),TeamDirectory.Unit::name,TeamDirectory.Unit::id,unitId);
         var project = resolve(q,data.projects(),TeamDirectory.Project::name,TeamDirectory.Project::id,projectId);
         var user = resolve(q,data.members(),TeamDirectory.Member::displayName,TeamDirectory.Member::username,owner);
-        var intent = intent(q);
         var page = query.list(scope,unit,project,user,intent.filter,"",mine,1,8);
         var counts = page.counts();
         long formal = counts.get("OPEN") + counts.get("ACCEPTED");

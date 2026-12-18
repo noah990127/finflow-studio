@@ -23,7 +23,7 @@ const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue')
 const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
 const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue'))
 
-const props = defineProps<{ tenant: Tenant; account: string; admin: boolean; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
+const props = defineProps<{ tenant: Tenant; account: string; entry?: string; admin: boolean; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
 const tabs = {
   overview: { label: '管理概览', icon: ChartNoAxesCombined },
@@ -59,7 +59,7 @@ const captureId = ref(props.captureTask)
 const taskFilter = ref('')
 const taskId = ref(props.initialTask)
 const meetingId = ref(props.initialMeeting)
-const assistant = ref(false)
+const assistant = ref(props.entry === 'device')
 const briefProject = ref('')
 watch(directory, value => {
   if (!value?.managedProjects.includes(briefProject.value)) briefProject.value = ''
@@ -99,7 +99,7 @@ async function refresh(force = true) {
       const first = !directory.value
       if (JSON.stringify(current) !== JSON.stringify(directory.value)) directory.value = current
       if (first) tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
-        : captureId.value ? 'library' : meetingId.value ? 'meetings' : manager.value ? 'overview' : 'mine'
+        : captureId.value ? 'library' : meetingId.value || props.entry === 'meetings' ? 'meetings' : manager.value ? 'overview' : 'mine'
       if (first && props.initialObjective && current.projects.some(p => p.id === props.initialObjective)) {
         tab.value = 'projects'
         objectiveProject.value = projectId.value = props.initialObjective
@@ -200,6 +200,12 @@ async function choose(target: Destination) {
   }
   finding.value = undefined
   switch (target.action) {
+    case 'employees':
+      if (current.tenant.role !== 'ADMIN') return
+      navigate('org')
+      await nextTick()
+      organization.value?.employees(target.seed)
+      return
     case 'tasks':
       if (target.scope.owner && !current.members.some(m => m.username === target.scope.owner && m.enabled && m.accountEnabled !== false)) return
       if (target.scope.unitId && !current.units.some(u => u.id === target.scope.unitId)) return
@@ -366,7 +372,7 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')"/>
     </main>
     <MeetingPrep v-if="briefProject && directory.managedProjects.includes(briefProject)" :directory="directory"

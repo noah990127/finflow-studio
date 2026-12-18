@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PersonalAnswer from '../teamops/PersonalAnswer.vue'
+import { workQuestion, meetingLookup, followup } from '../teamops/assistantQuery'
 import RunTokenUsage from "./RunTokenUsage.vue"
 import { useDraft } from '../composables/useDraft'
 import { toRef } from 'vue'
@@ -24,7 +26,7 @@ import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
-const props = defineProps<{ project: Project | null; deferSession?: boolean; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
+const props = defineProps<{ account: string; project: Project | null; deferSession?: boolean; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
 const emit = defineEmits<{ workCreated: [sessionId: string]; workSelected: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string]; openBrowserView: [taskId: string]; browserViewEnded: [taskId: string] }>()
 const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
 const sharedTurns = ref<WorkConversationTurn[]>([])
@@ -252,10 +254,30 @@ function insertPrompt(text: string) {
   assistant.input = text
   focusShared()
 }
+// Workspace-only reads must not become project messages or be forwarded to a project model.
+const personal = ref('')
+const preferredTeam = ref('')
+const personalTurn = ref(0)
+let pendingQuestion = ''
+function answered(turn: number) {
+  if (turn === personalTurn.value && assistant.input.trim() === pendingQuestion) assistant.input = ''
+}
+watch(() => [props.account, props.project?.id, props.shared, assistant.sessionId, assistant.currentRequest], () => {
+  personal.value = preferredTeam.value = ''
+})
 function send() {
   if (!props.project || controlsLocked.value || assistant.stopping) return
   const text = assistant.input.trim()
   if (!text) return
+  const query = followup(text,meetingLookup(personal.value))
+  if (!props.shared && !assistant.selection && !assistant.busy && !waitingConfirmation.value && workQuestion(query)) {
+    personal.value = query
+    personalTurn.value++
+    pendingQuestion = text
+    void nextTick(() => conversation.value?.latest(true))
+    return
+  }
+  personal.value = ''
   void assistant.send(props.project.id, text)
 }
 async function continueBrowserTask(conversationId: string, browserSession: string) {
@@ -346,7 +368,7 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
     <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, workflowReceipt?.message, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
-      <section v-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
+      <section v-if="!personal && !assistant.currentRequest && !assistant.history.length" class="assistant-empty">
         <span><Sparkles :size="21"/></span>
         <strong>{{ assistant.input ? '发送前可以继续修改' : '今天想完成什么？' }}</strong>
         <p class="first-work-guide">{{ assistant.input ? '核对目标和引用的资料，点发送后开始处理。' : '说清想要的结果。需要使用资料时，可以先在项目中添加。' }}</p>
@@ -413,6 +435,8 @@ onBeforeUnmount(() => {
           </div>
       <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="updateBrowserTasks" @open-viewer="emit('openBrowserView', $event)" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
       </AgentMessage>
+      <PersonalAnswer v-if="personal" :key="personalTurn" :turn="personalTurn" @answered="answered" :question="personal" :actor="account" :preferred="preferredTeam"
+        @close="personal = ''" @selected="preferredTeam = $event" @updated="nextTick(() => conversation?.latest(true))"/>
     </AgentConversation>
     <div class="agent-interaction-dock">
       <BrowserTaskHandoff v-if="!hasBrowserAgentTasks" :session-id="assistant.sessionId || ''" :locked="controlsLocked || assistant.stopping" :waiting="taskState.code === 'waiting'" @continue="continueBrowserTask" />

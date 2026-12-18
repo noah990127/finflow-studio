@@ -167,6 +167,20 @@ public class EnterprisePolicy {
         if (!MessageDigest.isEqual(expected, digest(token)) || expected == DISABLED) throw denied();
     }
 
+    // Resolve the organization-specific mapping or a site-wide employee number. Never guess a username.
+    OidcAccounts.Employee resolveEmployee(String tenant,String id,OidcAccounts directory) {
+        var account=directory.employee(id);
+        var mapping=tenants.get(tenant);
+        String mapped=mapping==null ? null : mapping.usernames.get(id);
+        var username=account==null ? mapped : account.username();
+        if (username==null || "default".equalsIgnoreCase(username) || !employeeAllowed.test(username)
+                || (mapped!=null && !mapped.equals(username))
+                || (mapping!=null && !id.equals(mapping.employees.getOrDefault(username,id)))
+                || (directory.assignedNumber(username)!=null && !id.equals(directory.assignedNumber(username))))
+            throw new IllegalArgumentException("工号未开通、身份不一致或不在可用范围，请核对企业名册");
+        return account!=null ? account : new OidcAccounts.Employee(username,username);
+    }
+
     public String username(String tenant, String employeeId) {
         var username=lookup(requireTenant(tenant).usernames, employeeId);
         if (!employeeAllowed.test(username)) throw denied();

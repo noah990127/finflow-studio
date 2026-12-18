@@ -6,6 +6,9 @@ import com.finflow.studio.teamops.TeamDatabaseTest;
 import com.finflow.studio.teamops.EnterprisePolicy;
 import com.finflow.studio.teamops.TeamDevices;
 import com.finflow.studio.teamops.TeamOrgService;
+import com.finflow.studio.teamops.TeamDirectory;
+import com.finflow.studio.teamops.TeamRosterController;
+import com.finflow.studio.teamops.TeamRosterController.EmployeeInput;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -107,6 +110,55 @@ class OidcLoginTest extends TeamDatabaseTest {
             assertThatThrownBy(()->provider(new OidcProvider.Identity(name,"A",true))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->provider(user,new OidcProvider.Identity("other","A",false))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->provider(user,new OidcProvider.Identity("TESTER","B",false))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void trustedEmployeeNumbersCanJoinMultipleTeamsWithoutSharingPrivileges(
+            @Autowired TeamRosterController roster, @Autowired TeamDirectory directory) throws Exception {
+        var identity=new OidcProvider.Identity("numbered-staff","staff-subject",false,"000712","李工");
+        assertThatThrownBy(()->provider(identity,new OidcProvider.Identity("another","second",false,"000712","同事")))
+                .isInstanceOf(IllegalArgumentException.class);
+        String first,second,team,extra;
+        try(var admin=ActorContext.bind("default")) {
+            first=org.create(new TeamOrgService.CreateTenant("团队甲",UUID.randomUUID().toString(),true)).id();
+            second=org.create(new TeamOrgService.CreateTenant("团队乙",UUID.randomUUID().toString(),true)).id();
+            team=org.unit(first,new TeamOrgService.EditUnit("","平台组","","TEAM",0,UUID.randomUUID().toString(),true)).id();
+            extra=org.unit(first,new TeamOrgService.EditUnit("","专项组","","TEAM",0,UUID.randomUUID().toString(),true)).id();
+            managed.reconcile(provider(identity));
+            var ids=List.of("000712");
+            assertThatThrownBy(()->roster.previewEmployees(first,new EmployeeInput(List.of("712"),team,null,null,false)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            for (var target:List.of(team,extra,"")) {
+                String tenant=target.isEmpty()?second:first;
+                var draft=new EmployeeInput(ids,target,null,null,false);
+                var snapshot=roster.previewEmployees(tenant,draft);
+                assertThat(snapshot.people().getFirst().displayName()).isEqualTo("李工");
+                assertThat(snapshot.people().getFirst().existing()).isEqualTo(target.equals(extra));
+                var approval=new EmployeeInput(ids,target,snapshot.fingerprint(),UUID.randomUUID().toString(),true);
+                if (target.isEmpty()) {
+                    assertThatThrownBy(()->roster.confirmEmployees(first,approval)).isInstanceOf(IllegalArgumentException.class);
+                }
+                assertThat(roster.confirmEmployees(tenant,approval).count()).isOne();
+                assertThat(roster.confirmEmployees(tenant,approval).count()).isOne();
+            }
+            assertThat(org.timeline(first,"member",identity.username(),null,0).items())
+                    .extracting(TeamOrgService.Revision::version).containsExactly(2,1);
+        }
+        try(var user=ActorContext.bind(identity.username())) {
+            assertThat(directory.tenants()).extracting(TeamDirectory.Tenant::id).containsExactlyInAnyOrder(first,second);
+            assertThat(directory.scope(first).admin()).isFalse();
+            var self=directory.directory(first).members().stream().filter(m->m.username().equals(identity.username())).findFirst().orElseThrow();
+            assertThat(self.unitId()).isEqualTo(team);
+            assertThat(self.teamIds()).containsExactly(extra);
+            assertThatThrownBy(()->roster.previewEmployees(first,new EmployeeInput(List.of("000712"),"",null,null,false)))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        try(var admin=ActorContext.bind("default")) {
+            org.member(first,new TeamOrgService.EditMember(identity.username(),"李工","MEMBER",team,"",List.of(),"",false,List.of(),2,UUID.randomUUID().toString(),true));
+        }
+        try(var user=ActorContext.bind(identity.username())) {
+            assertThatThrownBy(()->directory.scope(first)).isInstanceOf(AccessDeniedException.class);
+            assertThat(directory.tenants()).extracting(TeamDirectory.Tenant::id).containsExactly(second);
+        }
     }
 
     @Test void splitSettingsBindAnExclusiveTypedRosterToTheExactClient(@TempDir Path dir) throws Exception {

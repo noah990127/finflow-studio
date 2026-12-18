@@ -1,0 +1,108 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { get, post } from './api'
+import EmployeeEnrollment from './EmployeeEnrollment.vue'
+import { teamInvite } from './assistantQuery'
+import type { Brief, Tenant, Directory } from './types'
+import MeetingAnswer from './MeetingAnswer.vue'
+import { meetingLookup } from './assistantQuery'
+
+const props = defineProps<{ actor: string; turn: number; question: string; preferred: string }>()
+const emit = defineEmits<{ close: []; answered: [turn: number]; selected: [tenant: string]; updated: [] }>()
+const enrollment = shallowRef<Directory>()
+const seed = teamInvite(props.question)
+const info = ref('')
+function closeForm(saved: boolean) {
+  enrollment.value = undefined
+  info.value = saved ? '已加入选定团队。' : '已取消添加。'
+  if (saved) emit('answered',props.turn)
+}
+const teams = shallowRef<Tenant[]>([])
+const tenant = ref('')
+const answer = shallowRef<Brief>()
+const issue = ref('')
+const busy = ref(true)
+let closed = false
+let sequence = 0
+onBeforeUnmount(() => { closed = true; sequence++ })
+
+async function ask() {
+  const turn = ++sequence
+  answer.value = undefined
+  enrollment.value = undefined
+  info.value = ''
+  issue.value = ''
+  if (!tenant.value) return
+  emit('selected',tenant.value)
+  busy.value = true
+  try {
+    if (seed) {
+      if (!teams.value.some(t => t.id === tenant.value && t.role === 'ADMIN'))
+        throw new Error('仅组织管理员可以按工号添加成员。')
+      const current = await get<Directory>(tenant.value,'/directory')
+      if (turn === sequence) enrollment.value = current
+      return
+    }
+    const result = await post<Brief>(tenant.value,'/brief',{q:props.question,mine:true})
+    if (sequence === turn) { answer.value = result; emit('answered',props.turn) }
+  } catch (error) {
+    if (sequence === turn) issue.value = (error as Error).message
+  } finally {
+    if (sequence === turn) { busy.value = false; emit('updated') }
+  }
+}
+onMounted(async () => {
+  try {
+    teams.value = await get<Tenant[]>('', '/tenants')
+    if (closed) return
+    if (seed) teams.value = teams.value.filter(t => t.role === 'ADMIN')
+    if (seed && !teams.value.length) { issue.value = '仅组织管理员可以按工号添加成员。'; busy.value = false; return }
+    if (teams.value.length === 1) tenant.value = teams.value[0].id
+    else if (!seed && teams.value.some(t => t.id === props.preferred)) tenant.value = props.preferred
+    if (tenant.value) await ask()
+    else busy.value = false
+  } catch (error) { issue.value = (error as Error).message; busy.value = false }
+})
+function go(entry:string, id?:string) {
+  const query = new URLSearchParams({ tenant:tenant.value,entry })
+  if (id) query.set('task',id)
+  location.hash = '/team?' + query
+}
+</script>
+
+<template>
+  <section class="personal-answer ux-surface" aria-label="个人工作查询" aria-live="polite">
+    <header>
+      <strong>{{ question }}</strong>
+      <button type="button" @click="emit('close')">关闭</button>
+    </header>
+    <div class="ux-caption">仅本人查看 · 不写入项目对话</div>
+    <label v-if="teams.length > 1">查询组织
+      <select v-model="tenant" @change="ask">
+        <option disabled value="">请选择</option>
+        <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
+      </select>
+    </label>
+    <EmployeeEnrollment v-if="enrollment" :directory="enrollment" selected="" :seed="seed" @close="closeForm(false)" @saved="closeForm(true)" />
+    <p v-if="info">{{ info }}</p>
+    <p v-if="issue" role="alert">{{ issue }}</p>
+    <p v-else-if="busy">正在查询…</p>
+    <p v-else-if="!teams.length">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
+    <template v-else-if="answer">
+      <MeetingAnswer v-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
+        :live="meetingLookup(question)" @meetings="go('meetings')" @device="go('device')"/>
+      <p v-else>{{ answer.answer }}</p>
+      <div class="ux-caption">{{ answer.method }}</div>
+      <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.personal-answer { padding:16px; min-width:0; overflow-wrap:anywhere; border:1px solid var(--line,#dce3ef); border-radius:12px; background:white; }
+header { display:flex; gap:8px; justify-content:space-between; align-items:baseline; }
+header button { flex-shrink:0; }
+button { display:block; color:#2156b0; background:none; padding:0; border:0; text-align:left; min-height:36px; font:inherit; cursor:pointer; }
+p { white-space:pre-wrap; margin:8px 0; }
+select { max-width:100%; min-height:36px; }
+</style>

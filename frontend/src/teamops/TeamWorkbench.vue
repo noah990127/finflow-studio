@@ -24,13 +24,17 @@ const name = ref('')
 const saving = ref(false)
 const failure = ref('')
 let mounted = true
+let version = 0
+let checking = false
+let timer: ReturnType<typeof setTimeout>
 
 async function load() {
+  const attempt = ++version
   loading.value = true
   issue.value = ''
   try {
     const visible = await get<Tenant[]>('', '/tenants')
-    if (!mounted) return
+    if (!mounted || version !== attempt) return
     tenants.value = visible
     // A task link can open a different team without changing the user's normal landing page.
     const key = 'teamops:last-team:' + props.account
@@ -73,8 +77,43 @@ async function create() {
     saving.value = false
   }
 }
-onMounted(load)
-onBeforeUnmount(() => { mounted = false; clearWrites() })
+// Pick up invitations without tearing down the active workspace or changing a deep link's scope.
+async function membership() {
+  if (document.hidden || loading.value || checking || !mounted) return
+  const attempt = version
+  checking = true
+  try {
+    const visible = await get<Tenant[]>('', '/tenants')
+    if (!mounted || version !== attempt) return
+    const previous = current.value
+    tenants.value = visible
+    if (previous && !current.value) {
+      clearWrites()
+      issue.value = '当前组织的访问权限已变更。请切换到其他组织或联系管理员。'
+    } else if (!activeId.value && visible.length) {
+      activeId.value = visible[0].id
+      issue.value = ''
+    } else if (current.value && !previous) issue.value = ''
+  } catch {
+    // The active space independently revalidates authorization on every read.
+  } finally { checking = false }
+}
+function schedule() {
+  timer = setTimeout(() => { void membership(); schedule() }, 25000 + Math.random()*10000)
+}
+onMounted(() => {
+  void load()
+  schedule()
+  document.addEventListener('visibilitychange',membership)
+  window.addEventListener('focus',membership)
+})
+onBeforeUnmount(() => {
+  mounted = false
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange',membership)
+  window.removeEventListener('focus',membership)
+  clearWrites()
+})
 </script>
 
 <template>
@@ -106,7 +145,7 @@ onBeforeUnmount(() => { mounted = false; clearWrites() })
     </header>
     <main v-if="loading" class="team-empty" role="status">正在读取组织信息…</main>
     <TeamSpace v-else-if="current && !issue" :key="current.id" :tenant="current" :account="account" :admin="!!admin"
-      :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
+      :entry="link.get('entry') || ''" :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
       :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
       @accounts="accounts = true" @reload="load"/>
     <main v-else class="welcome team-box ux-surface">
@@ -124,7 +163,7 @@ onBeforeUnmount(() => { mounted = false; clearWrites() })
       </template>
       <template v-else>
         <h1>尚未加入组织</h1>
-        <p>请把账号 <strong>{{ account }}</strong> 发给组织管理员。加入团队后，分给你的工作会出现在个人工作台的「团队待办」里。</p>
+        <p>请让组织管理员按你的企业工号或账号 <strong>{{ account }}</strong> 添加成员。加入团队后，分给你的工作会出现在个人工作台的「团队待办」里。</p>
         <button class="team-btn" @click="load">刷新成员资格</button>
       </template>
     </main>

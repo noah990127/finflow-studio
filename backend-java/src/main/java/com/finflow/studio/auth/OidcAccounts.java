@@ -20,6 +20,13 @@ public final class OidcAccounts {
     private final SessionTokenService sessions;
     private final boolean guard;
     // Configured identity is necessary, but the existing live team and account checks still apply.
+    public record Employee(String username,String displayName) {}
+    private volatile java.util.Map<String,Employee> numbers=java.util.Map.of();
+    private volatile java.util.Map<String,String> assigned=java.util.Map.of();
+
+    public Employee employee(String id) { return numbers.get(id); }
+    public String assignedNumber(String username) { return assigned.get(username); }
+
     private volatile Set<String> employees = Set.of();
 
     public boolean allowsEmployee(String username) {
@@ -92,6 +99,11 @@ public final class OidcAccounts {
                                 and c.session_version=u.session_version))
                     """);
         });
+        numbers=provider==null ? java.util.Map.of() : provider.identities().stream()
+                .filter(i -> i.employeeId()!=null)
+                .collect(Collectors.toUnmodifiableMap(OidcProvider.Identity::employeeId,
+                        i -> new Employee(i.username(),i.displayName()==null ? i.username() : i.displayName().strip())));
+        assigned=numbers.entrySet().stream().collect(Collectors.toUnmodifiableMap(e -> e.getValue().username(),java.util.Map.Entry::getKey));
         employees=provider==null ? null : provider.identities().stream().map(OidcProvider.Identity::username)
                 .collect(Collectors.toUnmodifiableSet());
     }

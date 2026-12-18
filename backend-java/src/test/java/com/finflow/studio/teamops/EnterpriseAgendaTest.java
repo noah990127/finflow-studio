@@ -125,6 +125,38 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
                 AuthController.COOKIE_NAME + "=" + tokens.issue(user)), 200);
     }
 
+    private JsonNode ask(String actor, String q, String project) throws Exception {
+        return send(request("/api/teamops/dept/brief").header("Cookie",
+                AuthController.COOKIE_NAME+"="+tokens.issue(actor)).header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(java.util.Map.of(
+                        "q",q,"projectId",project,"mine",true)))),200);
+    }
+
+    @Test void personalAssistantReadsCurrentCalendarAndHonorsCancellationAndScope() throws Exception {
+        var now=Instant.now();
+        var event=EVENT.replace("cal-A","personal-assistant").replace("日程标题","跨部门预算讨论")
+                .replace("2099-01-02T09:00:00Z",now.minusSeconds(1200).toString())
+                .replace("2099-01-02T10:00:00Z",now.plusSeconds(1200).toString());
+        post(CALENDAR,OUTLOOK,event,200);
+        var q="看一下我现在有哪些会议";
+        var answer=ask("default",q,"");
+        assertThat(answer.path("filter").asString()).isEqualTo("MEETINGS");
+        assertThat(answer.path("answer").asString()).contains("跨部门预算讨论","Outlook");
+        assertThat(answer.toString()).doesNotContain("personal-assistant","host@example");
+        assertThat(ask("peer",q,"").toString()).doesNotContain("跨部门预算讨论");
+        assertThat(ask("unmapped",q,"").toString()).contains("未接入").doesNotContain("跨部门预算讨论");
+        var id=project("","default","");
+        var scoped=ask("default",q,id);
+        assertThat(scoped.toString()).doesNotContain("跨部门预算讨论");
+        assertThat(scoped.at("/meetings/deviceDay").asString()).isEmpty();
+        bindAs("default",binding("personal-assistant","INSTANCE",id,0),200);
+        assertThat(ask("default",q,id).toString()).contains("跨部门预算讨论");
+        post(CALENDAR,OUTLOOK,"""
+                {"externalId":"personal-assistant","organizerEmployeeId":"001","version":2,"cancelled":true}
+                """,200);
+        assertThat(ask("default",q,"").toString()).doesNotContain("跨部门预算讨论");
+    }
+
     private JsonNode bindAs(String actor, String body, int status) throws Exception {
         return send(request("/api/teamops/dept/calendar-binding").header("Cookie",
                 AuthController.COOKIE_NAME + "=" + tokens.issue(actor)).header("Content-Type", "application/json")
@@ -529,6 +561,8 @@ class EnterpriseAgendaTest extends TeamDatabaseTest {
         post(MEETINGS, WELINK, TRANSCRIPT.replace("001", "002"), 409);
         var other = post(MEETINGS.replace("dept","other"), OTHER, TRANSCRIPT.replace("\"002\"", ""), 200);
         assertThat(other.get("meetingId").asString()).isNotEqualTo(id);
+        assertThat(ask("default","2026-12-15 有哪些会议","").toString()).contains(id).doesNotContain("提交周报");
+        assertThat(ask("peer","2026-12-15 有哪些会议","").toString()).doesNotContain(id);
         assertThat(agenda("peer").toString()).doesNotContain("wl-1");
         assertThat(agenda("default").toString()).contains("wl-1", id, "Asia/Shanghai")
                 .doesNotContain("提交周报", "peer", "\"002\"", other.get("meetingId").asString());

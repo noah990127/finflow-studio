@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -58,6 +59,23 @@ public class EnterpriseCalendarBindings {
                 r.getTimestamp("ends_at").toInstant(), r.getString("time_zone"), r.getLong("version"),
                 r.getString("series"), project, r.getString("binding"), r.getLong("instance_version"),
                 r.getLong("series_version"));
+    }
+
+    List<Upcoming> inWindow(Scope scope, String employee, java.time.Instant start, java.time.Instant end,
+                            String project, String unit) {
+        // Never broaden a scoped question to the organizer's entire private calendar.
+        String narrowed = "";
+        var params = new ArrayList<Object>(List.of(scope.tenant(),scope.actor(),employee,Timestamp.from(start),Timestamp.from(end)));
+        if (!project.isEmpty() || !unit.isEmpty()) {
+            var ids = scope.managedProjects().stream().filter(id -> (project.isEmpty() || project.equals(id))
+                    && (unit.isEmpty() || unit.equals(scope.projectUnits().get(id)))).toList();
+            if (ids.isEmpty()) return List.of();
+            narrowed = " and coalesce(i.project_id,s.project_id) in (" + "?,".repeat(ids.size()-1) + "?)";
+            params.addAll(ids);
+        }
+        return jdbc.sql(SELECT + " and e.ends_at>? and e.starts_at<?" + narrowed +
+                        " order by e.starts_at,e.external_id limit 51")
+                .params(params.toArray()).query((r,n) -> row(r,scope)).list();
     }
 
     List<Upcoming> upcoming(Scope scope, String employee) {

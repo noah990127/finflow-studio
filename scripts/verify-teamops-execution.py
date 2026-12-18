@@ -113,6 +113,30 @@ def verify(browser, port, passwords, dist, use_model):
     print("PASS live progress, return, independent acceptance, reviewed method and reuse", flush=True)
 
 
+def verify_routes(port, passwords, pw):
+    """Check the pinned model with a temporary tenant. Never give it a write capability."""
+    tenant, _ = helper["bootstrap"](port, *passwords)
+    api = pw.request.new_context(base_url=f"http://127.0.0.1:{port}", timeout=350000)
+    try:
+        assert api.post("/api/auth/login", data=dict(username="alice", password=passwords[1])).ok
+        path = f"/api/teamops/{tenant}/brief"
+        for question, expected in [
+            ("我的行程表上有什么安排", "MEETINGS"),
+            ("有哪些事情已经超过了约定的时间还没做完", "OVERDUE"),
+            ("帮我发一封邮件", "GUIDE"),
+        ]:
+            request = dict(q=question, mine=True)
+            initial = api.post(path, data=request)
+            assert initial.ok and initial.json()["filter"] == "ASK_AI", "Expected explicit model opt-in"
+            reply = api.post(path, data=dict(request, useModel=True))
+            assert reply.ok, (expected, reply.status)
+            actual = reply.json()["filter"]
+            assert actual == expected, (expected, actual)
+            print("PASS assistant route", actual)
+    finally:
+        api.dispose()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
@@ -121,7 +145,11 @@ def main():
     parser.add_argument("--chromium")
     parser.add_argument("--model-worker-port", type=int)
     parser.add_argument("--model-endpoint")
+    parser.add_argument("--model-routes-only", action="store_true",
+                        help="Run only the read-only assistant classification checks against the approved model")
     args = parser.parse_args()
+    if args.model_routes_only and not args.model_endpoint:
+        parser.error("Routing checks require both model options")
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
         parser.error("Build the JAR and frontend first and run without -O")
     if bool(args.model_endpoint) != bool(args.model_worker_port):
@@ -131,6 +159,8 @@ def main():
         with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0],
                                worker_port=args.model_worker_port or 1,
                                execution_endpoint=args.model_endpoint) as port, sync_playwright() as pw:
+            if args.model_routes_only:
+                return verify_routes(port, passwords, pw)
             browser = pw.chromium.launch(executable_path=args.chromium)
             try:
                 verify(browser, port, passwords, args.dist.resolve(), bool(args.model_endpoint))

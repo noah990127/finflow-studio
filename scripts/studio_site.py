@@ -174,9 +174,13 @@ def validate_login(files):
                 and all(login[k] == roster[k] for k in ("clientId", "issuer")),
                 "身份名册缺少受信绑定或版本不符")
     require(isinstance(roster["identities"], list) and roster["identities"], "身份名册不得为空")
-    names, subjects = set(), set()
+    names, subjects, numbers = set(), set(), set()
     for item in roster["identities"]:
-        require(isinstance(item, dict) and set(item) <= {"username", "subject", "adoptExisting"}
+        require(isinstance(item, dict) and set(item) <= {"username", "subject", "adoptExisting", "employeeId", "displayName"}
+                and ("employeeId" not in item or (matches(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}",item["employeeId"])
+                     and item["employeeId"] not in numbers))
+                and ("displayName" not in item or ("employeeId" in item
+                     and matches(r"[^\x00-\x1f\x7f-\x9f]{1,80}", item["displayName"]) and item["displayName"].strip()))
                 and ("identities" not in files or "adoptExisting" in item)
                 and type(item.get("adoptExisting", False)) is bool
                 and matches(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}", item.get("username"))
@@ -186,6 +190,8 @@ def validate_login(files):
                 "身份名册字段、格式或唯一性检查失败")
         names.add(item["username"].lower())
         subjects.add(item["subject"])
+        if "employeeId" in item:
+            numbers.add(item["employeeId"])
     return names
 
 

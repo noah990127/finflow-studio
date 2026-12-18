@@ -14,10 +14,12 @@ public class TeamTaskController {
     private final TaskService tasks;
     private final TaskWriteAdmission writes;
     private final TeamAnalysis analysis;
+    private final TeamExecutionModel model;
     private final JdbcTemplate db;
     private final TeamDirectory directory;
 
-    public TeamTaskController(TaskService tasks, TeamAnalysis analysis, JdbcTemplate db, TeamDirectory directory, TaskWriteAdmission writes) {
+    public TeamTaskController(TaskService tasks, TeamAnalysis analysis, JdbcTemplate db, TeamDirectory directory, TaskWriteAdmission writes, TeamExecutionModel model) {
+        this.model=model;
         this.writes = writes;
         this.tasks = tasks;
         this.analysis = analysis;
@@ -61,11 +63,30 @@ public class TeamTaskController {
         return analysis.suggest(tenant,unitId,projectId,q);
     }
 
-    public record Question(String q, String unitId, String projectId, String owner, Boolean mine) {}
+    public record Question(String q, String unitId, String projectId, String owner, Boolean mine,
+                           @tools.jackson.databind.annotation.JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean useModel) {}
 
     @PostMapping("/brief")
     Brief ask(@PathVariable String tenant, @RequestBody Question request) {
-        return analysis.brief(tenant,request.q(),request.unitId(),request.projectId(),request.owner(),Boolean.TRUE.equals(request.mine()));
+        boolean mine=Boolean.TRUE.equals(request.mine());
+        var answer=analysis.brief(tenant,request.q(),request.unitId(),request.projectId(),request.owner(),mine);
+        if (!Boolean.TRUE.equals(request.useModel()) || !"ASK_AI".equals(answer.filter())) return answer;
+        // No database transaction held while waiting for inference. Never give a model the meeting data.
+        var choice=model.route(tenant,request.q(),() -> directory.scope(tenant));
+        if (choice==TeamExecutionModel.Route.MEETINGS)
+            return analysis.meetings(tenant,request.q(),request.unitId(),request.projectId(),request.owner());
+        String question=switch (choice) {
+            case FOCUS -> "今日重点";
+            case OBJECTIVES -> "目标偏差";
+            case OVERDUE -> "逾期任务";
+            case BLOCKED -> "阻塞任务";
+            case REVIEW -> "待验收";
+            case WEEKLY -> "周报";
+            default -> "";
+        };
+        if (question.isEmpty()) return new Brief("现有只读工具无法可靠回答这个问题。请补充具体对象或想要的结果。",
+                java.time.Instant.now(),"GUIDE",List.of(),"未执行其他操作","","","");
+        return analysis.brief(tenant,question,request.unitId(),request.projectId(),request.owner(),mine);
     }
 
     @GetMapping("/brief")

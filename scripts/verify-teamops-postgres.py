@@ -24,6 +24,8 @@ def main():
                            help="Run multi-instance, scheduling, inbox and delivery regression tests")
     selection.add_argument("--collaboration", action="store_true",
                         help="Limit the run to enterprise login, meetings, member execution, inbox and playbooks")
+    selection.add_argument("--assistant", action="store_true",
+                           help="Verify employee enrollment, meeting tools, identity isolation and assistant queries")
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit("Run as an unprivileged user so PostgreSQL can initialize safely.")
@@ -61,6 +63,10 @@ def main():
                          "TeamAgentCrewRunTest,TeamCrewTasksTest,TeamInboxTest,TeamDevicesTest,"
                          "TeamSeriesProofTest,TeamSeriesDirectivesTest,EnterpriseAgendaTest,"
                          "TeamPlaybooksTest,TeamExecutionTest")
+            if args.assistant:
+                tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
+                         "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"
+                         "TeamDevicesTest,EnterpriseAgendaTest")
             run("mvn", "-Dtest=" + tests, "test", env=env,
                 cwd=Path(__file__).resolve().parents[1] / "backend-java")
         finally:
