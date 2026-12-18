@@ -21,6 +21,15 @@ func Run(m *testing.M) int {
 			panic(err)
 		}
 		defer socket.Close()
+		go func() {
+			for {
+				c, err := socket.Accept()
+				if err != nil {
+					return
+				}
+				c.Close()
+			}
+		}()
 		os.Setenv("WAYLAND_DISPLAY", dir+"/wayland-test")
 	}
 	return m.Run()

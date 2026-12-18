@@ -1,10 +1,12 @@
 package welink
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"syscall"
+	"time"
 )
 
 var localX = regexp.MustCompile(`^:([0-9]{1,5})(?:\.[0-9]+)?$`)
@@ -15,7 +17,16 @@ func sessionSocket(path string, allowSystem bool) bool {
 		return false
 	}
 	uid := info.Sys().(*syscall.Stat_t).Uid
-	return uid == uint32(os.Geteuid()) || (allowSystem && uid == 0)
+	if uid != uint32(os.Geteuid()) && !(allowSystem && uid == 0) {
+		return false
+	}
+	// A stale display socket can survive logout. Reject it before starting a native process.
+	connection, err := net.DialTimeout("unix", path, 350*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
 }
 
 func interactiveDesktop() bool {
