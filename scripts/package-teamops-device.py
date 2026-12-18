@@ -100,7 +100,7 @@ def browser_bundle():
                ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
 
 
-def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False):
+def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False, enterprise=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -110,6 +110,11 @@ def build(directory, target, version, windows_signer=None, studio=None, embedded
         flags += f" -X main.studioOrigin={studio}"
     if embedded:
         flags += f" -X main.embeddedManifest={embedded}"
+    if enterprise:
+        if not (embedded and studio and windows_signer and system == "windows"
+                and re.fullmatch(r"[0-9a-f]{64}", enterprise)):
+            raise ValueError("Enterprise desktop requires a signed embedded Windows runtime")
+        flags += " -X main.enterpriseDigest="+enterprise
     if lite:
         if system != "windows" or not embedded:
             raise ValueError("Lite requires an embedded Windows runtime")

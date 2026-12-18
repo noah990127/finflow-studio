@@ -37,7 +37,7 @@ func (w *worker) run(parent context.Context) error {
 			return err
 		}
 	}
-	c, err := welink.Load(w.d.ConfigPath)
+	c, err := w.d.connector()
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ type connector interface {
 }
 
 func (w *worker) configMatches() bool {
-	current, err := welink.Load(w.d.ConfigPath)
+	current, err := w.d.connector()
 	return err == nil && current.ConfigDigest() == w.d.ConfigDigest
 }
 

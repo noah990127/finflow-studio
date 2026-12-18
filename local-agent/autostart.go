@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"databuddy/local-agent/internal/welink"
 	"golang.org/x/term"
 )
 
@@ -213,7 +212,7 @@ func checkLogin(d *device, exe string) error {
 }
 
 func checkSavedConnector(d *device) error {
-	c, err := welink.Load(d.ConfigPath)
+	c, err := d.connector()
 	if err != nil || c.ConfigDigest() != d.ConfigDigest {
 		return errChanged
 	}

@@ -69,7 +69,7 @@ func separateProfile(s store) bool {
 }
 
 func showConnector(s store, d *device) error {
-	connector, err := welink.Load(d.ConfigPath)
+	connector, err := d.connector()
 	if err != nil || connector.ConfigDigest() != d.ConfigDigest {
 		// The worker reports any saved receipt before its own config check.
 		if d.Approved && d.Pending != nil {
@@ -143,7 +143,12 @@ func start(ctx context.Context) error {
 		if _, err = newAPI(&device{Server: server}, false); err != nil {
 			return err
 		}
-		opts, err := initialConfig(s)
+		var opts pairOptions
+		if enterpriseDigest != "" {
+			opts, err = managedOptions(ctx, s)
+		} else {
+			opts, err = initialConfig(s)
+		}
 		if err != nil {
 			return err
 		}

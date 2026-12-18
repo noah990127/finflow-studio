@@ -45,17 +45,43 @@ func checkCLI(ctx context.Context, args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return usageError
 	}
-	if path == "" {
-		s, err := defaultStore()
-		if err != nil || !filepath.IsAbs(s.dir) || !private(s.dir, true) {
+	var connector *welink.Connector
+	var err error
+	if enterpriseDigest != "" {
+		if path != "" {
+			return usageError
+		}
+		p, e := enterprise()
+		if e != nil {
+			return e
+		}
+		account := ""
+		s, e := defaultStore()
+		if e != nil {
 			return configError
 		}
-		path = filepath.Join(s.dir, "welink-cli.json")
+		if d, e := s.load(); e == nil {
+			if !d.Enterprise {
+				return configError
+			}
+			account = d.Actor
+		} else if e != errNotPaired {
+			return configError
+		}
+		connector, err = p.connector(ctx, account)
+	} else {
+		if path == "" {
+			s, err := defaultStore()
+			if err != nil || !filepath.IsAbs(s.dir) || !private(s.dir, true) {
+				return configError
+			}
+			path = filepath.Join(s.dir, "welink-cli.json")
+		}
+		if !private(path, false) {
+			return configError
+		}
+		connector, err = welink.Load(path)
 	}
-	if !private(path, false) {
-		return configError
-	}
-	connector, err := welink.Load(path)
 	if errors.Is(err, welink.ErrDesktop) {
 		return welink.ErrDesktop
 	}

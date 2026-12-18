@@ -134,17 +134,29 @@ def runtime(root, cache, offline, lite):
     return sha(summary)
 
 
-def build(stage, args, lite):
+def build(stage, args, lite, enterprise=None):
     payload = stage/"payload"
     payload.mkdir()
     digest = runtime(payload,args.cache,args.offline,lite)
-    bundle = PACKAGE["build"](stage,"windows-amd64",args.version,args.windows_signer,args.studio,digest,lite=lite)
+    policy = None
+    if enterprise is not None:
+        root = payload/"enterprise"
+        root.mkdir()
+        for name, data in enterprise.items():
+            if name not in ("adapter.exe", "welink.exe", "root.pem", "policy.json"):
+                raise ValueError("Unknown enterprise component")
+            (root/name).write_bytes(data)
+        policy = sha(root/"policy.json")
+    bundle = PACKAGE["build"](stage,"windows-amd64",args.version,args.windows_signer,args.studio,
+                              digest,lite=lite,enterprise=policy)
     with zipfile.ZipFile(bundle) as archive:
         for name in ("local-agent.exe","Databuddy-Assistant.exe","README.md",
                      "THIRD-PARTY-NOTICES.txt","CONNECTOR.md"):
             data = archive.read(name)
             if name.endswith(".exe") and digest.encode() not in data:
                 raise ValueError("Runtime digest missing from helper")
+            if policy and name.endswith(".exe") and (policy.encode() not in data or args.studio.encode() not in data):
+                raise ValueError("Missing enterprise policy pin")
             (payload/name).write_bytes(data)
     shutil.copyfile(FILES/"setup.nsi",stage/"setup.nsi")
     switch="/" if os.name=="nt" else "-"
@@ -154,6 +166,9 @@ def build(stage, args, lite):
     if args.windows_signer:
         PACKAGE["sign_windows"](args.windows_signer,installer,installer.read_bytes())
     minimum, maximum = (25, 100) if lite else (100, 512)
+    if enterprise:
+        # Allow a bounded increase only for the approved company components.
+        maximum = min(512, maximum + 1 + sum(map(len,enterprise.values()))//1024**2)
     if not minimum*1024**2 < installer.stat().st_size <= maximum*1024**2:
         raise ValueError("Unexpected installer size")
     result = installer.replace(stage.parent/installer.name)

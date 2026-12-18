@@ -56,6 +56,11 @@ func (s store) refreshEmbedded(ctx context.Context) error {
 	if embeddedManifest == "" {
 		return errInstallation
 	}
+	if enterpriseDigest != "" {
+		if _, err := enterprise(); err != nil {
+			return err
+		}
+	}
 	lock, err := s.stopAndLock(ctx)
 	if err != nil {
 		return err
@@ -70,6 +75,25 @@ func (s store) refreshEmbedded(ctx context.Context) error {
 	}
 	if studioOrigin != "" && strings.TrimSuffix(d.Server, "/") != studioOrigin {
 		return errors.New("此设备已绑定其他工作台，请先核对旧地址")
+	}
+	if d.Enterprise {
+		if err := checkSavedConnector(d); err != nil {
+			return err
+		}
+		p, err := enterprise()
+		if err != nil {
+			return err
+		}
+		d.CA, err = p.ca()
+		if err != nil {
+			return err
+		}
+		if _, err := newAPI(d, false); err != nil {
+			return err
+		}
+		if !d.AutoStart {
+			return s.save(d)
+		}
 	}
 	if !d.Unified || !d.Approved || !d.AutoStart {
 		return nil

@@ -69,6 +69,7 @@ type pairOptions struct {
 	server, config, ca, name string
 	loopback, interactive    bool
 	previewDigest            *[32]byte
+	managed                  *welink.Connector
 }
 
 func command(ctx context.Context, args []string) error {
@@ -245,9 +246,16 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	if err != nil {
 		return errState
 	}
-	c, err := welink.Load(config)
-	if err != nil {
-		return err
+	c := opts.managed
+	if enterpriseDigest != "" {
+		if c == nil || opts.server != studioOrigin || opts.ca != "" || opts.loopback {
+			return errors.New("企业安装版请通过开始菜单启动并配对")
+		}
+	} else {
+		c, err = welink.Load(config)
+		if err != nil {
+			return err
+		}
 	}
 	if opts.previewDigest != nil && *opts.previewDigest != c.ConfigDigest() {
 		return errChanged
@@ -255,7 +263,18 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	var secret [32]byte
 	rand.Read(secret[:])
 	d := &device{Server: opts.server, ConfigPath: config, ConfigDigest: c.ConfigDigest(), Secret: base64.RawURLEncoding.EncodeToString(secret[:])}
-	if opts.ca != "" {
+	if enterpriseDigest != "" {
+		p, err := enterprise()
+		if err != nil {
+			return err
+		}
+		d.Enterprise = true
+		_, d.Actor, _ = c.LocalSettings()
+		d.CA, err = p.ca()
+		if err != nil {
+			return err
+		}
+	} else if opts.ca != "" {
 		d.CA, err = readLimited(opts.ca, 1<<20)
 		if err != nil || len(d.CA) == 0 {
 			return errCA
@@ -287,7 +306,7 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		return err
 	}
 	// The user may have changed the configuration while entering the code.
-	current, err := welink.Load(config)
+	current, err := d.connector()
 	if err != nil || current.ConfigDigest() != d.ConfigDigest {
 		return errChanged
 	}
@@ -306,6 +325,9 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	if !uuid.MatchString(paired.DeviceID) || paired.Fingerprint != d.fingerprint() ||
 		!displayable(paired.Actor) || !displayable(paired.TenantName) {
 		return errProtocol
+	}
+	if d.Enterprise && d.Actor != paired.Actor {
+		return errors.New("本机 WeLink 与工作台账号不一致。请在网页拒绝本次配对，切换到本人账号后重试")
 	}
 	d.ID = paired.DeviceID
 	d.Actor, d.TenantName = paired.Actor, paired.TenantName

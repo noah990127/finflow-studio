@@ -48,6 +48,7 @@ type config struct {
 
 type Connector struct {
 	cfg                        config
+	verifyFiles                func() bool
 	digest                     [32]byte
 	exportInfo, executableInfo os.FileInfo
 }

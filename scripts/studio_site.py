@@ -130,6 +130,24 @@ def version_one(obj):
     return type(obj.get("version")) is int and obj["version"] == 1
 
 
+def active_desktop(channel):
+    # The site administrator controls this small file outside the read-only
+    # package mount. Never accept a digest supplied by the download directory.
+    current = channel / "current.json"
+    require(not current.is_symlink() and current.is_file() and not current.stat().st_mode & 0o022,
+            "当前桌面发行指针缺失或权限过宽")
+    record = document(current, "current.json")
+    require(set(record)=={"version","release","sha256","previous"} and version_one(record)
+            and matches(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}",record["release"])
+            and matches("[0-9a-f]{64}",record["sha256"]), "桌面发行指针格式不正确")
+    path = channel / "releases" / record["release"] / "packages"
+    manifest = path/"SHA256SUMS"
+    require(path.resolve()==path and not manifest.is_symlink() and manifest.is_file()
+            and manifest.stat().st_size<=2048 and
+            hashlib.sha256(manifest.read_bytes()).hexdigest()==record["sha256"], "桌面发行目录与独立批准摘要不一致")
+    return path, record
+
+
 def check_packages(root):
     manifest = root / "SHA256SUMS"
     require(not manifest.is_symlink() and 0 < manifest.stat().st_size <= 2048, "桌面清单无效")
@@ -393,6 +411,11 @@ class Deployment:
             saved = document(self.lock_path, "site.lock.json")
             require(version_one(saved) and saved == self.expected,
                     "站点项目名、所需协议或接入项已变化。请先核对迁移，确认后用 pin --replace 更新站点锁")
+        channel_digest = None
+        if declared.get("devicePackages") == "desktop/current.json":
+            packages, approved = active_desktop(site/"desktop")
+            channel_digest = approved["sha256"]
+            declared["devicePackages"] = str(packages.relative_to(site))
         files = self.files = {k: site_file(site,k,v) for k,v in declared.items()}
         env_file = site_file(site,"site.env","site.env")
         require(not env_file.stat().st_mode & 0o077, "请将 site.env 权限收紧到 0600")
@@ -401,6 +424,10 @@ class Deployment:
         self.oidc_names = validate_files(files)
         self.names = env_names(env_file)
         self.env = clean_environment()
+        if channel_digest:
+            name = "FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256"
+            require(name not in self.names, "已使用桌面发行指针，请移除 site.env 里的旧安装包摘要")
+            self.env[name] = channel_digest
         self.cmd = ["docker","compose","--project-directory",str(ROOT),"--project-name",self.project,
                     "--env-file",str(env_file),"-f",str(BASE)]
         services = {JAVA: dict(volumes=[],environment={"FINFLOW_AUTH_SSO_GUARD":"true"})}

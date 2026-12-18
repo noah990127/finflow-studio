@@ -151,6 +151,9 @@ func (c *Connector) run(ctx context.Context, r request) ([]byte, error) {
 	if err := requireDesktop(); err != nil {
 		return nil, err
 	}
+	if c.verifyFiles != nil && !c.verifyFiles() {
+		return nil, failed
+	}
 	args := c.cfg.Commands[r.Op]
 	if len(args) == 0 {
 		return nil, denied
