@@ -1,6 +1,8 @@
 package welink
 
 import (
+	"databuddy/local-agent/internal/desktoptest"
+
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -267,7 +269,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == "test-cli" {
 		os.Exit(runTestCLI(os.Args[2], os.Args[3]))
 	}
-	os.Exit(m.Run())
+	os.Exit(desktoptest.Run(m))
 }
 
 func runTestCLI(op, action string) int {

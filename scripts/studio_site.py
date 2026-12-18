@@ -280,6 +280,13 @@ def validate_files(files):
     require(("taskCli" in files) == ("taskProgram" in files), "任务适配器须同时声明 taskCli 和 taskProgram")
     if "taskCli" in files:
         require(files["taskCli"].stat().st_size <= 1024 * 1024, "taskCli 超过 1 MiB")
+        program = files["taskProgram"]
+        require(not DESKTOP_FILE.search(program.name), "禁止将 WeLink 桌面程序作为服务器任务适配器")
+        with program.open("rb") as handle:
+            if handle.read(2) == b"#!":
+                script = handle.read(1048577)
+                require(len(script) <= 1048576 and not DESKTOP_FILE.search(script.decode("utf-8","replace")),
+                        "任务脚本过大或包含 WeLink 桌面调用")
         config = document(files["taskCli"], "taskCli")
         require(config.get("executable") == BINDINGS["taskProgram"][2] and os.access(files["taskProgram"], os.X_OK)
                 and isinstance(config.get("projects"), dict), "任务程序、挂载路径或项目配置无效")
@@ -315,6 +322,23 @@ def clean_environment():
     return {k: os.environ[k] for k in ("PATH","HOME","LANG","XDG_RUNTIME_DIR","DOCKER_CONFIG") if k in os.environ}
 
 
+DESKTOP_ENV = re.compile(r"(?i)(?:^|_)(?:WE_?LINK_?(?:CLI|HOME|BIN|EXE|PATH|PROFILE|SESSION|COOKIE|LOGIN|CONFIG|ADAPTER|COMMAND)|DATABUDDY_LOCAL_AGENT)(?:_|$)")
+DESKTOP_FILE = re.compile(r"(?i)we[-_.]?link|local[-_.]agent")
+
+
+def check_server_services(services, mounts):
+    for name, svc in services.items():
+        env = svc.get("environment", {})
+        require(not any(DESKTOP_ENV.search(k) for k in env), "禁止给服务端注入 WeLink CLI 配置")
+        if name not in (JAVA, WORKER, "browser-agent-a", "browser-agent-b", "browser-pool"):
+            continue
+        require(not any(svc.get(k) for k in ("privileged","devices","cap_add","entrypoint","command","pid","volumes_from")),
+                "禁止覆盖应用服务启动命令或授予宿主机权限")
+        for volume in svc.get("volumes", []):
+            if volume["type"] == "bind":
+                require((name, volume["target"]) in mounts, "禁止将未核准目录或桌面凭据挂载到应用服务")
+
+
 def env_names(path):
     names = set()
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -323,6 +347,7 @@ def env_names(path):
             continue
         key, sep, value = line.removeprefix("export ").partition("=")
         key = key.strip()
+        require(not DESKTOP_ENV.search(key) and key != "DATABUDDY_SERVER", "服务端不得配置 WeLink CLI 或覆盖执行位置")
         require(sep and re.fullmatch("[A-Z][A-Z0-9_]*",key) and key not in names
                 and not key.startswith(("COMPOSE_","DOCKER_","STUDIO_BRIDGE_TLS_"))
                 and key not in {"FINFLOW_TASK_CLI_CONFIG","FINFLOW_TEAMOPS_CONNECTORS_FILE",
@@ -425,8 +450,11 @@ class Deployment:
         return result.stdout
 
     def check(self):
+        require(subprocess.run([sys.executable,"-I",str(ROOT/"scripts/check_welink_boundary.py")]).returncode == 0,
+                "服务端与桌面助手的执行边界检查未通过")
         config = json.loads(self.compose("config","--format","json"))
         services = config["services"]
+        check_server_services(services, self.mounts)
         require(config["name"]==self.project, "Compose 项目名不匹配")
         for endpoint, path in self.mounts.items():
             service, target = endpoint

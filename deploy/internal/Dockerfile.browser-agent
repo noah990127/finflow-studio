@@ -9,6 +9,7 @@ COPY worker-python/app /app/app
 COPY deploy/internal/browser-launch.sh /usr/local/bin/finflow-browser-launch
 RUN chmod 755 /usr/local/bin/finflow-browser-launch
 RUN useradd --create-home --uid 10001 browser && mkdir -p /data && chown browser:browser /data
+ENV DATABUDDY_SERVER=browser-agent
 USER browser
 ENV PYTHONUNBUFFERED=1 DISPLAY=:99 BROWSER_REMOTE_VIEW_ENABLED=true BROWSER_AGENT_DATA_DIR=/data BROWSER_EXECUTABLE_PATH=/usr/local/bin/finflow-browser-launch ANONYMIZED_TELEMETRY=false BROWSER_USE_CLOUD_SYNC=false
 EXPOSE 8003

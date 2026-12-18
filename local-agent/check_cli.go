@@ -56,6 +56,9 @@ func checkCLI(ctx context.Context, args []string, out io.Writer) error {
 		return configError
 	}
 	connector, err := welink.Load(path)
+	if errors.Is(err, welink.ErrDesktop) {
+		return welink.ErrDesktop
+	}
 	if errors.Is(err, welink.ErrProtocol) {
 		return welink.ErrProtocol
 	}

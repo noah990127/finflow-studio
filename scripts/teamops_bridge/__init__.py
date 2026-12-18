@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),

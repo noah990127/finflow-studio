@@ -131,6 +131,9 @@ func (c *Connector) validate() error {
 		if cfg.ExportDir != "" && cfg.Commands["SEND"] == nil {
 			return errors.New("仅从导出目录读取时请移除适配器配置")
 		}
+		if err := requireDesktop(); err != nil {
+			return err
+		}
 		info, ok := executable(cfg.Executable)
 		if !ok {
 			return errors.New("请使用受信任的本机原生程序绝对路径，禁止符号链接、脚本或命令解释器")

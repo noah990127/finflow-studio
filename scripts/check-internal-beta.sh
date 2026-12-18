@@ -5,6 +5,7 @@ CORE_PYTHON="${FINFLOW_TEST_PYTHON:-$ROOT/worker-python/.venv312/bin/python}"
 BROWSER_PYTHON="${FINFLOW_BROWSER_TEST_PYTHON:-$ROOT/worker-python/.venv-browser-agent/bin/python}"
 FIXTURE="${FINFLOW_LARGE_PREVIEW_FIXTURE:-$ROOT/.run/internal-beta/large-100k-200.xlsx}"
 [[ -x "$CORE_PYTHON" && -x "$BROWSER_PYTHON" ]] || { echo "Set FINFLOW_TEST_PYTHON and FINFLOW_BROWSER_TEST_PYTHON to installed test runtimes." >&2; exit 1; }
+"$CORE_PYTHON" -I "$ROOT/scripts/check_welink_boundary.py"
 (cd "$ROOT/frontend" && node --test tests/*.test.mjs && npm run build)
 if [[ ! -f "$FIXTURE" ]]; then "$CORE_PYTHON" "$ROOT/scripts/generate-large-preview-fixture.py" "$FIXTURE"; fi
 (cd "$ROOT/backend-java" && mvn "-Dfinflow.preview.large.path=$FIXTURE" test)

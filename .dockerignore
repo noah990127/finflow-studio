@@ -15,3 +15,8 @@ artifacts
 **/*.log
 **/*.pid
 .finflow-test-accounts
+local-agent/
+deploy/desktop/
+**/welink-cli.json
+**/welink*.exe
+**/local-agent.exe

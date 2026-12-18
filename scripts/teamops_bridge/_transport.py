@@ -50,6 +50,11 @@ def _token():
 
 class Transport:
     def __init__(self):
+        from ._desktop_boundary import enforce
+        try:
+            enforce()
+        except RuntimeError as exc:
+            raise BridgeError(str(exc)) from None
         origin = os.getenv("TEAMOPS_BRIDGE_URL", "")
         self.provider = os.getenv("TEAMOPS_BRIDGE_PROVIDER", "")
         tenant = os.getenv("TEAMOPS_BRIDGE_TENANT", "")

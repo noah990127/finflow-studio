@@ -16,6 +16,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" . \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
+ENV DATABUDDY_SERVER=python-worker
 USER finflow
 EXPOSE 8001
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]

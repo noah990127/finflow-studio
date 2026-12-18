@@ -148,6 +148,9 @@ func (c *Connector) invoke(ctx context.Context, r request) (json.RawMessage, err
 }
 
 func (c *Connector) run(ctx context.Context, r request) ([]byte, error) {
+	if err := requireDesktop(); err != nil {
+		return nil, err
+	}
 	args := c.cfg.Commands[r.Op]
 	if len(args) == 0 {
 		return nil, denied

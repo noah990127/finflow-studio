@@ -1,6 +1,8 @@
 package main
 
 import (
+	"databuddy/local-agent/internal/desktoptest"
+
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -236,7 +238,7 @@ func TestMain(m *testing.M) {
 		fmt.Print(`{"account":"local:alice"}`)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(desktoptest.Run(m))
 }
 
 func TestPairChecksLocalIdentityBeforeAnyRegistration(t *testing.T) {

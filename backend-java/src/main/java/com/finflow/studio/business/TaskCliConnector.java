@@ -25,6 +25,7 @@ public final class TaskCliConnector {
     record Reply(String protocol, String workspaceId, int code, Map<String,Object> body) {}
 
     public TaskCliConnector(ObjectMapper json, @Value("${FINFLOW_TASK_CLI_CONFIG:}") String configFile) {
+        ServerProcessPolicy.checkServer(System.getenv());
         this.json = json;
         if (configFile.isBlank()) {
             config = null;
@@ -35,9 +36,7 @@ public final class TaskCliConnector {
             if (!path.isAbsolute() || !Files.isRegularFile(path) || Files.size(path) > LIMIT)
                 throw new IOException();
             config = json.readValue(Files.readAllBytes(path), Config.class);
-            var program = Path.of(config.executable());
-            if (!program.isAbsolute() || !Files.isRegularFile(program) || !Files.isExecutable(program))
-                throw new IOException();
+            ServerProcessPolicy.taskExecutable(Path.of(config.executable()));
             for (var entry : config.projects().entrySet()) {
                 var binding = entry.getValue();
                 BusinessService.text(entry.getKey(), "项目", 100);
@@ -97,8 +96,9 @@ public final class TaskCliConnector {
     }
 
     private byte[] exchange(byte[] input) throws Exception {
-        var builder = new ProcessBuilder(config.executable()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        var builder = new ProcessBuilder(ServerProcessPolicy.taskExecutable(Path.of(config.executable())).toString()).redirectError(ProcessBuilder.Redirect.DISCARD);
         builder.environment().clear();
+        builder.environment().put("DATABUDDY_SERVER","java-api");
         builder.environment().put("PATH","/usr/bin:/bin");
         builder.environment().put("LANG","C.UTF-8");
         var child = builder.start();
