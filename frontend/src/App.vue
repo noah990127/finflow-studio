@@ -6,6 +6,7 @@ import { useAssistantStore } from './stores/assistant'
 import { useProjectsStore } from './stores/projects'
 import { api, type AuthUser } from './api/client'
 
+const DesktopWelcome = defineAsyncComponent(() => import('./teamops/DesktopWelcome.vue'))
 const TeamWorkbench = defineAsyncComponent(() => import('./teamops/TeamWorkbench.vue'))
 const teamRoute = ref('')
 function syncTeamRoute() {
@@ -70,4 +71,5 @@ onBeforeUnmount(() => {
   <LoginView v-else-if="!user || invitation" @login="login" />
   <TeamWorkbench v-else-if="teamRoute" :key="teamRoute" :account="user.username" :admin="user.admin" @logout="logout" />
   <ProjectWorkbench v-else :project="projects.current" :loading="projects.loading" :error="projects.error" :account="user.username" :admin="user.admin" @logout="logout" />
+  <DesktopWelcome v-if="!resolvingSession && user && !invitation" :key="user.username" :actor="user.username" />
 </template>

@@ -368,6 +368,7 @@ func (s store) background(parent context.Context, d *device, exe string) error {
 			}
 		}
 	}()
+	defer announcePaired(d)()
 	w := worker{s: s, d: d, api: api, log: io.Discard, login: true}
 	err = w.run(ctx)
 	if errors.Is(err, errRevoked) {

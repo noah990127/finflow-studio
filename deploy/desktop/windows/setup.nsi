@@ -45,7 +45,7 @@ InstallDir "$LOCALAPPDATA\Databuddy\Desktop"
 !define MUI_FINISHPAGE_RUN_PARAMETERS "start"
 !define MUI_FINISHPAGE_RUN_TEXT "启动助手，连接工作台"
 !ifdef UPDATE
-!define MUI_FINISHPAGE_TEXT "首次配对时输入 YES 同意登录自启。后台助手会在任务空闲时自动安装同一企业签名的同版型更新。"
+!define MUI_FINISHPAGE_TEXT "请保持下方启动选项勾选，返回工作台核对指纹并授权。开启登录自启后，助手将在空闲时安装同一企业签名的同版型更新。"
 !else
 !define MUI_FINISHPAGE_TEXT "安装完成。以后可从开始菜单打开助手或调整设置。首次配对时输入 YES 同意登录电脑后自动运行。"
 !endif
@@ -164,6 +164,14 @@ installed:
   StrCmp $backup "" +2
   RMDir /r "$backup"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+!ifdef UPDATE
+  ; Launch only the pinned enterprise console. No token or origin in the URI.
+  WriteRegStr HKCU "Software\Classes\databuddy-assistant" "" "URL:Databuddy Desktop"
+  WriteRegStr HKCU "Software\Classes\databuddy-assistant" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\databuddy-assistant\shell\open\command" "" '"$INSTDIR\app\local-agent.exe" open-link "%1"'
+!else
+  DeleteRegKey HKCU "Software\Classes\databuddy-assistant"
+!endif
   SetOutPath "$INSTDIR\app"
   CreateShortcut "$SMPROGRAMS\Databuddy 桌面助手.lnk" "$INSTDIR\app\local-agent.exe" "start"
   CreateShortcut "$SMPROGRAMS\Databuddy 助手设置.lnk" "$INSTDIR\app\local-agent.exe" "settings"
@@ -187,6 +195,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Databuddy 桌面助手.lnk"
   Delete "$SMPROGRAMS\Databuddy 助手设置.lnk"
   DeleteRegKey HKCU "${UNKEY}"
+  DeleteRegKey HKCU "Software\Classes\databuddy-assistant"
   RMDir /r "$INSTDIR\app"
   Delete "$INSTDIR\last-update-attempt"
   Delete "$INSTDIR\Uninstall.exe"

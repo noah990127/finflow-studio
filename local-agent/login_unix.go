@@ -20,6 +20,9 @@ var (
 	errLoginConflict = errors.New("登录启动项已被更改或停用，未覆盖或删除。请在系统登录项设置中检查")
 )
 
+func confirmOpen() bool           { return false }
+func confirmDesktop(*device) bool { return false }
+
 func loginSource() (string, error) {
 	path, err := os.Executable()
 	if err != nil {

@@ -35,7 +35,7 @@ python3 -IB scripts/enterprise_desktop.py build --profile "$PROFILE" --version i
 
 ## 4. 必须跑通的验证
 
-先读 [Windows 企业助手后台升级](teamops-desktop-update.md)，将末尾的双版本实机升级和故障验收加入验收流程。候选包上线前先在隔离同源验收站点完成两个版本之间的自动升级。不得使用手工覆盖安装的结果替代自动升级验收。
+先按[首次连接任务](teamops-desktop-welcome.md)验证登录引导、自动配对和再次登录。再读 [Windows 企业助手后台升级](teamops-desktop-update.md)，将末尾的双版本实机升级和故障验收加入验收流程。候选包上线前先在隔离同源验收站点完成两个版本之间的自动升级。不得使用手工覆盖安装的结果替代自动升级验收。
 
 1. 隔离 Windows 普通账号，无系统 Python。有 Chrome 的电脑验证轻量版，无 Chrome 的电脑验证完整版。缺少 Chrome 时轻量版拒绝替换旧版。运行 scripts/verify-windows-installer.ps1，带两个包的路径、受信摘要、-RequireSignature 和 -EnterprisePolicySHA256，最后一个值取自 receipt.json 的 policy。检查双向覆盖、自检、签名与私有组件一致性。
 2. 两名获准员工、两台设备。一次配对、分项授权、重新登录电脑自动恢复。核对 WeLink 与工号不匹配时拒绝配对、切号拒绝执行、跨人访问拒绝、单项关闭互不影响、撤销后任务不再执行。已有旧手工配置的终端保留原审批，按需受控迁移。

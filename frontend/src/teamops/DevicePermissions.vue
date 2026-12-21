@@ -39,7 +39,8 @@ const changed = computed(() => (['meetings', 'send', 'browser'] as const).some(k
       <input type="checkbox" v-model="draft.send"/>发送消息到 {{ device.targets.join('、') }}
     </label>
     <label class="tf-check"><input type="checkbox" v-model="draft.browser"/>在本机独立浏览器操作网页</label>
-    <p v-if="grants.browser && draft.browser" role="status">{{ connection }}</p>
+    <p v-if="device.state === 'PENDING'" class="ux-caption">只勾选需要的权限，之后可随时调整。</p>
+    <p v-else-if="grants.browser && draft.browser" role="status">{{ connection }}</p>
     <p v-if="draft.browser" class="ux-caption">仅供本人使用，网站仍需单独授权。你可以在电脑上接管操作。</p>
     <p v-if="grants.meetings && !draft.meetings">将取消待处理的会议任务，周期会议自动处理需要重新开启。</p>
     <p v-if="(grants.send && !draft.send) || (grants.browser && !draft.browser)">将停止派发对应任务，已提交的操作无法撤回。</p>
@@ -47,7 +48,7 @@ const changed = computed(() => (['meetings', 'send', 'browser'] as const).some(k
       <button class="tf-btn primary" @click="emit('save', { ...draft })">保存权限</button>
       <button class="tf-btn" @click="draft = { ...grants }">取消</button>
     </div>
-    <p v-else-if="!draft.meetings && !draft.browser && !draft.send" class="ux-caption">所有权限已关闭。以后可在此开启，无需重新配对。</p>
+    <p v-else-if="device.state === 'ACTIVE' && !draft.meetings && !draft.browser && !draft.send" class="ux-caption">所有权限已关闭。以后可在此开启，无需重新配对。</p>
   </fieldset>
 </template>
 

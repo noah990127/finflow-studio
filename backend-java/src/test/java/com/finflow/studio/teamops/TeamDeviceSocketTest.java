@@ -115,6 +115,27 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         return json.readTree(response.body());
     }
 
+    @Test void quickPairViaBrowserNeverGrantsOrSelectsAnotherMachine() throws Exception {
+        var tenant=post("/api/teamops/tenants", new TeamOrgService.CreateTenant("助手","quick",true)).get("id").asString();
+        var path="/api/teamops/"+tenant+"/devices";
+        String code="ABCDEFGH234567ABCDEF", challenge=TeamDevices.hash(code);
+        var registered=post(path+"/quick-pair",Map.of("confirmed",true,"challenge",challenge,
+                "accountCheck",TeamDevices.hash(challenge+":user:default")));
+        assertThat(registered.has("code")).isFalse();
+        assertThat(panel(path+"/summary").size()).isZero();
+        String secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"本机",secret,
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        var id=paired.get("deviceId").asString();
+        var summary=panel(path+"/summary").get(0);
+        assertThat(summary.get("state").asString()).isEqualTo("PENDING");
+        assertThat(summary.has("secret")).isFalse();
+        assertThat(summary.at("/grants/meetings").asBoolean()).isFalse();
+        post(path+"/"+id+"/approve", Map.of("confirmed",true,"fingerprint",paired.get("fingerprint"),
+                "grants",new TeamDevices.Grants(true,false,false,0)));
+        assertThat(panel(path+"/summary").at("/0/state").asString()).isEqualTo("ACTIVE");
+    }
+
     @Test void statusCannotClaimWorkOrRefreshPresenceAndStopKeepsTheGrant() throws Exception {
         var tenant = post("/api/teamops/tenants", new TeamOrgService.CreateTenant("设备", "presence", true)).get("id").asString();
         var path = "/api/teamops/" + tenant + "/devices";

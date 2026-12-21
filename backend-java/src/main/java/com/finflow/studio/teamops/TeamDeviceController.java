@@ -17,6 +17,8 @@ import static com.finflow.studio.teamops.TeamDevices.*;
 @RestController
 @RequestMapping("/api/teamops/{tenant}/devices")
 class TeamDeviceController {
+    record QuickPair(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,
+                     String challenge,String accountCheck) {}
     record PairRequest(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String meetingSource) {}
     record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String fingerprint,Grants grants) {}
     private final TeamDevices devices;
@@ -37,6 +39,18 @@ class TeamDeviceController {
     }
     @GetMapping
     TeamDeviceQueue.Panel list(@PathVariable String tenant) { return jobs.panel(tenant); }
+
+    @GetMapping("/summary")
+    java.util.List<Summary> summary(@PathVariable String tenant) {
+        return devices.list(devices.owner(tenant));
+    }
+
+    @PostMapping(value="/quick-pair",consumes="application/json")
+    Map<String,Boolean> quickPair(@PathVariable String tenant,@RequestBody QuickPair body) {
+        confirmed(body.confirmed());
+        devices.quickPair(tenant,body.challenge(),body.accountCheck());
+        return Map.of("ok",true);
+    }
 
     @PostMapping(value="/pairing",consumes="application/json")
     Pairing code(@PathVariable String tenant,@RequestBody PairRequest body) {

@@ -49,7 +49,7 @@ func main() {
 	checking := len(os.Args) > 1 && (os.Args[1] == "check-cli" || os.Args[1] == "commit-update" || os.Args[1] == "check-update")
 	if err != nil && (!cancelled || checking) {
 		fmt.Fprintln(os.Stderr, err)
-		if embeddedManifest != "" && len(os.Args) == 2 && (os.Args[1] == "start" || os.Args[1] == "settings") && term.IsTerminal(int(os.Stdin.Fd())) {
+		if embeddedManifest != "" && len(os.Args) >= 2 && (os.Args[1] == "start" || os.Args[1] == "settings" || os.Args[1] == "open-link") && term.IsTerminal(int(os.Stdin.Fd())) {
 			fmt.Println("按回车关闭窗口。")
 			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		}
@@ -78,6 +78,22 @@ func command(ctx context.Context, args []string) error {
 		return nil
 	}
 	op := args[0]
+	if op == "open-link" {
+		if len(args) != 2 || args[1] != "databuddy-assistant://open/" || enterpriseDigest == "" || !releasePattern.MatchString(updateStamp) || welink.CheckDesktop() != nil {
+			return errInstallation
+		}
+		s, err := defaultStore()
+		if err != nil {
+			return err
+		}
+		if s.running() {
+			return nil
+		}
+		if !confirmOpen() {
+			return errNoConsent
+		}
+		return start(ctx)
+	}
 	if op == "check-update" && len(args) == 2 {
 		return checkUpdate(args[1])
 	}
@@ -201,8 +217,16 @@ func (s store) foreground(ctx context.Context, d *device, loopback bool) error {
 
 var codePattern = regexp.MustCompile(`^[A-Z2-7]{20}$`)
 
-func readCode(ctx context.Context) (string, error) {
-	fmt.Fprint(os.Stderr, "请输入网页上的一次性配对码：")
+func readCode(ctx context.Context, offer *desktopOffer) (string, error) {
+	var claimed <-chan struct{}
+	if offer != nil {
+		claimed = offer.claimed
+	}
+	if offer == nil {
+		fmt.Fprint(os.Stderr, "请输入网页上的一次性配对码：")
+	} else {
+		fmt.Fprint(os.Stderr, "等待工作台自动连接。仅在手动配对时输入一次性配对码：")
+	}
 	var raw []byte
 	var err error
 	fd := int(os.Stdin.Fd())
@@ -222,6 +246,9 @@ func readCode(ctx context.Context) (string, error) {
 		case <-ctx.Done():
 			term.Restore(fd, state)
 			return "", ctx.Err()
+		case <-claimed:
+			term.Restore(fd, state)
+			return offer.code, nil
 		case <-done:
 		}
 	} else {
@@ -303,12 +330,24 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		fmt.Println("桌面助手已就绪。会议、消息发送和本机网页操作由你在工作台分别授权。")
 	}
 	source := c.MeetingSource()
+	var offer *desktopOffer
+	stop := func() {}
+	if opts.interactive && discoverable(d) && source == "CLI" {
+		offer = newOffer()
+		var listening bool
+		stop, listening = announce(d, offer)
+		if !listening {
+			fmt.Println("本机检测暂不可用，请在工作台选择「手动连接」。")
+			offer = nil
+		}
+	}
 	if source == "EXPORT" {
 		fmt.Fprintln(os.Stderr, "会议仅从本机专用文件夹导入，请使用网页「转写文件夹」的配对码。")
-	} else {
+	} else if offer == nil {
 		fmt.Fprintln(os.Stderr, "会议由本机 WeLink CLI 读取，请使用网页「本机 WeLink CLI」的配对码。")
 	}
-	code, err := readCode(ctx)
+	code, err := readCode(ctx, offer)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -341,6 +380,19 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	}
 	d.ID = paired.DeviceID
 	d.Actor, d.TenantName = paired.Actor, paired.TenantName
+	if offer != nil && code == offer.code {
+		// Keep the unapproved device in memory only. No persistent grant,
+		// startup item or work until BOTH the OS user and web user agree.
+		if !confirmDesktop(d) {
+			return errors.New("已取消连接，没有保存本机配对。需要时请重新启动助手")
+		}
+		defer announcePaired(d)()
+		dest, err := loginDestination(s)
+		if err != nil {
+			return err
+		}
+		return s.enable(ctx, d, dest)
+	}
 	if err := s.save(d); err != nil {
 		return errors.New("保存失败，请在网页撤销刚配对的设备并检查目录权限")
 	}

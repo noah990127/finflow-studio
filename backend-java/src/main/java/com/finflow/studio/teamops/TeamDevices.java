@@ -130,13 +130,29 @@ public class TeamDevices {
         var user=owner(tenant);
         var code=new StringBuilder();
         for (int i=0;i<20;i++) code.append(ALPHABET.charAt(RANDOM.nextInt(32)));
+        var until=register(user,hash(code.toString()),source);
+        return new Pairing(code.toString(),until,source);
+    }
+
+    // The installed helper keeps the random pairing code. The browser can
+    // register only its digest. This never grants access or creates a job.
+    @Transactional
+    public void quickPair(String tenant,String challenge,String accountCheck) {
+        check(challenge!=null && challenge.matches("[a-f0-9]{64}"),"助手连接请求已失效");
+        lock(tenant);
+        var user=owner(tenant);
+        check(hash(challenge+":user:"+user.actor()).equals(accountCheck),"请确认本机 WeLink 和工作台使用同一工号");
+        register(user,challenge,"CLI");
+    }
+
+    private Instant register(Owner user,String digest,String source) {
         var until=Instant.now().plusSeconds(300);
-        db.update("delete from team_device_code where tenant_id=? and username=?",tenant,user.actor());
+        db.update("delete from team_device_code where tenant_id=? and username=?",user.tenant(),user.actor());
         db.update("""
                 insert into team_device_code(tenant_id,username,member_version,session_version,token_hash,expires_at,meeting_source)
                 values (?,?,?,?,?,?,?)
-                """,tenant,user.actor(),user.member(),user.session(),hash(code.toString()),time(until),source);
-        return new Pairing(code.toString(),until,source);
+                """,user.tenant(),user.actor(),user.member(),user.session(),digest,time(until),source);
+        return until;
     }
     @Transactional
     public Paired pair(Enrol request) {

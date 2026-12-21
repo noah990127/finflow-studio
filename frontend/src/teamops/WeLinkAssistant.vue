@@ -13,12 +13,17 @@ import {
 import DevicePermissions from './DevicePermissions.vue'
 import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
+import { supportedDesktop } from './desktopDiscovery'
 import './forms.css'
 
 const props = defineProps<{ directory: Directory; actor: string; projectId?: string }>()
 const emit = defineEmits<{ close: []; meeting: [id: string] }>()
 const tenant = props.directory.tenant.id
 const origin = location.origin
+function quickConnect() {
+  emit('close')
+  window.dispatchEvent(new CustomEvent('studio:connect-desktop', { detail: tenant }))
+}
 const packages = shallowRef<ReturnType<typeof packageLinks>>([])
 const state = shallowRef<DesktopState>()
 const active = computed(() => state.value?.devices.filter(device => device.state === 'ACTIVE') ?? [])
@@ -241,6 +246,7 @@ async function addDevice() {
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
         <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
+          <button v-if="supportedDesktop() && source === 'CLI'" class="tf-btn primary" @click="quickConnect">自动检测并连接本机</button>
           <p>安装一次，会议、消息和本机浏览器共用一次配对。核对指纹时只开启需要的权限。</p>
           <fieldset class="source-options tf-row">
             <legend>会议来源</legend>

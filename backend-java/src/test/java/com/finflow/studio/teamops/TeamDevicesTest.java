@@ -51,6 +51,19 @@ class TeamDevicesTest extends TeamDatabaseTest {
         return new Enrol(code,"工作电脑",Base64.getUrlEncoder().withoutPadding().encodeToString(bytes),
                 List.of("LIST","IMPORT","SEND"),List.of("core"),"CLI");
     }
+    @Test void quickPairRequiresMatchingAccountValidHashAndSingleUse() {
+        var request=enrol("ABCDEFGHIJKLMNOPQRST");
+        var challenge=hash(request.code());
+        assertThatThrownBy(()->devices.quickPair(tenant,challenge,hash(challenge+":user:"+other)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->devices.quickPair(tenant,request.code(),null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->devices.pair(request)).isInstanceOf(SecurityException.class);
+        devices.quickPair(tenant,challenge,hash(challenge+":user:default"));
+        var paired=devices.pair(request);
+        assertThat(paired.actor()).isEqualTo("default");
+        assertThatThrownBy(()->devices.pair(request)).isInstanceOf(SecurityException.class);
+    }
+
     Client pair() {
         var req=enrol(devices.pairing(tenant,null).code());
         var res=devices.pair(req);

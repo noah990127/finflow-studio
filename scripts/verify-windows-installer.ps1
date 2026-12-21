@@ -62,6 +62,10 @@ foreach ($package in $sequence) {
     }
     $company = Join-Path "$base\app" 'enterprise'
     if ($EnterprisePolicySHA256) {
+        $handler = Get-Item -LiteralPath 'HKCU:\Software\Classes\databuddy-assistant\shell\open\command'
+        if ($handler.GetValue('') -ne ('"' + $base + '\app\local-agent.exe" open-link "%1"')) {
+            throw 'Unexpected local assistant URI handler.'
+        }
         $installed = Get-Content -Raw -LiteralPath "$base\app\installed.sha256"
         if ($installed -ne (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash) {
             throw 'Auto-update baseline does not match the signed installer.'
