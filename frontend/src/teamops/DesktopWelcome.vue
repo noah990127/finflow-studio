@@ -7,6 +7,7 @@ import { connectLocal, detectionBlocked, matchDesktop, probe, supportedDesktop, 
 import { desktopChoice, desktopPreferenceKey, packageLinks, pairingApproval, selectedDesktop,
   type AgentPackage, type DesktopDevice, type DesktopGrants } from './welink'
 import type { Tenant } from './types'
+import DesktopAccounts from './DesktopAccounts.vue'
 import DevicePermissions from './DevicePermissions.vue'
 import './forms.css'
 
@@ -22,6 +23,7 @@ const title = {
   done: '桌面助手已连接', blocked: '浏览器未允许本机检测', error: '暂时无法连接',
 }
 const phase = ref<keyof typeof title>('hidden')
+const quietAccounts = ref(false)
 const busy = ref(false)
 const error = ref('')
 const pending = computed(() => ['waiting', 'pairing', 'starting'].includes(phase.value))
@@ -40,6 +42,7 @@ function cancel() { clearTimeout(timer); busy.value = false; return ++revision }
 function stale(n: number) { return closed || n !== revision }
 function hide() { cancel(); phase.value = 'hidden' }
 function dismiss() {
+  if (key && phase.value === 'done') save(key + ':accounts', String(Date.now() + 86400000))
   if (key && ['install', 'offline', 'other', 'ready', 'blocked', 'switch'].includes(phase.value)) save(key + ':later', String(Date.now() + 7 * 86400000))
   hide()
 }
@@ -54,9 +57,10 @@ function useDevice(item: DesktopDevice, quiet: boolean) {
   if (!chosen || !key) return fail()
   save(key, chosen)
   if (read(key) !== chosen) return fail(new Error('浏览器禁止保存本机选择，请在桌面助手中手动选择。'))
-  if (quiet) return hide()
+  if (quiet && Number(read(key + ':accounts')) > Date.now()) return hide()
+  device.value = item
+  quietAccounts.value = quiet
   phase.value = 'done'
-  timer = setTimeout(hide, 3500)
 }
 function showPending(item: DesktopDevice) {
   device.value = item
@@ -66,6 +70,7 @@ function showPending(item: DesktopDevice) {
 }
 
 async function detect(explicit = false, requested = '') {
+  if (phase.value === 'done') hide()
   const n = cancel()
   busy.value = true
   try {
@@ -215,13 +220,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside v-if="phase !== 'hidden'" class="welcome ux-surface tf-form" aria-label="连接本机桌面助手">
+  <aside v-if="phase !== 'hidden'" v-show="phase !== 'done' || !quietAccounts" class="welcome ux-surface tf-form" aria-label="连接本机桌面助手">
     <header>
       <span class="badge"><Check v-if="phase === 'done'" :size="20"/><LoaderCircle v-else-if="pending" class="spin" :size="20"/><Laptop v-else :size="20"/></span>
       <h2 class="ux-section-title" aria-live="polite">{{ title[phase] }}</h2>
       <button aria-label="关闭连接提示" title="关闭连接提示" @click="dismiss"><X :size="17"/></button>
     </header>
-    <template v-if="phase !== 'done'">
+    <DesktopAccounts v-if="phase === 'done' && device" :key="device.id" :tenant="tenant" :device="device"
+      :quiet="quietAccounts" @reveal="quietAccounts = false" @finish="hide"/>
+    <template v-else>
       <label v-if="teams.length > 1 && ['install','ready','offline'].includes(phase)" class="tf-field">配对组织
         <select :value="tenant" :disabled="busy" @change="detect(true, ($event.target as HTMLSelectElement).value)">
           <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
@@ -254,7 +261,7 @@ onBeforeUnmount(() => {
         <button class="primary" :disabled="busy" @click="begin(offer)">连接这台电脑</button>
       </template>
       <p v-else-if="phase === 'blocked'">请在浏览器地址栏左侧的「网站设置」中允许访问本机或本地网络，再点重新检测。也可使用配对码手动连接，无需重装。</p>
-      <p v-else-if="phase === 'waiting'">请打开安装包，完成后勾选「启动助手」。浏览器提示访问本地网络时，请核对工作台网址并允许，此页会自动继续。</p>
+      <p v-else-if="phase === 'waiting'">请打开安装包，完成后勾选「启动助手」。若本机提示登录 WeLink，请用本人账号扫码。浏览器提示访问本地网络时，请核对工作台网址并允许，此页会自动继续。</p>
       <p v-else-if="phase === 'pairing'">正在核对本机 WeLink 账号，请留意助手确认窗口。</p>
       <template v-else-if="phase === 'confirm' && device?.grants">
         <p>请在电脑弹窗中核对指纹并同意连接，再选择允许的操作。</p>

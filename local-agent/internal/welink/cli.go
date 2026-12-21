@@ -128,6 +128,11 @@ func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
 	if err != nil {
 		return err
 	}
+	if c.verifyFiles != nil {
+		if issue := accountIssue(raw); issue != nil {
+			return issue
+		}
+	}
 	return c.checkIdentity(raw)
 }
 

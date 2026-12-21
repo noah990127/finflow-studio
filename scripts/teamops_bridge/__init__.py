@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
@@ -157,6 +157,35 @@ class Bridge:
         result = self._http.request("ready")
         _check(result.get("provider") == self.provider and result.get("ready") is True)
         return result
+
+    def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
+        """Verify an existing personal delegation. None means login is required.
+        Never forward exceptions, credentials, or another employee's identity.
+        """
+        self._allow("wetask")
+        from .v1 import _check_handler
+        _check_handler(verify)
+        job = self._http.request("account/claim", {})
+        lease, employee = job.get("leaseId"), job.get("employeeId")
+        if lease is None and employee is None:
+            return False
+        _check(_text(lease) and _text(employee) and len(employee) <= 256)
+        body = {"leaseId": lease, "state": "UNAVAILABLE"}
+        try:
+            actual = verify(employee)
+            if actual is None:
+                body["state"] = "LOGIN_REQUIRED"
+            elif _text(actual):
+                if actual == employee:
+                    body.update(state="CONNECTED", verifiedEmployeeId=actual)
+                else:
+                    body["state"] = "MISMATCH"
+        except Exception:
+            # The upstream response may contain confidential authentication data.
+            pass
+        result = self._http.request("account/receipt", body)
+        _check(result.get("accepted") is True)
+        return True
 
     def pair_group(self, code: str, verified_employee_id: str, group_id: str, *, verified_admin: bool) -> dict:
         """Bind a group only after WeLink verified the applicant's current admin role."""

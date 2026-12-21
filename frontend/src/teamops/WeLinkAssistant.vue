@@ -100,6 +100,11 @@ async function load() {
       restoreSelection()
     }
     state.value = result
+    if (justApproved.value && device.value?.id === justApproved.value.id && device.value.online && device.value.grants
+        && device.value.meetingSource === 'CLI' && supportedDesktop()) {
+      justApproved.value = undefined
+      quickConnect()
+    }
     if (selected.value && !device.value) {
       try {
         if (preferenceKey && localStorage.getItem(preferenceKey) === selected.value) localStorage.removeItem(preferenceKey)
@@ -315,6 +320,8 @@ async function addDevice() {
             <div class="tf-row" role="status">
               <strong class="device-name"><Laptop :size="18"/>{{ device.name }}</strong>
               <span class="tf-chip" :class="device.online ? 'done' : 'warn'">{{ device.online ? '在线' : '离线' }}</span>
+              <button v-if="device.online && device.grants && device.meetingSource === 'CLI' && supportedDesktop()"
+                class="tf-link" @click="quickConnect">检测工作账号</button>
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>

@@ -57,6 +57,8 @@ python3 -IB scripts/enterprise_desktop.py publish --profile /srv/company-adapter
 
 企业版首次启动在员工交互式桌面用固定的 `adapter.exe identity` 读取实际登录账号，要求其返回的 account 与 Studio 配对响应的 actor 完全一致。若 WeLink 原始账号与工号不同，由私有适配器通过获准映射解析到同一个 Studio 用户名。不得直接照抄请求里的 expectedAccount。首次核验只提供身份查询，不把配对码传给适配器。
 
+企业扫码与登录状态扩展请按[工作账号接入任务](teamops-work-accounts.md)实现。仅当本人允许时，助手才会调用交互式 `login`，该操作不属于可调度能力。
+
 适配器支持单参数 `identity`、`list`、`import`，获批后可支持 `send`。输入输出按 [welink-cli/v1](../local-agent/CONNECTOR.md) 使用 stdin/stdout 单个 JSON。SEND 的 target 是获批的别名。不要依赖 PATH、当前登录终端环境变量、网络下发 argv 或远程命令。私有适配器应从自身程序目录定位随包 CLI，或使用公司受管安装位置。每次读取或发送前后都要核对本人身份。业务执行只在员工电脑发生。
 
 助手前台和登录自启程序都固定企业策略摘要，校验受管文件，当前登录与配对账号不符时拒绝操作。两个版本共享设备配对，浏览器资料分开。相同协议、账号、位置和权限下更换签名程序不会主动更换授权。原有手工配置的设备仍用已批准的原配置，切换到受管方式需由员工先撤销、清除旧配对再配一次。变更组织地址、账号或目标权限前也要按此流程迁移。禁止复制设备文件。新企业安装版使用开始菜单配对，无需手填账号或预置个人 JSON。

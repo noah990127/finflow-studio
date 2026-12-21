@@ -42,13 +42,13 @@ func newOffer() *desktopOffer {
 }
 
 // Copy only immutable fields. The running worker may be recording a receipt.
-func discovery(origin, id, fingerprint, actor string, offer *desktopOffer) http.Handler {
+func discovery(origin, id, fingerprint, actor string, offer *desktopOffer, account func(context.Context) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || host != "127.0.0.1" || r.Host != discoveryHost || len(r.Header.Values("Origin")) != 1 ||
 			r.Header.Get("Origin") != origin || !strings.HasPrefix(origin, "https://") ||
 			r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" ||
-			(r.RequestURI != "/v1/discover" && r.RequestURI != "/v1/connect") {
+			(r.RequestURI != "/v1/discover" && r.RequestURI != "/v1/connect" && r.RequestURI != "/v1/account") {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -74,6 +74,14 @@ func discovery(origin, id, fingerprint, actor string, offer *desktopOffer) http.
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.RequestURI == "/v1/account" {
+			if offer != nil || id == "" || account == nil || nonce != proof("welink:"+id+":"+fingerprint) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"state": account(r.Context())})
+			return
+		}
 		if r.RequestURI == "/v1/connect" {
 			if offer == nil || nonce != proof(offer.code) || !offer.used.CompareAndSwap(false, true) {
 				w.WriteHeader(http.StatusConflict)
@@ -86,7 +94,12 @@ func discovery(origin, id, fingerprint, actor string, offer *desktopOffer) http.
 		if offer == nil {
 			// The page matches this fresh proof against the signed-in user's
 			// summaries. Do not expose a stable machine ID to a different login.
-			json.NewEncoder(w).Encode(map[string]string{"state": "paired", "proof": proof(nonce + ":" + id + ":" + fingerprint)})
+			result := map[string]string{"state": "paired", "proof": proof(nonce + ":" + id + ":" + fingerprint)}
+			if account != nil {
+				result["accounts"] = "v1"
+			}
+			json.NewEncoder(w).Encode(result)
+
 			return
 		}
 		challenge := proof(offer.code)
@@ -117,8 +130,8 @@ func announce(d *device, offer *desktopOffer) (func(), bool) {
 	}
 	// The browser normalizes domain case and the default port in Origin.
 	origin := strings.TrimSuffix(strings.ToLower(d.Server), ":443")
-	srv := &http.Server{Handler: discovery(origin, d.ID, d.fingerprint(), d.Actor, offer),
-		ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: discovery(origin, d.ID, d.fingerprint(), d.Actor, offer, accountProbe(d)),
+		ReadTimeout: 3 * time.Second, WriteTimeout: 17 * time.Second, IdleTimeout: 5 * time.Second,
 		MaxHeaderBytes: 8 << 10}
 	go srv.Serve(listener)
 	return func() {

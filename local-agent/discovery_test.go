@@ -21,7 +21,7 @@ func TestDiscoveryBoundaryAndSingleUse(t *testing.T) {
 	if !codePattern.MatchString(offer.code) {
 		t.Fatal("bad code")
 	}
-	handler := discovery(origin, "", "07FB46EB94AC", "alice", offer)
+	handler := discovery(origin, "", "07FB46EB94AC", "alice", offer, nil)
 	request := func(path, payload string, edit func(*http.Request)) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", path, strings.NewReader(payload))
 		req.Host = discoveryHost
@@ -81,10 +81,17 @@ func TestDiscoveryBoundaryAndSingleUse(t *testing.T) {
 	default:
 		t.Fatal("no claim")
 	}
-	handler = discovery(origin, deviceID, "07FB46EB94AC", "alice", nil)
+	handler = discovery(origin, deviceID, "07FB46EB94AC", "alice", nil, func(context.Context) string { return "LOGIN_REQUIRED" })
 	info = request("/v1/discover", payload, nil)
 	if strings.Contains(info.Body.String(), deviceID) || !strings.Contains(info.Body.String(), proof(nonce+":"+deviceID+":07FB46EB94AC")) || request("/v1/connect", body, nil).Code != 409 {
 		t.Fatal("paired disclosure or enrollment")
+	}
+	if request("/v1/account", payload, nil).Code != 403 {
+		t.Fatal("wrong device")
+	}
+	state := request("/v1/account", "\""+proof("welink:"+deviceID+":07FB46EB94AC")+"\"", nil)
+	if state.Code != 200 || strings.TrimSpace(state.Body.String()) != `{"state":"LOGIN_REQUIRED"}` {
+		t.Fatal("unexpected status")
 	}
 }
 
@@ -111,7 +118,14 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv := &http.Server{Handler: discovery(origin, d.ID, d.fingerprint(), d.Actor, offer), ReadTimeout: 4 * time.Second}
+		// Exercise protocol states only. No employee CLI or workstation access.
+		status := func(context.Context) string {
+			if _, err := os.Stat(os.Getenv("STUDIO_TEST_ENROLL_CA") + ".authorized"); err == nil {
+				return "READY"
+			}
+			return "LOGIN_REQUIRED"
+		}
+		srv := &http.Server{Handler: discovery(origin, d.ID, d.fingerprint(), d.Actor, offer, status), ReadTimeout: 4 * time.Second}
 		go srv.Serve(ln)
 		t.Cleanup(func() { srv.Close() })
 		return srv

@@ -116,3 +116,13 @@ alter table team_device add column if not exists send_enabled boolean default tr
 alter table team_device add column if not exists grant_version integer default 0 not null;
 create unique index if not exists team_browser_credential on team_device(browser_hash);
 create index if not exists team_browser_owner on team_device(username,browser_enabled);
+
+-- Only an observation of an existing personal delegation. No WeTask credential or project grant.
+create table if not exists team_wetask_account (
+    device_id varchar(36) primary key references team_device(id) on delete cascade,
+    tenant_id varchar(64) not null, employee_hash varchar(64) not null,
+    state varchar(20) not null check (state in ('CHECKING','CONNECTED','LOGIN_REQUIRED','MISMATCH','UNAVAILABLE')),
+    requested_at timestamp with time zone not null, expires_at timestamp with time zone not null,
+    lease_id varchar(36) unique, lease_until timestamp with time zone
+);
+create index if not exists team_wetask_checks on team_wetask_account(tenant_id,state,requested_at);

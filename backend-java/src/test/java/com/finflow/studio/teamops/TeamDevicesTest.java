@@ -95,6 +95,45 @@ class TeamDevicesTest extends TeamDatabaseTest {
         results.submit(c.auth(),result);
         return id;
     }
+    @Test void personalWeTaskCheckIsScopedLeasedAndRequiresCurrentIdentity(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        var file=tmp.resolve("policy.json");
+        var key=uuid();
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of("tenants",Map.of(tenant,
+                Map.of("wetaskToken",key,"people",Map.of(other,Map.of("employeeId","worker7")))))));
+        var service=new WeTaskAccounts(devices,new EnterprisePolicy(file.toString(),json),db);
+        String auth="Bearer "+key;
+        try (var ignored=ActorContext.bind(other)) {
+            var req=enrol(devices.pairing(tenant,null).code());
+            var d=devices.pair(new Enrol(req.code(),req.name(),req.secret(),req.capabilities(),req.targets(),"CLI",true));
+            var id=d.deviceId();
+            assertThatThrownBy(()->service.checkAccount(tenant,id,Map.of())).isInstanceOf(AccessDeniedException.class);
+            devices.approve(tenant,id,d.fingerprint(),new Grants(true,false,false,0));
+            assertThat(service.checkAccount(tenant,id,Map.of()).state()).isEqualTo("CHECKING");
+            assertThatThrownBy(()->service.claim(tenant,"Bearer "+uuid())).isInstanceOf(AccessDeniedException.class);
+            var job=service.claim(tenant,auth);
+            assertThat(job.employeeId()).isEqualTo("worker7");
+            assertThat(service.claim(tenant,auth).leaseId()).isNull();
+            var wrong=new WeTaskAccounts.Receipt(job.leaseId(),"CONNECTED","different");
+            service.receipt(tenant,auth,wrong);
+            assertThatThrownBy(()->service.receipt(tenant,auth,wrong)).isInstanceOf(AccessDeniedException.class);
+            assertThat(service.checkAccount(tenant,id,Map.of()).state()).isEqualTo("MISMATCH");
+            db.update("update team_wetask_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
+            service.checkAccount(tenant,id,Map.of());
+            var second=service.claim(tenant,auth);
+            service.receipt(tenant,auth,new WeTaskAccounts.Receipt(second.leaseId(),"CONNECTED","worker7"));
+            assertThat(service.checkAccount(tenant,id,Map.of()).state()).isEqualTo("CONNECTED");
+            try (var otherActor=ActorContext.bind("default")) {
+                assertThatThrownBy(()->service.checkAccount(tenant,id,Map.of())).isInstanceOf(AccessDeniedException.class);
+            }
+            db.update("update team_wetask_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
+            service.checkAccount(tenant,id,Map.of());
+            var last=service.claim(tenant,auth);
+            devices.revoke(tenant,id);
+            assertThatThrownBy(()->service.receipt(tenant,auth,new WeTaskAccounts.Receipt(last.leaseId(),"CONNECTED","worker7")))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
     @Test void onePairSeparateGrantsAndImmediateRevocation() {
         try (var ignored=ActorContext.bind(other)) {
             var req=enrol(devices.pairing(tenant,null).code());

@@ -43,9 +43,12 @@ func Managed(ctx context.Context, path string, aliases []string, account string,
 		if err != nil {
 			return nil, err
 		}
+		if issue := accountIssue(raw); issue != nil {
+			return nil, issue
+		}
 		var response identity
 		if json.Unmarshal(raw, &response) != nil || response.Account == "" {
-			return nil, identityMismatch
+			return nil, ErrProtocol
 		}
 		c.cfg.ExpectedAccount = response.Account
 		if err := c.checkIdentity(raw); err != nil {

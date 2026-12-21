@@ -117,6 +117,8 @@ def main():
     if not __debug__ or not args.jar.is_file():
         parser.error("Build the backend first and run without -O")
     assert version("databuddy-teamops-bridge") == contract()["version"]
+    assert "check_account_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.check_account_once)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         secrets_pair = [secrets.token_urlsafe(32) for _ in range(2)]

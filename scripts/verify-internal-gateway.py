@@ -153,6 +153,10 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     for path in ("/ready?token=ignored", "/links?other=ignored", "/calendar"):
         wetask.call(path, expect=404)
     wetask.call("/claim", expect=404)
+    wetask.call("/account/claim", expect=404)
+    wetask.call("/account/claim?query=unexpected", {}, expect=404)
+    assert wetask.sdk(cert).check_account_once(lambda _: None) is False
+    wetask.call("/account/receipt", {"state": "UNAVAILABLE", "leaseId": "stale"}, expect=403)
     wetask.call("/ready", method="POST", expect=404)
     wetask.call("/internal/teamops/other/wetask/ready", expect=403, absolute=True)
     wetask.call("/links?size=0", expect=400)  # prove the query reaches the Java validator

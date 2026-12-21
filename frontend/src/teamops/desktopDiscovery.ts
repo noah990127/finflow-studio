@@ -1,7 +1,7 @@
 import type { DesktopDevice } from './welink'
 
 type Ready = { state: 'ready'; challenge: string; accountCheck: string; proof: string }
-type Paired = { state: 'paired'; proof: string; nonce: string }
+type Paired = { state: 'paired'; proof: string; nonce: string; accounts?: boolean }
 export type LocalDesktop = Ready | Paired
 
 const endpoint = 'http://127.0.0.1:47831/v1/'
@@ -26,12 +26,12 @@ export async function detectionBlocked() {
   return false
 }
 
-async function local(action: 'discover' | 'connect', nonce: string) {
+async function local(action: 'discover' | 'connect' | 'account', nonce: string) {
   if (!valid(nonce)) throw new Error('助手响应无效')
   const result = await fetch(endpoint + action, {
     method: 'POST', body: JSON.stringify(nonce), headers: { 'Content-Type': 'application/json' },
     credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store',
-    signal: AbortSignal.timeout(action === 'discover' ? 20000 : 5000),
+    signal: AbortSignal.timeout(action === 'connect' ? 5000 : 20000),
   })
   if (!result.ok) throw new Error('请重新打开桌面助手，再检测一次。')
   return result
@@ -43,7 +43,7 @@ export async function probe(): Promise<LocalDesktop | undefined> {
     const result = await local('discover', nonce)
     const data = await result.json()
     if (!valid(data.proof)) return
-    if (data.state === 'paired') return { state: 'paired', proof: data.proof, nonce }
+    if (data.state === 'paired') return { state: 'paired', proof: data.proof, nonce, accounts: data.accounts === 'v1' }
     if (data.state === 'ready' && valid(data.challenge) && valid(data.accountCheck)) {
       return { state: 'ready', challenge: data.challenge, accountCheck: data.accountCheck, proof: data.proof }
     }
@@ -63,4 +63,18 @@ export async function matchDesktop(local: LocalDesktop, devices: DesktopDevice[]
       : local.nonce + ':' + device.id + ':' + device.fingerprint
     if (await digest(input) === local.proof) return device
   }
+}
+
+export const linkStates = ['READY', 'MISMATCH', 'LOGIN_REQUIRED', 'CLI_MISSING', 'UNAVAILABLE'] as const
+export type LinkState = typeof linkStates[number] | 'LEGACY'
+export async function checkWeLink(item: DesktopDevice): Promise<LinkState> {
+  // Require fresh proof even after approval. The worker takes over discovery
+  // from the first-run console and may have a different protocol version.
+  if (!item.online || item.state !== 'ACTIVE') return 'UNAVAILABLE'
+  const peer = await probe()
+  if (peer?.state !== 'paired' || !await matchDesktop(peer, [item])) return 'UNAVAILABLE'
+  if (!peer.accounts) return 'LEGACY'
+  const key = await digest('welink:' + item.id + ':' + item.fingerprint)
+  const data = await (await local('account', key)).json()
+  return linkStates.find(value => value === data?.state) ?? 'UNAVAILABLE'
 }

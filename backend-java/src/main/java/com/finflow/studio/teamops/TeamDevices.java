@@ -112,7 +112,7 @@ public class TeamDevices {
         if (!accounts.allowsEmployee(directory.actor())) throw new AccessDeniedException("请使用本人公司账号登录后配对");
         return identity(tenant,directory.actor()).orElseThrow(TeamDirectory::denied);
     }
-    private boolean valid(Owner owner) {
+    boolean valid(Owner owner) {
         return enabled && identity(owner.tenant(),owner.actor()).filter(owner::equals).isPresent();
     }
     private void lock(String tenant) {
@@ -214,7 +214,7 @@ public class TeamDevices {
                     seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt(),d.meetingSource(),removed ? null : d.grants(),removed ? List.of() : d.capabilities());
         },owner.tenant(),owner.actor(),time(Instant.now()),owner.member(),owner.session());
     }
-    private Device lookup(String id, boolean lock) {
+    Device lookup(String id, boolean lock) {
         return db.query("select * from team_device where id=?"+(lock?" for update":""),(r,i)->device(r),id)
                 .stream().findFirst().orElse(null);
     }
@@ -334,6 +334,7 @@ public class TeamDevices {
     private void invalidate(String id) {
         db.update("update team_device set state='REVOKED',secret_hash='',targets='[]',browser_hash=null,browser_enabled=false where id=?",id);
         db.update("delete from team_device_binding where device_id=?",id);
+        db.update("delete from team_wetask_account where device_id=?",id);
         db.update("""
                 update team_device_job set state=case when kind='SEND' and state='RUNNING' then 'UNCERTAIN'
                   when state in ('RUNNING','QUEUED') then 'CANCELLED' else state end,
@@ -355,5 +356,6 @@ public class TeamDevices {
                 order by d.id limit 100 for update
                 """,String.class,now);
         for (var id:stale) { invalidate(id); signal(id,true); }
+        db.update("delete from team_wetask_account where expires_at<=?",now);
     }
 }

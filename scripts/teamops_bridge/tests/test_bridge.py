@@ -105,6 +105,23 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn(self.server.token.encode(), result.stdout + result.stderr)
         return result
 
+    def test_personal_account_checks_are_read_only_and_redacted(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        def fail(_):
+            raise RuntimeError("confidential detail")
+        for lookup, state in ((lambda _: "E001", "CONNECTED"), (lambda _: None, "LOGIN_REQUIRED"),
+                              (lambda _: "other", "MISMATCH"), (fail, "UNAVAILABLE")):
+            self.replies.extend([(200, dict(leaseId="lease", employeeId="E001")), (200, {"accepted": True})])
+            self.assertTrue(adapter.check_account_once(lookup))
+            receipt = dict(leaseId="lease", state=state)
+            if state == "CONNECTED":
+                receipt["verifiedEmployeeId"] = "E001"
+            self.assertEqual(self.calls[-2:], [("POST", PREFIX + "wetask/account/claim", {}),
+                                                 ("POST", PREFIX + "wetask/account/receipt", receipt)])
+        self.replies.append((200, {}))
+        self.assertFalse(adapter.check_account_once(fail))
+        self.assertNotIn("confidential detail", str(self.calls))
+
     def test_v1_keeps_worker_callbacks_and_input_fields_compatible(self):
         # New optional input fields are fine. Changing a required field or callback payload
         # breaks independently installed workers and needs a separate compatibility path.

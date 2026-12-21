@@ -100,7 +100,7 @@ func managedOptions(ctx context.Context, s store) (pairOptions, error) {
 	if err != nil {
 		return pairOptions{}, err
 	}
-	c, err := p.connector(ctx, "")
+	c, err := p.connectWithLogin(ctx, s, "")
 	if err != nil {
 		return pairOptions{}, err
 	}

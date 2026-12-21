@@ -266,7 +266,7 @@ func cliConfig(t *testing.T, action string) config {
 // Run the test binary itself as a native subprocess so stdin, fixed argv,
 // cancellation, exit status and environment isolation exercise the real runner.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && (os.Args[1] == "identity" || os.Args[1] == "list" || os.Args[1] == "import") {
+	if len(os.Args) == 2 && (os.Args[1] == "login" || os.Args[1] == "identity" || os.Args[1] == "list" || os.Args[1] == "import") {
 		os.Exit(runTestCLI(strings.ToUpper(os.Args[1]), "versioned"))
 	}
 	if len(os.Args) == 4 && os.Args[1] == "test-cli" {
@@ -283,6 +283,9 @@ func runTestCLI(op, action string) int {
 	}
 	if action == "versioned" && r.Protocol != "welink-cli/v1" {
 		return 9
+	}
+	if op == "LOGIN" && action == "versioned" && r.ExpectedAccount == "" && r.Text == "" {
+		return 0
 	}
 	if op == "IDENTITY" {
 		if r.ExpectedAccount != "" || r.Target != "" || r.Date != "" || r.MeetingID != "" || r.Text != "" {

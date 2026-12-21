@@ -79,12 +79,18 @@ func command(ctx context.Context, args []string) error {
 	}
 	op := args[0]
 	if op == "open-link" {
-		if len(args) != 2 || args[1] != "databuddy-assistant://open/" || enterpriseDigest == "" || !releasePattern.MatchString(updateStamp) || welink.CheckDesktop() != nil {
+		if len(args) != 2 || (args[1] != "databuddy-assistant://open/" && args[1] != "databuddy-assistant://welink/") || enterpriseDigest == "" || !releasePattern.MatchString(updateStamp) || welink.CheckDesktop() != nil {
 			return errInstallation
 		}
 		s, err := defaultStore()
 		if err != nil {
 			return err
+		}
+		if args[1] == "databuddy-assistant://welink/" {
+			if !desktopConsent("允许为 " + studioOrigin + " 核对本机 WeLink CLI 登录状态，并在需要时打开官方扫码窗口吗？请使用本人账号。") {
+				return errNoConsent
+			}
+			return s.signIn(ctx)
 		}
 		if s.running() {
 			return nil
