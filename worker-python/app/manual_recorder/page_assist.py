@@ -40,6 +40,7 @@ class PageAssist:
     def __init__(self, page, entry, handler, *, download_batch=None):
         self.download_batch = download_batch
         self.download_status = []
+        self.meeting = bool(download_batch and (download_batch.parent.parent/"meeting-demo").exists())
         self.page, self.entry, self.handler = page, entry, handler
         self.world = "nexus-" + secrets.token_hex(16)
         self.frame = None
@@ -79,7 +80,7 @@ class PageAssist:
 
     async def watch_downloads(self):
         while not self.page.is_closed():
-            records = [{"name": item["name"], "state": item.get("projectState", "pending")}
+            records = [{"name": item["name"], "state": item.get("projectState", "demo" if self.meeting else "pending")}
                        for item in downloads.items(self.download_batch)]
             if records != self.download_status:
                 self.download_status = records
@@ -134,6 +135,12 @@ class PageAssist:
             message = "请打开写信页。已经在写信页就直接填写。"
         if self.mode=="record" and self.note:
             message += "\n" + self.note
+        if self.meeting and not self.message:
+            message = {
+                "login": "确认已打开本场会议详情，登录后点「开始示范」。",
+                "record": "导出一份口水稿，下载完成后点「结束示范」。",
+                "confirm": "核对文件名。保存后会归档原稿，按同样的操作处理本批其他会议。",
+            }.get(self.mode, message)
         state = dict(mode=self.mode,title=title,message=message,buttons=buttons,
                      keys=list(self.fields),used=list(self.used),error=self.error,downloads=self.download_status,
                      filesPending=self.files_recorded < self.file_count)

@@ -15,6 +15,7 @@ async function request(path,body) {
   return result
 }
 async function handle(action,data) {
+  if(action==='meeting')return request('/meeting-export',data)
   if(action==='init'){
     if(job&&job!==data.taskId)throw Error('当前工作已切换')
     job=data.taskId

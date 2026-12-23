@@ -42,9 +42,9 @@
     const saved=files.filter(f=>f.state==='saved').length
     const failed=files.some(f=>f.state==='failed')
     const badge=shadow.querySelector('.download-badge')
-    if(badge)badge.textContent=failed?'文件保存失败':saved?'已保存到项目 '+saved+' 项':files.length?'正在保存到项目':''
+    if(badge)badge.textContent=failed?'文件保存失败':saved?'已保存到项目 '+saved+' 项':files.some(f=>f.state==='demo')?'已下载，待保存':files.length?'正在保存到项目':''
     downloadList.replaceChildren(...files.map(f=>{
-      const label=f.state==='saved'?'已保存到项目资料':f.state==='failed'?'保存失败，请在 Studio 点「重新保存文件」':'已下载，正在保存到项目'
+      const label=f.state==='demo'?'已下载，结束示范并保存后归档':f.state==='saved'?'已保存到项目资料':f.state==='failed'?'保存失败，请在 Studio 点「重新保存文件」':'已下载，正在保存到项目'
       return el('p',f.state==='failed'?'warn':'',label+' · '+f.name)
     }))
   }

@@ -845,3 +845,17 @@ async def test_direct_answer_does_not_invent_a_workflow_or_summary_tool(monkeypa
     assert result and result.completed and result.steps == []
     assert result.summary == answer
     assert result.public_summary == public_summary
+
+
+def test_project_meeting_context_reaches_new_chat_and_cli():
+    from app.agent.opencode_runtime import task_prompt
+    goal = "张三的采购接口进展怎么样了"
+    req = ContinuousAgentRequest(run_id="r", session_id="new", project_id="purchase", page="work",
+                                 goal=goal, gateway_url="http://localhost", gateway_token="test",
+                                 capabilities=[], observation={"meetingHistory": "财务未提供接口，剩余20小时"})
+    history = runtime._continuous_history(req)
+    assert history[-1]["content"].endswith(goal)
+    assert "剩余20小时" in history[-1]["content"] and "剩余20小时" in task_prompt(req)
+    req.observation.clear()
+    assert runtime._continuous_history(req) == [{"role":"user","content":goal}]
+    assert "剩余20小时" not in task_prompt(req)

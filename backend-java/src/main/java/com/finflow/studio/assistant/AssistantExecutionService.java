@@ -457,6 +457,7 @@ public class AssistantExecutionService {
             request.put("max_tool_calls", maxDynamicActions);
         }
         request.put("observation", Map.of("previousEffects", readEffects(run.id()),
+                "meetingHistory", MeetingHistory.context(jdbc,objectMapper,runtime.projectId(),runtime.goal()),
                 "browserTasks", browserAgent == null ? List.of() : browserAgent.conversationTasks(run.sessionId()),
                 "browserTaskGuidance", "browserTasks 是当前对话已有任务。继续、核对或固化时先用 browser.task_status 查询原 task_id；项目资源为空不代表浏览器未执行。不得为固化而重发或重新委派。若最新用户明确要求继续、恢复或核对，且原任务已终止、提交状态未知或已派发，调用 browser.verify_source(task_id) 启动真实只读核验，不要只重复查询旧记录；此工具不会再次提交。此前停止提交的要求仍约束提交行为，不应阻止当前用户明确要求的只读核对。原任务的成功状态不能用核验任务完成来替代。若当前用户明确选择补齐缺失业务结果，且原任务已结束、确认没有提交操作，可按正常授权补齐业务并重新形成完整结果；不要将此前仅整理记录的要求误认为本轮限制。执行成功与固化成功分别判断，工作结束后平台自动固化，校验失败会根据原记录自动修复；不得要求用户点击重新固化。NEEDS_REVIEW 表示自动修复仍受阻，应报告缺少的证据或具体问题。FINALIZING 表示后台整理中，不要登记失败，也不要反复重试。仅 savedProcedure.definitionId 证明已发布；校验仍失败时报告具体问题，不得声称数据已变化。",
                 "work", runtime.projectId() == null ? List.of() : agentWorks.list(runtime.projectId()).stream()

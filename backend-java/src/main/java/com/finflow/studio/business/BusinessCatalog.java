@@ -116,6 +116,17 @@ public class BusinessCatalog {
                 }
                 if(!targets.add(target))throw new IllegalArgumentException("同一资料只能登记一次分类");
             }
+            var assignments=new HashMap<String,String>();
+            for(var rule:body.rules())if(rule.resourceId()!=null)assignments.put(rule.resourceId(),rule.category());
+            jdbc.sql("select id,resource_id,category_id from meeting_input where project_id=:p")
+                .param("p",project).query((rs,i)->{
+                    var resource=rs.getString("resource_id");
+                    var old=rs.getString("category_id");
+                    var next=resource==null&&categoryIds.contains(old)?old:assignments.getOrDefault(resource,UNFILED.id());
+                    if(!old.equals(next))jdbc.sql("update meeting_input set category_id=:c where id=:i")
+                        .param("c",next).param("i",rs.getString("id")).update();
+                    return true;
+                }).list();
             var data=json.writeValueAsString(body.rules());var categoryData=json.writeValueAsString(configured);
             if(current.version()==0)jdbc.sql("insert into business_catalog(project_id,version,rules_json,categories_json) values(:p,1,:r,:c)").param("p",project).param("r",data).param("c",categoryData).update();
             else jdbc.sql("update business_catalog set version=version+1,rules_json=:r,categories_json=:c where project_id=:p").param("p",project).param("r",data).param("c",categoryData).update();

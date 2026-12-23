@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { prepareWeTaskRequest, weTaskInstructions } from '../domain/weTaskPrompt'
 import RunTokenUsage from "./RunTokenUsage.vue"
 import { useDraft } from '../composables/useDraft'
 import { toRef } from 'vue'
@@ -75,6 +76,32 @@ function focusShared() { void nextTick(() => composer.value?.focus()) }
 const assistant = useAssistantStore()
 useDraft(() => `assistant:${assistant.sessionProjectId}:${assistant.sessionId}`, toRef(assistant, 'input'))
 const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
+const meetingDraft = ref<{links:string; project:string; instructions:string} | null>(null)
+const meetingLinks = ref<HTMLTextAreaElement>()
+const meetingProject = ref<HTMLInputElement>()
+const meetingButton = ref<HTMLButtonElement>()
+const meetingError = ref('')
+const composerText = computed({
+  get: () => meetingDraft.value?.instructions ?? assistant.input,
+  set: (text: string) => {
+    if (meetingDraft.value) meetingDraft.value.instructions = text
+    else assistant.input = text
+  },
+})
+async function openMeetingPrompt() {
+  const instructions = [weTaskInstructions, assistant.input.trim()].filter(Boolean).join('\n\n')
+  meetingDraft.value = { links: '', project: '', instructions }
+  meetingError.value = ''
+  await nextTick()
+  meetingLinks.value?.focus()
+}
+async function closeMeetingPrompt() {
+  meetingDraft.value = null
+  await nextTick()
+  meetingButton.value?.focus()
+}
+watch([() => props.project?.id, () => props.shared, () => assistant.sessionId, () => assistant.currentRequest],
+  () => { meetingDraft.value = null })
 const creatingWork = ref(false)
 async function createWork() {
   if (!props.project || props.shared || creatingWork.value || controlsLocked.value || assistant.canInterrupt || assistant.stopping) return
@@ -229,6 +256,19 @@ function lastAssistant(turn: HistoryTurn) { return turn.assistant.at(-1) }
 function earlierAssistant(turn: HistoryTurn) { return turn.assistant.slice(0, -1) }
 function send() {
   if (!props.project || controlsLocked.value || assistant.stopping) return
+  if (meetingDraft.value) {
+    const {links, project, instructions} = meetingDraft.value
+    const request = prepareWeTaskRequest(links, project, instructions)
+    if (!request.text) {
+      meetingError.value = request.error ?? ''
+      if (request.field === 'project') meetingProject.value?.focus()
+      else meetingLinks.value?.focus()
+      return
+    }
+    meetingDraft.value = null
+    void assistant.send(props.project.id, request.text)
+    return
+  }
   const text = assistant.input.trim()
   if (!text) return
   void assistant.send(props.project.id, text)
@@ -319,12 +359,26 @@ onBeforeUnmount(() => {
     </template>
     <template v-else>
     <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, workflowReceipt?.message, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
-      <section v-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
+      <section v-if="meetingDraft" class="ux-surface meeting-prompt" aria-label="根据会议管理WeTask任务" @keydown.esc="closeMeetingPrompt">
+        <header>
+          <h2 class="ux-section-title">根据会议管理WeTask任务</h2>
+          <button type="button" @click="closeMeetingPrompt">返回</button>
+        </header>
+        <label>会议链接
+          <textarea ref="meetingLinks" v-model="meetingDraft.links" rows="3" placeholder="粘贴会议分享链接，多场会议每行一个" @input="meetingError = ''" />
+        </label>
+        <label>WeTask 项目名称
+          <input ref="meetingProject" v-model="meetingDraft.project" placeholder="例如，采购平台升级" maxlength="200" @input="meetingError = ''" @keydown.enter.prevent="composer?.focus()" />
+        </label>
+        <p v-if="meetingError" role="alert">{{ meetingError }}</p>
+        <p>在下方修改处理要求后发送。系统会先列出变更，暂不支持的操作会标为待办。</p>
+      </section>
+      <section v-else-if="!assistant.currentRequest && !assistant.history.length" class="assistant-empty">
         <span><Sparkles :size="21"/></span>
-        <strong>今天想完成什么？</strong><p class="first-work-guide">先在项目中添加资料，再说明希望得到的结果。提交后可查看工作进展，成果会保存在工作区。</p>
+        <strong>今天想完成什么？</strong><p class="first-work-guide">直接描述你的需求，或选择一个常用模板开始。</p>
         <div class="prompt-suggestions">
           <button type="button" @click="assistant.input = '梳理当前项目的内容，列出已有资料、缺失信息和可以开始的任务。先不要执行外部操作。'">梳理项目资料</button>
-          <button type="button" @click="assistant.input = '根据我上传的资料生成一页摘要，注明关键结论的来源；资料不足时先说明缺什么。'">生成资料摘要</button>
+          <button type="button" ref="meetingButton" @click="openMeetingPrompt">根据会议管理WeTask任务</button>
           <button type="button" @click="assistant.input = '根据当前项目的业务资料进行完整的业务知识建模，识别业务对象、角色职责、业务规则、状态、数据关系和流程分支，输出业务流程图、业务缺口报告、业务梳理报告三个 Markdown 文件。所有结论须有原文依据，未明确的业务规则标记为待确认，不自行假设。'">业务知识建模</button>
         </div>
       </section>
@@ -397,7 +451,25 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <RunTokenUsage turn v-if="!shared && project && assistant.sessionId && assistant.run" :project="project.id" :session="assistant.sessionId" :run="assistant.run.id" :live="assistant.canInterrupt"/>
-    <AgentComposer :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+    <AgentComposer :class="{ 'meeting-composer': meetingDraft }" :context-label="meetingDraft ? '处理要求 · 可编辑' : contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="composerText" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
     </template>
   </aside>
 </template>
+
+<style scoped>
+.assistant-empty .prompt-suggestions button, .assistant-empty .first-work-guide { font-size:var(--font-body); line-height:1.5 }
+.assistant-drawer .meeting-composer :deep(textarea) {
+  min-height:min(264px, 32dvh);
+  max-height:min(264px, 32dvh);
+  font-size:var(--font-control);
+  line-height:1.5;
+}
+.meeting-prompt { display:grid; gap:16px; min-width:0; text-align:left }
+.meeting-prompt header { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.meeting-prompt button { min-height:36px; border:0; background:transparent; color:var(--blue-700); cursor:pointer; white-space:nowrap }
+.meeting-prompt label { display:grid; gap:6px; min-width:0; font-weight:500 }
+.meeting-prompt :is(input,textarea) { width:100%; min-width:0; box-sizing:border-box; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font-weight:400; color:var(--text-strong); background:white; resize:vertical }
+.meeting-prompt :is(input,textarea):focus { outline:1px solid var(--blue-700); box-shadow:var(--focus-ring) }
+.meeting-prompt p { margin:0; color:var(--text-body) }
+.meeting-prompt [role=alert] { color:#a23c18 }
+</style>

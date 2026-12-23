@@ -3,6 +3,7 @@ import AccountSettings from '../components/AccountSettings.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
+import MeetingWorkflow from '../components/MeetingWorkflow.vue'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
 import LibraryEntryView from '../components/LibraryEntryView.vue'
@@ -24,7 +25,7 @@ import { useAssistantStore } from '../stores/assistant'
 import { ElMessageBox } from 'element-plus'
 import { workSharing, type WorkShareState, type WorkShareLink } from '../api/workSharing'
 
-type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
+type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser' | 'meetings'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
 type UiRoot = 'DATA' | 'KNOWLEDGE' | 'OUTPUT'
 type SourceFilter = 'ALL' | 'FILE' | 'DATABASE' | 'API' | 'WEB' | 'OUTPUT'
 type PasteFormat = 'AUTO' | 'CSV' | 'TSV' | 'MARKDOWN_TABLE' | 'JSON' | 'TEXT'
@@ -165,7 +166,13 @@ const canvasWorkId = computed(() => {
   if (active && !sharedActive.value) return active.sessionId
   return selectedWorkId.value
 })
+function openMeetings(){
+  if(sharedActive.value)return
+  openTab({id:'meetings',title:'会议跟进',kind:'meetings'})
+  navigationOpen.value=false
+}
 const workflowOptions = computed(() => [
+  ...(!sharedActive.value ? [{key:'meetings',title:'会议跟进',status:'常用工作流'}] : []),
   ...(showPersonalWork.value ? works.value.map(work => ({
     key: 'work:' + work.sessionId, title: work.title || work.stages.at(-1)?.title || '未命名工作',
     status: workStatusLabels[workStatus(work)] ?? work.status,
@@ -173,6 +180,7 @@ const workflowOptions = computed(() => [
   ...sharedFlows.value.map(flow => ({ key: 'share:' + flow.id, title: flow.title + ' · ' + sharedLabel(flow), status: '' })),
 ])
 const workflowKey = computed(() => {
+  if(activeTabId.value==='meetings' && !sharedActive.value)return 'meetings'
   if (sharedSourceId.value || activeTabId.value !== 'home') return ''
   if (sharedActive.value) return 'share:' + sharedSelection.value
   const id = canvasWorkId.value || works.value[0]?.sessionId
@@ -184,6 +192,7 @@ function chooseWorkflow(event: Event) {
   const select = event.currentTarget as HTMLSelectElement
   const key = select.value
   select.value = workflowKey.value
+  if(key==='meetings')return openMeetings()
   if (key.startsWith('share:')) openSharedFlow(key.slice(6))
   else if (key.startsWith('work:')) void selectWork(key.slice(5))
 }
@@ -870,6 +879,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <BrowserLiveView v-else-if="activeTab?.kind === 'browser' && activeTab.taskId" :key="activeTab.taskId" :task-id="activeTab.taskId" @ended="browserViewEnded" />
         <DataView v-else-if="activeTab?.kind === 'data'" :project="project" />
         <ResourceWorkbench v-else-if="activeTab?.resource && activeTab.resource.resourceType !== 'WEB_URL'" :key="`${activeTab.resource.id}-${activeTab.resource.currentVersion}`" :resource="activeTab.resource" :location="resourceLocator(activeTab.resource)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
+        <MeetingWorkflow :resources="(workspace?.resources??[]).filter(f=>!internalFiles.has(f.id))" :session-id="assistant.sessionId" v-if="!sharedActive && project && tabs.some(t=>t.kind==='meetings')" v-show="activeTabId==='meetings'" :key="project.id" :project-id="project.id" @changed="refreshLibrary" />
         <ResourceWorkbench v-for="tab in openWebTabs" v-show="!loading && !loadingWorkspace && !error && activeTabId === tab.id" :key="tab.id" :resource="tab.resource!" :location="resourceLocator(tab.resource!)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
       </section>
     </main>

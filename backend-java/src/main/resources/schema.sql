@@ -1045,3 +1045,16 @@ create table if not exists business_projection_file (
     file_version integer not null,
     primary key (object_id, view_key)
 );
+
+create table if not exists meeting_input (
+ id varchar(36) primary key, project_id varchar(64) not null references project(id) on delete cascade,
+ category_id varchar(64) not null, source_key varchar(80) not null, source_url text not null,
+ resource_id varchar(64) references file_resource(id) on delete cascade, file_version integer not null default 0,
+ updated_at timestamp with time zone not null,
+ unique(project_id, source_key)
+);
+create table if not exists meeting_revision (
+ meeting_id varchar(36) not null references meeting_input(id) on delete cascade,
+ file_version integer not null, meeting_day varchar(10) not null, analysis_json text not null,
+ primary key(meeting_id,file_version)
+);

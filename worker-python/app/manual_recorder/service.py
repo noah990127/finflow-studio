@@ -292,7 +292,10 @@ async def start_preparation(id):
     b=browsers.setdefault(id,Codegen(folder(r),r["url"]))
     for name in ("page-request.json","guide-error","guided-ui"):
         (folder(r)/name).unlink(missing_ok=True)
-    if r.get("guidedTask"):(folder(r)/"guided-ui").touch(mode=0o600)
+    if r.get("guidedTask"):
+        (folder(r)/"guided-ui").touch(mode=0o600)
+        if r.get("binding",{}).get("workflowId","").startswith("meetings-"):
+            (folder(r)/"meeting-demo").touch(mode=0o600)
     r.pop("pageDecision",None)
     downloads.new_batch(folder(r))
     try:b.start(record=False)
@@ -663,6 +666,9 @@ async def guided_bridge():
     html=(Path(__file__).parent/"guided.html").read_text()
     return HTMLResponse(html.replace("__RECORDER_TOKEN__",TOKEN).replace("__STUDIO_ORIGINS__",json.dumps(origins)),
                         headers={"Content-Security-Policy":"frame-ancestors "+" ".join(origins)})
+
+from . import meeting_export
+meeting_export.install(app,ROOT,records,folder)
 
 class GuidedStart(Create):
     taskId:uuid.UUID
