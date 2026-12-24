@@ -83,6 +83,8 @@ def verify(browser, dist, port, passwords, screenshots):
     lead.keyboard.press("Escape")
     expect(drawer).not_to_be_visible()
     assert len(admin.call(root + "/directory")["projects"]) == 1
+    # Element Plus can hide the drawer before the overlay's exit transition ends.
+    expect(lead.locator(".el-overlay:visible")).to_have_count(0)
     lead.keyboard.press("Control+k")
     first = lead.get_by_label("查找团队工作")
     first.fill("绑定WeTask")

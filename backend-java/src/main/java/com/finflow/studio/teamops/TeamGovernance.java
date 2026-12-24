@@ -17,7 +17,7 @@ import java.util.*;
 /** Admission and accounting for server-selected TeamOps capabilities only. Does not grant domain permissions. */
 @Service
 public class TeamGovernance {
-    public static final String ROUTE = "assistant.route", MEETING = "meeting.summarize", INTAKE = "task.extract",
+    public static final String CHAT = "assistant.chat", ROUTE = "assistant.route", MEETING = "meeting.summarize", INTAKE = "task.extract",
             DECISION = "decision.propose", EXECUTION = "execution.plan", PROGRESS = "progress.assess";
     static final class Blocked extends IllegalStateException {
         Blocked(String message) { super(message); }
@@ -43,6 +43,7 @@ public class TeamGovernance {
         known.put(EXECUTION, new Agent(EXECUTION, "项目规划", true));
         known.put(PROGRESS, new Agent(PROGRESS, "进展评估与成果初稿", true));
         for (var tool : TeamTools.TOOLS) known.put(tool.name(), new Agent(tool.name(), tool.description(), false));
+        known.put(CHAT, new Agent(CHAT, "团队对话 Agent（按每次模型调用计量）", true));
         known.put(ROUTE, new Agent(ROUTE, "工作助手问题识别", true));
         AGENTS = Collections.unmodifiableMap(known);
     }

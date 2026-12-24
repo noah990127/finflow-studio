@@ -7,7 +7,10 @@ import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
 import { followup, meetingLookup, teamInvite } from './assistantQuery'
 import TeamPublications from './TeamPublications.vue'
-import { post } from './api'
+import { get, post } from './api'
+import AgentConversation from './AgentConversation.vue'
+import { offerPersonalDraft } from './agentHandoff'
+import { directQuestion } from './teamAgent'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
@@ -15,12 +18,27 @@ const props = defineProps<{ actor: string; directory: Directory; scope: Record<s
 const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
-const mode = ref<BriefMode>('auto')
+const mode = ref<BriefMode | 'agent'>('auto')
+const agent = ref<InstanceType<typeof AgentConversation>>()
+const editor = ref<HTMLInputElement>()
+const available = ref(false)
+const running = ref(false)
+const capability = get<{available:boolean}>(props.directory.tenant.id,'/assistant').then(r => available.value = r.available).catch(() => false)
+function resetDialog() {
+  agent.value?.reset()
+  clear()
+}
+function converse(text: string) {
+  const previous = !answer.value || answer.value.meetings || answer.value.projects || answer.value.filter === 'PROJECT_GUIDE' || question.value === text ? '' : question.value
+  clear()
+  prompt.value = ''
+  agent.value?.submit(text,previous)
+}
 const shortcuts = computed(() => actionsFor(props.directory, !!props.admin))
 const shortcut = computed(() => mode.value === 'auto' && !props.scope.projectId && !props.scope.owner && !props.scope.unitId
   && !/^(?:我|本人)的会议[?？。]*$/.test(prompt.value.trim())
   ? shortcutFor(prompt.value, shortcuts.value) : undefined)
-const draft = computed(() => !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
+const draft = computed(() => mode.value !== 'agent' && !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
 const inferred = computed(() => draft.value ? draftScope(props.directory, prompt.value, props.scope) : {})
 const copyMessage = ref('')
 const manualText = ref('')
@@ -55,12 +73,12 @@ defineExpose({
     }
   },
 })
-watch(() => props.scope, clear, { deep: true })
+watch(() => props.scope, resetDialog, { deep: true })
 watch(() => props.revision, () => {
   if (answer.value && !asking.value && !inferredByModel.value && !answer.value.meetings && !answer.value.projects && !['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.value.filter))
     void run(question.value, true, true)
 })
-watch(() => props.canCreate, allowed => { if (!allowed) mode.value = 'auto' })
+watch(() => props.canCreate, allowed => { if (!allowed && mode.value === 'draft') mode.value = 'auto' })
 watch(answer, () => { copyMessage.value = manualText.value = '' })
 
 async function copyReport() {
@@ -82,7 +100,8 @@ async function copyReport() {
     copyField.value?.select()
   }
 }
-function submit() {
+async function submit() {
+  if (asking.value || running.value) return
   if (mode.value === 'auto') {
     const seed = teamInvite(prompt.value)
     if (seed || prompt.value.trim() === '按工号添加') {
@@ -97,7 +116,18 @@ function submit() {
       return
     }
   }
-  if (!shortcut.value) return run(prompt.value)
+  if (!shortcut.value) {
+    const text = prompt.value.trim()
+    if (!text) return
+    const version = sequence
+    const ready = available.value || await capability
+    if (version !== sequence || text !== prompt.value.trim() || running.value || asking.value) return
+    const related = !!answer.value?.meetings && followup(text,true) !== text ||
+      answer.value?.filter === 'WETASK_PROJECTS' && /绑定|关联/.test(text)
+    if (ready && (mode.value === 'agent' || mode.value === 'auto' && !draft.value && !related &&
+        !reportRequest(text) && !asksForMyDecisions(text) && !directQuestion(text))) return converse(text)
+    return run(text)
+  }
   emit('shortcut', { action: shortcut.value.action })
   clear()
   prompt.value = ''
@@ -134,7 +164,7 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
     emit('decisions')
     return
   }
-  if (!refresh) clear()
+  if (!refresh) resetDialog()
   const version = sequence
   asking.value = true
   if (!refresh) {
@@ -159,23 +189,24 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
 
 <template>
   <div class="brief">
-    <form @submit.prevent="submit" :aria-busy="asking">
+    <form @submit.prevent="submit" :aria-busy="asking || running">
       <Sparkles :size="19" aria-hidden="true"/>
-      <select v-if="canCreate" v-model="mode" aria-label="工作助手模式" @change="clear">
+      <select v-if="canCreate || available" v-model="mode" aria-label="工作助手模式" @change="resetDialog">
         <option value="auto">自动识别</option>
-        <option value="query">查询</option>
-        <option value="draft">拟任务</option>
+        <option v-if="available" value="agent">Agent</option>
+        <option value="query">直接查询</option>
+        <option v-if="canCreate" value="draft">拟任务</option>
       </select>
-      <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
+      <input ref="editor" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
-      <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
+        :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '问问题、做分析、写草稿…' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
+      <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
         <X :size="15"/>
       </button>
-      <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking">
+      <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
         <ArrowRight :size="17"/>
       </button>
-      <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || !prompt.trim()">
+      <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || running || !prompt.trim()">
         <ArrowRight :size="17"/>
       </button>
     </form>
@@ -193,6 +224,9 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
       <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
       <slot />
     </div>
+    <AgentConversation ref="agent" :directory="directory" :scope="scope" :can-create="canCreate"
+      @focus="editor?.focus()" @personal="offerPersonalDraft(actor,$event)" @busy="running = $event" @open="emit('open',$event)"
+      @draft="emit('create',$event,draftScope(directory,$event,scope))" @direct="run($event,true)"/>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>
     <div v-if="asking && !answer" class="team-box team-empty" role="status">正在查询你有权查看的信息…</div>
     <section v-if="answer" ref="response" class="team-box response" aria-live="polite">
@@ -205,10 +239,14 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
         @device="emit('shortcut',{action:'device'})" @meetings="emit('shortcut',{action:'meetings'})"/>
       <ProjectAnswer v-else-if="answer.projects" :tenant="directory.tenant.id" :result="answer.projects" :summary="answer.answer"/>
       <p v-else>{{ answer.answer }}</p>
-      <div v-if="answer.filter === 'ASK_AI'">
+      <div v-if="available && mode === 'auto' && !answer.meetings && !answer.projects && !['PROJECT_GUIDE'].includes(answer.filter)">
+        <button type="button" class="team-link" @click="converse(question)">交给 Agent 分析</button>
+      </div>
+      <div v-else-if="answer.filter === 'ASK_AI'">
         <button type="button" class="team-link" @click="run(question,true,false,true)">让 AI 理解这句话</button>
         <p class="ux-caption">仅将脱敏后的问题交给已配置的模型选择查询工具。</p>
       </div>
+      <p v-if="!available && answer.filter === 'GUIDE'" class="ux-caption">当前仅能直接查询。请管理员检查团队执行模型和对话权限。</p>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
         <details v-if="answer.sources.length">
@@ -220,7 +258,8 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
         <button v-if="isReport" type="button" class="team-link" @click="copyReport">
           <Copy :size="15"/>复制简报
         </button>
-        <button v-if="answer.filter === 'GUIDE' || answer.filter === 'ASK_AI'" type="button" class="team-link" @click="run('今天有哪些会议',true)">查今天的会议</button>
+        <button v-if="['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.filter)" type="button" class="team-link"
+          @click="offerPersonalDraft(actor,question)">转到个人 Agent 处理</button>
         <button v-if="answer.filter === 'GUIDE' || answer.filter === 'ASK_AI'" type="button" class="team-link" @click="run('我有哪些 WeTask 项目',true)">查我的 WeTask 项目</button>
         <button v-if="answer.filter === 'PROJECT_GUIDE'" type="button" class="team-link" @click="run('我有哪些项目',true)">查看我的工作台项目</button>
         <button v-if="answer.filter === 'WETASK_PROJECTS' && directory.managedProjects.length" type="button" class="team-link" @click="emit('shortcut',{action:'connect'})">管理项目连接</button>

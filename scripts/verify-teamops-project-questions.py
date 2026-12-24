@@ -85,10 +85,19 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
             expect(page.locator("main h1")).to_have_text("项目")
             assert "project="+project in page.url
             expect(page.locator("main")).to_contain_text("验收项目")
-            page.goto("/#/")
-            panel = page.locator(".project-manager-panel")
-            panel.get_by_label("个人工作目标", exact=True).fill("只读项目查询")
-            button(panel, "准备草稿").click()
+            button(nav,"首页").click()
+            prompt.fill("写一段节日寄语")
+            prompt.press("Enter")
+            button(page, "转到个人 Agent 处理").click()
+            draft = page.get_by_role("dialog", name="转到个人 Agent 处理")
+            field = draft.get_by_label("来自团队工作台的问题")
+            expect(field).to_have_value("写一段节日寄语")
+            assert "寄语" not in page.url
+            field.fill("")
+            expect(button(draft, "准备个人草稿")).to_be_disabled()
+            field.fill("只读项目查询")
+            button(draft, "准备个人草稿").click()
+            expect(draft).not_to_be_visible(timeout=15000)
             composer = page.get_by_label("向 Agent 发送消息", exact=True)
             expect(composer).to_have_value("只读项目查询", timeout=15000)
             writes = []

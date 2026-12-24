@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AccountSettings from '../components/AccountSettings.vue'
+import { takePersonalDraft } from '../teamops/agentHandoff'
 import PersonalInbox from '../teamops/PersonalInbox.vue'
 import { get as teamGet, write as teamWrite } from '../teamops/api'
 import { linkedTask, linkSession, personalPrompt, suggestedMethod, withStages, withMethod, type TaskRef } from '../teamops/personal'
@@ -323,6 +324,13 @@ watch(() => props.project?.id, () => { showInternalFiles.value = false })
 watch(showInternalFiles, () => { selectedResources.value = [] })
 const projectManagerOpen = ref(false), projectFormOpen = ref(false), editingProjectId = ref(''), projectName = ref(''), projectDescription = ref(''), savingProject = ref(false)
 const firstGoal = ref(''), firstProject = ref('')
+const fromTeam = ref(takePersonalDraft(props.account))
+const draftReview = ref(!!fromTeam.value)
+async function openPersonalDraft() {
+  if (hasPersonalDraft.value || !fromTeam.value.trim()) return
+  await preparePersonal({goal:fromTeam.value.trim()})
+  if (assistant.input === fromTeam.value.trim() && !personalIssue.value) draftReview.value = false
+}
 const openingDraft = ref(false), personalIssue = ref('')
 const hasPersonalDraft = computed(() => assistant.sessionProjectId === props.project?.id && !!assistant.input.trim())
 const starterMaterials = computed(() => availableMaterials(props.project?.id ?? '', workspace.value?.resources ?? [], internalFiles.value, true))
@@ -1004,6 +1012,18 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 <template>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
     :outputs="personalOutputs" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
+  <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
+    width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
+    :close-on-press-escape="!openingDraft" @close="draftReview = false; fromTeam = ''">
+    <div class="personal-draft ux-surface">
+      <p>仅带入你输入的问题。{{ project ? '在「' + project.name + '」准备草稿' : '将创建个人空间' }}，手动发送后才会执行。可在个人助手中选择 AI 成员或添加资料。</p>
+      <textarea v-model="fromTeam" aria-label="来自团队工作台的问题" rows="5" class="team-input" maxlength="2000" :disabled="openingDraft"/>
+      <p v-if="hasPersonalDraft && !openingDraft" role="alert">个人助手已有草稿，请先复制问题，再回到草稿中追加。</p>
+      <p v-if="personalIssue || error" role="alert">{{ personalIssue || error }}</p>
+      <button class="team-btn primary" type="button" :disabled="loading || openingDraft || hasPersonalDraft || !fromTeam.trim() || !!error"
+        @click="openPersonalDraft">准备个人草稿</button>
+    </div>
+  </el-dialog>
   <el-dialog v-if="handoff" :model-value="true" title="交给个人 Agent" width="min(500px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!startingAgentWork" :show-close="!startingAgentWork" @close="handoff = undefined">
     <div class="personal-draft">

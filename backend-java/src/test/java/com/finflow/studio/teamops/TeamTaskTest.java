@@ -83,6 +83,52 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void agentUsesAuthorizedToolsAndLocalReferences(@Autowired TeamAgent agent) {
+        var created=tasks.create(tenant,input(true,key())).task();
+        assertThat(TeamAnalysis.initialTaskFilter("查一下当前还没完成的任务，给我一份简短的建议。")).isEqualTo("OPEN");
+        assertThat(TeamAnalysis.initialTaskFilter("不要查询逾期任务，写一个模板")).isEmpty();
+        var question=new TeamAgent.Request("按任务拆解工作",List.of(new TeamAgent.Exchange("先做什么","查风险")),project,"","",false,true);
+        var turn=agent.new Turn(tenant,question);
+        turn.read(new TeamAgent.Step(TeamAgent.Action.TASKS,"OPEN"));
+        turn.read(new TeamAgent.Step(TeamAgent.Action.DETAIL,"1"));
+        turn.read(new TeamAgent.Step(TeamAgent.Action.STAGES,"1"));
+        assertThat(turn.evidence()).hasSize(3);
+        assertThat(turn.evidence().getFirst().sources().getFirst().id()).isEqualTo(created.id);
+        assertThat(turn.evidence().get(1).summary()).contains("数据一致").doesNotContain(staff,manager,created.id);
+        assertThatThrownBy(()->turn.read(new TeamAgent.Step(TeamAgent.Action.WEEK,""))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->agent.new Turn(tenant,question).read(new TeamAgent.Step(TeamAgent.Action.DETAIL,created.id)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->agent.new Turn(tenant,question).read(new TeamAgent.Step(TeamAgent.Action.GOALS,"")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->agent.new Turn(tenant,new TeamAgent.Request("查询",null,"","","",false,false)))
+                .isInstanceOf(AccessDeniedException.class);
+        var revoked=agent.new Turn(tenant,question);
+        db.update("update team_member set version=version+1 where tenant_id=? and username='default'",tenant);
+        assertThatThrownBy(()->revoked.read(new TeamAgent.Step(TeamAgent.Action.TASKS,"ALL"))).isInstanceOf(AccessDeniedException.class);
+        try(var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->agent.new Turn(tenant,question)).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThat(list("ALL").total()).isEqualTo(1);
+        assertThat(agent.capability(tenant)).containsEntry("available",false);
+    }
+
+    @Test void agentOnlyAcceptsBoundedReadActionsAndUsesExistingTools(@Autowired TeamAgent agent) {
+        var question=new TeamAgent.Request("帮我分析",List.of(),"","","",false,true);
+        for (var blocked:List.of(Map.of("action","task.create_draft","input","写入"), Map.of("action","SEND","input","邮件"),
+                Map.of("action","TASKS","input","OPEN","owner",staff),Map.of("action","ANSWER","input",""))) {
+            assertThatThrownBy(()->TeamAgent.parse(json.valueToTree(blocked))).isInstanceOf(IllegalArgumentException.class);
+        }
+        for (var name:List.of("WEEK","TODAY","GOALS","MEETINGS","DECISIONS","PROJECTS","METHODS","SEARCH")) {
+            var turn=agent.new Turn(tenant,question);
+            var step=TeamAgent.parse(json.valueToTree(Map.of("action",name,"input",
+                    name.equals("MEETINGS")?"今天":name.equals("SEARCH")?"报表":"")));
+            turn.read(step);
+            assertThat(turn.evidence()).hasSize(1);
+            assertThatThrownBy(()->turn.read(step)).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThat(list("ALL").total()).isZero();
+    }
+
     @Test void projectQueriesKeepLocalRolesSeparateFromVerifiedPersonalProjects(@Autowired TeamDirectory directory,
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
         var path=tmp.resolve("policy.json");

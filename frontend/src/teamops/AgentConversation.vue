@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { askAgent, type Source, type Turn } from './teamAgent'
+import { namesOf, statusLabels, riskLabels } from './labels'
+import type { Directory } from './types'
+
+const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean }>()
+const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [] }>()
+const names = computed(() => namesOf(props.directory))
+const history = shallowRef<Turn[]>([])
+const viewport = ref<HTMLElement>()
+const waiting = ref('')
+const progress = ref('')
+const issue = ref('')
+const enabled = ref(false)
+let active: AbortController | undefined
+function readable(summary: string) {
+  return summary.replace(/\b([A-Z_]{3,})\b/g, value => statusLabels[value] || riskLabels[value] || value)
+    .replace(/(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/g,'$1 $2')
+}
+function link(s: Source) {
+  return '#/team?' + new URLSearchParams({tenant: props.directory.tenant.id, [s.kind]:s.id})
+}
+function stop() {
+  active?.abort()
+  active = undefined
+  emit('busy',false)
+  progress.value = ''
+}
+function reset() {
+  stop()
+  enabled.value = false
+  waiting.value = issue.value = ''
+  history.value = []
+}
+watch(() => [props.directory.tenant.id,props.scope],reset,{deep:true})
+onBeforeUnmount(stop)
+function reveal() {
+  void nextTick(() => { if (viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight })
+}
+function submit(text: string, previous = '') {
+  stop()
+  if (previous) history.value = [{type:'answer', question:previous, text:'此前直接查询，需重新查询最新数据。', evidence:[]}]
+  waiting.value = text
+  issue.value = ''
+  if (enabled.value) void send()
+  reveal()
+}
+function direct() {
+  const text = waiting.value
+  reset()
+  emit('direct',text)
+}
+async function send() {
+  if (active || !waiting.value) return
+  enabled.value = true
+  issue.value = ''
+  emit('busy',true)
+  const ctl = active = new AbortController()
+  const question = waiting.value
+  progress.value = '正在连接团队助手'
+  try {
+    const result = await askAgent(props.directory.tenant.id, props.scope, question, history.value, ctl.signal,
+      label => { if (!ctl.signal.aborted) progress.value = label })
+    if (ctl.signal.aborted) return
+    history.value = [...history.value.slice(-9), { ...result, question }]
+    waiting.value = ''
+    reveal()
+  } catch (e) {
+    if (!ctl.signal.aborted) issue.value = e instanceof Error && e.name === 'Error' ? e.message : '连接中断，请重试或使用直接查询。'
+  } finally {
+    if (active === ctl) { stop(); emit('focus') }
+  }
+}
+defineExpose({ reset, submit, stop })
+</script>
+
+<template>
+  <section v-if="waiting || history.length" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
+    <header>
+      <strong>团队助手</strong>
+      <span class="ux-caption">仅本页 · 不会自动派发或发送</span>
+      <button type="button" class="team-link" @click="reset(); emit('focus')">新对话</button>
+    </header>
+    <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
+      <article v-for="(turn, i) in history" :key="i">
+        <p class="question">{{ turn.question }}</p>
+        <p class="reply">{{ turn.text }}</p>
+        <details v-if="turn.evidence.length">
+          <summary>查看依据 · {{ turn.evidence.map(e=>e.label).join('、') }}</summary>
+          <div v-for="(item,n) in turn.evidence" :key="n" class="source">
+            <strong>{{ item.label }}</strong>
+            <p>{{ readable(item.summary) }}</p>
+            <template v-for="s in item.sources" :key="s.id">
+              <button v-if="s.kind === 'task'" type="button" class="team-link" @click="emit('open',s.id)">
+                {{ s.title }} · {{ names.person(s.owner) }}
+              </button>
+              <a v-else :href="link(s)" class="team-link">{{ s.title }}</a>
+            </template>
+          </div>
+        </details>
+        <footer v-if="i === history.length-1 && !waiting">
+          <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
+            @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
+          <button class="team-link" type="button" title="仅带入你输入的问题，不包含团队数据和回答" @click="emit('personal',turn.question)">转到个人 Agent 处理</button>
+        </footer>
+        <span v-if="turn.type === 'ask'" class="ux-caption">在上方继续补充即可</span>
+      </article>
+      <p v-if="waiting" class="question">{{ waiting }}</p>
+    </div>
+    <p v-if="waiting && !enabled">允许本次对话使用组织批准的模型？将发送脱敏后的问题、最近四轮对话和有权限的工作摘要。可随时点「新对话」清除。</p>
+    <p v-if="issue" role="alert" class="team-alert">{{ issue }}</p>
+    <footer v-if="waiting">
+      <template v-if="progress">
+        <span role="status">{{ progress }}…</span>
+        <button class="team-link" type="button" @click="stop(); issue='已停止等待，正在进行的模型调用可能仍会计费。'">停止</button>
+      </template>
+      <template v-else>
+        <button class="team-link" type="button" @click="send">{{ enabled ? '重试' : '允许并继续' }}</button>
+        <button class="team-link" type="button" @click="direct">仅直接查询</button>
+        <button class="team-link" type="button" @click="emit('personal',waiting)">转到个人 Agent 处理</button>
+      </template>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.conversation { padding: 16px; margin-top:12px; overflow-wrap:anywhere; min-width:0; }
+header, footer { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; }
+header button { margin-left:auto; }
+.turns { max-height:min(54vh,620px); overflow:auto; scrollbar-gutter:stable; }
+article { padding:8px 0; }
+p { white-space:pre-wrap; margin:8px 0; }
+.question { margin-left:auto; width:fit-content; max-width:92%; background:#eef4ff; padding:8px 12px; border-radius:12px; }
+.reply { line-height:1.65; }
+summary { color:#485f7e; cursor:pointer; padding-block:6px; }
+.source { border-left:2px solid #dce5f4; padding-left:12px; margin-block:10px; }
+.team-link { min-height:36px; white-space:normal; text-align:left; overflow-wrap:anywhere; }
+.source .team-link { display:block; max-width:100%; }
+</style>

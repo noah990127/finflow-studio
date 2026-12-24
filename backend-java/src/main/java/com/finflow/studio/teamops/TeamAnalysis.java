@@ -111,6 +111,16 @@ public class TeamAnalysis {
             new Intent("OPEN","未结","还有多少"),
             new Intent("ALL","全部任务","进度|进展|概况|概览|情况|多少|汇报|任务|工作|报告|总结|汇总|负荷|负载"));
 
+    // An explicit, narrow request can supply the agent's first observation without a routing round trip.
+    static String initialTaskFilter(String q) {
+        if (!q.matches("(?s).*(查|看看|列出|分析|梳理|盘点|有哪些|汇总).*任务.*")
+                || q.matches("(?s).*(别查|不用|不要|无需|示例|举例|模拟|模板|假设|如何查询|怎么查).*")) return "";
+        try {
+            var match=intent(q);
+            return match==null || match.filter.equals("ALL") ? "" : match.filter;
+        } catch (IllegalArgumentException ambiguous) { return ""; }
+    }
+
     private static Intent intent(String q) {
         boolean today = q.contains("今天") || q.contains("今日");
         boolean yesterday = q.contains("昨天") || q.contains("昨日");
