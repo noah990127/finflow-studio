@@ -88,13 +88,15 @@ class TeamExecutionModel {
     }
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("模型返回的建议格式不正确"); }
     enum Route {
-        MEETINGS, FOCUS, OBJECTIVES, OVERDUE, BLOCKED, REVIEW, WEEKLY, UNKNOWN
+        MEETINGS, WETASK_PROJECTS, PROJECTS, FOCUS, OBJECTIVES, OVERDUE, BLOCKED, REVIEW, WEEKLY, UNKNOWN
     }
     Route route(String tenant,String question,Runnable authorize) {
         return infer(tenant,"ROUTE","""
                 你是工作台的意图分类器。判断输入1中的真实查询意图，输出一个 JSON 对象，唯一字段 tool。
                 根据语义匹配下面的分类，允许口语、省略和同义词。不要直接回答问题。
                 MEETINGS = 查看本人的安排、行程、约见、会议或日历。
+                WETASK_PROJECTS = 查询本人在 WeTask 参与的项目列表。不得用于他人、写入、任务或进度查询。
+                PROJECTS = 查看本人参与的工作台项目列表。
                 OVERDUE = 已经超时、过期未完成、拖过期限的工作。
                 FOCUS = 当前最要紧的工作或等我拍板的事项。
                 OBJECTIVES = 目标与计划的差距。

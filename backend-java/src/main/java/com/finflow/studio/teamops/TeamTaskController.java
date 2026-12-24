@@ -76,6 +76,8 @@ public class TeamTaskController {
         if (choice==TeamExecutionModel.Route.MEETINGS)
             return analysis.meetings(tenant,request.q(),request.unitId(),request.projectId(),request.owner());
         String question=switch (choice) {
+            case WETASK_PROJECTS -> "我有哪些 WeTask 项目";
+            case PROJECTS -> "我有哪些项目";
             case FOCUS -> "今日重点";
             case OBJECTIVES -> "目标偏差";
             case OVERDUE -> "逾期任务";

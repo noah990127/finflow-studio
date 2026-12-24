@@ -26,6 +26,7 @@ def verify(browser, port, password, dist):
     origin, errors = f"http://127.0.0.1:{port}", []
     page = web["workbench"](browser, origin, dist, "organizer", password, 1280, errors)
     page.goto("/#/team?tenant=" + tenant)
+    button(page.get_by_role("navigation", name="团队工作台"), "更多").click()
     button(page.get_by_role("navigation", name="团队工作台"), "组织").click()
     button(page.locator(".people"), "添加成员").click()
     button(page.get_by_role("dialog", name="添加成员", exact=True), "批量添加").click()

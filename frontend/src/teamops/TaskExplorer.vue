@@ -113,9 +113,9 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
 
 <template>
   <div class="explorer ux-surface">
-    <TeamBrief :actor="actor" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" v-if="mode !== 'tasks'" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
+    <TeamBrief :actor="actor" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')">
-      <button v-if="!filtered" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel"
+      <button v-if="!filtered && mode !== 'tasks'" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel"
         @click="filterPanel = !filterPanel">
         <SlidersHorizontal :size="15"/>{{ filterPanel ? '收起筛选' : '搜索与筛选' }}
       </button>

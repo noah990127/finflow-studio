@@ -3,6 +3,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
 import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
 import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
+import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
 import { followup, meetingLookup, teamInvite } from './assistantQuery'
 import TeamPublications from './TeamPublications.vue'
@@ -56,7 +57,7 @@ defineExpose({
 })
 watch(() => props.scope, clear, { deep: true })
 watch(() => props.revision, () => {
-  if (answer.value && !asking.value && !inferredByModel.value && !answer.value.meetings && !['GUIDE','ASK_AI'].includes(answer.value.filter))
+  if (answer.value && !asking.value && !inferredByModel.value && !answer.value.meetings && !answer.value.projects && !['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.value.filter))
     void run(question.value, true, true)
 })
 watch(() => props.canCreate, allowed => { if (!allowed) mode.value = 'auto' })
@@ -102,7 +103,9 @@ function submit() {
   prompt.value = ''
 }
 async function run(input: string, query = !draft.value, refresh = false, useModel = false) {
-  const text = followup(input, query && !!answer.value?.meetings)
+  const text = query && answer.value?.filter === 'WETASK_PROJECTS' && /^(那|再看)?(未|没有|没|已)?(绑定|关联)(的)?(呢|有哪些)?[?？。]*$/.test(input.trim())
+    ? (/(未|没有|没)/.test(input) ? '哪些项目未绑定 WeTask' : '哪些项目已绑定 WeTask')
+    : followup(input, query && !!answer.value?.meetings)
   if (!text || asking.value) return
   if (!query) {
     emit('create', text, inferred.value)
@@ -165,7 +168,7 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
       </select>
       <input v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="canCreate && mode !== 'query' ? 2000 : 500"
         :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '问会议、查进展，或直接交办' : '查会议、待办或今日重点'">
+        :placeholder="mode === 'draft' ? '输入工作安排' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
       <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="clear(); prompt = ''">
         <X :size="15"/>
       </button>
@@ -200,6 +203,7 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
       <strong v-if="isReport">{{ reportScope }}</strong>
       <MeetingAnswer v-if="answer.meetings" :actor="actor" :tenant="directory.tenant.id" :result="answer.meetings" :live="desktopRequested"
         @device="emit('shortcut',{action:'device'})" @meetings="emit('shortcut',{action:'meetings'})"/>
+      <ProjectAnswer v-else-if="answer.projects" :tenant="directory.tenant.id" :result="answer.projects" :summary="answer.answer"/>
       <p v-else>{{ answer.answer }}</p>
       <div v-if="answer.filter === 'ASK_AI'">
         <button type="button" class="team-link" @click="run(question,true,false,true)">让 AI 理解这句话</button>
@@ -217,6 +221,9 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
           <Copy :size="15"/>复制简报
         </button>
         <button v-if="answer.filter === 'GUIDE' || answer.filter === 'ASK_AI'" type="button" class="team-link" @click="run('今天有哪些会议',true)">查今天的会议</button>
+        <button v-if="answer.filter === 'GUIDE' || answer.filter === 'ASK_AI'" type="button" class="team-link" @click="run('我有哪些 WeTask 项目',true)">查我的 WeTask 项目</button>
+        <button v-if="answer.filter === 'PROJECT_GUIDE'" type="button" class="team-link" @click="run('我有哪些项目',true)">查看我的工作台项目</button>
+        <button v-if="answer.filter === 'WETASK_PROJECTS' && directory.managedProjects.length" type="button" class="team-link" @click="emit('shortcut',{action:'connect'})">管理项目连接</button>
         <button v-if="answer.filter === 'FOCUS'" type="button" class="team-link" @click="emit('decisions')">查看待决策事项</button>
         <button v-if="answer.filter === 'DECISION'" type="button" class="team-link" @click="emit('decisions')">查看我的待处理决策</button>
         <button v-if="filterLabels[answer.filter]" class="team-link" @click="emit('drill', answer.filter, answer)">

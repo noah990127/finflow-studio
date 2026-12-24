@@ -58,7 +58,7 @@ def verify(browser, dist, port, passwords, screenshots):
     assert len(admin.call(root + "/directory")["members"]) == 1
     button(bulk, "确认添加 2 人").click()
     expect(bulk).not_to_be_visible()
-    button(nav, "管理概览").click()
+    button(nav, "首页").click()
     expect(start).to_contain_text("3 人已加入")
     assert not admin.call(root + "/tasks")["total"]
     print("PASS new organization, reviewed paste, no writes before confirmation and live next step", flush=True)

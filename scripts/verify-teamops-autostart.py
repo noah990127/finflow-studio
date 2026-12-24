@@ -289,7 +289,7 @@ def project_meetings(page, member, tenant, project, path, exports):
     saved = page.request.get(detail).json()
     assert saved["projectId"] == project and saved["status"] == "DRAFT"
     close(panel)
-    button(nav, "管理概览").click()
+    button(nav, "首页").click()
     button(page, "桌面助手").click()
     print("PASS removed both bindings, cleared cached matches and preserved the imported draft", flush=True)
 

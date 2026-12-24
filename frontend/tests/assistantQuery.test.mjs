@@ -33,3 +33,10 @@ test('calendar and desktop are ordered by instant, respecting the exclusive end 
   assert.equal(agendaItems(result,[...local,local[0]]).length,3)
   assert.equal(calendar.source,'Outlook')
 })
+
+test('personal project questions use the private team answer, not project chat', () => {
+  for (const text of ['我有哪些wetask项目', '查看我的 We Task 项目', '我参与了哪些ＷｅＴａｓｋ项目？', 'list my WeTask projects', '我负责的项目', '我参与了哪些项目', '我的项目有哪些'])
+    assert.equal(workQuestion(text), true, text)
+  for (const text of ['帮我实现 WeTask 项目查询', '@助手 我有哪些wetask项目', '删除我的 WeTask 项目', '不要查询 WeTask 项目', '帮我总结 WeTask 项目'])
+    assert.equal(workQuestion(text), false, text)
+})

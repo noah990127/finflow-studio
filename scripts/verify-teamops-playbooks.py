@@ -56,6 +56,7 @@ def verify(browser, dist, port, passwords):
     errors = []
     page = ui["workbench"](browser, f"http://127.0.0.1:{port}", dist, "organizer", passwords[0], 360, errors)
     page.goto("/#/team?tenant=" + tenant)
+    button(page.get_by_role("navigation", name="团队工作台"), "更多").click()
     button(page.get_by_role("navigation", name="团队工作台"), "方法库").click()
     card = page.get_by_role("region", name="项目方法库").locator("article.method")
     expect(card).to_contain_text("暂无关联任务")

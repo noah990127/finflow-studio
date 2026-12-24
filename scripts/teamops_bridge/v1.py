@@ -28,7 +28,7 @@ def contract() -> dict:
         else:
             methods.extend(["dispatch_once", "reconcile_page"])
             if provider == "wetask":
-                methods.extend(["links", "check_account_once"])
+                methods.extend(["links", "check_account_once", "list_projects_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -75,6 +75,10 @@ class Adapter:
             if deliver is not None:
                 _check_handler(deliver)
         self._deliver, self._lookup = deliver, lookup
+
+    def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
+        """Return the authenticated principal and their own WeTask projects."""
+        return self._bridge.list_projects_once(lookup)
 
     def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
         """Read the effective employee from the personal WeTask MCP session."""

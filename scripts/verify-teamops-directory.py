@@ -60,6 +60,7 @@ def verify(playwright):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"{BASE}/#/team?tenant={tenant}")
         nav = page.get_by_role("navigation", name="团队工作台")
+        button(nav, "更多").click()
         button(nav, "组织").click()
         form = page.locator(".org-editor")
         # Use this isolated headless browser context's clipboard, never print or persist links.
@@ -170,6 +171,7 @@ def verify(playwright):
         form.get_by_label("完成", exact=True).check()
         save(page, "保存", confirm=False)
         expect(page.locator(".projects summary")).to_contain_text("1 / 1")
+        button(nav, "更多").click()
         button(nav, "组织").click()
         expect(page.locator(".people")).to_contain_text("陈同学")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -178,6 +180,7 @@ def verify(playwright):
         member.on("pageerror", lambda e: errors.append(str(e)))
         member.goto(page.url)
         member_nav = member.get_by_role("navigation", name="团队工作台")
+        button(member_nav, "更多").click()
         button(member_nav, "组织").click()
         expect(member.locator(".people")).to_contain_text("陈同学")
         expect(button(member, "添加成员")).to_have_count(0)

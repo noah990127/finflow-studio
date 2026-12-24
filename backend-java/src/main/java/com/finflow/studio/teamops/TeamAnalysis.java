@@ -23,9 +23,11 @@ public class TeamAnalysis {
     private final TeamToday today;
     private final TeamReportSources reports;
     private final TeamExecutionModel model;
+    private final TeamProjectLookup projects;
 
     public TeamAnalysis(TaskQuery query, TeamDirectory directory, TeamNoticePolicy policy, TeamStaffing staffing,
-                        TeamMeetingLookup meetingLookup, TeamToday today, TeamExecutionModel model, TeamReportSources reports) {
+                        TeamMeetingLookup meetingLookup, TeamToday today, TeamExecutionModel model, TeamReportSources reports, TeamProjectLookup projects) {
+        this.projects=projects;
         this.reports=reports;
         this.meetingLookup=meetingLookup;
         this.today=today;
@@ -210,6 +212,9 @@ public class TeamAnalysis {
                 default -> null;
             });
         }
+        String topic=TeamProjectLookup.normalize(q);
+        if (TeamProjectLookup.external(topic) || TeamProjectLookup.localListing(topic))
+            return projects.read(scope,q,unitId,projectId,owner,mine);
         if (!scoped && q.matches("(?s).*(今天|今日|接下来|一天).*") &&
                 (q.matches("(?s).*(今天|今日).*(什么安排|哪些安排|怎么安排|工作安排|一天安排).*")
                     || TeamMeetingLookup.mentions(q) && q.matches("(?s).*(和|以及|还有|、|同时).*(待办|重点|会议|日程|任务).*")
@@ -238,7 +243,7 @@ public class TeamAnalysis {
             return focus(tenant,objectives);
         }
         var intent=intent(q);
-        if (intent==null) return guide("还没确定你想查什么。可以问“今天有哪些会议”“今天先做什么”“哪些目标落后了”，或直接描述要交办的任务。",true);
+        if (intent==null) return guide("你想查项目、会议，还是任务进展？也可以直接描述要交办的任务。",true);
         var data = directory.directory(scope);
         var unit = resolve(q,data.units(),TeamDirectory.Unit::name,TeamDirectory.Unit::id,unitId);
         var project = resolve(q,data.projects(),TeamDirectory.Project::name,TeamDirectory.Project::id,projectId);

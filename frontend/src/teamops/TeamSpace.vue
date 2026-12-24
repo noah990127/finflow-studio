@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { BookOpen, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw, Search } from 'lucide-vue-next'
+import { BookOpen, ChevronDown, Scale, ChartNoAxesCombined, ClipboardList, Folders, Laptop, ListChecks, Mic2, Network, Plus, RefreshCw, Search } from 'lucide-vue-next'
 import { actionsFor, canLead, type Destination } from './teamShortcuts'
 import { get } from './api'
 import { pollDelay } from './polling'
@@ -23,7 +23,7 @@ const DecisionCenter = defineAsyncComponent(() => import('./DecisionCenter.vue')
 const PlaybookLibrary = defineAsyncComponent(() => import('./PlaybookLibrary.vue'))
 const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue'))
 
-const props = defineProps<{ tenant: Tenant; account: string; entry?: string; admin: boolean; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
+const props = defineProps<{ tenant: Tenant; account: string; entry?: string; admin: boolean; initialProject?: string; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
 const tabs = {
   overview: { label: '管理概览', icon: ChartNoAxesCombined },
@@ -47,6 +47,32 @@ const finding = ref<'menu' | 'connections'>()
 const taskSearch = ref('')
 const taskView = ref(0)
 const tab = ref<Tab>('mine')
+const home = computed<Tab>(() => manager.value ? 'overview' : 'mine')
+const secondary = ['decisions', 'library', 'org'] as const
+const moreOpen = ref(false)
+const more = ref<HTMLElement>()
+const trigger = ref<HTMLButtonElement>()
+const topLinks = computed(() => [
+  { key: home.value, label: '首页' },
+  { key: 'tasks', label: '任务' },
+  { key: 'meetings', label: '会议' },
+  { key: 'projects', label: '项目' },
+] as const)
+function currentPage(key: Tab) {
+  return tab.value === key || (key === 'tasks' && manager.value && tab.value === 'mine')
+}
+function closeOutside(event: Event) {
+  if (!(event.target instanceof Node && more.value?.contains(event.target))) moreOpen.value = false
+}
+function closeMore() {
+  moreOpen.value = false
+  trigger.value?.focus()
+}
+async function expandMore() {
+  moreOpen.value = true
+  await nextTick()
+  more.value?.querySelector<HTMLButtonElement>('.destinations button')?.focus()
+}
 const groups = shallowRef<Group[]>()
 const projectError = ref('')
 const snapshot = ref(0)
@@ -100,6 +126,10 @@ async function refresh(force = true) {
       if (JSON.stringify(current) !== JSON.stringify(directory.value)) directory.value = current
       if (first) tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
         : captureId.value ? 'library' : meetingId.value || props.entry === 'meetings' ? 'meetings' : manager.value ? 'overview' : 'mine'
+      if (first && props.initialProject && current.projects.some(p => p.id === props.initialProject)) {
+        tab.value = 'projects'
+        projectId.value = props.initialProject
+      }
       if (first && props.initialObjective && current.projects.some(p => p.id === props.initialObjective)) {
         tab.value = 'projects'
         objectiveProject.value = projectId.value = props.initialObjective
@@ -152,11 +182,15 @@ function shortcutKey(e: KeyboardEvent) {
 }
 onMounted(() => {
   window.addEventListener('keydown', shortcutKey)
+  document.addEventListener('pointerdown', closeOutside)
+  document.addEventListener('focusin', closeOutside)
   document.addEventListener('visibilitychange', visibility)
   void refresh()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', shortcutKey)
+  document.removeEventListener('pointerdown', closeOutside)
+  document.removeEventListener('focusin', closeOutside)
   closed = true
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', visibility)
@@ -176,6 +210,7 @@ watch([tab, snapshot], async ([view], _, invalidate) => {
 
 const addingMember = ref(false)
 function navigate(next: Tab, filter: TaskScope = {}, status = '') {
+  if (moreOpen.value) closeMore()
   addingMember.value = false
   objectiveProject.value = ''
   pendingOnly.value = false
@@ -316,11 +351,21 @@ function subtask(parent: Task) {
     <div class="nav-wrap">
       <div class="frame nav-bar">
         <nav aria-label="团队工作台">
-          <template v-for="(item, key) in tabs" :key="key">
-            <button v-if="manager || key !== 'overview'" type="button" :aria-label="item.label" :aria-current="tab === key ? 'page' : undefined" @click="navigate(key)">
-              <component :is="item.icon" :size="16" /><span>{{ item.label.slice(0,2) }}<span class="suffix">{{ item.label.slice(2) }}</span></span>
+          <button v-for="item in topLinks" :key="item.key" type="button" :title="tabs[item.key].label"
+            :aria-current="currentPage(item.key) ? 'page' : undefined" @click="navigate(item.key)">
+            <component :is="tabs[item.key].icon" :size="16" aria-hidden="true"/>{{ item.label }}
+          </button>
+          <div ref="more" class="more" @keydown.esc.stop.prevent="closeMore">
+            <button ref="trigger" type="button" :aria-expanded="moreOpen" aria-controls="team-destinations"
+              :class="{ selected: secondary.some(k => k === tab) }" @click="moreOpen = !moreOpen" @keydown.down.prevent="expandMore">
+              更多<ChevronDown :size="14" aria-hidden="true"/>
             </button>
-          </template>
+            <div v-show="moreOpen" id="team-destinations" class="destinations">
+              <button v-for="key in secondary" :key="key" type="button" :aria-current="tab === key ? 'page' : undefined" @click="navigate(key)">
+                <component :is="tabs[key].icon" :size="16" aria-hidden="true"/>{{ tabs[key].label }}
+              </button>
+            </div>
+          </div>
         </nav>
         <button type="button" class="find team-btn" aria-label="快速查找" title="快速查找（Ctrl / ⌘ + K）" aria-haspopup="dialog"
           aria-keyshortcuts="Control+k Meta+k" @click="finding = 'menu'">
@@ -337,7 +382,9 @@ function subtask(parent: Task) {
       <header class="title">
         <div class="heading">
           <h1 class="ux-page-title">{{ tabs[tab].label }}</h1>
-          <span class="team-muted">{{ roleLabels[directory.tenant.role] }}</span>
+          <button v-if="manager && (tab === 'tasks' || tab === 'mine')" class="team-link task-switch" type="button"
+            @click="navigate(tab === 'tasks' ? 'mine' : 'tasks')">{{ tab === 'tasks' ? '我的任务' : '全部任务' }}</button>
+          <span v-else class="team-muted">{{ roleLabels[directory.tenant.role] }}</span>
         </div>
         <div class="actions">
           <button class="sync" type="button" :title="issue ? '同步中断，点击重试' : '每 3 秒检查更新，点击立即刷新'"
@@ -397,11 +444,16 @@ main.frame { padding-bottom: 60px; }
 .nav-bar, nav, nav button, .title, .heading, .actions, .sync { display: flex; align-items: center; }
 .nav-bar, .title { justify-content: space-between; gap: 12px; }
 .find { flex: none; border: 0; padding: 6px 8px; box-shadow: none; margin-left: auto; color: #526782; }
-nav { min-width: 0; gap: clamp(10px, 1.8vw, 26px); overflow-x: auto; scrollbar-width: none; }
+nav { min-width: 0; gap: clamp(10px, 1.8vw, 26px); overflow: visible; }
 nav button { color: #58697e; gap: 7px; padding: 0 2px; height: 52px; background: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; }
-nav button[aria-current], nav button:hover { color: #215fc8; }
-nav button[aria-current] { border-color: currentColor; font-weight: 650; }
-nav button:focus-visible { outline-offset: -2px; }
+nav button.selected, nav button[aria-current], nav button:hover { color: #215fc8; }
+nav button.selected, nav button[aria-current] { border-color: currentColor; font-weight: 650; }
+nav button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
+.more { position: relative; }
+.destinations { position:absolute; z-index: 50; right:0; top:calc(100% + 4px); width: 152px; padding:6px; border:1px solid #dfe5ed; border-radius:12px; background: white; box-shadow: 0 8px 28px #152d531c; }
+nav .destinations button { justify-content:flex-start; width:100%; height:42px; border:0; border-radius:7px; padding:0 12px; gap:10px }
+nav .destinations button:hover, nav .destinations button[aria-current] { background:#edf4ff }
+.task-switch { min-height:36px; padding: 4px; }
 .title { padding-block: clamp(18px, 2vw, 28px); }
 .title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
 .heading { gap: 14px; }
@@ -412,7 +464,7 @@ nav button:focus-visible { outline-offset: -2px; }
 .sync:hover { color: #215fc8; }
 @media (max-width: 950px) {
   .find { padding: 8px; width: 36px; }
-  .heading span, .sync span, .find span, nav svg { display: none; }
+  .heading span, .sync span, .find span, nav > button svg { display: none; }
   .actions { gap: 10px; }
   .sync { padding: 8px; }
   nav { gap: 15px; }
@@ -426,11 +478,12 @@ nav button:focus-visible { outline-offset: -2px; }
   .assistant svg { display: none; }
 }
 @media (max-width: 485px) {
-  .suffix { display: none; }
+  .more > button { width: 100%; gap: 1px; }
   .find { padding: 0; }
-  nav { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 4px; }
+  nav { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; }
   nav button { justify-content: center; height: 38px; }
   .nav-bar { gap: 6px; }
   nav button { font-size: var(--font-body, 14px); }
+  .more > button svg { display:none; }
 }
 </style>

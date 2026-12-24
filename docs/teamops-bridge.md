@@ -7,7 +7,7 @@
 1. 验证上游身份、事件签名、权限和会议授权，读取获准的数据，按下文将每条事件转成 `dict`。由内网服务持久保存上游游标和待确认事件。
 2. 有外发需求时实现同步函数 `deliver(job) -> Receipt`，调用公司批准的发信或建单接口。独立配置上游凭证、超时和幂等措施。
 3. 实现只读核对函数 `lookup(idempotency_key) -> Receipt`，遇到无法确定的结果转人工。内部接口和 WeTask MCP 工具名由内网人员按实际清单选择。
-4. 实现 [WeTask 个人授权只读核验](teamops-work-accounts.md)，调用 `adapter.check_account_once(verify_personal_employee)`。只接受真实个人委托核验结果，不能用桥接服务自身的身份代替员工。
+4. 实现 [WeTask 个人授权只读核验](teamops-work-accounts.md)，调用 `adapter.check_account_once(verify_personal_employee)`。只接受真实个人委托核验结果，不能用桥接服务自身的身份代替员工。另启[本人项目查询](teamops-wetask-projects.md)循环。
 
 工作台处理用户审批、租约、回执和任务状态。SDK 不启动定时器、不监听网络端口、不自行登录企业系统。不要给模型开放桥接令牌、任意 HTTP 请求、发送或核对权限。
 
@@ -25,9 +25,9 @@ python3 -m venv "$BRIDGE_VENV"
 "$BRIDGE_VENV/bin/python" -I -m teamops_bridge contract
 ```
 
-仅复制源码和构建定义，避免旧 build 或 egg-info 文件混入新 wheel。安装后检查 contract，确认 WeTask 的 methods 包含 `check_account_once`，不能只核对版本号。Windows 使用虚拟环境下的 `Scripts\python.exe`。需要聊天转交时另外从获批软件源安装 `cryptography`。请勿使用可编辑安装、长期引用源码路径或直接编辑已安装包。内网的 WeTask MCP、Outlook、受信 WeLink 事件服务分别保留自己的程序、依赖、凭证、上游游标与幂等记录。员工电脑的 WeLink CLI 仍按[本地助手协议](teamops-welink-cli-intranet.md)运行，服务端不启动员工 CLI。
+仅复制源码和构建定义，避免旧 build 或 egg-info 文件混入新 wheel。安装后检查 contract，确认 WeTask 的 methods 包含 `check_account_once` 和 `list_projects_once`，不能只核对版本号。Windows 使用虚拟环境下的 `Scripts\python.exe`。需要聊天转交时另外从获批软件源安装 `cryptography`。请勿使用可编辑安装、长期引用源码路径或直接编辑已安装包。内网的 WeTask MCP、Outlook、受信 WeLink 事件服务分别保留自己的程序、依赖、凭证、上游游标与幂等记录。员工电脑的 WeLink CLI 仍按[本地助手协议](teamops-welink-cli-intranet.md)运行，服务端不启动员工 CLI。
 
-`contract` 离线返回本包的 `protocol`、`version`、各服务的 `methods`、事件类型及必选和可选字段、外发任务字段、各服务的 `payloadFields` 和回执状态。该命令不读企业配置或领取任务。当前协议为 `teamops-bridge/v1`，包版本为 `1.1.0`，新增 WeTask 专用的 [check_account_once 个人授权核验](teamops-work-accounts.md)。升级时先在新环境确认协议、依赖字段与能力，执行 `status` 和真实场景验收。协议不匹配应停止切换。保留旧版 wheel、虚拟环境与配置，切换时停止旧实例并核对在途回执，避免同时运行两个上游同步器。服务端数据库回退仍按[部署说明](teamops-production.md)进行。
+`contract` 离线返回本包的 `protocol`、`version`、各服务的 `methods`、事件类型及必选和可选字段、外发任务字段、各服务的 `payloadFields` 和回执状态。该命令不读企业配置或领取任务。当前协议为 `teamops-bridge/v1`，包版本为 `1.2.0`，新增 WeTask 专用的 [list_projects_once 本人项目查询](teamops-wetask-projects.md)。升级时先在新环境确认协议、依赖字段与能力，执行 `status` 和真实场景验收。协议不匹配应停止切换。保留旧版 wheel、虚拟环境与配置，切换时停止旧实例并核对在途回执，避免同时运行两个上游同步器。服务端数据库回退仍按[部署说明](teamops-production.md)进行。
 
 ## 内网程序如何迁移
 
@@ -51,6 +51,7 @@ def bind_wetask(studio_tenant_id, deliver, lookup):
 | 调用 | 行为 |
 | --- | --- |
 | `client.ingest(event)` | 将一条已验签、标准化的输入按绑定服务固定送到会议、日程或进度端点。厂商消息不能指定工作台路由。核对返回结果后再提交上游检查点 |
+| `client.list_projects_once(lookup_projects)` | 仅 WeTask。按已验证的个人委托读取项目编号、名称，空队列返回 `False` |
 | `client.links(after="", size=100)` | 仅 WeTask。读取授权任务关联，核对项目、工号和版本 |
 | `client.dispatch_once()` | 仅 WeTask、Outlook。配置外发时必须同时提供同步的 `deliver(job)` 和 `lookup(idempotency_key)`。空队列返回 `None`，否则返回工作台确认的状态。回调签名不合规时不领取任务 |
 | `client.reconcile_page(after="", size=100)` | 可只配置 `lookup`。返回 `sent`、`failed`、`unresolved`、`next_after`。查询异常、无效返回或未知结果只增加待核对数。只补交已核实回执，绝不再次调用 `deliver`。传回 `next_after` 至空字符串，每轮从头重新检查未决项 |

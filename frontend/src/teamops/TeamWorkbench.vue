@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
     <main v-if="loading" class="team-empty" role="status">正在读取组织信息…</main>
     <TeamSpace v-else-if="current && !issue" :key="current.id" :tenant="current" :account="account" :admin="!!admin"
       :entry="link.get('entry') || ''" :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
-      :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
+      :initial-project="link.get('project') || ''" :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
       @accounts="accounts = true" @reload="load"/>
     <main v-else class="welcome team-box ux-surface">
       <Building2 :size="30" color="#215fc8"/>

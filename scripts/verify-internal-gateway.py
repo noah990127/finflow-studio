@@ -156,6 +156,9 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     wetask.call("/account/claim", expect=404)
     wetask.call("/account/claim?query=unexpected", {}, expect=404)
     assert wetask.sdk(cert).check_account_once(lambda _: None) is False
+    assert wetask.sdk(cert).list_projects_once(lambda _: None) is False
+    wetask.call("/projects/claim", expect=404)
+    wetask.call("/projects/receipt", {"state": "UNAVAILABLE", "leaseId": "stale","items":[]}, expect=403)
     wetask.call("/account/receipt", {"state": "UNAVAILABLE", "leaseId": "stale"}, expect=403)
     wetask.call("/ready", method="POST", expect=404)
     wetask.call("/internal/teamops/other/wetask/ready", expect=403, absolute=True)

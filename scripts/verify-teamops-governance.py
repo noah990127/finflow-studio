@@ -29,6 +29,7 @@ def verify(browser, port, passwords, dist):
     errors = []
     page = handoff["workbench"](browser, f"http://127.0.0.1:{port}", dist, "organizer", passwords[0], 1280, errors)
     page.goto("/#/team?tenant=" + tenant)
+    button(page.get_by_role("navigation", name="团队工作台"), "更多").click()
     button(page.get_by_role("navigation", name="团队工作台"), "组织").click()
     panel = page.locator(".governance")
     panel.locator(".disclosure").click()

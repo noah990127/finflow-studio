@@ -83,6 +83,59 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void projectQueriesKeepLocalRolesSeparateFromVerifiedPersonalProjects(@Autowired TeamDirectory directory,
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        var path=tmp.resolve("policy.json");
+        var token=key();
+        java.nio.file.Files.writeString(path,json.writeValueAsString(Map.of("tenants",Map.of(tenant,Map.of(
+                "wetaskToken",token,"people",Map.of(staff,Map.of("employeeId","employee-a"),other,Map.of("employeeId","employee-b")),
+                "projects",Map.of(project,"MIGRATE"),"wetaskProjects",Map.of("UNBOUND","内部候选"))))));
+        var policy=new EnterprisePolicy(path.toString(),json);
+        var lookup=new TeamProjectLookup(db,policy);
+        var remote=new WeTaskProjects(directory,policy,db,json);
+        String auth="Bearer "+token;
+        try(var ignored=ActorContext.bind(staff)) {
+            for(String q:List.of("我有哪些wetask项目","查一下 We Task 里我参与的项目","我的ＷｅＴａｓｋ项目呢？","list my WeTask projects")) {
+                assertThat(analytics.brief(tenant,q,"","","",false).answer()).contains("未启用 WeTask");
+                var result=lookup.read(directory.scope(tenant),q,"","","",true);
+                assertThat(result.projects().personalLookup()).isTrue();
+                assertThat(result.answer()).contains("数据迁移").doesNotContain("内部候选","MIGRATE");
+            }
+            assertThat(analytics.brief(tenant,"我有哪些项目","","","",true).answer()).contains("数据迁移");
+            assertThat(tools.invoke(tenant,"project.list_mine",Map.of(),"")).containsEntry("success",true);
+            assertThat(lookup.read(directory.scope(tenant),"哪些项目已绑定 WeTask","","","",false).projects().personalLookup()).isFalse();
+            for(String q:List.of("帮我删除 WeTask 项目","我的wetask任务","别人的wetask项目","WeTask项目进度",
+                    "别列出我的 WeTask 项目","不要查询 WeTask 项目","将这个项目绑定到 WeTask","导出我的wetask项目"))
+                assertThat(analytics.brief(tenant,q,"","","",false).projects()).isNull();
+            assertThatThrownBy(()->remote.begin(tenant,Map.of("owner",other))).isInstanceOf(IllegalArgumentException.class);
+            var first=remote.begin(tenant,Map.of());
+            assertThat(remote.begin(tenant,Map.of()).id()).isEqualTo(first.id());
+            assertThatThrownBy(()->remote.claim(tenant,"Bearer "+key())).isInstanceOf(AccessDeniedException.class);
+            var job=remote.claim(tenant,auth);
+            assertThat(job.employeeId()).isEqualTo("employee-a");
+            assertThat(remote.claim(tenant,auth).leaseId()).isNull();
+            var item=new WeTaskProjects.Project("P1","真实授权范围");
+            var receipt=new WeTaskProjects.Receipt(job.leaseId(),"READY","employee-b",List.of(item));
+            remote.finish(tenant,auth,receipt);
+            assertThat(remote.read(tenant,first.id()).state()).isEqualTo("MISMATCH");
+            assertThat(remote.read(tenant,first.id()).items()).isEmpty();
+            assertThatThrownBy(()->remote.finish(tenant,auth,receipt)).isInstanceOf(AccessDeniedException.class);
+            db.update("update team_wetask_project_read set expires_at=? where id=?",java.sql.Timestamp.from(Instant.now().minusSeconds(2)),first.id());
+            var next=remote.begin(tenant,Map.of());
+            var lease=remote.claim(tenant,auth).leaseId();
+            assertThatThrownBy(()->remote.finish(tenant,auth,new WeTaskProjects.Receipt(lease,"READY","employee-a",List.of(item,item))))
+                    .isInstanceOf(IllegalArgumentException.class);
+            remote.finish(tenant,auth,new WeTaskProjects.Receipt(lease,"READY","employee-a",List.of(item)));
+            assertThat(remote.read(tenant,next.id()).items()).containsExactly(item);
+            try(var someone=ActorContext.bind(other)) {
+                assertThat(lookup.read(directory.scope(tenant),"我的 WeTask 项目","","","",false).projects().items()).isEmpty();
+                assertThatThrownBy(()->remote.read(tenant,next.id())).isInstanceOf(AccessDeniedException.class);
+            }
+            db.update("update team_member set version=version+1 where tenant_id=? and username=?",tenant,staff);
+            assertThatThrownBy(()->remote.read(tenant,next.id())).isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
     @Test void assistantSelectsRealReadToolsAndNeverTreatsCommandsAsAListing() {
         for (String q:List.of("看一下我现在有哪些会议","明天下午有会吗","接下来有什么会","今天的日程","下周一有哪些会议","my meetings today")) {
             var result=analytics.brief(tenant,q,"","","",true);

@@ -32,6 +32,10 @@ export function workQuestion(input: string) {
   const q = input.trim()
   if (q.startsWith('@') || q.length > 160) return false
   if (teamInvite(q) || meetingLookup(q)) return true
+  const compact = q.normalize('NFKC').replace(/\s+/g, '')
+  if (/we[-_]?tasks?/i.test(compact) && /(项目|参与|加入|空间|projects?)/i.test(compact)
+      && !/(创建|新建|修改|删除|发布|解绑|帮我绑定|开发|设计|代码|实现|不要|不用|无需|别查|不查|别列|导出|生成|分享|总结|发送|create|delete|update|donot|don\x27t)/i.test(compact)) return true
+  if (/^(?:请)?(?:帮我)?(?:查一下|看看|列出)?我(?:的|(?:参与|加入|负责)(?:的|了哪些)|有哪些|有什么)项目(?:有哪些)?[?。!呢]*$/.test(compact)) return true
   if (/^(?:(?:请)?(?:帮我)?(?:找一下|查一下|搜一下|搜索|查找|检索|搜搜|找找)).{1,80}(?:会议纪要|团队资料|相关资料|决策)[？?。]?$/.test(q)) return true
   if (/^(?:(?:帮我)?(?:看一下|查一下|看看))?(?:我)?(?:今天|今日)(?:有|的)?(?:什么安排|哪些安排|怎么安排|工作安排|有哪些会议和待办|的会议和待办|有哪些待办和会议)[呢吗？?。！!]*$/.test(q)) return true
   return /^(?:(?:请|麻烦)?(?:帮我|给我)?(?:查一下|看一下|查看|列出|看看|查查)?)(?:今天先做什么|今天的重点|今日重点|今日概览|优先事项|哪些目标落后了|目标偏差|我(?:的|今天)?(?:有|还有)?(?:哪些|什么|多少)?(?:待办(?:任务)?|逾期任务|待验收任务|阻塞任务)|今天有哪些待办|本周进展|我的周报|谁有逾期任务)[呢吗？?。！!\s]*$/.test(q)

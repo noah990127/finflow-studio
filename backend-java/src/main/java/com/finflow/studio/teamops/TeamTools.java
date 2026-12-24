@@ -53,6 +53,7 @@ public class TeamTools {
             tool("team.get_today","按当前身份读取优先事项、变化、待决策和目标偏差",List.of()),
             tool("task.get_stages","读取可见任务的核验计划与证据索引",List.of("id"),"id"),
             tool("decision.search","查询决策，filter 为 TODO、MINE、HISTORY 或 ALL，id 为关联任务",List.of(),"id","projectId","filter","q","page","size"),
+            tool("project.list_mine","查询本人参与的工作台项目及其 WeTask 连接状态，不读取企业项目目录",List.of(),"projectId","unitId"),
             tool("project.get_objective_risks","读取可见目标偏差及待填报项，待填报项没有实测值，不能判断是否达标",List.of()),
             tool("playbook.search","查询已发布的项目方法",List.of(),"projectId","q","page"),
             tool("team.get_overview","按授权范围查看团队进展",List.of(),"unitId","projectId","owner","mine","q"),
@@ -82,6 +83,7 @@ public class TeamTools {
                     case "task.get_stages" -> stages.read(tenant,(String) args.get("id"));
                     case "decision.search" -> decisions.list(tenant,(String) args.getOrDefault("filter","TODO"),q,
                             (String) args.getOrDefault("id",""),project,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
+                    case "project.list_mine" -> analysis.brief(tenant,"我有哪些项目",unit,project,"",true);
                     case "project.get_objective_risks" -> objectives.risks(tenant);
                     case "playbook.search" -> playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
                     case "task.get" -> tasks.detail(tenant,(String) args.get("id"));

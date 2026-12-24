@@ -19,7 +19,7 @@
 ## 3. WeTask 个人授权
 
 1. 使用企业策略的 `wetaskToken` 和 `people[Studio用户名].employeeId`。通过 [企业入口](../backend-java/src/main/java/com/finflow/studio/runtime/CompanyPortals.java) 在站点外部文件中设置 `links.wetask` 为获批个人授权页，`links.welinkHelp` 为本机安装说明。格式为 `{"version":1,"links":{"wetask":"https://auth.example.org/wetask","welinkHelp":"https://help.example.org/desktop"}}`，替换为真实内网 HTTPS 地址。个人授权页应根据公司 SSO 会话确认本人、校验回调和 state，使用企业既有凭据保管服务持有和撤销个人委托。禁止 URL 携带用户或票据。
-2. 升级全部 Java 实例、前端以及 [桥接网关](teamops-bridge-gateway.md)。只在专用入口开放租户下的 POST `wetask/account/claim` 和 `wetask/account/receipt`。升级 [桥接 SDK](teamops-bridge.md) 到 1.1.0 或兼容版本。核对 contract 包含 `check_account_once`。在已有 WeTask 适配器中添加独立的只读核验循环，不改变外发、回传或对账流程。
+2. 升级全部 Java 实例、前端以及 [桥接网关](teamops-bridge-gateway.md)。只在专用入口开放租户下的 POST `wetask/account/claim` 和 `wetask/account/receipt`。升级 [桥接 SDK](teamops-bridge.md) 到 1.2.0 或兼容版本。核对 contract 包含 `check_account_once` 与 `list_projects_once`。另按[个人项目查询](teamops-wetask-projects.md)更新网关并接入独立的项目查询循环。在已有 WeTask 适配器中添加独立的只读核验循环，不改变外发、回传或对账流程。
 3. 提供同步回调 `verify_personal_employee(employee_id)`，按租户和工号定位本人已批准委托，调用真实只读身份接口。返回上游实际有效身份映射的工号字符串。若明确未授权或授权已过期，返回 None。遇到超时、权限不足、只有服务账号、身份不可验证等情况抛异常。绝不直接返回输入参数，绝不使用管理员身份兜底。上游超时控制在 10 秒内。
 4. 将下列代码接到现有适配器的常驻调度。使用已完成租户绑定的 `teamops_bridge.v1.Adapter`。有积压时继续处理，空闲时短暂等待。根据上游限流配置有界并发。每个核验租约 20 秒，请求总有效期 45 秒，过期或重复回执会拒绝。桥接异常时仅记录脱敏指标并退避。核验不能创建任务或修改授权。
 

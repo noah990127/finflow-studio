@@ -57,3 +57,15 @@ create table if not exists team_speaker_grant (
     foreign key(tenant_id,host) references team_member(tenant_id,username),
     foreign key(tenant_id,issuer) references team_member(tenant_id,username)
 );
+
+-- Single short-lived, read-only personal directory request per employee and tenant.
+create table if not exists team_wetask_project_read (
+    id varchar(36) primary key, tenant_id varchar(64) not null, username varchar(64) not null,
+    member_version integer not null, session_version integer not null, employee_hash varchar(64) not null,
+    state varchar(20) not null, requested_at timestamp with time zone not null,
+    expires_at timestamp with time zone not null, lease_id varchar(36) unique, lease_until timestamp with time zone,
+    items text not null, unique(tenant_id,username),
+    foreign key(tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_wetask_reads on team_wetask_project_read(tenant_id,state,requested_at);
+create index if not exists team_wetask_reads_expiry on team_wetask_project_read(expires_at);

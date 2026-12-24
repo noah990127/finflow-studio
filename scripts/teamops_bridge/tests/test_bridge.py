@@ -105,6 +105,22 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn(self.server.token.encode(), result.stdout + result.stderr)
         return result
 
+    def test_only_personal_projects_cross_the_bridge(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        good = {"key": "P", "name": "项目", "url": "private"}
+        for answer, state in ((("E1", [good]), "READY"), (("E2", [good]), "MISMATCH"),
+                              (("E1", [good, good]), "UNAVAILABLE"), (None, "LOGIN_REQUIRED"),
+                              (("E1", []), "READY"), (("E1", [{"key": str(i), "name": "标题"} for i in range(501)]), "PARTIAL")):
+            self.replies.extend([(200, dict(leaseId="lease", employeeId="E1")), (200, {"accepted": True})])
+            self.assertTrue(adapter.list_projects_once(lambda _: answer))
+            method, path, body = self.calls[-1]
+            self.assertEqual((method,path,body["state"]), ("POST", PREFIX+"wetask/projects/receipt",state))
+            self.assertNotIn("private", str(body))
+            self.assertNotIn("E2", str(body))
+            self.assertEqual(len(body["items"]), min(500,len(answer[1])) if state in ("READY","PARTIAL") else 0)
+        self.replies.append((200, {}))
+        self.assertFalse(adapter.list_projects_once(lambda _: None))
+
     def test_personal_account_checks_are_read_only_and_redacted(self):
         adapter = Adapter(tenant="local", provider="wetask")
         def fail(_):

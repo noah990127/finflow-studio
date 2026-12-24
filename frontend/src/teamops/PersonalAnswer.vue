@@ -4,6 +4,7 @@ import { get, post } from './api'
 import EmployeeEnrollment from './EmployeeEnrollment.vue'
 import { teamInvite } from './assistantQuery'
 import type { Brief, Tenant, Directory } from './types'
+import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
 import { meetingLookup } from './assistantQuery'
 
@@ -91,6 +92,7 @@ function go(entry:string, id?:string) {
     <template v-else-if="answer">
       <MeetingAnswer v-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
         :live="meetingLookup(question)" @meetings="go('meetings')" @device="go('device')"/>
+      <ProjectAnswer v-else-if="answer.projects" :tenant="tenant" :result="answer.projects" :summary="answer.answer"/>
       <p v-else>{{ answer.answer }}</p>
       <div class="ux-caption">{{ answer.method }}</div>
       <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>

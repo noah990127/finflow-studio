@@ -147,6 +147,7 @@ def verify(browser, port, passwords, dist):
         admin.call(base + "/tasks", approved(title=f"月结检查第{i+1}项", owner="alice", criteria="交付记录",
                   reviewer="organizer", projectId=project, dueAt=due))
     member.goto(team)
+    button(member.get_by_role("navigation", name="团队工作台"), "更多").click()
     button(member.get_by_role("navigation", name="团队工作台"), "决策中心").click()
     button(member, "发起决策").click()
     picker = member.get_by_role("combobox", name="关联任务")

@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
@@ -157,6 +157,47 @@ class Bridge:
         result = self._http.request("ready")
         _check(result.get("provider") == self.provider and result.get("ready") is True)
         return result
+
+    def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
+        """One WeTask personal read. Require upstream identity, never a catalog/service account.
+        Only key and name cross the bridge. None means authorization is required.
+        """
+        self._allow("wetask")
+        from .v1 import _check_handler
+        _check_handler(lookup)
+        job = self._http.request("projects/claim", {})
+        lease, employee = job.get("leaseId"), job.get("employeeId")
+        if lease is None and employee is None:
+            return False
+        _check(_text(lease) and _text(employee) and len(employee) <= 256)
+        body = {"leaseId": lease, "state": "UNAVAILABLE", "items": []}
+        try:
+            answer = lookup(employee)
+            if answer is None:
+                body["state"] = "LOGIN_REQUIRED"
+            else:
+                actual, rows = answer
+                _check(_text(actual))
+                if actual != employee:
+                    body["state"] = "MISMATCH"
+                else:
+                    _check(isinstance(rows, list))
+                    seen, items = set(), []
+                    for row in rows[:500]:
+                        key, name = row["key"], row["name"]
+                        _check(_text(key) and _text(name) and key not in seen)
+                        _check(len(key.encode("utf-16-le")) <= 512 and len(name.encode("utf-16-le")) <= 320)
+                        _check(all(char.isprintable() for char in key + name))
+                        seen.add(key)
+                        items.append({"key": key, "name": name})
+                    body.update(state="PARTIAL" if len(rows) > 500 else "READY",
+                                verifiedEmployeeId=actual, items=items)
+        except Exception:
+            # No upstream exceptions, authorization URLs or partial records in errors.
+            pass
+        result = self._http.request("projects/receipt", body)
+        _check(result.get("accepted") is True)
+        return True
 
     def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
         """Verify an existing personal delegation. None means login is required.

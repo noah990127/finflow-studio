@@ -198,6 +198,7 @@ export interface MeetingResult {
   related?: string
 }
 export interface Brief extends TaskScope {
+  projects?: { items: { id: string; name: string; connected: boolean }[]; personalLookup: boolean }
   meetings?: MeetingResult
   answer: string
   asOf: string

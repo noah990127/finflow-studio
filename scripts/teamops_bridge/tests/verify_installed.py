@@ -119,6 +119,8 @@ def main():
     assert version("databuddy-teamops-bridge") == contract()["version"]
     assert "check_account_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.check_account_once)
+    assert "list_projects_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.list_projects_once)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         secrets_pair = [secrets.token_urlsafe(32) for _ in range(2)]
