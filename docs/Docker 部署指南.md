@@ -13,10 +13,10 @@
 - 本机直接启动 worker：在 `worker-python/.env` 设置 `AGENT_RUNTIME=codex-cli`，使用 `CODEX_CLI_PATH` 指定已安装并登录的 Codex CLI。`CODEX_CLI_MODEL` 留空时沿用本机模型选择，不复制个人插件或 MCP 配置。
 - 本机网络若出现连接超时，可设置已有兼容选项 `CODEX_CLI_FORCE_HTTP=true`；本机此次已通过该方式验证真实 CLI 调用。
 - OpenCode 可选接入：在 Compose 使用的根目录 `.env` 设置 `OPENCODE_CLI_PATH`、`OPENCODE_MODEL`（provider/model）和 `OPENCODE_PROVIDER_CONFIG`。CLI 和 provider 配置文件路径必须在 worker 容器内可访问；模型值不是文件路径。需要在批准的镜像中预装兼容的 OpenCode v1 CLI，并挂载 provider 配置。仅修改开关不会安装二进制或挂载文件。
-- 工作对话默认 Codex CLI，可在 Agent 顶部的运行方式设置切换 OpenCode CLI；选择仅影响当前对话下次提交，正在执行/等待确认时禁止切换。`AGENT_RUNTIME` 仅为旧调用方保留服务默认值；`FINFLOW_LLM_PROVIDER` 独立控制文档生成等旧模型调用，不等于 Agent 执行器开关。
+- [个人和团队工作对话](teamops-agent-chat.md)共用 Worker 的 `AGENT_RUNTIME`。在站点启用 `AGENT_ENABLED=true`，个人会话默认「跟随工作台」，可在空闲时切换已部署的 CLI，下次提交生效。`FINFLOW_LLM_PROVIDER` 独立控制文档生成等旧模型调用，不等于 Agent 执行器开关。
 - 两个 CLI 共用平台 MCP、工序状态、精确操作审批和产物校验。缺少运行时或认证会明确失败，不会静默切回旧助手。
 - 安装 CLI 或修改服务端配置后重启 worker；界面内切换已配置的 CLI 无需重启。审批恢复会沿用该轮已记录的执行器。个人工作输入框直接使用原工作对话，不需要手动给旧工序绑定 request 输入。
-- 本地 `.env`、Codex 登录文件和 DeepSeek 密钥不得打进公司交付包。Compose 默认 `codex-cli`。容器中需安装 Codex 并配置服务账号认证，不能把开发机个人登录文件打包进镜像。
+- 本地 `.env`、Codex 登录文件和 DeepSeek 密钥不得打进公司交付包。请核对实际 Compose 展开值。使用 Codex 时要给容器安装 CLI 并配置服务账号认证，不能把开发机个人登录文件打包进镜像。
 
 CLI 配置依据：[OpenAI 配置参考](https://developers.openai.com/codex/config-reference/)。
 

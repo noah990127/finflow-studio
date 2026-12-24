@@ -148,7 +148,9 @@ async def test_cli_exit_requires_terminal_event(tmp_path, monkeypatch, events, s
         with pytest.raises(RuntimeError):
             _ = [event async for event in run_opencode_stream(request())]
     assert launched[-1][1]['start_new_session'] is True
-    assert launched[-1][1]['stdin'] == asyncio.subprocess.DEVNULL
+    assert launched[-1][1]['stdin'].closed
+    assert request().goal not in str(launched[-1][0])
+    assert launched[-1][1]['env']['OPENCODE_DISABLE_DEFAULT_PLUGINS'] == 'true'
     assert 'private-token' not in str(launched[-1][0])
     assert 'OPENAI_API_KEY' not in launched[-1][1]['env']
 
@@ -219,7 +221,8 @@ async def test_intent_inference_has_no_gateway_or_tools(tmp_path, monkeypatch):
         assert runtime_config["permission"] == {"*": "deny"}
         assert runtime_config["mcp"] == {}
         assert not (kwargs["cwd"] / "gateway.json").exists()
-        assert args[-1] == "classify"
+        assert "classify" not in args
+        assert kwargs["stdin"].read() == b"classify"
         return FakeProcess(b'{"type":"tool_use","part":{}}\n')
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)

@@ -2,6 +2,10 @@
 
 模型网关由内网运维维护，Worker 负责向指定端点发起请求。密钥、证书、模型名称和地址均放在产品仓库外。日常更新产品时沿用同一站点。若企业网关需要私有报文、动态签名或令牌交换，由内网独立网关负责转换，Worker 只接收下表中一个协议。
 
+## 交互式工作台
+
+个人与团队对话共用 Worker 的站点默认 CLI。先按[工作台 Agent 升级和验收](teamops-agent-chat.md)配置一次，核对两个入口的真实回执。下文用于固定工序、AI 成员和独立文本推理。仅使用工作台对话时无需新增固定模型地址。
+
 ## 选择协议
 
 | 企业网关支持的接口 | 固定工序和 AI 成员 | 对应的通用文本模型设置 | 站点挂载名 | 容器内密钥变量 |
@@ -42,7 +46,7 @@ Worker 启动时读取密钥一次。同时配置同一供应商的非空明文�
 
 ## 授权边界
 
-- 用到模型的 Java 功能单独开通。`FINFLOW_CREW_MODEL_BASE_URL` 控制 AI 成员，`FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL` 控制团队执行，`FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL` 控制决策草案。批准会议内容处理后才设置 `FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED=true` 及 `FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL`。各地址必须和当前固定推理端点完全一致，包括路径和末尾斜杠。使用经批准的 HTTPS 地址。独立 Worker 仅允许本机测试使用 HTTP 回环地址。
+- 用到模型的 Java 功能单独开通。`FINFLOW_CREW_MODEL_BASE_URL` 控制 AI 成员，`FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL` 控制独立规划、进展评估与旧版分类，`FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL` 控制决策草案。批准会议内容处理后才设置 `FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED=true` 及 `FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL`。各地址必须和当前固定推理端点完全一致，包括路径和末尾斜杠。使用经批准的 HTTPS 地址。独立 Worker 仅允许本机测试使用 HTTP 回环地址。
 - 本配置不授予员工访问其他人的文件或聊天记录的权限，也不会自动配置独立的浏览器模型、Codex CLI 登录或用户自定义会话模型。通用文本模型、固定推理和交互式 Agent 运行时各有自己的配置。若现有 OpenCode 运行时复用 DeepSeek 文件密钥，需在受控配置中显式指定与 `DEEPSEEK_BASE_URL` 完全一致的 `provider.deepseek.options.baseURL`。
 - 对网络出口、证书、模型日志、提示词留存和服务端访问权限实施独立管控。协议名和域名格式检查无法证明某个地址已通过企业审批。
 

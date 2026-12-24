@@ -23,7 +23,7 @@ const agent = ref<InstanceType<typeof AgentConversation>>()
 const editor = ref<HTMLInputElement>()
 const available = ref(false)
 const running = ref(false)
-const capability = get<{available:boolean}>(props.directory.tenant.id,'/assistant').then(r => available.value = r.available).catch(() => false)
+let capability: Promise<boolean>
 function resetDialog() {
   agent.value?.reset()
   clear()
@@ -46,7 +46,6 @@ const copyField = ref<HTMLTextAreaElement>()
 const asking = ref(false)
 const question = ref('')
 const desktopRequested = ref(false)
-const inferredByModel = ref(false)
 const answer = shallowRef<Brief>()
 const issue = ref('')
 const isReport = computed(() => ['WEEK', 'THIS_WEEK', 'DAILY'].includes(answer.value?.filter ?? ''))
@@ -73,9 +72,19 @@ defineExpose({
     }
   },
 })
+watch([() => props.directory.tenant.id, () => props.actor], ([tenant], _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  resetDialog()
+  available.value = false
+  prompt.value = ''
+  mode.value = 'auto'
+  capability = get<{available:boolean}>(tenant,'/assistant')
+    .then(r => current && (available.value = r.available)).catch(() => false)
+}, { immediate: true })
 watch(() => props.scope, resetDialog, { deep: true })
 watch(() => props.revision, () => {
-  if (answer.value && !asking.value && !inferredByModel.value && !answer.value.meetings && !answer.value.projects && !['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.value.filter))
+  if (answer.value && !asking.value && !answer.value.meetings && !answer.value.projects && !['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.value.filter))
     void run(question.value, true, true)
 })
 watch(() => props.canCreate, allowed => { if (!allowed && mode.value === 'draft') mode.value = 'auto' })
@@ -132,7 +141,7 @@ async function submit() {
   clear()
   prompt.value = ''
 }
-async function run(input: string, query = !draft.value, refresh = false, useModel = false) {
+async function run(input: string, query = !draft.value, refresh = false) {
   const text = query && answer.value?.filter === 'WETASK_PROJECTS' && /^(那|再看)?(未|没有|没|已)?(绑定|关联)(的)?(呢|有哪些)?[?？。]*$/.test(input.trim())
     ? (/(未|没有|没)/.test(input) ? '哪些项目未绑定 WeTask' : '哪些项目已绑定 WeTask')
     : followup(input, query && !!answer.value?.meetings)
@@ -169,14 +178,13 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
   asking.value = true
   if (!refresh) {
     prompt.value = text
-    desktopRequested.value = !useModel && meetingLookup(text)
-    inferredByModel.value = useModel
+    desktopRequested.value = meetingLookup(text)
   }
   question.value = text
   try {
     const { unitId, projectId, owner, mine } = props.scope
     const result = await post<Brief>(props.directory.tenant.id, '/brief', {
-      unitId, projectId, owner, mine: mine === 'true', q: text, ...(useModel ? {useModel:true} : {}),
+      unitId, projectId, owner, mine: mine === 'true', q: text,
     })
     if (version === sequence) answer.value = result
   } catch (e) {
@@ -242,11 +250,7 @@ async function run(input: string, query = !draft.value, refresh = false, useMode
       <div v-if="available && mode === 'auto' && !answer.meetings && !answer.projects && !['PROJECT_GUIDE'].includes(answer.filter)">
         <button type="button" class="team-link" @click="converse(question)">交给 Agent 分析</button>
       </div>
-      <div v-else-if="answer.filter === 'ASK_AI'">
-        <button type="button" class="team-link" @click="run(question,true,false,true)">让 AI 理解这句话</button>
-        <p class="ux-caption">仅将脱敏后的问题交给已配置的模型选择查询工具。</p>
-      </div>
-      <p v-if="!available && answer.filter === 'GUIDE'" class="ux-caption">当前仅能直接查询。请管理员检查团队执行模型和对话权限。</p>
+      <p v-if="!available && ['GUIDE','ASK_AI'].includes(answer.filter)" class="ux-caption">当前仅能直接查询。请管理员检查工作台 Agent 的运行状态和团队对话权限。</p>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
         <details v-if="answer.sources.length">

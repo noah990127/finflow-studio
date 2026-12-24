@@ -50,18 +50,25 @@ class Client:
 
 
 @contextmanager
-def backend(java, jar, work, password, policy=None, *, worker_port=1, execution_endpoint=None):
+def backend(java, jar, work, password, policy=None, *, worker_port=1, execution_endpoint=None, agent_gateway=False):
     # Deliberately exclude inherited database, auth, mail and Spring configuration.
     env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
     env.update(FINFLOW_AUTH_DEFAULT_USERNAME="organizer", FINFLOW_AUTH_DEFAULT_PASSWORD=password,
                FINFLOW_AUTH_JWT_SECRET=secrets.token_hex(32), WORKER_BASE_URL=f"http://127.0.0.1:{int(worker_port)}",
                DATABASE_URL="jdbc:h2:file:./data/acceptance;MODE=PostgreSQL")
+    bind_port = 0
+    if agent_gateway:
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            bind_port = probe.getsockname()[1]
+        env["FINFLOW_AGENT_GATEWAY_BASE_URL"] = f"http://127.0.0.1:{bind_port}"
     if execution_endpoint:
         env["FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL"] = execution_endpoint
     if policy:
         env["FINFLOW_TEAMOPS_CONNECTORS"] = str(policy)
     command = [java, "-Djava.io.tmpdir=" + str(work), "-jar", str(jar),
-               "--server.address=127.0.0.1", "--server.port=0", "--spring.output.ansi.enabled=never"]
+               "--server.address=127.0.0.1", f"--server.port={bind_port}", "--spring.output.ansi.enabled=never"]
     log = work / "spring.log"
     with log.open("wb") as stream:
         process = subprocess.Popen(command, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT)

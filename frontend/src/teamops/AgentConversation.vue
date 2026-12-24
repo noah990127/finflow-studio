@@ -99,6 +99,7 @@ defineExpose({ reset, submit, stop })
             </template>
           </div>
         </details>
+        <p v-else class="ux-caption">本轮未读取团队记录，涉及实际进展的内容尚未核实。</p>
         <footer v-if="i === history.length-1 && !waiting">
           <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
             @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
@@ -108,7 +109,7 @@ defineExpose({ reset, submit, stop })
       </article>
       <p v-if="waiting" class="question">{{ waiting }}</p>
     </div>
-    <p v-if="waiting && !enabled">允许本次对话使用组织批准的模型？将发送脱敏后的问题、最近四轮对话和有权限的工作摘要。可随时点「新对话」清除。</p>
+    <p v-if="waiting && !enabled">允许工作台 Agent 使用当前团队的资料？会将脱敏后的问题、最近四轮对话和可见工作摘要交给工作台模型。个人会话不会带入。</p>
     <p v-if="issue" role="alert" class="team-alert">{{ issue }}</p>
     <footer v-if="waiting">
       <template v-if="progress">

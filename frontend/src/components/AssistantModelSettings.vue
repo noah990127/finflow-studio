@@ -5,9 +5,9 @@ import { api, type AgentModelSettings } from '../api/client'
 const props=defineProps<{sessionId:string;disabled:boolean;members?:boolean}>()
 const emit=defineEmits<{members:[];records:[]}>()
 const saved=ref<AgentModelSettings>({mode:'DEFAULT',baseUrl:'',model:'',hasKey:false})
-const dialog=ref<HTMLDialogElement|null>(null),mode=ref<'CODEX'|'OPENCODE'>('CODEX'),busy=ref(false),loading=ref(false),ready=ref(false),error=ref('')
-const label=computed(()=>!ready.value?'运行方式':saved.value.mode==='OPENCODE'?'OpenCode CLI':'Codex CLI')
-async function load(id:string){const value=await api.getAgentModel(id);if(id!==props.sessionId)return; saved.value=value;mode.value=value.mode==='OPENCODE'?'OPENCODE':'CODEX';ready.value=true}
+const dialog=ref<HTMLDialogElement|null>(null),mode=ref<'DEFAULT'|'CODEX'|'OPENCODE'>('DEFAULT'),busy=ref(false),loading=ref(false),ready=ref(false),error=ref('')
+const label=computed(()=>!ready.value?'运行方式':saved.value.mode==='OPENCODE'?'OpenCode CLI':saved.value.mode==='CODEX'?'Codex CLI':'跟随工作台')
+async function load(id:string){const value=await api.getAgentModel(id);if(id!==props.sessionId)return; saved.value=value;mode.value=value.mode==='OPENCODE'||value.mode==='CODEX'?value.mode:'DEFAULT';ready.value=true}
 watch(()=>props.sessionId,async id=>{dialog.value?.close();ready.value=false;error.value='';if(!id)return;loading.value=true;try{await load(id)}catch{if(id===props.sessionId)error.value='运行方式暂时无法读取，请重试'}finally{if(id===props.sessionId)loading.value=false}},{immediate:true})
 watch(()=>props.disabled,value=>{if(value&&!busy.value)dialog.value?.close()})
 async function open(){if(!props.sessionId||props.disabled||loading.value)return;const id=props.sessionId;loading.value=true;error.value='';try{await load(id)}catch{ready.value=false;error.value='运行方式暂时无法读取，请重试'}finally{if(id===props.sessionId)loading.value=false}if(id!==props.sessionId||props.disabled)return;await nextTick();dialog.value?.showModal()}
@@ -18,8 +18,8 @@ async function save(){if(props.disabled||busy.value||!ready.value)return;const i
  <dialog ref="dialog" class="agent-model-dialog" aria-labelledby="agent-model-title" @cancel.prevent="!busy&&dialog?.close()">
   <form @submit.prevent="save"><header><h2 id="agent-model-title">Agent 运行方式</h2><button class="icon-button" type="button" title="关闭运行设置" :disabled="busy" @click="dialog?.close()"><X :size="18"/></button></header>
    <div class="agent-model-scope">当前工作对话 · 下次提交生效</div>
-   <fieldset :disabled="busy||!ready"><div class="agent-model-modes"><label><input v-model="mode" type="radio" value="CODEX" name="agent-runtime"/>Codex CLI</label><label><input v-model="mode" type="radio" value="OPENCODE" name="agent-runtime"/>OpenCode CLI</label></div></fieldset>
-   <p class="agent-model-notice">默认使用 Codex CLI。两种方式都保留当前工作对话，并通过平台工具处理需求。</p><p class="agent-model-notice">{{mode==='CODEX'?'使用服务端已登录的 Codex 及其模型配置。':'使用服务端已配置的 OpenCode 及其模型；未配置时会提示，不会自动改用其他方式。'}}</p>
+   <fieldset :disabled="busy||!ready"><div class="agent-model-modes"><label><input v-model="mode" type="radio" value="DEFAULT" name="agent-runtime"/>跟随工作台</label><label><input v-model="mode" type="radio" value="CODEX" name="agent-runtime"/>Codex CLI</label><label><input v-model="mode" type="radio" value="OPENCODE" name="agent-runtime"/>OpenCode CLI</label></div></fieldset>
+   <p class="agent-model-notice">个人与团队默认共用工作台 Agent。单独选择运行方式只影响当前个人对话。</p><p v-if="mode!=='DEFAULT'" class="agent-model-notice">{{mode==='CODEX'?'使用服务端已登录的 Codex 及其模型配置。':'使用服务端已配置的 OpenCode 及其模型；未配置时会提示，不会自动改用其他方式。'}}</p>
    <section v-if="members" class="member-settings ux-surface">
     <p>在输入框键入 @，可以请一位或多位 AI 成员协作。成员使用管理员配置的文本模型。</p>
     <button type="button" :disabled="busy" @click="dialog?.close();emit('members')">AI 成员</button>

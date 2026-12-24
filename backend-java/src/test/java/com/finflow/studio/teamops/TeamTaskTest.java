@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties = {
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1",
         "spring.datasource.url=jdbc:h2:mem:team-task;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
         "finflow.auth.enabled=true", "finflow.storage.root=./target/team-task-storage",
         "finflow.teamops.scan-start-ms=3600000"
@@ -95,7 +96,7 @@ class TeamTaskTest extends TeamDatabaseTest {
         assertThat(turn.evidence()).hasSize(3);
         assertThat(turn.evidence().getFirst().sources().getFirst().id()).isEqualTo(created.id);
         assertThat(turn.evidence().get(1).summary()).contains("数据一致").doesNotContain(staff,manager,created.id);
-        assertThatThrownBy(()->turn.read(new TeamAgent.Step(TeamAgent.Action.WEEK,""))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->turn.read(new TeamAgent.Step(TeamAgent.Action.TASKS,"OPEN"))).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(()->agent.new Turn(tenant,question).read(new TeamAgent.Step(TeamAgent.Action.DETAIL,created.id)))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->agent.new Turn(tenant,question).read(new TeamAgent.Step(TeamAgent.Action.GOALS,"")))
@@ -112,16 +113,79 @@ class TeamTaskTest extends TeamDatabaseTest {
         assertThat(agent.capability(tenant)).containsEntry("available",false);
     }
 
+    @Test void teamCallbacksAreBoundToOneAuthorizedTurn(@Autowired TeamAgent agent) throws Exception {
+        tasks.create(tenant,input(true,key()));
+        String run="team-"+key(),token=key();
+        var turn=agent.new Turn(tenant,new TeamAgent.Request("隐私问题",List.of(),project,"","",false,true));
+        turn.register(run,token);
+        assertThat(db.queryForMap("select * from team_agent_context where run_id=?",run).toString())
+                .doesNotContain(token,"隐私问题");
+        String path="/internal/assistant/runs/"+run+"/tools/call";
+        var search=Map.<String,Object>of("tool","task.search","arguments",Map.of("filter","OPEN"));
+        assertThatThrownBy(()->agent.call(run,key(),search)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->agent.call(run,token,Map.of("tool","task.search","arguments",Map.of("projectId","x"))))
+                .isInstanceOf(AccessDeniedException.class);
+        mvc.perform(post(path).header("X-Agent-Gateway-Token",token).contentType("application/json")
+                .content(json.writeValueAsString(search))).andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true));
+        assertThatThrownBy(()->agent.call(run,token,search)).isInstanceOf(AccessDeniedException.class);
+        assertThat(agent.call(run,token,Map.of("tool","task.get","arguments",Map.of("input","1"))).get("output").toString())
+                .contains("数据一致").doesNotContain(staff,manager);
+        db.update("update team_member set version=version+1 where tenant_id=? and username='default'",tenant);
+        assertThatThrownBy(()->agent.call(run,token,Map.of("tool","task.get_stages","arguments",Map.of("input","1"))))
+                .isInstanceOf(AccessDeniedException.class);
+        db.update("update team_agent_context set expires_at=? where run_id=?",java.sql.Timestamp.from(Instant.EPOCH),run);
+        agent.expire();
+        assertThat(db.queryForObject("select count(*) from team_agent_context where run_id=?",Integer.class,run)).isZero();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="STUDIO_TEST_PYTHON",matches=".+")
+    void realStdioBridgeCallsScopedHttpGateway(@Autowired TeamAgent agent,
+            @org.springframework.beans.factory.annotation.Value("${local.server.port}") int port,
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        tasks.create(tenant,input(true,key()));
+        var turn=agent.new Turn(tenant,new TeamAgent.Request("读取",List.of(),project,"","",false,true));
+        String run="team-"+key(),token=key();
+        turn.register(run,token);
+        var file=tmp.resolve("gateway.json");
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of(
+                "workspace","TEAM","gateway_token",token,"gateway_url","http://127.0.0.1:"+port,
+                "run_id",run,"max_tool_calls",8,"capabilities",turn.catalog())));
+        var process=new ProcessBuilder(System.getenv("STUDIO_TEST_PYTHON"),"-I","-B",
+                "../worker-python/app/agent/opencode_bridge.py",file.toString()).start();
+        try {
+            try (var input=process.outputWriter()) {
+                for (var query:List.of(Map.of("name","task_search","arguments",Map.of("filter","OPEN")),
+                        Map.of("name","task_get","arguments",Map.of("input","1")),
+                        Map.of("name","task_create_draft","arguments",Map.of()))) {
+                    input.write(json.writeValueAsString(Map.of("jsonrpc","2.0","id",key(),"method","tools/call","params",query)));
+                    input.newLine();
+                }
+            }
+            assertThat(process.waitFor(20,TimeUnit.SECONDS)).isTrue();
+            assertThat(process.exitValue()).isZero();
+            var lines=process.inputReader(java.nio.charset.StandardCharsets.UTF_8).lines().toList();
+            assertThat(lines).hasSize(3);
+            assertThat(lines.getFirst()).contains("报表迁移验收").doesNotContain(token,staff);
+            assertThat(lines.get(1)).contains("数据一致").doesNotContain(token,staff);
+            assertThat(json.readTree(lines.get(2)).path("result").path("isError").asBoolean()).isTrue();
+            assertThat(list("ALL").total()).isOne();
+        } finally {
+            process.destroyForcibly();
+            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
     @Test void agentOnlyAcceptsBoundedReadActionsAndUsesExistingTools(@Autowired TeamAgent agent) {
         var question=new TeamAgent.Request("帮我分析",List.of(),"","","",false,true);
-        for (var blocked:List.of(Map.of("action","task.create_draft","input","写入"), Map.of("action","SEND","input","邮件"),
-                Map.of("action","TASKS","input","OPEN","owner",staff),Map.of("action","ANSWER","input",""))) {
-            assertThatThrownBy(()->TeamAgent.parse(json.valueToTree(blocked))).isInstanceOf(IllegalArgumentException.class);
+        for (var blocked:List.of("task.create_draft","browser.delegate","task.search","team.get_today")) {
+            assertThatThrownBy(()->agent.new Turn(tenant,question).decode(Map.of("tool",blocked,"arguments",Map.of("owner",staff))))
+                    .isInstanceOf(AccessDeniedException.class);
         }
         for (var name:List.of("WEEK","TODAY","GOALS","MEETINGS","DECISIONS","PROJECTS","METHODS","SEARCH")) {
             var turn=agent.new Turn(tenant,question);
-            var step=TeamAgent.parse(json.valueToTree(Map.of("action",name,"input",
-                    name.equals("MEETINGS")?"今天":name.equals("SEARCH")?"报表":"")));
+            var step=turn.decode(Map.of("tool",TeamAgent.Action.valueOf(name).tool,"arguments",
+                    name.equals("MEETINGS")?Map.of("input","今天"):name.equals("SEARCH")?Map.of("input","报表"):Map.of()));
             turn.read(step);
             assertThat(turn.evidence()).hasSize(1);
             assertThatThrownBy(()->turn.read(step)).isInstanceOf(AccessDeniedException.class);

@@ -108,11 +108,12 @@ npm --prefix frontend install
 
 ## 模型与运行时
 
-个人工作对话默认使用 **Codex CLI**。在 Agent 顶部点击运行方式，可切换 **OpenCode CLI**；选择按对话保存，下次提交生效，正在执行或等待确认的任务不能中途切换。个人工序的补充需求直接进入原工作对话，不要求手工绑定 `request` 输入。共享工序继续使用已发布的输入和权限范围。
+个人与团队对话共用[工作台 Agent](docs/teamops-agent-chat.md)。站点选择 **Codex CLI** 或 **OpenCode CLI**。个人会话默认「跟随工作台」，也可单独指定已部署的 CLI，下次提交生效。正在执行或等待确认时不能切换。团队使用站点默认模型和当前成员获准的工具。个人工序的补充需求直接进入原工作对话，不要求手工绑定 `request` 输入。共享工序继续使用已发布的输入和权限范围。
 
-`AGENT_RUNTIME` 保留为旧调用方的服务默认值；新版工作对话显式传入自己的 CLI 选择。工具内部生成内容使用的 `FINFLOW_LLM_PROVIDER` 独立配置：
+Worker 的 `AGENT_RUNTIME` 设置两个工作台的默认执行器。工具内部生成内容使用的 `FINFLOW_LLM_PROVIDER` 独立配置。
 
 ```dotenv
+AGENT_ENABLED=true
 AGENT_RUNTIME=codex-cli
 CODEX_CLI_PATH=codex
 # 如需在界面切换 OpenCode，另外配置：

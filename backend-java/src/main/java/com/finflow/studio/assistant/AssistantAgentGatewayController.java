@@ -13,7 +13,10 @@ import java.util.Map;
 public class AssistantAgentGatewayController {
     private final AssistantExecutionService execution;
 
-    public AssistantAgentGatewayController(AssistantExecutionService execution) {
+    private final com.finflow.studio.teamops.TeamAgent team;
+
+    public AssistantAgentGatewayController(AssistantExecutionService execution, com.finflow.studio.teamops.TeamAgent team) {
+        this.team=team;
         this.execution = execution;
     }
 
@@ -21,6 +24,7 @@ public class AssistantAgentGatewayController {
     Map<String, Object> callTool(@PathVariable String runId,
                                  @RequestHeader("X-Agent-Gateway-Token") String gatewayToken,
                                  @RequestBody Map<String, Object> request) {
+        if (runId.startsWith("team-")) return team.call(runId,gatewayToken,request);
         return execution.callContinuousTool(runId, gatewayToken, request);
     }
 

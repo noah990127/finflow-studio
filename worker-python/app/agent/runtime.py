@@ -71,6 +71,7 @@ class AgentPlanRequest(BaseModel):
 
 
 class ContinuousAgentRequest(AgentPlanRequest):
+    workspace: Literal["PERSONAL", "TEAM"] = "PERSONAL"
     runtime: Optional[Literal["codex-cli", "opencode", "deep-agents"]] = None
     run_id: str
     gateway_url: str

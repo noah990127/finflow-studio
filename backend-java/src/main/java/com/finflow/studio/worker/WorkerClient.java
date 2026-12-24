@@ -360,6 +360,8 @@ public class WorkerClient {
                 .bodyValue(request)
                 .retrieve()
                 .bodyToFlux(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
+                // Personal callbacks persist progress and team callbacks flush the servlet response.
+                .publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1)
                 .doOnNext(event -> {
                     eventConsumer.accept(event);
                     if ("complete".equals(event.get("type")) || "completed".equals(event.get("type"))

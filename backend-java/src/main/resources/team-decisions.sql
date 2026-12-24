@@ -53,3 +53,14 @@ alter table team_tool_call add column if not exists finished_at timestamp with t
 create index if not exists team_agent_usage on team_tool_call(tenant_id,tool_name,created_at);
 create index if not exists team_call_audit on team_tool_call(tenant_id,created_at,id);
 create index if not exists team_event_audit on team_event(tenant_id,created_at,id);
+
+-- A short-lived capability survives load balancing between the streaming request and MCP callbacks.
+-- Contains server-side scope and evidence only, no conversation, raw gateway token or model credentials.
+create table if not exists team_agent_context (
+    run_id varchar(64) primary key, token_hash varchar(64) not null,
+    tenant_id varchar(64) not null, username varchar(64) not null,
+    access_hash varchar(64) not null, state_json text not null,
+    expires_at timestamp with time zone not null,
+    foreign key (tenant_id, username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_agent_expiry on team_agent_context(expires_at);

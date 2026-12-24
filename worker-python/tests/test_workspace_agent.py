@@ -1,0 +1,73 @@
+"""Boundary checks on the real continuous request, CLI command line and stdio MCP dispatch."""
+import json
+from pathlib import Path
+
+import pytest
+
+from app.agent.codex_runtime import codex_command
+from app.agent.opencode_bridge import GatewayBridge, dispatch
+from app.agent.opencode_runtime import task_prompt, gateway_payload
+from app.agent.runtime import ContinuousAgentRequest
+from app.config import settings
+
+
+def team(**overrides):
+    data = dict(workspace="TEAM", runtime="opencode", run_id="team-1", session_id="team-1",
+                goal="整理本周风险", page="team", max_tool_calls=8,
+                gateway_url="http://localhost:1", gateway_token="private-token",
+                capabilities=[dict(id="task.search", title="任务", description="查询", mode="READ", risk="READ_ONLY")])
+    return ContinuousAgentRequest(**{**data, **overrides})
+
+
+def test_scoped_mcp_has_no_personal_tools_or_prompt_credentials(tmp_path):
+    request = team()
+    payload = json.loads(gateway_payload(request))
+    assert payload["skill_catalog"] == []
+    assert request.goal in task_prompt(request)
+    assert "private-token" not in task_prompt(request)
+    command = codex_command("/codex", Path("/tmp/run"), request)
+    assert 'mcp_servers.finflow.enabled_tools=["task_search"]' in command
+    bridge = GatewayBridge(payload, None, tmp_path / "approval.json")
+    tools = dispatch(bridge, {"method": "tools/list"})["tools"]
+    assert [t["name"] for t in tools] == ["task_search"]
+    assert tools[0]["description"] == "查询"
+    for name, args in [("catalog", {}), ("task_create_draft", {}), ("find_skills", {}), ("workflow_status", {"run_id": "personal"}),
+                       ("execute", {"tool": "find_skills"}), ("execute", {"tool": "task.create_draft"}),
+                       ("execute", {"tool": "browser.delegate"})]:
+        with pytest.raises(ValueError):
+            bridge.call(name, args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [
+    {"workspace": "PERSONAL"}, {"project_id": "private"}, {"runtime": "codex-cli"},
+    {"session_id": "private"}, {"max_tool_calls": 9}, {"resume": True}, {"execution_mode": "AUTO"},
+    {"capabilities": [dict(id="send", title="发信", description="外发", mode="WRITE", risk="HIGH")]},
+])
+async def test_invalid_context_stops_before_starting_a_cli(monkeypatch, invalid):
+    from app.api.app import run_continuous_agent
+    monkeypatch.setattr(settings, "agent_runtime", "opencode")
+    monkeypatch.setattr(settings, "agent_enabled", True)
+    response = await run_continuous_agent(team(**invalid))
+    events = [json.loads(line) async for line in response.body_iterator]
+    assert len(events) == 1 and events[0]["type"] == "error"
+    assert "Invalid" in events[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_global_shutdown_rejects_both_workspaces(monkeypatch):
+    from app.api.app import run_continuous_agent, health
+    monkeypatch.setattr(settings, "agent_enabled", False)
+    assert not (await health())["scopedAgent"]
+    for request in (team(), team(workspace="PERSONAL", run_id="private")):
+        response = await run_continuous_agent(request)
+        events = [json.loads(line) async for line in response.body_iterator]
+        assert len(events) == 1 and "关闭" in events[0]["message"]
+
+
+def test_textual_tool_requests_are_not_results():
+    from app.api.app import verify_team_reply
+    for text in ('{"name": "task.search", "arguments": {}}', '<tool_call>task.search</tool_call>'):
+        with pytest.raises(ValueError):
+            verify_team_reply(text)
+    verify_team_reply('{"title": "会议议程"}')

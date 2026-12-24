@@ -43,7 +43,7 @@ public class TeamGovernance {
         known.put(EXECUTION, new Agent(EXECUTION, "项目规划", true));
         known.put(PROGRESS, new Agent(PROGRESS, "进展评估与成果初稿", true));
         for (var tool : TeamTools.TOOLS) known.put(tool.name(), new Agent(tool.name(), tool.description(), false));
-        known.put(CHAT, new Agent(CHAT, "团队对话 Agent（按每次模型调用计量）", true));
+        known.put(CHAT, new Agent(CHAT, "团队对话 Agent（按每轮计量）", true));
         known.put(ROUTE, new Agent(ROUTE, "工作助手问题识别", true));
         AGENTS = Collections.unmodifiableMap(known);
     }
@@ -86,6 +86,11 @@ public class TeamGovernance {
     }
 
     // A previously captured private snapshot cannot be reused in a new inference after a policy pause.
+    Set<String> paused(String tenant) {
+        return Set.copyOf(db.queryForList("select agent from team_agent_policy where tenant_id=? and enabled=false",
+                String.class,tenant));
+    }
+
     void requireEnabled(String tenant, String name) {
         if (Boolean.FALSE.equals(db.queryForList(
                 "select enabled from team_agent_policy where tenant_id=? and agent=?",Boolean.class,tenant,name)

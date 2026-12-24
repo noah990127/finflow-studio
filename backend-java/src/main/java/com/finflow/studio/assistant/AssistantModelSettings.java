@@ -29,8 +29,12 @@ public class AssistantModelSettings {
         return new Settings(value.mode(), value.url(), value.model(), !value.encrypted().isBlank());
     }
 
-    public String runtime(String sessionId) {
-        return "OPENCODE".equals(saved(sessionId).mode()) ? "opencode" : "codex-cli";
+    String override(String sessionId) {
+        return switch (saved(sessionId).mode()) {
+            case "OPENCODE" -> "opencode";
+            case "CODEX" -> "codex-cli";
+            default -> null;
+        };
     }
 
     public Map<String, String> resolve(String sessionId) {

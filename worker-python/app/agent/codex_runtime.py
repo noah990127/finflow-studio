@@ -46,7 +46,8 @@ def codex_command(executable, root, request):
         "mcp_servers.finflow.command": sys.executable,
         "mcp_servers.finflow.args": [str(Path(__file__).with_name("opencode_bridge.py")), str(root / "gateway.json")],
         "mcp_servers.finflow.required": True,
-        "mcp_servers.finflow.enabled_tools": mcp_tool_names(),
+        "mcp_servers.finflow.enabled_tools": mcp_tool_names(request.workspace == "TEAM",
+                [c.model_dump(by_alias=True) for c in request.capabilities]),
         "mcp_servers.finflow.default_tools_approval_mode": "approve",
         "mcp_servers.finflow.tool_timeout_sec": request.tool_timeout_seconds,
     }

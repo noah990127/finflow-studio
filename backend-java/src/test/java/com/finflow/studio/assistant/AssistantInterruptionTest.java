@@ -115,11 +115,13 @@ class AssistantInterruptionTest {
         var session = session();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
         when(worker.planAgent(any())).thenReturn(Map.of("summary", "回答", "steps", List.of(Map.of(
                 "tool", "assistant.respond", "title", "回答", "description", "读取后回答", "arguments", Map.of()))));
         when(worker.summarize(anyString(), anyString(), anyInt())).thenAnswer(call -> {
             entered.countDown();
-            release.await(5, TimeUnit.SECONDS);
+            if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("tool was never released");
+            returned.countDown();
             return Map.of("summary", "迟到的回答");
         });
         var response = send(session, "late", "AUTO");
@@ -127,14 +129,15 @@ class AssistantInterruptionTest {
         var id = response.get("run").get("id").asText();
         postJson("/api/assistant/runs/" + id + "/cancel", Map.of());
         release.countDown();
-        for (int i = 0; i < 60; i++) {
+        assertThat(returned.await(3, TimeUnit.SECONDS)).isTrue();
+        // Cancellation releases the execution lease. Neither status nor effects may be published afterwards.
+        for (int i = 0; i < 12; i++) {
+            Thread.sleep(50);
             var run = getJson("/api/assistant/runs/" + id);
-            if (run.get("result").path("assistantResponse").asText().equals("迟到的回答")) break;
-            Thread.sleep(25);
+            assertThat(run.get("result").has("assistantResponse")).isFalse();
+            assertThat(run.get("status").asText()).isEqualTo("CANCELED");
         }
-        var run = getJson("/api/assistant/runs/" + id);
-        assertThat(run.get("result").path("assistantResponse").asText()).isEqualTo("迟到的回答");
-        assertThat(run.get("status").asText()).isEqualTo("CANCELED");
+        assertThat(getJson("/api/assistant/sessions/" + session + "/messages").toString()).doesNotContain("迟到的回答");
         verify(worker, times(1)).planAgent(any());
     }
 

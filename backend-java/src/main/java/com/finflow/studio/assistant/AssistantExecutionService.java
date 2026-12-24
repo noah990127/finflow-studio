@@ -99,9 +99,6 @@ public class AssistantExecutionService {
     private final AssistantInterruptions interruptions;
     private final String gatewayBaseUrl;
     private final Map<String, ReentrantReadWriteLock> runLocks = new ConcurrentHashMap<>();
-    private volatile boolean continuousAgentHealthy;
-    private volatile String continuousRuntimeMode = "deep-agents";
-    private volatile long continuousAgentHealthExpiresAt;
 
     public AssistantExecutionService(JdbcClient jdbc, AssistantEventService events,
                                      @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor,
@@ -356,23 +353,7 @@ public class AssistantExecutionService {
     }
 
     public boolean continuousAgentAvailable() {
-        var now = System.nanoTime();
-        if (now < continuousAgentHealthExpiresAt) return continuousAgentHealthy;
-        synchronized (this) {
-            if (now < continuousAgentHealthExpiresAt) return continuousAgentHealthy;
-            try {
-                var health = worker.health();
-                continuousRuntimeMode = Objects.toString(health.get("agentRuntimeMode"), "deep-agents");
-                continuousAgentHealthy = "online".equals(health.get("status"))
-                        && Set.of("deep-agents", "opencode", "codex-cli").contains(Objects.toString(health.get("agentRuntimeMode"), ""))
-                        && Boolean.TRUE.equals(health.get("continuousAgent"));
-                continuousAgentHealthExpiresAt = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
-            } catch (RuntimeException exception) {
-                // Keep the last known mode briefly so one transient health probe does not switch runtimes mid-session.
-                continuousAgentHealthExpiresAt = now + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-            }
-            return continuousAgentHealthy;
-        }
+        return planner.agent.site().online();
     }
 
     static boolean isExplicitBrowserContinuation(String goal) {
@@ -527,7 +508,7 @@ public class AssistantExecutionService {
         }
         Map<String,Object> result = scoped!=null
                 ? Map.of("type","waiting_confirmation","actions",List.of(Map.of("tool","work.run_components","arguments",Map.of())))
-                : interruptions.token("run", run.id()).await(() -> worker.runContinuousAgentStreaming(request, event -> {
+                : interruptions.token("run", run.id()).await(() -> planner.agent.execute(request, event -> {
             var type = Objects.toString(event.get("type"), "");
             if (observations.record(run.sessionId(),run.id(),"Agent 决策",Boolean.TRUE.equals(event.get("retry")),event) && "model_start".equals(type)) return;
             if (Set.of("tool_call", "completed", "heartbeat").contains(type)) return;

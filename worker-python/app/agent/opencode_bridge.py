@@ -10,8 +10,21 @@ from pathlib import Path
 import httpx
 
 
-def mcp_tools():
-    return [
+def team_functions(capabilities):
+    """Expose the server's small read catalog as typed MCP functions without accepting arbitrary names."""
+    functions = {}
+    for item in capabilities:
+        name = item["id"].replace(".", "_")
+        if (not name.isascii() or not name.isidentifier() or name in functions
+                or name in {"find_skills", "workflow_status", "catalog", "execute"}
+                or item["mode"] != "READ" or item["risk"] != "READ_ONLY"):
+            raise ValueError("Invalid team capability")
+        functions[name] = item
+    return functions
+
+
+def mcp_tools(team=False, capabilities=()):
+    tools = [
         {"name": "find_skills", "description": "Discover reusable Agent methods by listing skill names and descriptions; supply an exact name to load its instructions.",
          "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "additionalProperties": False}},
         {"name": "catalog", "description": "Find platform tools and their exact input schemas.",
@@ -21,10 +34,14 @@ def mcp_tools():
         {"name": "workflow_status", "description": "Check an already started workflow run, including final artifact references.",
          "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
     ]
+    if team:
+        return [{"name": name, "description": item["description"], "inputSchema": item["inputSchema"]}
+                for name, item in team_functions(capabilities).items()]
+    return tools
 
 
-def mcp_tool_names():
-    return [tool["name"] for tool in mcp_tools()]
+def mcp_tool_names(team=False, capabilities=()):
+    return [tool["name"] for tool in mcp_tools(team, capabilities)]
 
 
 class GatewayBridge:
@@ -32,13 +49,19 @@ class GatewayBridge:
         self.config = config
         self.client = client
         self.pending_path = pending_path
+        self.team = config.get("workspace") == "TEAM"
         self.calls = 0
         self.capabilities = {c["id"]: c for c in config["capabilities"]}
 
     def tools(self):
-        return mcp_tools()
+        return mcp_tools(self.team, self.config["capabilities"])
 
     def call(self, name, arguments):
+        if self.team:
+            item = team_functions(self.config["capabilities"]).get(name)
+            if not item or not isinstance(arguments, dict):
+                raise ValueError("Unsupported team tool")
+            name, arguments = "execute", {"tool": item["id"], "arguments": arguments}
         # Skill discovery is local to the run's trusted skill snapshot. Support both
         # the direct MCP tool and the catalog/execute path used for platform tools.
         if name == "find_skills" or (name == "execute" and arguments.get("tool") == "find_skills"):
@@ -55,7 +78,8 @@ class GatewayBridge:
             skill_tool = next(tool for tool in mcp_tools() if tool["name"] == "find_skills")
             local_skill = {"id": skill_tool["name"], "title": "Load Agent skills", "description": skill_tool["description"],
                            "mode": "READ", "risk": "READ_ONLY", "inputSchema": skill_tool["inputSchema"]}
-            capabilities = [*self.capabilities.values(), local_skill]
+            capabilities = list(self.capabilities.values())
+            capabilities.append(local_skill)
             return [c for c in capabilities if not query or query in json.dumps(c, ensure_ascii=False).lower()]
         self.calls += 1
         if self.calls > self.config["max_tool_calls"]:

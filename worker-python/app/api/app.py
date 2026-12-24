@@ -173,6 +173,7 @@ async def render_office_preview(file: UploadFile = File(...), original_name: str
 
 @app.get("/health")
 async def health() -> dict:
+    from ..agent.opencode_runtime import scoped_runtime_ready
     skills = load_skills(settings.agent_skills_dir)
     runtime_mode = settings.agent_runtime
     return {
@@ -184,7 +185,8 @@ async def health() -> dict:
         "agentEnabled": settings.agent_enabled,
         "agentFramework": settings.agent_runtime,
         "agentRuntimeMode": runtime_mode,
-        "continuousAgent": True,
+        "continuousAgent": settings.agent_enabled,
+        "scopedAgent": settings.agent_enabled and scoped_runtime_ready(),
         "agentSkillCount": len(skills),
         "agentMcpConfigured": True,
         "agentGateway": "studio-mcp",
@@ -259,15 +261,43 @@ async def run_agent_task(request: OpenTaskRequest) -> StreamingResponse:
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
+def verify_team_reply(content):
+    """A raw function request is neither an MCP receipt nor a completed answer. Never execute reply text."""
+    text = str(content or "").strip()
+    if text.startswith("<tool_call>"):
+        raise ValueError("模型未完成工具调用")
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return
+    if isinstance(value, dict) and ("tool_calls" in value or
+            ("name" in value or "tool" in value) and ("arguments" in value or "parameters" in value)):
+        raise ValueError("模型未完成工具调用")
+
+
 @app.post("/v1/agent/runs/stream")
 async def run_continuous_agent(request: ContinuousAgentRequest) -> StreamingResponse:
     async def stream():
         try:
             from ..agent.opencode_runtime import run_opencode_stream
             from ..agent.codex_runtime import run_codex_stream
+            if not settings.agent_enabled:
+                raise ValueError("工作台 Agent 已由管理员关闭")
+            if request.workspace == "TEAM":
+                if (request.runtime != settings.agent_runtime or request.runtime not in {"codex-cli", "opencode"}
+                        or not request.run_id.startswith("team-") or request.session_id != request.run_id
+                        or request.page != "team" or request.execution_mode != "APPROVAL" or request.continuation
+                        or request.project_id or request.resources or not 1 <= request.max_tool_calls <= 8
+                        or request.model_config_override or request.selection or request.resume or request.approval_count
+                        or any(c.risk != "READ_ONLY" or c.mode != "READ" for c in request.capabilities)):
+                    raise ValueError("Invalid team agent context")
+            elif request.run_id.startswith("team-"):
+                raise ValueError("Invalid personal agent context")
             runtime = {"opencode": run_opencode_stream, "codex-cli": run_codex_stream,
                        "deep-agents": run_continuous_agent_stream}[request.runtime or settings.agent_runtime]
             async for event in runtime(request):
+                if request.workspace == "TEAM" and event.get("type") == "completed":
+                    verify_team_reply(event.get("content"))
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exception:
             logger.exception("Continuous Agent failed for run %s", request.run_id)

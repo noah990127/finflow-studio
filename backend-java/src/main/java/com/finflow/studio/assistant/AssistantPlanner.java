@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 public class AssistantPlanner {
     private final WorkerClient worker;
     private final AssistantModelSettings models;
+    final WorkspaceAgentRuntime agent;
     @org.springframework.beans.factory.annotation.Value("${finflow.agent.total-timeout-seconds:1800}")
     private int continuousTimeoutSeconds = 1800;
     @org.springframework.beans.factory.annotation.Value("${finflow.agent.idle-timeout-seconds:180}")
@@ -29,8 +30,14 @@ public class AssistantPlanner {
 
     public AssistantPlanner(WorkerClient worker) { this(worker, null); }
 
+    public AssistantPlanner(WorkerClient worker, AssistantModelSettings models) {
+        this(worker,models,new WorkspaceAgentRuntime(worker));
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
-    public AssistantPlanner(WorkerClient worker, AssistantModelSettings models) { this.worker = worker; this.models = models; }
+    public AssistantPlanner(WorkerClient worker, AssistantModelSettings models, WorkspaceAgentRuntime agent) {
+        this.worker=worker; this.models=models; this.agent=agent;
+    }
 
     public PlannedWork plan(String goal, String page, Selection selection) {
         return plan(goal, page, selection, WorkspaceContext.empty());
@@ -270,21 +277,22 @@ public class AssistantPlanner {
                                                   String sessionId, String executionMode, String runId,
                                                   String gatewayUrl, String gatewayToken, boolean resume,
                                                   int approvalCount, TacitAgentTask stage) {
-        var request = agentRequest(goal, page, null, context, sessionId, executionMode,
-                false, Map.of(), 0, stage);
-        // Continuous work always uses a CLI; legacy custom API settings belong to legacy inference only.
-        request.remove("model_config");
-        request.put("runtime", models == null ? "codex-cli" : models.runtime(sessionId));
-        request.put("run_id", runId);
-        request.put("gateway_url", gatewayUrl);
-        request.put("gateway_token", gatewayToken);
+        // A private session can pin a CLI. Never decrypt legacy credentials for continuous work.
+        String override=models==null ? null : models.override(sessionId);
+        var request=agent.prepare(WorkspaceAgentRuntime.Context.PERSONAL,sessionId,Objects.toString(goal,"").trim(),
+                runId,gatewayUrl,gatewayToken,override,stage.catalog(),context.recentMessages(),
+                continuousBudget(goal).maxToolCalls(),continuousTimeoutSeconds,continuousIdleSeconds,continuousToolSeconds);
+        request.put("execution_mode",executionMode==null?"APPROVAL":executionMode);
+        request.put("page",page==null?"project-home":page);
+        request.put("project_id",context.projectId());
+        request.put("project_name",context.projectName());
+        request.put("resources",context.resources());
+        request.put("selection",Map.of());
+        request.put("observation",Map.of());
+        request.put("continuation",false);
+        request.put("completed_actions",0);
         request.put("resume", resume);
         request.put("approval_count", approvalCount);
-        var budget = continuousBudget(goal);
-        request.put("max_tool_calls", budget.maxToolCalls());
-        request.put("timeout_seconds", continuousTimeoutSeconds);
-        request.put("idle_timeout_seconds", continuousIdleSeconds);
-        request.put("tool_timeout_seconds", continuousToolSeconds);
         return request;
     }
 

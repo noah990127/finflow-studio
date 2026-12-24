@@ -36,16 +36,30 @@ class AssistantModelSettingsTest {
     private String session() { return assistant.createSession(projects.create("模型测试", "").id(), "模型测试").id(); }
     private AssistantModelSettings.Update custom() { return new AssistantModelSettings.Update("CUSTOM", "https://model.example/v1/chat/completions", "test-model", "test-private-key"); }
 
-    @Test void continuousWorkDefaultsToCodexAndSwitchesPerSessionWithoutApiCredentials() {
+    @Test void sharedSiteDefaultAndScopedCatalogWithoutUserCredentials() {
+        var client=mock(WorkerClient.class);
+        when(client.health()).thenReturn(Map.of("status","online","continuousAgent",true,"agentRuntimeMode","opencode","scopedAgent",true));
+        var agent=new WorkspaceAgentRuntime(client);
+        for(var context:WorkspaceAgentRuntime.Context.values()) {
+            var request=agent.prepare(context,"s","goal","run","http://localhost","token",null,List.of(),List.of(),8,600,180,45);
+            assertThat(request).containsEntry("runtime","opencode").containsEntry("workspace",context.name()).doesNotContainKey("model_config");
+        }
+        assertThatThrownBy(()->agent.prepare(WorkspaceAgentRuntime.Context.TEAM,"s","goal","run","http://localhost",
+                "token","codex-cli",List.of(),List.of(),8,600,180,45)).isInstanceOf(IllegalStateException.class);
+        when(client.health()).thenReturn(Map.of("status","online","continuousAgent",true,"agentRuntimeMode","opencode"));
+        assertThat(new WorkspaceAgentRuntime(client).site().scopedGateway()).isFalse();
+    }
+
+    @Test void continuousWorkDefaultsToSiteAndSwitchesPerSessionWithoutApiCredentials() {
         var id=session();var other=session();
-        assertThat(settings.runtime(id)).isEqualTo("codex-cli");
+        assertThat(settings.override(id)).isNull();
         settings.save(id,new AssistantModelSettings.Update("OPENCODE",null,null,null));
         assertThat(settings.get(id).mode()).isEqualTo("OPENCODE");
-        assertThat(settings.runtime(other)).isEqualTo("codex-cli");
+        assertThat(settings.override(other)).isNull();
         var request=planner.continuousRequest("解释当前工作","project-home",AssistantPlanner.WorkspaceContext.empty(),id,"AUTO","run","http://localhost","token",false,0,TacitAgentTask.OTHER);
         assertThat(request).containsEntry("runtime","opencode").doesNotContainKey("model_config");
         settings.save(id,new AssistantModelSettings.Update("CODEX",null,null,null));
-        assertThat(settings.runtime(id)).isEqualTo("codex-cli");
+        assertThat(settings.override(id)).isEqualTo("codex-cli");
         settings.save(id,custom());
         var legacy=planner.continuousRequest("解释当前工作","project-home",AssistantPlanner.WorkspaceContext.empty(),id,"AUTO","run","http://localhost","token",false,0,TacitAgentTask.OTHER);
         assertThat(legacy).containsEntry("runtime","codex-cli").doesNotContainKey("model_config");

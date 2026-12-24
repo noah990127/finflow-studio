@@ -90,6 +90,23 @@ def verify(port, browser, args, passwords):
     expect(area.locator("article").last.get_by_text("在上方继续补充即可", exact=True)).to_have_count(0)
     if args.screenshots:
         area.screenshot(path=args.screenshots / "writing.png")
+    if args.require_tool_call:
+        # No task filter or references from prior messages. This requires a real MCP lookup.
+        import json
+        from http.client import HTTPConnection
+        from contextlib import closing
+        with closing(HTTPConnection("127.0.0.1", port, timeout=630)) as conn:
+            request = dict(question="请用任务检索工具读取当前未完成的工作，回复工作标题。", history=[], consent=True)
+            conn.request("POST", base + "/assistant", json.dumps(request), user.headers)
+            res = conn.getresponse()
+            assert res.status == 200
+            event = None
+            for line in res:
+                event = json.loads(line)
+            assert event and event["type"] == "answer"
+            assert any(s["id"] == item["id"] for e in event["evidence"] for s in e["sources"]), "Missing real tool receipt"
+            assert item["title"] in event["text"], "Answer must use the retrieved record"
+        print("PASS native MCP lookup without task prefetch", flush=True)
     assert not errors, errors
     rows = user.call(base + "/tasks")
     assert rows["total"] == 1 and rows["items"][0]["version"] == item["version"]
@@ -103,17 +120,18 @@ def main():
     parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
     parser.add_argument("--chromium")
     parser.add_argument("--screenshots", type=Path)
-    parser.add_argument("--model-endpoint", required=True)
     parser.add_argument("--model-worker-port", required=True, type=int)
+    parser.add_argument("--require-tool-call", action="store_true",
+                        help="Additionally require a genuine model-selected MCP lookup without prefetch")
     args = parser.parse_args()
-    if not __debug__ or not args.model_endpoint.startswith("https://"):
-        parser.error("Use an approved HTTPS endpoint and run without -O")
+    if not __debug__:
+        parser.error("Run without -O")
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     passwords = [secrets.token_urlsafe(28) for _ in range(2)]
     with tempfile.TemporaryDirectory() as tmp, helper["backend"](
             args.java, args.jar.resolve(), Path(tmp), passwords[0],
-            worker_port=args.model_worker_port, execution_endpoint=args.model_endpoint) as port:
+            worker_port=args.model_worker_port, agent_gateway=True) as port:
         with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium) as browser:
             verify(port, browser, args, passwords)
 
