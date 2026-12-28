@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendIssue, suggestCrewBrief, canSubmitWord, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+import { workspaceFile } from '../src/domain/deliverableFile.ts'
+import { crewFile, requestsCrewFile, appendIssue, suggestCrewBrief, canSubmitArtifact, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
 
 test('a suggested brief preserves text, respects the limit and never creates tool permissions', () => {
   const task = '按原标准核查。\n'
@@ -132,22 +133,48 @@ test('team work defaults to review. A distinct request is required for an automa
   assert.notEqual(ids.id(body), ids.id(prepareCrewRun([first], '整理', { target: task })))
 })
 
-test('a completed Word can only be submitted from its current team task and not after submission', () => {
+test('only explicit deliverable requests suggest enabling personal file tools', () => {
+  for (const text of ['请生成 Excel 表格', '帮我做个PPT', '用 Word 交付', '生成一份 PDF', 'create an Excel workbook', '写成演示文稿', '生成一份费用明细表', '请制作汇报材料', 'create a slide deck'])
+    assert.ok(requestsCrewFile(text), text)
+  for (const text of ['查阅 Excel', '核对两笔金额', '不要生成 Word 文件', 'tell me how Excel works', 'do not export a PDF', 'generate passwords', 'create an excellent review'])
+    assert.equal(requestsCrewFile(text), false, text)
+})
+
+test('file names and labels follow the artifact metadata, including historical Word outputs', () => {
+  for (const [format, label] of Object.entries({ docx: 'Word', pptx: 'PPT', xlsx: 'Excel', pdf: 'PDF' })) {
+    const name = '核对成果.' + format
+    assert.deepEqual(crewFile({ name: '核对成果', format }), { format, label, name })
+    assert.deepEqual(crewFile({ name, format }), { format, label, name })
+  }
+  const monthly = { resourceType: 'DELIVERABLE', name: '2026.01 月报', mediaType: 'xlsx' }
+  assert.equal(workspaceFile(monthly).name, '2026.01 月报.xlsx')
+  assert.equal(workspaceFile({ ...monthly, resourceType: 'DATA_FILE' }), undefined)
+  assert.equal(workspaceFile({ ...monthly, mediaType: 'markdown' }), undefined)
+  assert.equal(crewFile({ name: '历史成果' }).name, '历史成果.docx')
+  for (const output of [{ name: '旧成果.xlsx', format: 'docx' }, { name: 'result', format: 'xlsm' },
+    { name: 'file', format: '__proto__' }, { name: '../outside' }, { name: '  ' }])
+    assert.equal(crewFile(output), undefined)
+})
+
+test('a completed artifact can only be submitted from its current team task and not after submission', () => {
   const work = { output: { name: '成果.docx' }, submitted: false, target: { ...task, mode: 'REVIEW' } }
   const complete = { ...busy, status: 'SUCCEEDED', completed: 2, outputs: ['初稿', '结论'], work }
-  assert.equal(canSubmitWord(task, complete), true)
-  assert.equal(canSubmitWord(task, { ...complete, work: { ...work, target: { ...task, mode: 'SUBMIT' } } }), true)
+  assert.equal(canSubmitArtifact(task, complete), true)
+  for (const format of ['docx', 'pptx', 'xlsx', 'pdf'])
+    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', format } } }), true)
+  assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', format: 'xlsm' } } }), false)
+  assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, target: { ...task, mode: 'SUBMIT' } } }), true)
   for (const bound of [undefined, { ...task, tenantId: 'other' }, { ...task, taskId: 'next' }, { ...task, version: 5 }]) {
     assert.equal(sameTaskVersion(task, bound), false)
-    assert.equal(canSubmitWord(bound, complete), false)
+    assert.equal(canSubmitArtifact(bound, complete), false)
   }
   for (const changes of [{ submitted: true }, { output: undefined }, { target: undefined }]) {
-    assert.equal(canSubmitWord(task, { ...complete, work: { ...work, ...changes } }), false)
+    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, ...changes } }), false)
   }
   for (const status of ['RUNNING', 'FAILED', 'CANCELED']) {
-    assert.equal(canSubmitWord(task, { ...complete, status }), false)
+    assert.equal(canSubmitArtifact(task, { ...complete, status }), false)
   }
-  assert.equal(canSubmitWord(undefined, { ...complete, work: { ...work, target: undefined } }), false)
+  assert.equal(canSubmitArtifact(undefined, { ...complete, work: { ...work, target: undefined } }), false)
 })
 
 test('team statistics require one explicit project and never serialize display data or server receipts', () => {

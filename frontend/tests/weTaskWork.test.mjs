@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { allowedWork, automaticReview, takeOverCommand, workKey, workCommand, workFeedback, workLocked, selectedArtifact,
+import { allowedWork, automaticReview, takeOverCommand, retryAutomationCommand, workKey, workCommand, workFeedback, workLocked, selectedArtifact,
   pendingWorkRequest, pendingWork, workBody, workFileIssue } from '../src/teamops/weTaskWork.ts'
 import { prepareCrewRun } from '../src/domain/agentCrewRun.ts'
 
@@ -11,13 +11,37 @@ const submit = { version: 8, action: 'SUBMIT', note: '' }
 const artifact = { sessionId: 'personal', runId: 'run', version: 2, name: 'result.docx' }
 
 test('taking over stops only the displayed automation before submission and sends no AI data', () => {
-  for (const state of ['ROUTING', 'QUEUED', 'RUNNING', 'REVIEW']) {
+  for (const state of ['ROUTING', 'GATHERING', 'QUEUED', 'RUNNING', 'REVIEW']) {
     const automation = { state, memberName: '私人助手', runId: 'r' }
     assert.deepEqual(takeOverCommand({ ...item, automation }), { ...identity, version: 8, confirmed: true })
     assert.equal(takeOverCommand({ ...item, version: 0, automation }), undefined)
   }
   for (const state of ['MANUAL', 'STOPPED', 'SUBMITTING', 'SUBMITTED', 'UNKNOWN'])
     assert.equal(takeOverCommand({ ...item, automation: { state } }), undefined)
+})
+
+test('only a server-designated, unstarted job can be matched again after authorization', () => {
+  const automation = { state: 'MANUAL', retryable: true, sources: ['MAIL'] }
+  const allowed = { ...item, automation }
+  assert.deepEqual(retryAutomationCommand(allowed), { ...identity, version: 8, confirmed: true })
+  for (const change of [{ retryable: false }, { retryable: 1 }, { state: 'STOPPED' }, { state: 'GATHERING' }, { runId: 'active' }])
+    assert.equal(retryAutomationCommand({ ...item, automation: { ...automation, ...change } }), undefined)
+  assert.equal(retryAutomationCommand({ ...allowed, actions: ['SUBMIT'] }), undefined)
+  assert.equal(retryAutomationCommand({ ...allowed, version: 0 }), undefined)
+})
+
+test('a review keeps the server-issued file format, checks it against the job and sends only pinned identifiers', () => {
+  for (const format of ['docx','xlsx','pptx','pdf']) {
+    const automation = { format, state: 'REVIEW', sessionId: 'personal', runId: 'run', sources: ['BROWSER'] }
+    const current = { ...item, automation }
+    const run = { id: 'run', status: 'SUCCEEDED', completed: 1, total: 1, outputs: ['内部文稿'], crew: { roles: [{}] },
+      work: { wetaskVersion: 7, output: { name: 'review', format, version: 2 } } }
+    const review = automaticReview(current, run)
+    assert.deepEqual(review.file, { ...artifact, name: 'review.' + format })
+    assert.deepEqual(workCommand(current, { ...submit, artifact: review.file }),
+      { ...identity, version: 8, action: 'SUBMIT', confirmed: true, sessionId: 'personal', runId: 'run' })
+    assert.equal(automaticReview({ ...current, automation: { ...automation, format: 'different' } }, run), undefined)
+  }
 })
 
 test('a one-click approval pins the exact auto run and complete Word output, never the latest manual run', () => {
@@ -81,8 +105,9 @@ test('submission requires text or one file and never sends AI context, team targ
 
 test('a local upload uses a bounded multipart request and a stable key for exact retries only', async () => {
   const limit = 20 * 1024 * 1024
-  for (const name of ['a.CSV', 'a.pdf', 'c.DoCx', '文件.pptx']) assert.equal(workFileIssue({ name, size: limit }), '')
+  for (const name of ['a.CSV', 'a.pdf', 'c.DoCx', '文件.pptx', '静态表格.XLSX']) assert.equal(workFileIssue({ name, size: limit }), '')
   for (const size of [0, limit + 1]) assert.ok(workFileIssue({ name: 'a.pdf', size }))
+  for (const name of ['macros.xlsm','../bad.xlsx','link.xlsx.exe']) assert.ok(workFileIssue({ name, size: 1024 }))
   const file = new File(['abc'], 'result.csv')
   const request = workCommand(item, { ...submit, file })
   assert.equal(workCommand(item, { ...submit, file: new File(['abc'], 'file.exe') }), undefined)

@@ -93,7 +93,7 @@ async function copy(id: string) {
     </template>
     <p v-else-if="loading" role="status">正在读取 WeTask 待办…</p>
   </section>
-  <WeTaskDetail v-if="active" :key="selected" :item="active" :project-id="projectId"
+  <WeTaskDetail v-if="active" :key="selected" :item="active" :project-id="projectId" :source="source" :loading="loading"
     :refreshed-at="source?.state === 'READY' ? source.asOf : undefined"
     @close="selected = ''" @refresh="emit('reload')" @recheck="emit('recheck')"/>
 </template>

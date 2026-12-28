@@ -79,9 +79,7 @@ public class DeliverableController {
         var item = deliverables.get(id);
         var path = deliverables.path(id, version);
         response.setContentType(switch (item.format()) {
-            case "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-            case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-            case "pdf" -> "application/pdf";
+            case "pptx","xlsx","docx","pdf" -> DeliverableModels.OFFICE_TYPES.get(item.format());
             case "csv" -> "text/csv; charset=UTF-8";
             case "excalidraw" -> "application/json; charset=UTF-8";
             case "financial_report" -> "application/json; charset=UTF-8";

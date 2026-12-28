@@ -267,6 +267,36 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         assertThat(manual.work().automationId()).isNull();
     }
 
+    @Test void losingReadPermissionDuringInferenceSuppressesResponseAndManualReplay() throws Exception {
+        String job=queue();
+        db.update("update team_wetask_auto_policy set tools='WETASK' where tenant_id=?",ORG);
+        db.update("update team_wetask_auto_job set planned_tools='WETASK' where id=?",job);
+        db.update("""
+                insert into team_wetask_material(id,job_id,tenant_id,kind,state,keyword,excerpt,proof,expires_at)
+                values(?,?,?,'WETASK','READY','星云','仅本次模型处理','enterprise',current_timestamp+interval '1' hour)
+                """,id(),job,ORG);
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        doAnswer(i->{
+            entered.countDown();
+            release.await(20,TimeUnit.SECONDS);
+            return Map.of("content","撤权后不可保存的内容");
+        }).when(worker).fixedWorkModelStreaming(any(),any());
+        var run=startAutomatic(job);
+        var session=open();
+        try {
+            assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue();
+            db.update("update team_wetask_auto_policy set tools='' where tenant_id=?",ORG);
+        } finally { release.countDown(); }
+        var stopped=done(session,run.id());
+        assertThat(stopped.status()).isEqualTo("FAILED");
+        assertThat(stopped.outputs()).isEmpty();
+        assertThat(stopped.work().output()).isNull();
+        db.update("update team_wetask_auto_job set state='STOPPED' where id=?",job);
+        assertThatThrownBy(()->runs.submit(session,id(),null,run.id()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("重新选择资料");
+    }
+
     @Test void expiredOrReassignedLeaseCannotStartEvenWhenJobStillQueued() {
         var job=queue();
         db.update("update team_wetask_auto_job set lease_id=? where id=?",id(),job);

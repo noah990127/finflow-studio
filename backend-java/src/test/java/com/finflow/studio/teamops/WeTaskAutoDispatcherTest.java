@@ -116,6 +116,88 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         assertThat(states()).containsExactly("MANUAL");
     }
 
+    @Autowired WeTaskResearch research;
+    private WeTaskAutoDispatcher.Job needsRead(String request,String source) {
+        var ticket=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
+                "请核对采购费用 23 元和 28 元的合计，交付 Excel。"+request,BOTH);
+        snapshot(List.of(ticket));
+        var job=dispatcher.jobs(1,false).getFirst();
+        dispatcher.process(job);
+        assertThat(states()).containsExactly("MANUAL");
+        assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+        assertThat(db.queryForObject("select reason from team_wetask_auto_job",String.class)).contains("授权");
+        automation.settings(new WeTaskAutomation.Settings(ORG,true,true,List.of(source),
+                source.equals("BROWSER")?"https://reports.example.org/confirmed":""));
+        var stop=new WeTaskAutomation.Stop(ORG,"B","check",7L,true);
+        automation.retry(stop);
+        assertThat(states()).containsExactly("ROUTING");
+        assertThatThrownBy(()->automation.retry(stop)).isInstanceOf(IllegalStateException.class);
+        var next=dispatcher.jobs(1,false).getFirst();
+        assertThat(next.id()).isEqualTo(job.id());
+        dispatcher.process(next);
+        return next;
+    }
+
+    @Test void scopedReadRequiresConsentCurrentLeaseAndVerifiedEmployeeAndProject() {
+        var job=needsRead("查《星云》WeTask 工单。","WETASK");
+        assertThat(states()).containsExactly("GATHERING");
+        assertThat(db.queryForObject("select output_format from team_wetask_auto_job",String.class)).isEqualTo("xlsx");
+        var request=research.claim(ORG,"WETASK");
+        assertThat(request).containsEntry("employeeId","001").containsEntry("projectKey","B").containsEntry("keyword","星云");
+        assertThat(research.claim(ORG,"WETASK")).isEmpty();
+        assertThat(research.claim(ORG,"MAIL")).isEmpty();
+        String id=request.get("leaseId");
+        for (var bad:List.of(new WeTaskEvidenceBridge.Receipt(id,"READY","002","B","别人的资料"),
+                new WeTaskEvidenceBridge.Receipt(id,"READY","001","A","其他项目"))) {
+            assertThatThrownBy(()->research.receipt(ORG,"WETASK",bad)).isInstanceOf(AccessDeniedException.class);
+        }
+        var receipt=new WeTaskEvidenceBridge.Receipt(id,"READY","001","B","工单已核实");
+        research.receipt(ORG,"WETASK",receipt);
+        research.receipt(ORG,"WETASK",new WeTaskEvidenceBridge.Receipt(id,"READY","001","B","重放"));
+        assertThat(db.queryForObject("select excerpt from team_wetask_material",String.class)).isEqualTo("工单已核实");
+        assertThat(research.gather(job.id())).isTrue();
+        assertThatThrownBy(()->research.inputs(job.id())).isInstanceOf(AccessDeniedException.class);
+        automation.stop(new WeTaskAutomation.Stop(ORG,"B","check",7L,true));
+        assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+        assertThatThrownBy(()->research.receipt(ORG,"WETASK",receipt)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void matchingLocalItemsAreLimitedToTheCurrentProjectAndRecheckedBeforeUse() {
+        var current=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
+                "请核对采购费用 23 元和 28 元的合计，查《星云》WeTask 工单。",BOTH);
+        var related=new Todo("ref","B","001","本项目","星云已核实","进行中","P2",0,null,3L,"采购合计 51 元。",List.of());
+        var other=new Todo("ref","A","001","其他项目","星云不应出现","进行中","P2",0,null,3L,"其他项目的账目",List.of());
+        snapshot(List.of(current,related,other));
+        dispatcher.process(dispatcher.jobs(1,false).getFirst());
+        automation.settings(new WeTaskAutomation.Settings(ORG,true,true,List.of("WETASK"),""));
+        automation.retry(new WeTaskAutomation.Stop(ORG,"B","check",7L,true));
+        var job=dispatcher.jobs(1,false).getFirst();
+        dispatcher.process(job);
+        assertThat(states()).containsExactly("GATHERING");
+        assertThat(research.claim(ORG,"WETASK")).isEmpty();
+        assertThat(research.gather(job.id())).isTrue();
+        db.update("update team_wetask_auto_job set state='RUNNING' where id=?",job.id());
+        assertThat(research.inputs(job.id()).values()).singleElement().asString()
+                .contains("星云已核实","51 元").doesNotContain("星云不应出现","其他项目的账目");
+        db.update("delete from team_wetask_todo_item where project_key='B' and external_id='ref'");
+        assertThatThrownBy(()->research.inputs(job.id())).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void sensitiveExcerptsCannotEnterTheRun() {
+        var job=needsRead("查《星云》WeTask 工单。","WETASK");
+        var request=research.claim(ORG,"WETASK");
+        research.receipt(ORG,"WETASK",new WeTaskEvidenceBridge.Receipt(request.get("leaseId"),"READY","001","B","验证码：1234"));
+        assertThat(db.queryForObject("select excerpt from team_wetask_material",String.class)).isEmpty();
+        assertThatThrownBy(()->research.gather(job.id())).isInstanceOf(WeTaskResearch.Incomplete.class);
+    }
+
+    @Test void externalTicketCannotOverrideAuthorizedBrowserTarget() {
+        needsRead("查网页 https://another.example.org/confirmed","BROWSER");
+        assertThat(states()).containsExactly("MANUAL");
+        assertThat(db.queryForObject("select reason from team_wetask_auto_job",String.class)).contains("授权页面不同");
+        assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+    }
+
     @Test void requiresAPersonalMember() {
         assertThatThrownBy(()->automation.settings(ENABLE)).isInstanceOf(IllegalStateException.class);
         assertThat(dispatcher.grants(5)).isEmpty();

@@ -70,6 +70,7 @@ class TeamMeetingTest extends TeamDatabaseTest {
             var draft = meetings.create(tenant, create, null);
             assertThat(meetings.create(tenant, create, null).id).isEqualTo(draft.id);
             assertThat(draft.status).isEqualTo("DRAFT");
+            assertThat(meetings.publishedForCrew(tenant,"周例会")).isEmpty();
             assertThat(draft.mode).isEqualTo("RULES");
             assertThat(draft.minutes.opinions()).hasSize(1);
             assertThat(draft.minutes.decisions()).containsExactly("决策：每月发布一次。");
@@ -110,6 +111,9 @@ class TeamMeetingTest extends TeamDatabaseTest {
             assertThat(meetings.confirm(tenant, draft.id, new Confirmation(key(),2,updated,true)).version).isEqualTo(3);
             try (var user = ActorContext.bind(member)) {
                 assertThat(meetings.revision(tenant, draft.id, 2).minutes()).isEqualTo(draft.minutes);
+                assertThat(meetings.publishedForCrew(tenant,"周例会")).singleElement()
+                        .asString().contains("每季度发布").doesNotContain("每月发布","主持人","00:10:15");
+                assertThat(meetings.publishedForCrew(tenant,"周_会")).isEmpty();
                 assertThatThrownBy(() -> meetings.revision(tenant, draft.id, 1)).isInstanceOf(AccessDeniedException.class);
                 assertThat(meetings.list(tenant, 1).total()).isEqualTo(1);
                 assertThat(meetings.visibleIds(tenant, List.of(draft.id))).containsExactly(draft.id);
@@ -120,12 +124,14 @@ class TeamMeetingTest extends TeamDatabaseTest {
             }
             try (var user = ActorContext.bind(outsider)) {
                 assertThat(meetings.visible(tenant, draft.id)).isFalse();
+                assertThat(meetings.publishedForCrew(tenant,"周例会")).isEmpty();
                 assertThat(meetings.list(tenant, 1).total()).isZero();
             }
             org.member(tenant, new EditMember(member, "张明", "MEMBER", "", "", List.of(), "",
                     true, List.of(), 1, key(), true));
             try (var user = ActorContext.bind(member)) {
                 assertThat(meetings.visible(tenant, draft.id)).isFalse();
+                assertThat(meetings.publishedForCrew(tenant,"周例会")).isEmpty();
                 assertThat(meetings.list(tenant, 1).total()).isZero();
                 assertThatThrownBy(() -> tasks.detail(tenant, task.task().id)).isInstanceOf(AccessDeniedException.class);
             }

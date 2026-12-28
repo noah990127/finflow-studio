@@ -26,6 +26,9 @@ test('personal handoff is available only for work the user is actively carrying 
 
 test('output choices intersect the active workspace and the task API at a specific version', () => {
   assert.deepEqual(eligibleOutputs('private', [resource], [candidate]), [candidate])
+  const book = { ...candidate, name: '一季度核算', format: 'xlsx' }
+  assert.equal(attachmentLabel(book), '一季度核算.xlsx · 第 3 版 · 128.0 KiB')
+  assert.deepEqual(eligibleOutputs('private', [resource], [book]), [book])
   assert.deepEqual(eligibleOutputs('private', [], [candidate]), [])
   assert.deepEqual(eligibleOutputs('private', [resource], []), [])
   for (const diff of [{ projectId: 'another' }, { currentVersion: 4 }, { group: 'KNOWLEDGE' },

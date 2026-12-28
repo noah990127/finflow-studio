@@ -7,7 +7,7 @@
 ## 先检查部署
 
 1. 核对 MCP 实际工具定义、委托身份、项目权限、创建和查询唯一工单、按本人查询所有未结待办、分页、版本更新和授权失效的语义。工号保留前导零。严禁用共享账号、管理员全库搜索后自行过滤、保存密码或把请求里的工号原样当成身份验证结果。WeLink CLI 只允许在员工登录的电脑执行。
-2. 暂停旧的建单消费者，核对所有进行中的请求。升级所有 Java 副本、Web、内网桥接网关和独立的 `scripts/teamops_bridge` SDK 至本提交版本（SDK 1.5.0，协议仍为 v1）。更新旧适配层后再恢复消费，避免旧消费者忽略派单人身份。沿用 [SDK 安装与 TLS 配置](teamops-bridge.md)。网关按 `deploy/internal/bridge.conf` 白名单新增 `POST /internal/teamops/{tenant}/wetask/todos/claim` 和 `/todos/receipt`，禁止浏览器、Cookie 和公网直连。
+2. 暂停旧的建单消费者，核对所有进行中的请求。升级所有 Java 副本、Web、内网桥接网关和独立的 `scripts/teamops_bridge` SDK 至本提交版本（SDK 1.6.0，协议仍为 v1）。更新旧适配层后再恢复消费，避免旧消费者忽略派单人身份。沿用 [SDK 安装与 TLS 配置](teamops-bridge.md)。网关按 `deploy/internal/bridge.conf` 白名单新增 `POST /internal/teamops/{tenant}/wetask/todos/claim` 和 `/todos/receipt`，禁止浏览器、Cookie 和公网直连。
 3. 对应组织设置 `wetaskWorkspace: true`，保留独立的 `wetaskToken`、真实工号映射与项目绑定。已有该开关的组织无需员工再做设置。可选 `wetaskTaskBaseUrl` 仅支持企业批准的 HTTPS 详情路径前缀，例如 `https://tasks.corp.example/issues/`。程序把编码后的稳定工单 ID 追加为一个路径段。详情需要更多参数时，提供鉴权后的企业跳转路径或省略前缀，让用户复制编号。
 4. 对照 [企业项目模式](teamops-wetask-workspace.md) 保留原有项目目录、账号核验、项目操作、进展写回、入站事件与对账逻辑。不要再通过监听任务列表、会议结束、个人待办或进度变化额外建单。
 

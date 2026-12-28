@@ -57,9 +57,10 @@ type receipt struct {
 }
 
 type API struct {
-	client *http.Client
-	base   string
-	auth   string
+	client  *http.Client
+	base    string
+	auth    string
+	minutes bool
 }
 
 func newAPI(d *device, allowLoopback bool) (*API, error) {
@@ -105,6 +106,9 @@ func (a *API) post(ctx context.Context, path string, payload, response any) erro
 		return errServer
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if path == "/claim" && a.minutes {
+		req.Header.Set("X-Databuddy-Minutes", "1")
+	}
 	if path == "/series" {
 		req.Header.Set("X-Databuddy-Series", "2")
 	}

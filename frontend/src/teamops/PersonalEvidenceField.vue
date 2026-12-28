@@ -67,7 +67,7 @@ onMounted(() => { void load() })
       :loading="loading" :disabled="disabled" aria-label="个人成果版本" placeholder="搜索当前项目中的输出件"
       no-data-text="没有可选的输出件" no-match-text="未找到匹配的成果" loading-text="正在读取…" @change="choose" />
     <div class="tf-row tf-between">
-      <span class="tf-meta">支持 PDF、DOCX、PPTX、CSV，最多 10 MiB</span>
+      <span class="tf-meta">支持 PDF、DOCX、XLSX、PPTX、CSV，最多 10 MiB。Excel 仅限不含公式、宏和外链的静态工作簿。</span>
       <button v-if="hasMore" class="tf-link" :disabled="loading || disabled" @click="load(query, page + 1)">加载更多</button>
     </div>
     <small v-if="!loading && !eligible.length && !hasMore && !query && !error" class="tf-meta">当前项目暂无可共享的成果，仍可使用成果链接。</small>

@@ -98,14 +98,17 @@ func (c *Connector) validate() error {
 		return errors.New("timeoutSeconds 应为 1 到 90 的整数")
 	}
 	for op, argv := range cfg.Commands {
-		if (op != "IDENTITY" && op != "LIST" && op != "IMPORT" && op != "SEND") || len(argv) == 0 || len(argv) > 32 {
-			return errors.New("commands 只接受 IDENTITY、LIST、IMPORT 和 SEND，各需 1 到 32 个固定参数")
+		if (op != "IDENTITY" && op != "LIST" && op != "IMPORT" && op != "SEND" && op != "MINUTES") || len(argv) == 0 || len(argv) > 32 {
+			return errors.New("commands 只接受 IDENTITY、LIST、IMPORT、MINUTES 和 SEND，各需 1 到 32 个固定参数")
 		}
 		for _, arg := range argv {
 			if !singleLine(arg, 256) {
 				return errors.New("请检查适配器固定参数的长度及格式")
 			}
 		}
+	}
+	if cfg.Commands["MINUTES"] != nil && (c.Protocol() != ProtocolV1 || cfg.ExportDir != "") {
+		return ErrProtocol
 	}
 	if cfg.ExportDir != "" {
 		info, err := os.Lstat(filepath.Clean(cfg.ExportDir))
@@ -170,6 +173,20 @@ func (c *Connector) MeetingSource() string {
 // These fields must never be sent through the server API.
 func (c *Connector) LocalSettings() (executable, expectedAccount, exportDir string) {
 	return c.cfg.Executable, c.cfg.ExpectedAccount, c.cfg.ExportDir
+}
+
+// CanReadMinutes requires a local adapter bound to the paired Studio actor.
+// MINUTES is negotiated on claims, never added to the pairing capabilities.
+func (c *Connector) CanReadMinutes(actor string) bool {
+	return actor != "" && actor == c.cfg.ExpectedAccount && c.supportsMinutes()
+}
+
+// A managed profile uses a fixed signed subcommand. A user-managed profile
+// must explicitly bind the command in its digest-covered configuration.
+func (c *Connector) supportsMinutes() bool {
+	return c.Protocol() == ProtocolV1 && c.MeetingSource() == "CLI" && c.executableInfo != nil &&
+		!strings.EqualFold(c.cfg.ExpectedAccount, "default") &&
+		len(c.cfg.Commands["LIST"]) > 0 && (c.verifyFiles != nil || len(c.cfg.Commands["MINUTES"]) > 0)
 }
 
 func (c *Connector) Capabilities() []string {

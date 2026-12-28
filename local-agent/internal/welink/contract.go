@@ -21,10 +21,11 @@ const ProtocolV1 = "welink-cli/v1"
 var ErrProtocol = &Error{Code: "INCOMPATIBLE_PROTOCOL", Message: "本机 WeLink 适配器协议版本或操作不兼容，请核对配置和适配器版本"}
 
 var (
-	timePattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:(?:0\d|1[0-7]):[0-5]\d|18:00))$`)
-	idPattern    = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
-	aliasPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
-	jobPattern   = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	timePattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:(?:0\d|1[0-7]):[0-5]\d|18:00))$`)
+	idPattern     = regexp.MustCompile(`^[A-Za-z0-9_.:@-]{1,128}$`)
+	aliasPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
+	minuteKeyword = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _.-]{1,63}$`)
+	jobPattern    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 func validID(id string) bool {
@@ -95,6 +96,7 @@ type request struct {
 	ExpectedAccount    string `json:"expectedAccount,omitempty"`
 	Op                 string `json:"operation"`
 	Date               string `json:"date,omitempty"`
+	Keyword            string `json:"keyword,omitempty"`
 	MeetingID          string `json:"meetingId,omitempty"`
 	Target             string `json:"target,omitempty"`
 	Text               string `json:"text,omitempty"`
@@ -110,6 +112,14 @@ func (c *Connector) request(jobID, op string, raw []byte) (request, error) {
 	case "LIST":
 		r.Date = fields["date"]
 		if date, err := time.Parse(time.DateOnly, r.Date); err != nil || date.Year() < 1970 || len(fields) != 1 {
+			return r, badInput
+		}
+	case "MINUTES":
+		if !c.supportsMinutes() {
+			return r, denied
+		}
+		r.Keyword = fields["keyword"]
+		if len(fields) != 1 || !minuteKeyword.MatchString(r.Keyword) || strings.TrimSpace(r.Keyword) != r.Keyword {
 			return r, badInput
 		}
 	case "IMPORT":
@@ -142,6 +152,10 @@ type identity struct {
 // operation can never grant it. Commands and targets still come from the
 // exact approved profile, never the adapter's response.
 func (c *Connector) checkIdentity(raw []byte) error {
+	return c.checkIdentityFor(raw, "")
+}
+
+func (c *Connector) checkIdentityFor(raw []byte, requested string) error {
 	var active identity
 	if c.Protocol() == ProtocolV1 {
 		var reply struct {
@@ -149,18 +163,23 @@ func (c *Connector) checkIdentity(raw []byte) error {
 			Protocol   string   `json:"protocol"`
 			Operations []string `json:"operations"`
 		}
-		if !decode(raw, &reply) || reply.Protocol != ProtocolV1 || len(reply.Operations) > 3 {
+		if !decode(raw, &reply) || reply.Protocol != ProtocolV1 || len(reply.Operations) > 4 {
 			return ErrProtocol
 		}
 		supported := make(map[string]bool)
 		for _, op := range reply.Operations {
-			if supported[op] || (op != "LIST" && op != "IMPORT" && op != "SEND") {
+			if supported[op] || (op != "LIST" && op != "IMPORT" && op != "SEND" && op != "MINUTES") {
 				return ErrProtocol
 			}
 			supported[op] = true
 		}
-		for op := range c.cfg.Commands {
-			if op != "IDENTITY" && !supported[op] {
+		// Older adapters may omit this read-only extension. That must not
+		// break an existing pairing, LIST, IMPORT or SEND.
+		if requested == "MINUTES" && !supported[requested] {
+			return ErrProtocol
+		}
+		for cmd := range c.cfg.Commands {
+			if cmd != "IDENTITY" && cmd != "MINUTES" && !supported[cmd] {
 				return ErrProtocol
 			}
 		}
@@ -209,6 +228,20 @@ func result(r request, raw []byte) (json.RawMessage, error) {
 			list.Meetings = append(list.Meetings, item.meeting)
 		}
 		return json.Marshal(list)
+	case "MINUTES":
+		// Only a bounded excerpt of authorized, published minutes. Never
+		// forward transcript attestations or account fields in the receipt.
+		var excerpt struct {
+			identity
+			Text string `json:"text"`
+		}
+		if !decode(raw, &excerpt) || !validText(excerpt.Text, 3000) {
+			return nil, invalid
+		}
+		if excerpt.Account != r.ExpectedAccount {
+			return nil, identityMismatch
+		}
+		return json.Marshal(map[string]string{"text": excerpt.Text})
 	case "IMPORT":
 		var t struct {
 			identity

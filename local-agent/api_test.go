@@ -182,12 +182,17 @@ func TestPairStatusForget(t *testing.T) {
 // Exercise the actual subprocess boundary. Only a local IDENTITY probe with
 // a fresh job ID and no account, grant or code can return a successful result.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && os.Args[1] == "probe-v1" {
+	if len(os.Args) == 2 && (os.Args[1] == "probe-v1" || os.Args[1] == "probe-minutes") {
 		var body map[string]string
 		if json.NewDecoder(os.Stdin).Decode(&body) != nil || body["protocol"] != "welink-cli/v1" || !uuid.MatchString(body["jobId"]) {
 			os.Exit(1)
 		}
 		switch {
+		case os.Args[1] == "probe-minutes" && body["operation"] == "IDENTITY" && len(body) == 3:
+			fmt.Print(`{"protocol":"welink-cli/v1","account":"local:alice","operations":["LIST","IMPORT","MINUTES"]}`)
+		case os.Args[1] == "probe-minutes" && body["operation"] == "MINUTES" &&
+			body["expectedAccount"] == "local:alice" && body["keyword"] == "研发计划" && len(body) == 5:
+			fmt.Print(`{"account":"local:alice","text":"已发布纪要"}`)
 		case body["operation"] == "IDENTITY" && len(body) == 3:
 			fmt.Print(`{"protocol":"welink-cli/v1","account":"local:alice","operations":["LIST","IMPORT"]}`)
 		case body["operation"] == "LIST" && body["expectedAccount"] == "local:alice" && len(body) == 5:

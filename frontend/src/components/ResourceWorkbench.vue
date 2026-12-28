@@ -12,6 +12,7 @@ import NativeDocument from './NativeDocument.vue'
 import PresentationView from './presentations/PresentationView.vue'
 import ResearchReader from './ResearchReader.vue'
 import { isNativeDocument } from '../domain/nativeDocument'
+import { workspaceFile } from '../domain/deliverableFile'
 import { workSharing } from '../api/workSharing'
 import type { ResultTableView } from '../domain/workResults'
 
@@ -53,8 +54,9 @@ const connectionEditRecognition = ref('')
 const connectionPasswordVisible = ref(false)
 const catalogSearch = ref(''), expandedSchemas = ref<string[]>([]), selectedTable = ref<DatabaseTable | null>(null)
 const connectionDraft = ref({ name: '', sourceType: 'POSTGRESQL', connectionText: '', jdbcUrl: '', host: '', port: '5432', database: '', parameters: '', username: '', secretRef: '', method: 'GET', format: 'json', body: '' })
-const extension = computed(() => props.resource.name.includes('.') ? props.resource.name.split('.').pop()?.toLowerCase() ?? '' : props.resource.mediaType.toLowerCase())
-const isPresentation = computed(() => props.resource.name.endsWith('.view.json') || ['mmd','mermaid','html'].includes(extension.value))
+const publishedFile = computed(() => workspaceFile(props.resource))
+const extension = computed(() => publishedFile.value?.format ?? (props.resource.name.includes('.') ? props.resource.name.split('.').pop()?.toLowerCase() ?? '' : props.resource.mediaType.toLowerCase()))
+const isPresentation = computed(() => !publishedFile.value && (props.resource.name.endsWith('.view.json') || ['mmd','mermaid','html'].includes(extension.value)))
 const previewVersion = computed(() => props.requestedVersion ?? props.resource.currentVersion)
 const presentationUrl = computed(() => props.shareId ? workSharing.download(props.shareId,props.resource.id,previewVersion.value) : `/api/${sourceKind.value}/${props.resource.id}/download?version=${previewVersion.value}`)
 const isConnection = computed(() => ['DATABASE_CONNECTION', 'API_CONNECTION'].includes(props.resource.resourceType))
@@ -64,7 +66,7 @@ const isPaginatedSpreadsheet = computed(() => props.resource.resourceType !== 'D
 const spreadsheetAccess = computed(() => spreadsheetAccessMode(extension.value, props.resource.sizeBytes))
 const isPdf = computed(() => extension.value === 'pdf')
 const isRasterImage = computed(() => props.resource.resourceType !== 'DELIVERABLE' && ['png', 'jpg', 'jpeg', 'webp'].includes(extension.value))
-const isNative = computed(() => isNativeDocument(props.resource.name, props.resource.mediaType))
+const isNative = computed(() => !publishedFile.value && isNativeDocument(props.resource.name, props.resource.mediaType))
 const deliverableFormat = computed(() => props.resource.mediaType.toLowerCase())
 const isFinancialReport = computed(() => props.resource.resourceType === 'DELIVERABLE' && deliverableFormat.value === 'financial_report')
 const isHtmlSlides = computed(() => props.resource.resourceType === 'DELIVERABLE' && deliverableFormat.value === 'html_slides')
@@ -269,7 +271,7 @@ async function loadCitations() {
 
 async function downloadCurrent() {
   downloadLoading.value = true; downloadMessage.value = ''
-  try { await downloadFile(sourceKind.value, props.resource.id, props.resource.name) }
+  try { await downloadFile(sourceKind.value, props.resource.id, publishedFile.value?.name ?? props.resource.name) }
   catch (reason) { downloadMessage.value = reason instanceof Error ? reason.message : '文件下载失败' }
   finally { downloadLoading.value = false }
 }

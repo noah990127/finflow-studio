@@ -51,7 +51,7 @@ onBeforeUnmount(() => controller.abort())
 
 <template>
   <div class="work-options">
-    <p v-if="projectName">从个人项目「{{ projectName }}」选择资料，生成的 Word 也会保存在这里。</p>
+    <p v-if="projectName">从个人项目「{{ projectName }}」选择资料，生成的文件也会保存在这里。</p>
     <ol v-if="sources.length" class="picked" aria-label="本次授权资料">
       <li v-for="(item, index) in sources" :key="item.id">
         <span>资料 {{ index + 1 }} · 第 {{ item.version }} 版 · {{ item.name }}</span>
@@ -81,8 +81,8 @@ onBeforeUnmount(() => controller.abort())
         <input v-model="autoSubmit" type="checkbox" aria-label="自动提交验收" :disabled="disabled"/>
         自动提交验收
       </label>
-      <p v-if="autoSubmit" class="warn">完成后直接将 Word 副本提交给团队，任务可见者可以下载。请确认允许分享其中的内容。发现资料中没有的金额或百分比时，会暂停并请你核对。</p>
-      <p v-else>完成后由你核对 Word，确认提交后才共享成果。</p>
+      <p v-if="autoSubmit" class="warn">完成后直接将成果文件的副本提交给团队，任务可见者可以下载。请确认允许分享其中的内容。发现资料中没有的金额或百分比时，会暂停并请你核对。</p>
+      <p v-else>完成后由你核对文件，确认提交后才共享成果。</p>
     </template>
   </div>
 </template>

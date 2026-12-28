@@ -131,6 +131,75 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(len(ran), 3)
         self.assertNotIn("leaseId", str(ran))
 
+    def test_evidence_is_scoped_to_verified_principal_and_one_project(self):
+        for provider in ("wetask","outlook"):
+            os.environ["TEAMOPS_BRIDGE_PROVIDER"] = provider
+            client = Adapter(tenant="local", provider=provider)
+            path = PREFIX + provider + "/evidence/"
+            extra = {"projectKey":"研发-4"} if provider == "wetask" else {}
+            claim = dict(leaseId="lease", employeeId="E2", keyword="年度 2027_投产.X-4", **extra)
+            self.replies.append((200, {}))
+            self.assertFalse(client.evidence_once(self.fail))
+            for state in ("READY","EMPTY","DENIED"):
+                result = dict(state=state,verifiedEmployeeId="E2",**extra)
+                if state == "READY":
+                    result["excerpt"] = "摘录\n\t" + "😀"*1498
+                self.replies.extend([(200,claim),(200,{"accepted":True})])
+                reads = []
+                self.assertTrue(client.evidence_once(lambda q: reads.append(dict(q)) or result))
+                self.assertEqual(reads,[dict(employeeId="E2",keyword=claim["keyword"],**extra)])
+                self.assertEqual(self.calls[-2:],[
+                    ("POST",path+"claim",{}), ("POST",path+"receipt",dict(result,leaseId="lease"))])
+
+    def test_evidence_rejects_wrong_scope_and_unsafe_parameters_before_read(self):
+        claim = dict(leaseId="lease",employeeId="E2",keyword="需求",projectKey="p1")
+        bridge = Bridge()
+        invalid = [dict(claim,keyword=k) for k in ("A","a"*65,"ab\n","[*]","https://x","x\u200by","a%b"," a "," xz","...")]
+        invalid += [dict(claim,url="https://invalid"),dict(claim,employeeId=""),
+                    dict(claim,projectKey=""),dict(claim,projectKey="https://invalid"),dict(claim,token="internal"),
+                    {k:v for k,v in claim.items() if k!="projectKey"}]
+        for job in invalid:
+            self.replies.extend([(200,job),(200,{"accepted":True})])
+            calls = []
+            self.assertTrue(bridge.evidence_once(calls.append))
+            self.assertFalse(calls)
+            self.assertEqual(self.calls[-1][2], {"leaseId":"lease","state":"FAILED"})
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"
+        self.replies.extend([(200,claim),(200,{"accepted":True})])
+        calls = []
+        self.assertTrue(Bridge().evidence_once(calls.append))
+        self.assertFalse(calls)
+        self.assertEqual(self.calls[-1][2], {"leaseId":"lease","state":"FAILED"})
+
+    def test_evidence_never_forwards_unverified_content_or_provider_failures(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        claim = dict(leaseId="lease",employeeId="E2",keyword="需求",projectKey="p1")
+        result = dict(verifiedEmployeeId="E2",state="READY",excerpt="private",projectKey="p1")
+        def broken(query):
+            raise RuntimeError("private")
+        for read in (broken,*(lambda q,error=error: dict(result,**error) for error in (
+                dict(verifiedEmployeeId="E3"),dict(projectKey="p2"),dict(state="EMPTY"),dict(state="DENIED"),
+                dict(state="FAILED"),dict(excerpt=""),dict(excerpt="x"*3001),dict(excerpt="😀"*1501),
+                dict(excerpt="ab\x00c"),dict(excerpt="ab\u200bc"),dict(raw="extra")))):
+            self.replies.extend([(200,claim),(200,{"accepted":True})])
+            self.assertTrue(adapter.evidence_once(read))
+            self.assertEqual(self.calls[-1][2], {"leaseId":"lease","state":"FAILED"})
+        self.replies.extend([(200,claim),(200,{"accepted":False})])
+        with self.assertRaises(BridgeError):
+            adapter.evidence_once(broken)
+
+    def test_evidence_validates_handlers_and_provider_before_claim(self):
+        async def asynchronous(query): pass
+        for handler in (asynchronous,lambda:None,lambda a,b:None,None):
+            with self.assertRaises(BridgeError):
+                Bridge().evidence_once(handler)
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "welink"
+        with self.assertRaises(BridgeError):
+            Bridge().evidence_once(self.fail)
+        self.assertFalse(self.calls)
+        self.assertEqual({k for k,v in contract()["providers"].items() if "evidence_once" in v["methods"]},
+                         {"outlook","wetask"})
+
     def test_todo_action_prevalidates_callbacks_provider_and_lease(self):
         async def unsupported(_):
             return SENT
@@ -187,6 +256,21 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(len(writes), 1)
         self.assertEqual(writes[0]["attachment"], dict(attachment, data=content))
         self.assertEqual(self.calls[-1][2], dict(SENT, leaseId=job["leaseId"]))
+
+    def test_todo_action_requires_xlsx_name_and_sheet_content_type_to_match(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        content = secrets.token_bytes(5000)
+        attachment = dict(name="汇总.xlsx", size=len(content), sha256=sha256(content).hexdigest(),
+                          mediaType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        job = dict(ACTION, action="SUBMIT", attachment=attachment)
+        writes = []
+        self.replies.extend([(200,job),(200,dict(offset=0, content=b64encode(content).decode())),(200,{"state":"SENT"})])
+        self.assertTrue(adapter.todo_action_once(lambda cmd:writes.append(cmd) or SENT, self.fail))
+        self.assertEqual(writes[0]["attachment"],dict(attachment,data=content))
+        for invalid in (dict(name="汇总.xlsm"),dict(mediaType="text/csv")):
+            self.replies.extend([(200,dict(job,attachment=dict(attachment,**invalid))),(200,{"state":"UNCERTAIN"})])
+            self.assertTrue(adapter.todo_action_once(self.fail,self.fail))
+            self.assertEqual(self.calls[-1][2],dict(leaseId=job["leaseId"],outcome="UNCERTAIN"))
 
     def test_todo_action_refuses_invalid_attachment_before_executing(self):
         adapter = Adapter(tenant="local", provider="wetask")

@@ -78,6 +78,13 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
     desk.env.update({k:v for k,v in env.items() if k!="HOME"})
     desk.env["DATABUDDY_DESKTOP_PYTHON"]=sys.executable
     desk.agent=release/"Start.sh"
+    if args.crew:
+        # Only this disposable Linux account profile trusts the local report server.
+        for path in (desk.home/".pki/nssdb",desk.home/".local/share/pki/nssdb"):
+            path.mkdir(parents=True,exist_ok=True)
+            db="sql:"+str(path)
+            subprocess.run(["certutil","-N","--empty-password","-d",db],check=True)
+            subprocess.run(["certutil","-A","-d",db,"-t","C,,","-n","local-report","-i",cert],check=True)
     errors=[]
     try:
         with sync_playwright() as pw:
@@ -143,10 +150,20 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
         desk.login()
         eventually(lambda:manage()["online"])
         print("PASS single XDG entry resumed browser after login without a code",flush=True)
+        if args.crew:
+            read=dict(owner="organizer",tenant=tenant,device=pending["id"],url=args.crew_url,sessions=[])
+            post("runner/crew/read",dict(read,tenant="other"),status=403)
+            post("runner/crew/read",dict(read,device="other"),status=403)
+            post("runner/crew/read",dict(read,script="untrusted"),status=502)
+            answer=post("runner/crew/read",read)
+            assert answer==dict(tenant=tenant,device=pending["id"],url=args.crew_url,session="",text="Welcome")
+            print("PASS packaged assistant, unified WSS, cross-org/device refusal and read-only HTTPS report",flush=True)
         yield
         actor.call(path+"/revoke",dict(confirmed=True))
         assert not manage()["paired"]
         post("runner/sites",{},status=503)
+        if args.crew:
+            post("runner/crew/read",read,status=503)
         eventually(lambda:not desk.worker())
         print("PASS full revocation and no fallback",flush=True)
     finally:

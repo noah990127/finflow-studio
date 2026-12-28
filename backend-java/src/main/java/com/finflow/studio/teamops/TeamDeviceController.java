@@ -116,7 +116,10 @@ class TeamDeviceTransport {
     private final TeamSeriesAutomation series;
     private final ObjectMapper json;
     private final TeamDevicePackages packages;
-    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,TeamSeriesAutomation series,TeamDevicePackages packages) {
+    private final WeTaskResearch research;
+    TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,
+                        TeamSeriesAutomation series,TeamDevicePackages packages,WeTaskResearch research) {
+        this.research=research;
         this.packages=packages;
         this.series=series;
         this.devices=devices;
@@ -181,7 +184,10 @@ class TeamDeviceTransport {
     @PostMapping("/claim")
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {
         var auth=bearer(request);
-        return jobs.claim(auth,requestedMode(request,"LOGIN"));
+        var ordinary=jobs.claim(auth,requestedMode(request,"LOGIN"));
+        if (ordinary.job()==null && "ACTIVE".equals(ordinary.state()) &&
+                "1".equals(request.getHeader("X-Databuddy-Minutes"))) return research.minutes(auth,ordinary);
+        return ordinary;
     }
     @PostMapping("/series")
     TeamSeriesAutomation.Plan plan(HttpServletRequest request) {
@@ -202,7 +208,13 @@ class TeamDeviceTransport {
     Map<String,Boolean> receipt(HttpServletRequest request) {
         var auth=bearer(request);
         devices.authenticate(auth,false);
-        results.submit(auth,read(request,TeamDeviceResults.Receipt.class,512*1024));
+        var receipt=read(request,TeamDeviceResults.Receipt.class,512*1024);
+        try {
+            if (!research.minutesReceipt(auth,receipt)) results.submit(auth,receipt);
+        } catch (com.finflow.studio.auth.AccessDeniedException stale) {
+            // A revoked read lease must not invalidate the authenticated desktop pairing.
+            throw new IllegalStateException("设备操作已失效或结果不一致");
+        }
         return Map.of("accepted",true);
     }
 }

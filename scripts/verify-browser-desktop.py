@@ -12,6 +12,7 @@ import runpy
 import secrets
 import shlex
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -71,7 +72,7 @@ def verify(root,args,stack):
     origin="https://127.0.0.1:"+str(port)
     cert,key=root/"test.pem",root/"key.pem"
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
-                    "-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+                    "-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1,DNS:reports.localhost",
                     "-keyout",key,"-out",cert],check=True,stderr=subprocess.DEVNULL)
     token=secrets.token_urlsafe(48)
     password=secrets.token_urlsafe(28)
@@ -105,6 +106,18 @@ def verify(root,args,stack):
                    BROWSER_MODEL_BASE_URL="https://127.0.0.1:1",BROWSER_MODEL_NAME="local-only",
                    BROWSER_MODEL_API_KEY=secrets.token_urlsafe(32),
                    BROWSER_SITES_JSON=json.dumps({"desk":{"url":f"http://127.0.0.1:{target.server_port}/"}}))
+        if args.crew:
+            if not args.unified_zip:
+                raise ValueError("--crew requires --unified-zip")
+            reports=stack.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1",0),LocalPage))
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert,key)
+            reports.socket=tls.wrap_socket(reports.socket,server_side=True)
+            threading.Thread(target=reports.serve_forever,daemon=True).start()
+            stack.callback(reports.shutdown)
+            args.crew_url=f"https://reports.localhost:{reports.server_port}/weekly"
+            env["BROWSER_SITES_JSON"]=json.dumps({**json.loads(env["BROWSER_SITES_JSON"]),
+                                                   "weekly":{"url":args.crew_url}})
         def post(path,data,owner="organizer",status=200):
             r=service.post("/desktop-route/"+path,json=data,headers={
                 "X-Finflow-Owner":owner,"Authorization":"Bearer "+token})
@@ -204,6 +217,7 @@ if __name__=="__main__":
     parser.add_argument("--keytool",default="keytool")
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     parser.add_argument("--unified-zip",type=Path)
+    parser.add_argument("--crew",action="store_true",help="Also test unified desktop report reads with temporary NSS trust")
     parser.add_argument("--jar",type=Path,default=helper["DEFAULT_JAR"])
     if not __debug__:
         parser.error("Do not disable assertions")

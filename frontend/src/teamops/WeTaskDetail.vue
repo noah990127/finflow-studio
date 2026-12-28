@@ -5,17 +5,18 @@ import { ElMessage } from 'element-plus'
 import { request } from '../api/client'
 import { requestId } from './api'
 import { dateTime } from './labels'
-import { automationBusy, automationLabel, weTaskHref, type WeTaskItem } from './weTaskInbox'
+import { automationBusy, automationLabel, grantedTools, weTaskHref, type WeTaskItem, type WeTaskSource } from './weTaskInbox'
 import {
   allowedWork, awaitingSource, pendingWork, pendingWorkRequest, workActions, workBody, workCommand,
-  takeOverCommand, workFeedback, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
+  takeOverCommand, retryAutomationCommand, workFeedback, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
   type WorkEdit, type WorkStatus,
 } from './weTaskWork'
 import WeTaskCrew from './WeTaskCrew.vue'
 import WeTaskReview from './WeTaskReview.vue'
+import WeTaskScope from './WeTaskScope.vue'
 import './forms.css'
 
-const props = defineProps<{ item: WeTaskItem; projectId?: string; refreshedAt?: string | null }>()
+const props = defineProps<{ item: WeTaskItem; source?: WeTaskSource; loading: boolean; projectId?: string; refreshedAt?: string | null }>()
 const emit = defineEmits<{ close: []; refresh: []; recheck: [] }>()
 const root = '/api/teamops/my-wetask-inbox'
 const href = computed(() => weTaskHref(props.item.url))
@@ -31,6 +32,12 @@ const auto = computed(() => props.item.automation)
 const review = computed(() => auto.value?.state === 'REVIEW')
 const busy = computed(() => automationBusy(auto.value))
 const takeover = computed(() => takeOverCommand(props.item))
+const retry = computed(() => retryAutomationCommand(props.item))
+const savingScope = ref(false)
+const editingScope = ref(false)
+const retryEnabled = computed(() => props.source?.tenantId === props.item.tenantId && props.source.automatic === true)
+const scopeLocked = computed(() => savingScope.value || editingScope.value || props.loading || !retryEnabled.value)
+const sources = computed(() => grantedTools(auto.value?.sources).map(t => t.name).join('、'))
 const stopping = ref(false)
 const stopError = ref('')
 const stale = computed(() => edit.value && (props.item.version !== edit.value.version || !actions.value.includes(edit.value.action) ||
@@ -104,17 +111,19 @@ watch([() => props.item.version, () => auto.value?.state], () => {
 }, { immediate: true })
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh() }, { signal })
 
-async function takeOver() {
-  if (stopping.value || !takeover.value || posting.value || signal.aborted) return
+async function control(action: 'stop' | 'retry') {
+  const command = action === 'retry' ? retry.value : takeover.value
+  if (stopping.value || !command || posting.value || signal.aborted || (action === 'retry' && scopeLocked.value)) return
+  const error = action === 'retry' ? '暂时无法重新分配，请核对授权和工单状态。' : '暂时无法接管，请刷新工单后重试。'
   stopping.value = true
   stopError.value = ''
   try {
-    const result = await request<{ ok: boolean }>(root + '/automation/stop', {
-      method: 'POST', body: JSON.stringify(takeover.value), signal,
+    const result = await request<{ ok: boolean }>(root + '/automation/' + action, {
+      method: 'POST', body: JSON.stringify(command), signal,
     })
-    if (!result.ok) throw new Error('暂时无法接管，请刷新工单后重试。')
+    if (!result.ok) throw new Error(error)
   } catch (e) {
-    stopError.value = e instanceof Error ? e.message : '暂时无法接管，请刷新工单后重试。'
+    stopError.value = e instanceof Error ? e.message : error
   } finally {
     stopping.value = false
     if (!signal.aborted) emit('recheck')
@@ -218,13 +227,21 @@ async function send() {
         <section v-if="auto && !edit" class="tf-stack automation" aria-label="AI 自动分配状态">
           <div class="tf-row tf-between">
             <strong role="status">{{ automationLabel(auto) }}</strong>
-            <button v-if="takeover" type="button" class="tf-link" :disabled="posting || stopping" @click="takeOver">
+            <button v-if="takeover" type="button" class="tf-link" :disabled="posting || stopping" @click="control('stop')">
               {{ stopping ? '正在接管…' : '改为手动处理' }}
+            </button>
+            <button v-if="retry && retryEnabled" type="button" class="tf-link" :disabled="locked || scopeLocked" @click="control('retry')">
+              {{ stopping ? '正在重新分配…' : '重新自动分配' }}
             </button>
           </div>
           <p v-if="auto.reason">{{ auto.reason }}</p>
+          <p v-if="sources">本次查询 · {{ sources }}</p>
+          <p v-if="retry && !retryEnabled">请先在「我的待办 → AI 自动分配」开启本组织的自动分配。</p>
+          <WeTaskScope v-else-if="retry && source && Array.isArray(source.tools)" inline :source="source"
+            :disabled="locked || savingScope || loading" @saving="savingScope = $event" @editing="editingScope = $event"
+            @recheck="emit('recheck')"/>
           <p v-if="stopError" class="tf-error" role="alert">{{ stopError }}</p>
-          <WeTaskReview v-if="review" :key="JSON.stringify([item.version, auto.sessionId, auto.runId])"
+          <WeTaskReview v-if="review" :key="JSON.stringify([item.version, auto.sessionId, auto.runId, auto.format])"
             :item="item" :disabled="locked" :can-submit="actions.includes('SUBMIT')"
             @approve="approve" @attach="attach" @recheck="emit('recheck')"/>
         </section>
@@ -261,9 +278,9 @@ async function send() {
               </button>
             </div>
             <div v-else class="tf-row">
-              <input ref="fileInput" type="file" hidden accept=".pdf,.docx,.pptx,.csv" @change="pick">
+              <input ref="fileInput" type="file" hidden accept=".pdf,.docx,.xlsx,.pptx,.csv" @change="pick">
               <button type="button" class="tf-btn" :disabled="locked || stale" @click="fileInput?.click()"><Paperclip :size="15"/>选取本机文件</button>
-              <span class="ux-caption">PDF、DOCX、PPTX 或 CSV，限 20 MB</span>
+              <span class="ux-caption">PDF、DOCX、XLSX、PPTX 或 CSV，限 20 MB。表格请使用不含公式、宏和外链的静态文件。</span>
             </div>
             <p class="tf-hint">提交后，工单可见者可在 WeTask 查看本次说明及所选文件。请先核对内容。</p>
           </template>

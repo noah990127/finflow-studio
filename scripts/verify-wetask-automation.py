@@ -1,4 +1,4 @@
-"""Run the real scheduler, Worker, Word rendering and review in a disposable Studio with an isolated WeTask peer."""
+"""Run the real scheduler, Worker, office rendering and review in a disposable Studio with an isolated WeTask peer."""
 import argparse
 import base64
 import hashlib
@@ -37,7 +37,7 @@ def browser(port, password, args, approve):
             button(feed, args.title).click()
             detail = page.get_by_role("dialog", name="WeTask 工单", exact=True)
             preview = detail.get_by_role("region", name="审核 AI 成果")
-            expect(preview.get_by_role("link",name="下载 Word")).to_be_visible()
+            expect(preview.get_by_role("link",name="下载 "+args.label)).to_be_visible()
             page.set_viewport_size({"width":360,"height":820})
             web["fits"](page)
             with page.expect_response(lambda r:r.url.endswith(inbox+"/actions")) as response:
@@ -45,10 +45,56 @@ def browser(port, password, args, approve):
             assert response.value.ok, response.value.status
             return response.value.request.post_data_json
         feed.locator("summary").filter(has_text="AI 自动分配").click()
+        if args.materials:
+            feed.locator("summary").filter(has_text="资料授权").click()
+            for label in ("会议纪要","我的 Outlook 邮件","同项目的其他 WeTask 工单"):
+                feed.get_by_role("checkbox", name=label, exact=True).check()
         with page.expect_response(lambda r:r.url.endswith(inbox+"/automation")) as response:
             button(feed,"开启自动分配").click()
         assert response.value.ok and response.value.json()["ok"]
         assert not errors, errors
+
+
+def pair(owner,tenant):
+    root="/api/teamops/"+tenant+"/devices"
+    code=owner.call(root+"/pairing",dict(confirmed=True,meetingSource="CLI"))["code"]
+    secret=secrets.token_urlsafe(32)
+    result=Client(owner.port,"/device/teamops").call("/pair",dict(code=code,name="read-test",secret=secret,
+                    meetingSource="CLI",capabilities=["LIST","IMPORT"],targets=[],unified=True))
+    owner.call(root+"/"+result["deviceId"]+"/approve",dict(fingerprint=result["fingerprint"],confirmed=True,
+               grants=dict(version=0,meetings=True,browser=False,send=False)))
+    return Client(owner.port,"/device/teamops",result["deviceId"]+"."+secret)
+
+
+def answer_sources(connectors,device,queried):
+    for provider,bridge in connectors.items():
+        if provider in queried:
+            continue
+        lease=bridge.call("/claim",{})
+        if not lease:
+            continue
+        assert lease["keyword"]=="星云" and lease["employeeId"]=="E2"
+        data=dict(leaseId=lease["leaseId"],state="READY",verifiedEmployeeId="E2",excerpt="星云项目复核金额为 51 元。")
+        if provider=="wetask":
+            assert lease["projectKey"]=="OTHER"
+            data.update(projectKey="OTHER")
+            bridge.call("/receipt",dict(data,projectKey="EXTRA"),expect=403)
+        else:
+            assert "projectKey" not in lease
+        bridge.call("/receipt",dict(data,verifiedEmployeeId="E1"),expect=403)
+        assert bridge.call("/receipt",data)["accepted"]
+        queried.add(provider)
+    if "minutes" not in queried:
+        assert not device.call("/claim",{}).get("job")
+        device.headers["X-Databuddy-Minutes"]="1"
+        job=device.call("/claim",{}).get("job")
+        device.headers.pop("X-Databuddy-Minutes")
+        if job:
+            assert job["kind"]=="MINUTES" and job["input"]=={"keyword":"星云"}
+            result=device.call("/receipt",dict(id=job["id"],lease=job["lease"],outcome="SUCCESS",
+                                                result={"text":"星云项目会议纪要，确认采购两项。"}))
+            assert result["accepted"]
+            queried.add("minutes")
 
 
 def verify(port, tenant, tokens, passwords, args):
@@ -60,6 +106,13 @@ def verify(port, tenant, tokens, passwords, args):
     path = inbox+"/automation"
     alice.call(path,dict(control,confirmed=False),expect=403)
     alice.call(path,control,expect=409)
+    args.label={"xlsx":"Excel","pptx":"PPT","docx":"Word","pdf":"PDF"}[args.format]
+    tools=["MINUTES","MAIL","WETASK"] if args.materials else []
+    control.update(tools=tools)
+    if args.materials:
+        device = pair(alice,tenant)
+        connectors = {name:Client(port,"/internal/teamops/"+tenant+"/"+name+"/evidence",tokens[name])
+                      for name in ("wetask","outlook")}
     if args.semantic:
         args.title="起草新人培训大纲"
         description="面向新入职同事写一份演讲技巧培训大纲。"
@@ -70,6 +123,11 @@ def verify(port, tenant, tokens, passwords, args):
         description="请核对采购费用 23 元和 28 元的合计，撰写一份 Word 核查报告。"
         specialist="采购复核员"
         another=("翻译员","翻译英文采访稿。")
+    if args.format!="docx":
+        description=description.replace("Word",args.label)
+        description+="请交付 "+args.label+"。"
+    if args.materials:
+        description+="查《星云》会议纪要、邮件、WeTask 工单，列明三方核对结论。"
     for name, duties in (("采购复核员","核对采购费用、计算金额并撰写核查报告"),another):
         alice.call("/api/assistant/crews", dict(name=name,version=0,roles=[dict(name=name,instructions=duties)]))
     assert not alice.call(inbox,{})["sources"][0]["automatic"]
@@ -96,11 +154,14 @@ def verify(port, tenant, tokens, passwords, args):
     # Close every browser. No personal page, assistant session API or user refresh drives execution.
     alice.call(path,control)
     history = []
+    queried = set()
     deadline = time.monotonic()+155
     while time.monotonic()<deadline:
         lease = peer.call("/claim",{})
         if lease:
             refresh(lease)
+        if args.materials and len(queried)<3:
+            answer_sources(connectors,device,queried)
         job = peer.call("/actions/claim",{})
         if job:
             assert job["action"]=="PROGRESS" and job["employeeId"]=="E2" and job["projectKey"]=="OTHER"
@@ -116,7 +177,7 @@ def verify(port, tenant, tokens, passwords, args):
                           verifiedEmployeeId="E2",projectKey="OTHER",externalId="WT-A",remoteVersion=version))
         if version==3 and lease and not job:
             break
-        time.sleep(.35)
+        time.sleep(.45)
     if history!=[10,80]:
         print("Last status",[(i.get("automation") or {}).get("state") for i in alice.call(inbox,{})["items"]])
         raise AssertionError(history)
@@ -128,6 +189,10 @@ def verify(port, tenant, tokens, passwords, args):
     assert snapshot["reviews"]==snapshot["total"]==1 and snapshot["allTotal"]==2
     review=snapshot["items"][0]["automation"]
     assert review["memberName"]==specialist and review["state"]=="REVIEW"
+    assert review["format"]==args.format and set(review["sources"])==set(tools)
+    if args.materials:
+        assert queried=={"outlook","wetask","minutes"}, queried
+        print("PASS strictly attributed WeLink, Outlook and WeTask read leases",flush=True)
     runs="/api/assistant/sessions/"+review["sessionId"]+"/crew-runs"
     assert len(alice.call(runs))==1
     admin.call(runs,expect=403)
@@ -150,14 +215,19 @@ def verify(port, tenant, tokens, passwords, args):
         part=peer.call("/actions/file",dict(leaseId=job["leaseId"],offset=len(data)))
         data+=base64.b64decode(part["content"],validate=True)
     assert hashlib.sha256(data).hexdigest()==job["attachment"]["sha256"]
-    with ZipFile(io.BytesIO(data)) as file:
-        assert file.read("word/document.xml")
+    assert job["attachment"]["name"].endswith("."+args.format)
+    if args.format=="pdf":
+        assert data.startswith(b"%PDF-")
+    else:
+        with ZipFile(io.BytesIO(data)) as file:
+            assert file.read({"xlsx":"xl/worksheets/sheet1.xml","pptx":"ppt/slides/slide1.xml",
+                              "docx":"word/document.xml"}[args.format])
     peer.call("/actions/receipt",dict(leaseId=job["leaseId"],outcome="SENT",verifiedEmployeeId="E2",
                                       projectKey="OTHER",externalId="WT-A",remoteVersion=4))
     refresh(peer.call("/claim",{}),True)
     assert alice.call(inbox,{})["reviews"]==0 and not peer.call("/actions/claim",{})
     assert admin.call("/api/teamops/"+tenant+"/tasks")["total"]==0
-    print("PASS pause preserves review, pinned Word delivery, no duplicate or team record")
+    print("PASS pause preserves review, pinned",args.format,"delivery, no duplicate or team record")
 
 
 def main():
@@ -167,6 +237,8 @@ def main():
     parser.add_argument("--worker-port",type=int,required=True)
     parser.add_argument("--model-port",type=int,required=True)
     parser.add_argument("--chromium")
+    parser.add_argument("--format",choices=["docx","xlsx","pptx","pdf"],default="docx")
+    parser.add_argument("--materials",action="store_true",help="Require all three enterprise read paths")
     parser.add_argument("--semantic",action="store_true",help="Route a writing assignment through the configured model")
     parser.add_argument("--dist",type=Path,default=Path(__file__).resolve().parents[1]/"frontend/dist")
     args=parser.parse_args()

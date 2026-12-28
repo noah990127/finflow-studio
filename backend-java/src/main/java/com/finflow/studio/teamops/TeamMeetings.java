@@ -358,6 +358,25 @@ public class TeamMeetings {
     }
 
     @Transactional(readOnly = true)
+    List<String> publishedForCrew(String tenant,String keyword) {
+        if (keyword==null || keyword.isBlank()) return List.of();
+        var filter=visibility(directory.scope(tenant));
+        return jdbc.sql("""
+                select m.title,m.held_at,d.minutes_json from team_meeting m
+                join team_meeting_minutes d on d.tenant_id=m.tenant_id and d.meeting_id=m.id and d.version=m.version
+                """+filter.where()+"""
+                and m.status='CONFIRMED' and lower(m.title) like :keyword escape '!'
+                order by m.held_at desc,m.id limit 3
+                """).params(filter.params()).param("keyword","%"+keyword.toLowerCase(Locale.ROOT).replace("_","!_")+"%")
+                .query((r,n)->{
+                    var notes=json.readValue(r.getString(3),Minutes.class);
+                    return r.getString(1)+" · "+r.getTimestamp(2).toInstant()+"\n决策 "+String.join("，",notes.decisions())+
+                            "\n事实 "+String.join("，",notes.facts())+"\n风险 "+String.join("，",notes.risks())+
+                            "\n待确认 "+String.join("，",notes.questions());
+                }).list();
+    }
+
+    @Transactional(readOnly=true)
     public Set<String> visibleIds(String tenant, Collection<String> ids) {
         if (ids.isEmpty()) return Set.of();
         var filter = visibility(directory.scope(tenant));

@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.Objects;
+import java.util.List;
 
 import static com.finflow.studio.teamops.TeamDevices.hash;
 import static com.finflow.studio.teamops.TeamDirectory.denied;
@@ -48,6 +49,18 @@ public class WeTaskAutomationGuard {
     static boolean eligible(WeTaskInbox.Item item) {
         return item.version()>0 && item.actions().contains("PROGRESS") && item.actions().contains("SUBMIT")
                 && (item.progress()==null || item.progress()<100);
+    }
+
+    record Permissions(boolean enabled,String tools,String url) {
+        List<String> names() { return tools.isEmpty()?List.of():List.of(tools.split(",")); }
+    }
+
+    Permissions permissions(String tenant,String actor,String auth) {
+        return db.query("""
+                select tools,browser_url from team_wetask_auto_policy where tenant_id=? and actor=? and identity_hash=?
+                    and enabled=true
+                """,(r,i)->new Permissions(true,r.getString(1),r.getString(2)),tenant,actor,auth)
+                .stream().findFirst().orElse(new Permissions(false,"",""));
     }
 
     boolean enabled(String tenant,String actor,String identity) {

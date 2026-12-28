@@ -1,4 +1,6 @@
 import { maxSelected, type Crew } from './agentCrew.ts'
+import { deliverableFile } from './deliverableFile.ts'
+export { formatLabel as crewFormat } from './deliverableFile.ts'
 
 export type RunSummary = {
   id: string
@@ -40,7 +42,7 @@ export type WorkReport = WorkRequest & {
   receipt?: { projectName: string; label: string; summary: string; traceId: string }
   phase: string
   log: string[]
-  output?: { name: string; resourceId: string; projectId: string; version: number; checksum: string }
+  output?: { format?: string; name: string; resourceId: string; projectId: string; version: number; checksum: string }
   submitted: boolean
 }
 export type CrewRun = RunSummary & { crew: Crew; input: string; outputs: string[]; error: string; work?: WorkReport }
@@ -56,8 +58,29 @@ export function sameTaskVersion(current?: WorkTarget, bound?: Omit<WorkTarget, '
     && validVersion(current.version) && current.version === bound.version
 }
 
-export function canSubmitWord(current?: WorkTarget, run?: CrewRun) {
-  return !!(current && run?.work?.output && !run.work.submitted && finalOutput(run)
+// Jobs created before native multi-format output had no format field and always generated Word.
+export function crewFile(output?: Pick<NonNullable<WorkReport['output']>, 'name' | 'format'>) {
+  if (!output?.name?.trim()) return
+  return deliverableFile(output.name, output.format ?? 'docx')
+}
+
+// This hint enables the file option for an explicit request. It does not select the
+// file format or authorize any data source. Users can override it before starting.
+export function requestsCrewFile(text: string) {
+  const goal = text.normalize('NFKC').toLowerCase()
+  if (/(?:不要|勿|禁止|无需|不需要|不用|don't|do not|no need to).{0,16}(?:文件|表格|导出|生成|excel|ppt|xlsx|docx|pdf|word|create|generate|export)/.test(goal)) return false
+  const files = /(?<![a-z0-9])(?:excel|xlsx|pptx?|powerpoint|word|docx|pdf|spreadsheet|slides?|workbook)(?![a-z0-9])|工作簿|电子表格|演示文稿|演示稿|幻灯片|表格文件|明细表|统计表|对账表|预算表|排期表|汇总表|台账|汇报材料/g
+  for (const file of goal.matchAll(files)) {
+    const before = goal.slice(Math.max(0, file.index - 36), file.index)
+    const after = goal.slice(file.index + file[0].length)
+    if (/(?:制作|做成|做一|做个|出一|生成|创建|导出|输出|交付|整理成|转成|写成|保存为|提供|create|generate|export|deliver|make|save as).{0,30}$/.test(before)
+        || /^\s*(?:格式|文件)?\s*(?:交付|提交|输出|导出)/.test(after)) return true
+  }
+  return false
+}
+
+export function canSubmitArtifact(current?: WorkTarget, run?: CrewRun) {
+  return !!(current && run?.work && crewFile(run.work.output) && !run.work.submitted && finalOutput(run)
     && sameTaskVersion(current, run.work.target))
 }
 

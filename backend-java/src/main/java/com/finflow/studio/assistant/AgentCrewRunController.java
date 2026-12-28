@@ -80,7 +80,7 @@ public class AgentCrewRunController {
     public ResponseEntity<Run> submit(@PathVariable String sessionId,@PathVariable String id,
                                       @RequestBody java.util.Map<String,Object> command) {
         if (!Boolean.TRUE.equals(command.get("confirmed")))
-            throw new IllegalArgumentException("请确认将此版本 Word 副本提交到团队验收");
+            throw new IllegalArgumentException("请确认将此版本成果副本提交到团队验收");
         return privateResponse(runs.deliver(sessionId,id));
     }
 

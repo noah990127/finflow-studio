@@ -56,7 +56,7 @@ public class TeamEvidence {
             from project p join deliverable_resource r on p.id=r.project_id
             join deliverable_version v on v.resource_id=r.id and v.version_number=r.current_version
             where p.id=:project and p.owner_id=:actor and p.deleted=false and p.status='ACTIVE' and r.status='READY'
-              and r.format in ('pdf','docx','pptx','csv') and v.size_bytes between 1 and 10485760
+              and r.format in ('pdf','docx','pptx','xlsx','csv') and v.size_bytes between 1 and 10485760
               and not exists (select 1 from technical_artifact a where a.project_id=p.id and a.resource_id=r.id)
             """;
 

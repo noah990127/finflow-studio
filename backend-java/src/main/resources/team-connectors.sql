@@ -166,3 +166,20 @@ create index if not exists wetask_auto_submission on team_wetask_auto_job(submis
 alter table team_wetask_todo_item add column if not exists requirements_hash varchar(64);
 alter table team_wetask_personal_action add column if not exists automation_id varchar(36);
 create index if not exists wetask_personal_automatic on team_wetask_personal_action(automation_id,operation,state);
+
+-- Existing automatic assignments never inherit access to an additional data source.
+alter table team_wetask_auto_policy add column if not exists tools varchar(64) not null default '';
+alter table team_wetask_auto_policy add column if not exists browser_url varchar(1024) not null default '';
+alter table team_wetask_auto_job add column if not exists output_format varchar(8) not null default 'docx';
+alter table team_wetask_auto_job add column if not exists planned_tools varchar(64) not null default '';
+alter table team_wetask_auto_job add column if not exists retryable boolean not null default false;
+-- Short-lived query and minimized extracts. No browser address, password or full mailbox is copied into this table.
+create table if not exists team_wetask_material (
+    id varchar(36) primary key, job_id varchar(36) not null references team_wetask_auto_job(id) on delete cascade,
+    tenant_id varchar(64) not null, kind varchar(12) not null, state varchar(16) not null,
+    keyword varchar(80) not null, excerpt text not null default '', proof varchar(256) not null default '',
+    lease_id varchar(36) unique, lease_until timestamp with time zone,
+    expires_at timestamp with time zone not null, unique(job_id,kind)
+);
+create index if not exists wetask_material_take on team_wetask_material(tenant_id,kind,state,expires_at);
+create index if not exists wetask_material_expire on team_wetask_material(expires_at);

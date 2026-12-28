@@ -2,7 +2,9 @@
 
 企业适配器保存在 Studio 工作树之外。把 `scripts/teamops_bridge/` 打成独立 wheel，安装到该适配器自己的 Python 环境中。常规接入和群配对仅依赖 Python 3.11+ 标准库。可选的聊天片段转交还需 `cryptography`。Java 端先按[企业接入说明](teamops-enterprise.md)配置租户、授权、员工和项目映射，并为内网 Agent 开通工作台的 HTTPS 地址。
 
-项目由 WeTask 管理并自动写回工单进度的站点，另见[项目、个人进展与双向核对](teamops-wetask-workspace.md)。该模式需使用 1.5.0 或兼容版本的 SDK，按[自动建单与本人待办](teamops-wetask-automation.md)在仓外适配层实现派单人校验、本人全量查询与幂等核对。
+按任务读取纪要、邮件、工单或网页的接入和验证见 [AI 成员资料查询与成果交付](teamops-crew-tools.md)。
+
+项目由 WeTask 管理并自动写回工单进度的站点，另见[项目、个人进展与双向核对](teamops-wetask-workspace.md)。该模式需使用 1.6.0 或兼容版本的 SDK，按[自动建单与本人待办](teamops-wetask-automation.md)在仓外适配层实现派单人校验、本人全量查询与幂等核对。
 
 **交给内网 Agent 的工作**按接入范围选择。仅同步输入时只需第一项，外发需要第二、三项，个人账号核验使用第四项。
 

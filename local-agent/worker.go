@@ -44,6 +44,8 @@ func (w *worker) run(parent context.Context) error {
 	if c.ConfigDigest() != w.d.ConfigDigest {
 		return errChanged
 	}
+	claims := *w.api
+	claims.minutes = w.d.Unified && c.CanReadMinutes(w.d.Actor)
 	updates := startUpdater(ctx, w)
 	var browser browserChild
 	defer browser.stop()
@@ -52,7 +54,7 @@ func (w *worker) run(parent context.Context) error {
 	last := ""
 	for ctx.Err() == nil {
 		var next claim
-		if err := w.api.post(ctx, "/claim", w.presence(), &next); err != nil {
+		if err := claims.post(ctx, "/claim", w.presence(), &next); err != nil {
 			if err != errRetry {
 				return err
 			}
@@ -68,15 +70,16 @@ func (w *worker) run(parent context.Context) error {
 		}
 		if w.d.Unified && next.State == "ACTIVE" {
 			if next.Grants == nil {
-				return errProtocol
+				if next.Job == nil || next.Job.Kind != "MINUTES" {
+					return errProtocol
+				}
+				// An extension without explicit grants always fails closed.
+				next.Grants = &permissions{}
 			}
 			if !next.Grants.Meetings {
 				series = seriesScan{}
 			}
 			browser.sync(w, next.Grants.Browser)
-			if next.Job != nil && ((next.Job.Kind == "SEND" && !next.Grants.Send) || (next.Job.Kind != "SEND" && !next.Grants.Meetings)) {
-				return errProtocol
-			}
 		}
 		if next.State != last {
 			last = next.State
@@ -102,7 +105,7 @@ func (w *worker) run(parent context.Context) error {
 			wait(ctx, 13*time.Second+rand.N(4*time.Second), wake)
 			continue
 		}
-		if err := w.process(ctx, c, next.Job); err != nil {
+		if err := w.process(ctx, c, next.Job, next.Grants); err != nil {
 			return err
 		}
 	}
@@ -118,6 +121,7 @@ func (w *worker) presence() map[string]string {
 
 type connector interface {
 	Capabilities() []string
+	CanReadMinutes(actor string) bool
 	Execute(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
 }
 
@@ -126,9 +130,16 @@ func (w *worker) configMatches() bool {
 	return err == nil && current.ConfigDigest() == w.d.ConfigDigest
 }
 
-func (w *worker) process(ctx context.Context, c connector, j *job) error {
-	if !uuid.MatchString(j.ID) || !uuid.MatchString(j.Lease) || !slices.Contains(c.Capabilities(), j.Kind) {
+func (w *worker) process(ctx context.Context, c connector, j *job, grants *permissions) error {
+	if !uuid.MatchString(j.ID) || !uuid.MatchString(j.Lease) || (j.Kind != "MINUTES" && !slices.Contains(c.Capabilities(), j.Kind)) {
 		return errProtocol
+	}
+	// MINUTES is an optional extension. It reports a denied read without
+	// interrupting unrelated desktop work; legacy jobs keep their old rules.
+	if w.d.Unified && j.Kind != "MINUTES" {
+		if grants == nil || (j.Kind == "SEND" && !grants.Send) || (j.Kind != "SEND" && !grants.Meetings) {
+			return errProtocol
+		}
 	}
 	// Use the original connector, and stop if the local grant was changed.
 	if !w.configMatches() {
@@ -138,6 +149,9 @@ func (w *worker) process(ctx context.Context, c connector, j *job) error {
 		return err
 	}
 	r := &receipt{ID: j.ID, Lease: j.Lease, Outcome: "FAILED", Result: json.RawMessage("{}")}
+	if j.Kind == "MINUTES" && (!w.d.Unified || grants == nil || !grants.Meetings || !c.CanReadMinutes(w.d.Actor)) {
+		return w.report(ctx, r, j.Kind)
+	}
 	if j.Kind == "SEND" {
 		// Write the conservative outcome BEFORE crossing the side-effect boundary.
 		// If the process dies, restart reports this lease; it never executes it.

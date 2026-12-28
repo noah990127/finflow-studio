@@ -88,7 +88,7 @@ func (c *Connector) VerifyPairing(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
-	return c.verifyIdentity(ctx, probeID())
+	return c.verifyIdentity(ctx, probeID(), "")
 }
 
 func probeID() string {
@@ -120,7 +120,7 @@ func (c *Connector) CheckMeetingList(ctx context.Context, date string) (int, err
 	return len(list.Meetings), nil
 }
 
-func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
+func (c *Connector) verifyIdentity(ctx context.Context, jobID, op string) error {
 	// Do not supply an expected value to the probe. Check the active identity
 	// independently, then require the adapter to bind the operation to that
 	// same account and attest it again in the result.
@@ -133,11 +133,11 @@ func (c *Connector) verifyIdentity(ctx context.Context, jobID string) error {
 			return issue
 		}
 	}
-	return c.checkIdentity(raw)
+	return c.checkIdentityFor(raw, op)
 }
 
 func (c *Connector) authorizedCall(ctx context.Context, r *request) ([]byte, error) {
-	if err := c.verifyIdentity(ctx, r.JobID); err != nil {
+	if err := c.verifyIdentity(ctx, r.JobID, r.Op); err != nil {
 		return nil, err
 	}
 	r.ExpectedAccount = c.cfg.ExpectedAccount
@@ -160,6 +160,10 @@ func (c *Connector) run(ctx context.Context, r request) ([]byte, error) {
 		return nil, failed
 	}
 	args := c.cfg.Commands[r.Op]
+	if r.Op == "MINUTES" && c.verifyFiles != nil && c.supportsMinutes() {
+		// Keep the signed managed profile and existing pairing digest stable.
+		args = []string{"minutes"}
+	}
 	if len(args) == 0 {
 		return nil, denied
 	}

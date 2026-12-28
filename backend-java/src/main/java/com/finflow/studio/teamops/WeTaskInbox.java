@@ -46,8 +46,13 @@ public class WeTaskInbox {
     public record Item(String tenantId,String tenantName,String externalId,String projectKey,String projectName,
                        String title,String status,String priority,Integer progress,Instant dueAt,String url,
                        long version,String description,List<String> actions,Automation automation) {}
-    public record Automation(String state,String memberName,String reason,String sessionId,String runId) {}
-    public record Source(String tenantId,String tenantName,String state,Instant asOf,boolean automatic,int memberCount) {}
+    public record Automation(String state,String memberName,String reason,String sessionId,String runId,
+                             String format,List<String> sources,boolean retryable) {
+        public Automation(String state,String member,String reason,String session,String run) {
+            this(state,member,reason,session,run,"docx",List.of(),false);
+        }
+    }
+    public record Source(String tenantId,String tenantName,String state,Instant asOf,boolean automatic,int memberCount,List<String> tools,String browserUrl) {}
     public record Page(boolean enabled,long total,List<Item> items,List<Source> sources,long reviews,long allTotal) {}
     public record Claim(String leaseId,String employeeId) {}
     public record Todo(String externalId,String projectKey,String employeeId,String projectName,String title,
@@ -138,7 +143,7 @@ public class WeTaskInbox {
                 previous=null;
             }
             if (employee==null) {
-                sources.add(new Source(tenant,member.name(),"UNMAPPED",null,false,memberCount));
+                sources.add(new Source(tenant,member.name(),"UNMAPPED",null,false,memberCount,List.of(),""));
                 continue;
             }
             String state="CHECKING";
@@ -171,7 +176,8 @@ public class WeTaskInbox {
                 }
             }
             String auth=hash(employee+"\n"+member.version()+"\n"+member.session());
-            sources.add(new Source(tenant,member.name(),state,synced,guard.enabled(tenant,actor,auth),memberCount));
+            var grants=guard.permissions(tenant,actor,auth);
+            sources.add(new Source(tenant,member.name(),state,synced,grants.enabled(),memberCount,grants.names(),grants.url()));
         }
         if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources,0,0);
         var args=new HashMap<String,Object>(Map.of("actor",actor,"ids",visible,"size",size,"start",(page-1)*size));
@@ -189,7 +195,7 @@ public class WeTaskInbox {
             "and i.permitted_actions like '%SUBMIT%')";
     private static final String COLUMNS="""
             select t.name as tenant_name,r.tenant_id,i.*,j.state as auto_state,j.member_name,j.reason,
-                   j.session_id,j.run_id,j.requirements_hash as original_requirements
+                   j.session_id,j.run_id,j.output_format,j.planned_tools,j.retryable,j.requirements_hash as original_requirements
             """;
 
     // Scan the whole verified snapshot, including items several pages below the employee's viewport.
@@ -231,7 +237,9 @@ public class WeTaskInbox {
             reason="工单要求或提交权限已改变，请人工核对。";
         }
         var automation=state==null ? null : new Automation(state,Objects.toString(r.getString("member_name"),""),
-                reason,r.getString("session_id"),r.getString("run_id"));
+                reason,r.getString("session_id"),r.getString("run_id"),r.getString("output_format"),
+                r.getString("planned_tools").isBlank()?List.of():List.of(r.getString("planned_tools").split(",")),
+                r.getBoolean("retryable"));
         return new Item(tenant,r.getString("tenant_name"),external,r.getString("project_key"),r.getString("project_name"),
                 r.getString("title"),r.getString("status"),r.getString("priority"),r.getObject("progress",Integer.class),
                 instant(r,"due_at"),policy.taskUrl(tenant,external),r.getLong("source_version"),r.getString("description"),
@@ -239,7 +247,7 @@ public class WeTaskInbox {
     }
 
     /** Resolve from a verified complete snapshot, never from the client's title, permissions or owner. */
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,noRollbackFor=AccessDeniedException.class)
     public Item requireCurrent(String tenant,String project,String external) {
         if (!ActorContext.isBound() || tenant==null || project==null || external==null) throw denied();
         String actor=ActorContext.current();

@@ -27,10 +27,7 @@ import static com.finflow.studio.teamops.TeamDirectory.denied;
 public class WeTaskPersonalActions {
     static final int CHUNK=384*1024;
     private static final int MAX_FILE=20*1024*1024;
-    private static final Map<String,String> TYPES=Map.of(
-            "docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "csv","text/csv","pdf","application/pdf");
+    private static final Map<String,String> TYPES=com.finflow.studio.deliverable.DeliverableModels.OFFICE_TYPES;
     private static final String TABLE="team_wetask_personal_action";
     private final JdbcTemplate db;
     private final EnterprisePolicy policy;
@@ -128,7 +125,7 @@ public class WeTaskPersonalActions {
                 && !name.contains("\\") && TeamEvidencePolicy.shareable(name,""),"请核对成果名称和分享范围");
         String format=name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
         check(TYPES.containsKey(format) && contents.length>0 && contents.length<=MAX_FILE,
-                "请提交不超过 20 MB 的 PDF、DOCX、PPTX 或 CSV 成果");
+                "请提交不超过 20 MB 的 PDF、DOCX、XLSX、PPTX 或 CSV 成果");
         TeamEvidencePolicy.validate(format,contents);
         try {
             String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(contents));
@@ -146,7 +143,7 @@ public class WeTaskPersonalActions {
     public Status progress(String job,long original,WeTaskInbox.Item item,boolean ready) {
         int progress=Math.max(item.progress()==null?0:item.progress(),ready?80:10);
         var command=new Command(item.tenantId(),item.projectKey(),item.externalId(),item.version(),"PROGRESS",progress,
-                ready?"AI 成员已生成文稿，等待负责人审核。":"AI 成员已开始处理，成果将由负责人审核。",
+                ready?"AI 成员已生成成果，等待负责人审核。":"AI 成员已开始处理，成果将由负责人审核。",
                 "auto-"+job+(ready?"-ready":"-start"),true,null,null);
         return submit(command,null,job,original);
     }
@@ -182,7 +179,7 @@ public class WeTaskPersonalActions {
         if (!item.actions().contains(c.action())) throw denied();
         var auto=item.automation();
         if (automation!=null) guard.requireRunning(automation,item,original);
-        else if (auto!=null && Set.of("ROUTING","QUEUED","RUNNING").contains(auto.state()))
+        else if (auto!=null && Set.of("ROUTING","GATHERING","QUEUED","RUNNING").contains(auto.state()))
             throw new IllegalStateException("请先改为手动处理，避免与 AI 重复更新");
         if (automation==null && auto!=null && "REVIEW".equals(auto.state()) && "SUBMIT".equals(c.action()) &&
                 (!Objects.equals(auto.sessionId(),c.sessionId()) || !Objects.equals(auto.runId(),c.runId())))

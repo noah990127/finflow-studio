@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { automaticWeTask, canAssociate, canDeliver } from '../src/teamops/connectors.ts'
 import { myWeTaskLookup, workQuestion } from '../src/teamops/assistantQuery.ts'
-import { automationBusy, automationChoice, automationLabel, inboxBadge, sourceIssue, useWeTaskInbox, weTaskHref } from '../src/teamops/weTaskInbox.ts'
+import { grantedTools, readGrant, validBrowserPage, grantCommand, automationBusy, automationChoice, automationLabel, inboxBadge, sourceIssue, useWeTaskInbox, weTaskHref } from '../src/teamops/weTaskInbox.ts'
 
 const team = { counts: { ALL: 3, CLAIM: 2 }, decisions: { total: 1 }, items: [{ title: '私有工作' }] }
 const external = { enabled: true, total: 41, items: [{ tenantName: '内部组织', title: '机密事项' }], sources: [{ state: 'READY' }] }
@@ -14,6 +14,46 @@ test('automatic dispatch is a per-organization choice and can still be paused on
     { state: 'LOGIN_REQUIRED' }, { state: 'MISMATCH' }]) assert.equal(automationChoice({ ...source, ...invalid }), undefined)
   assert.deepEqual(automationChoice({ ...source, automatic: true, memberCount: 0, state: 'UNAVAILABLE' }),
     { tenantId: 'org', enabled: false, confirmed: true })
+})
+
+test('per-organization read grants keep inactive permissions and private metadata out of the request', () => {
+  const source = { tenantId: 'a', tenantName: '秘密', state: 'READY', automatic: false, memberCount: 2, tools: [] }
+  const initial = readGrant({ ...source, tools: ['MAIL', 'BROWSER'], browserUrl: 'https://hidden.test/report' })
+  assert.deepEqual(initial, { tools: [], browserUrl: '' })
+  assert.deepEqual(grantCommand(source, initial), { tenantId: 'a', enabled: true, confirmed: true, tools: [] })
+  assert.equal(grantCommand({ ...source, tools: undefined }, initial), undefined)
+  const current = { ...source, automatic: true, tools: ['MINUTES', 'BROWSER'], browserUrl: 'https://portal.test/dashboard' }
+  assert.deepEqual(grantCommand(current, readGrant(current)), {
+    tenantId: 'a', enabled: true, confirmed: true, tools: ['MINUTES', 'BROWSER'], browserUrl: current.browserUrl,
+  })
+  assert.deepEqual(grantCommand(current, { tools: ['WETASK', 'MAIL'], browserUrl: current.browserUrl }),
+    { tenantId: 'a', enabled: true, confirmed: true, tools: ['MAIL', 'WETASK'] })
+  for (const tools of [['UNKNOWN'], ['WETASK', 'WETASK'], ['BROWSER']])
+    assert.equal(grantCommand(source, { tools, browserUrl: '' }), undefined)
+  assert.equal(grantCommand({ ...source, state: 'MISMATCH' }, initial), undefined)
+  assert.deepEqual(grantedTools(['unexpected', 'MAIL', 'MAIL']).map(t => t.key), ['MAIL'])
+  assert.deepEqual(automationChoice(current), { tenantId: 'a', enabled: false, confirmed: true })
+})
+
+test('only one complete credential-free HTTPS page can be approved for the local browser', () => {
+  for (const url of ['https://corp.test', 'https://intranet.test:8443/report/123', 'https://h.corp.test/A-1_x.~', ' https://corp.test/stats/ '])
+    assert.equal(validBrowserPage(url), true, url)
+  for (const url of ['', 'http://corp', 'file:///tmp/log', 'javascript:alert(1)', '/local', '//corp',
+    'https://user@example.org/', 'https://user:pass@site', 'https://@site', 'https://*.site', 'https://site/*',
+    'https://site/?token', 'https://site/#main', 'https://site/?', 'https://site/#', 'https://site/\nx',
+    'https://one.test https://two.test', 'https://site\\path', 'https:///site',
+    'https://localhost/', 'https://127.0.0.1/', 'https://host.1a/', 'https://host.test:/', 'https://host.test:0/',
+    'https://host.test:65536/', 'https://portal.test/中文', 'https://portal.test/../relative', 'https://host.test//path',
+    'https://host.test/a/./b', 'https://portal.test/%2Fsecret', 'https://portal.test/Submit', 'https://host.test/logout.html',
+    'https://host.test/report/deLete/id', 'https://host.test/token/abc', 'https://portal.test/' + 'a'.repeat(1020)])
+    assert.equal(validBrowserPage(url), false, url)
+})
+
+test('gathering is active work and the list shows only recognized formats', () => {
+  const item = { state: 'GATHERING', memberName: '核算员', format: 'xlsx' }
+  assert.equal(automationBusy(item), true)
+  assert.equal(automationLabel(item), '核算员 · 正在查找所需资料 · Excel')
+  assert.equal(automationLabel({ ...item, format: 'unapproved' }), '核算员 · 正在查找所需资料')
 })
 
 test('review pagination preserves the total badge, clamps after submission and resets across accounts', async () => {

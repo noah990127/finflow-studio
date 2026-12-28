@@ -104,7 +104,7 @@ public class CrewJobs {
         }
         Work delivered(Target next) {
             return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId)
-                    .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
+                    .step("已提交，等待人工验收","已提交成果副本，等待验收人核对");
         }
     }
     public record Latest(String id,String name,String title,String status,int completed,int total,Instant createdAt,

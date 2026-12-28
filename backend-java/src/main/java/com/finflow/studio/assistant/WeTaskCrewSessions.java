@@ -25,7 +25,7 @@ import java.util.Set;
 /**
  * A private conversation is bound to one employee's external item, never to a team task.
  * The employee chooses any source versions explicitly. Only a submitted run's immutable
- * Word output may leave this service, never model context, private files or prompts.
+ * office output may leave this service, never model context, private files or prompts.
  */
 @Service
 public class WeTaskCrewSessions {
@@ -35,7 +35,6 @@ public class WeTaskCrewSessions {
     public record Artifact(byte[] bytes,String name,String mediaType,int version,String checksum) {}
     private record Binding(String tenant,String key,String external,String project) {}
     private static final int MAX_BYTES=20*1024*1024;
-    private static final String DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
     private final JdbcTemplate db;
     private final JsonMapper json;
@@ -126,7 +125,7 @@ public class WeTaskCrewSessions {
         var link=binding(session);
         if (link==null) return;
         var current=inbox.requireCurrent(link.tenant(),link.key(),link.external()).automation();
-        if (current!=null && Set.of("ROUTING","QUEUED","RUNNING","REVIEW","SUBMITTING").contains(current.state()))
+        if (current!=null && Set.of("ROUTING","GATHERING","QUEUED","RUNNING","REVIEW","SUBMITTING").contains(current.state()))
             throw new IllegalStateException("工单正在自动处理或等待审核，请先切换为手动处理");
     }
 
@@ -206,7 +205,7 @@ public class WeTaskCrewSessions {
                 + "\n状态　" + item.status() + "\n优先级　" + Objects.toString(item.priority(),"")
                 + "\n进度　" + (item.progress()==null ? "未提供" : item.progress()+"%")
                 + "\n截止时间　" + Objects.toString(item.dueAt(),"未提供");
-        return work.withWeTask(tasks.minimized(link.tenant(),text),requirements(item));
+        return work.withWeTask(tasks.minimized(link.tenant(),CrewPlan.withoutLinks(text)),requirements(item));
     }
 
     String verify(String session,CrewJobs.Work work) {
@@ -233,13 +232,14 @@ public class WeTaskCrewSessions {
         if (!requirements(item).equals(work.wetaskRequirements()))
             throw new IllegalStateException("工单要求已改变，请按最新要求重新委派");
         var resource=files.get(file.resourceId());
-        if (!resource.projectId().equals(link.project()) || !"docx".equalsIgnoreCase(resource.format())) throw denied();
+        if (!resource.projectId().equals(link.project()) || !file.format().equalsIgnoreCase(resource.format())) throw denied();
         try (var stream=Files.newInputStream(files.path(file.resourceId(),file.version()))) {
             var bytes=stream.readNBytes(MAX_BYTES+1);
-            if (bytes.length==0 || bytes.length>MAX_BYTES) throw new IllegalStateException("Word 成果为空或超过 20 MiB");
+            if (bytes.length==0 || bytes.length>MAX_BYTES) throw new IllegalStateException("成果为空或超过 20 MiB");
             var sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
             if (!("sha256:"+sha).equals(file.checksum())) throw new IllegalStateException("成果校验失败，请重新生成");
-            return new Artifact(bytes,file.name()+".docx",DOCX,file.version(),sha);
+            return new Artifact(bytes,file.name()+"."+file.format(),
+                    com.finflow.studio.deliverable.DeliverableModels.OFFICE_TYPES.get(file.format()),file.version(),sha);
         } catch (IOException | NoSuchAlgorithmException failure) {
             throw new IllegalStateException("暂时不能读取该版本的成果，请重新打开核对");
         }

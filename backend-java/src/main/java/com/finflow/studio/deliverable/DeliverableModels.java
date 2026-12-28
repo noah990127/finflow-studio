@@ -11,6 +11,13 @@ import java.util.Map;
 public final class DeliverableModels {
     private DeliverableModels() { }
 
+    /** Public content types shared by downloads and approved copies to WeTask. */
+    public static final Map<String,String> OFFICE_TYPES=Map.of(
+            "docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "csv","text/csv","pdf","application/pdf");
+
     public record SectionRequest(@NotBlank String heading, List<String> paragraphs, List<String> bullets,
                                  List<String> refIds, List<CitationRequest> citations,
                                  String chapter, String coreMessage, String layout, Map<String, Object> chart,

@@ -1,5 +1,6 @@
 import type { WorkspaceResource } from '../api/client'
 import type { Task } from './types'
+import { deliverableFile } from '../domain/deliverableFile.ts'
 
 export type Attachment = {
   name: string; format: string; version: number; sizeBytes: number; checksum: string
@@ -24,7 +25,7 @@ export function eligibleOutputs(projectId: string, workspace: WorkspaceResource[
     && r.resourceType === 'DELIVERABLE' && r.group === 'OUTPUT').map(r => [r.id, r.currentVersion]))
   return outputs.filter(item => item.projectId === projectId && visible.get(item.resourceId) === item.version
     && Number.isSafeInteger(item.version) && item.version > 0 && item.checksum && item.sizeBytes > 0
-    && item.sizeBytes <= 10 * 1024 * 1024 && ['pdf', 'pptx', 'docx', 'csv'].includes(item.format.toLowerCase()))
+    && item.sizeBytes <= 10 * 1024 * 1024 && ['pdf', 'pptx', 'xlsx', 'docx', 'csv'].includes(item.format.toLowerCase()))
 }
 
 export function outputCommand(action: string, choice: OutputChoice) {
@@ -45,5 +46,6 @@ export function evidencePath(tenant: string, task: string, activityVersion: numb
 export function attachmentLabel(item: Attachment) {
   const size = item.sizeBytes < 1024 ? item.sizeBytes + ' B' : item.sizeBytes < 1048576
     ? (item.sizeBytes / 1024).toFixed(1) + ' KiB' : (item.sizeBytes / 1048576).toFixed(1) + ' MiB'
-  return item.name + ' · 第 ' + item.version + ' 版 · ' + size
+  const name = deliverableFile(item.name, item.format)?.name ?? item.name
+  return name + ' · 第 ' + item.version + ' 版 · ' + size
 }

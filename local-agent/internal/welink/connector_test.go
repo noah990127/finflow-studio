@@ -266,7 +266,7 @@ func cliConfig(t *testing.T, action string) config {
 // Run the test binary itself as a native subprocess so stdin, fixed argv,
 // cancellation, exit status and environment isolation exercise the real runner.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && (os.Args[1] == "login" || os.Args[1] == "identity" || os.Args[1] == "list" || os.Args[1] == "import") {
+	if len(os.Args) == 2 && (os.Args[1] == "login" || os.Args[1] == "identity" || os.Args[1] == "list" || os.Args[1] == "import" || os.Args[1] == "minutes") {
 		os.Exit(runTestCLI(strings.ToUpper(os.Args[1]), "versioned"))
 	}
 	if len(os.Args) == 4 && os.Args[1] == "test-cli" {
@@ -288,7 +288,7 @@ func runTestCLI(op, action string) int {
 		return 0
 	}
 	if op == "IDENTITY" {
-		if r.ExpectedAccount != "" || r.Target != "" || r.Date != "" || r.MeetingID != "" || r.Text != "" {
+		if r.ExpectedAccount != "" || r.Target != "" || r.Date != "" || r.MeetingID != "" || r.Text != "" || r.Keyword != "" {
 			return 7
 		}
 		if action == "identity-failed" {
@@ -296,6 +296,8 @@ func runTestCLI(op, action string) int {
 			return 9
 		}
 		if action == "versioned" {
+			fmt.Print(`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["IMPORT","LIST","SEND","MINUTES"]}`)
+		} else if action == "old-v1" {
 			fmt.Print(`{"account":"corp:alice","protocol":"welink-cli/v1","operations":["IMPORT","LIST","SEND"]}`)
 		} else if action == "wrong-account" {
 			fmt.Print(`{"account":"corp:bob"}`)
@@ -332,6 +334,12 @@ func runTestCLI(op, action string) int {
 				return 4
 			}
 			fmt.Print(`{"account":"corp:alice","meetings":[{"id":"m1","title":"会议","heldAt":"2026-03-15T02:00:00Z","seriesId":"weekly"},{"id":"m2","title":"会议","heldAt":"2026-03-15T03:00:00Z"}]}`)
+		case "MINUTES":
+			var fields map[string]string
+			if !decode(raw, &fields) || len(fields) != 5 || r.Keyword != "研发计划 A_1.0-2" || r.Protocol != ProtocolV1 {
+				return 10
+			}
+			fmt.Print(`{"account":"corp:alice","text":"已发布纪要摘录"}`)
 		case "IMPORT":
 			if r.MeetingID != "m1" {
 				return 5

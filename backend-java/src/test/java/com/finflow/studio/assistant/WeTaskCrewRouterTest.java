@@ -170,6 +170,34 @@ class WeTaskCrewRouterTest {
         verify(run).success();
     }
 
+    @Test void modelCanSuggestOnlyKnownReadersAndStaticDeliverables() {
+        var result=router.decode("""
+                {"member":1,"fit":"HIGH","format":"xlsx","tools":["MINUTES","MAIL"]}
+                """,OWN);
+        assertThat(result.member()).isEqualTo(OWN.getFirst());
+        assertThat(result.format()).isEqualTo("xlsx");
+        assertThat(result.sources()).containsExactly("MINUTES","MAIL");
+        for (String fragment:List.of("\"tools\":[\"sendMail\"]","\"tools\":[\"MAIL\",\"MAIL\"]",
+                "\"tools\":[{\"url\":\"https://example.org\"}]","\"format\":\"xlsm\"","\"args\":{}"))
+            assertThat(router.decode("{\"member\":1,\"fit\":\"HIGH\","+fragment+"}",OWN).member()).isNull();
+    }
+
+    @Test void planDistinguishesInputFromOutputAndRejectsExcessiveSearches() {
+        assertThat(CrewPlan.format("根据 Excel 整理路演材料","pdf")).isEqualTo("pptx");
+        assertThat(CrewPlan.format("根据 PDF 整理台账",null)).isEqualTo("xlsx");
+        assertThat(CrewPlan.format("汇总表，最后交付 Word","xlsx")).isEqualTo("docx");
+        assertThat(CrewPlan.format("password policy", "pdf")).isEqualTo("pdf");
+        assertThat(CrewPlan.format("按项目做 PPT 演示，最后只交付 PDF","xlsx")).isEqualTo("pdf");
+        assertThat(CrewPlan.sources("写一份培训提纲",CrewPlan.TOOLS)).isEmpty();
+        assertThat(CrewPlan.sources("结合往来函件和本周例会整理进度，不要查邮箱",CrewPlan.TOOLS)).containsExactly("MINUTES");
+        assertThat(CrewPlan.required("起草一封邮件")).isEmpty();
+        assertThat(CrewPlan.required("查《星云》会议纪要、邮件、WeTask 工单，核对网页数据")).containsExactlyElementsOf(CrewPlan.TOOLS);
+        assertThat(CrewPlan.keyword("汇总进展","查《星云》会议纪要")).isEqualTo("星云");
+        assertThat(CrewPlan.keyword("查《*》","主题：数据")).isEmpty();
+        assertThat(CrewPlan.keyword("查《全量*》","")).isEmpty();
+        assertThat(CrewPlan.withoutLinks("查 https://example.org/page?token=secret，整理表格")).isEqualTo("查 [指定网页]，整理表格");
+    }
+
     @Test void onlyAClosedIntegerChoiceCanSelectAMember() {
         for (String response:List.of("null","[]","{}", "{\"member\":0,\"fit\":\"HIGH\"}",
                 "{\"member\":1,\"fit\":\"NONE\"}", "{\"member\":3,\"fit\":\"HIGH\"}",

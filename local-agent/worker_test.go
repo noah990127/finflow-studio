@@ -140,7 +140,8 @@ type simulatedSend struct {
 	run   func() (json.RawMessage, error)
 }
 
-func (c *simulatedSend) Capabilities() []string { return []string{"SEND"} }
+func (c *simulatedSend) CanReadMinutes(string) bool { return false }
+func (c *simulatedSend) Capabilities() []string     { return []string{"SEND"} }
 func (c *simulatedSend) Execute(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 	c.calls++
 	return c.run()
@@ -178,11 +179,11 @@ func TestLostReceiptNeverRepeatsSend(t *testing.T) {
 		return reply(200, `{"accepted":true}`)
 	})
 	synctest.Test(t, func(t *testing.T) {
-		if err := w.process(t.Context(), c, sendJob()); err != nil {
+		if err := w.process(t.Context(), c, sendJob(), nil); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if err := w.process(t.Context(), c, sendJob()); err != errProtocol {
+	if err := w.process(t.Context(), c, sendJob(), nil); err != errProtocol {
 		t.Fatal("duplicate send not rejected")
 	}
 	d, err := w.s.load()
@@ -198,7 +199,7 @@ func TestRestartReportsAmbiguousSendOnly(t *testing.T) {
 		cancel()
 		return nil, &welink.Error{Ambiguous: true}
 	}}
-	if err := w.process(ctx, c, sendJob()); !errors.Is(err, context.Canceled) {
+	if err := w.process(ctx, c, sendJob(), nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("unexpected process return", err)
 	}
 	b, _ := os.ReadFile(w.s.path())
@@ -240,7 +241,7 @@ func TestChangedLocalGrantStopsBeforeAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &simulatedSend{}
-	if err := w.process(t.Context(), c, sendJob()); err != errChanged || c.calls != 0 {
+	if err := w.process(t.Context(), c, sendJob(), nil); err != errChanged || c.calls != 0 {
 		t.Fatal("changed config allowed execution")
 	}
 }
@@ -251,7 +252,7 @@ func TestSendFailsClosedIfJournalUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &simulatedSend{}
-	if err := w.process(t.Context(), c, sendJob()); err != errState || c.calls != 0 {
+	if err := w.process(t.Context(), c, sendJob(), nil); err != errState || c.calls != 0 {
 		t.Fatal("send without durable intent", err)
 	}
 }

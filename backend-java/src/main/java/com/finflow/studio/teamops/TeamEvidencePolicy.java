@@ -6,6 +6,12 @@ import org.apache.commons.csv.CSVParser;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.io.StringReader;
+import java.util.HashSet;
+import java.util.Set;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -46,7 +52,7 @@ final class TeamEvidencePolicy {
         try {
             switch (format) {
                 case "csv" -> csv(bytes);
-                case "docx", "pptx" -> office(bytes,format);
+                case "docx", "pptx", "xlsx" -> office(bytes,format);
                 case "pdf" -> {
                     var content = new String(bytes, StandardCharsets.ISO_8859_1);
                     if (!content.startsWith("%PDF-") || !content.stripTrailing().endsWith("%%EOF")
@@ -90,8 +96,11 @@ final class TeamEvidencePolicy {
     }
 
     private static void office(byte[] bytes, String format) throws IOException {
-        String required = format.equals("pptx") ? "ppt/presentation.xml" : "word/document.xml";
-        boolean main = false, types = false;
+        boolean workbook=format.equals("xlsx");
+        String required = workbook ? "xl/workbook.xml" : format.equals("pptx") ? "ppt/presentation.xml" : "word/document.xml";
+        boolean main = false, types = false, worksheet=false;
+        var names=new HashSet<String>();
+        var factory=workbook?sheetParser():null;
         int remaining = 40 * 1024 * 1024, entries = 0;
         try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
             for (var part = zip.getNextEntry(); part != null; part = zip.getNextEntry()) {
@@ -99,6 +108,9 @@ final class TeamEvidencePolicy {
                 if (++entries > 4096 || name.startsWith("/") || name.contains("..") || name.contains("\\")
                         || name.contains("vbaproject") || name.contains("/activex/") || name.contains("/embeddings/")
                         || name.endsWith(".exe") || name.endsWith(".js")) throw invalid();
+                if (workbook && (!names.add(name) || name.contains("%") || name.endsWith(".bin")
+                        || name.contains("externallinks/") || name.contains("macrosheets/") || name.contains("querytables/")
+                        || name.contains("connections.xml") || name.contains("customui/"))) throw invalid();
                 main |= name.equals(required);
                 types |= name.equals("[content_types].xml");
                 var content = zip.readNBytes(Math.min(remaining, 10 * 1024 * 1024) + 1);
@@ -106,10 +118,63 @@ final class TeamEvidencePolicy {
                 if (name.endsWith(".xml") || name.endsWith(".rels")) {
                     var xml = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content));
                     if (ACTIVE_OFFICE.matcher(xml).find() || CREDENTIAL.matcher(xml).find()) throw invalid();
+                    if (workbook) worksheet |= sheetPart(factory,name,xml.toString());
                 }
             }
         }
-        if (!main || !types) throw invalid();
+        if (!main || !types || workbook && !worksheet) throw invalid();
+    }
+
+    private static final Set<String> COMPUTED=Set.of("f","formula","formula1","formula2","calculatedColumnFormula",
+            "totalsRowFormula","externalReference","externalLink","ddeLink","oleLink","oleObject",
+            "hyperlink","dataConnection","connection","queryTable","webPr","oleObj","embeddedObject");
+    private static final Pattern FILTER_RANGE=Pattern.compile(
+            "(?:'(?:[^']|'')+'|[\\p{L}\\p{N}_.]+)!\\$[A-Z]{1,3}\\$[0-9]+:\\$[A-Z]{1,3}\\$[0-9]+");
+
+    private static XMLInputFactory sheetParser() {
+        var factory=XMLInputFactory.newFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD,false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES,false);
+        return factory;
+    }
+
+    // Inspect decoded XML, including prefixed elements and escaped attributes. Never execute formulas.
+    // Excel and POI represent a standard column filter by a hidden range name. Only allow a local range.
+    private static boolean sheetPart(XMLInputFactory factory,String name,String xml) {
+        boolean worksheet=false,first=true;
+        try {
+            var reader=factory.createXMLStreamReader(new StringReader(xml));
+            try {
+                while (reader.hasNext()) {
+                    int event=reader.next();
+                    if (event==XMLStreamConstants.DTD || event==XMLStreamConstants.ENTITY_REFERENCE) throw invalid();
+                    if (event!=XMLStreamConstants.START_ELEMENT) continue;
+                    String element=reader.getLocalName();
+                    if (first) {
+                        if (name.equals("xl/workbook.xml") && !element.equals("workbook")) throw invalid();
+                        worksheet=name.startsWith("xl/worksheets/") && element.equals("worksheet");
+                        first=false;
+                    }
+                    if (COMPUTED.contains(element)) throw invalid();
+                    for (int n=0;n<reader.getAttributeCount();n++) {
+                        String attr=reader.getAttributeLocalName(n),value=reader.getAttributeValue(n);
+                        if (attr.equalsIgnoreCase("TargetMode") && !value.equalsIgnoreCase("Internal")) throw invalid();
+                        if (attr.equalsIgnoreCase("Target") && (value.contains(":") || value.startsWith("//")
+                                || value.contains("\\"))) throw invalid();
+                        if ((attr.equalsIgnoreCase("ContentType") || attr.equalsIgnoreCase("Type"))
+                                && ACTIVE_OFFICE.matcher(value).find()) throw invalid();
+                    }
+                    if (element.equals("definedName")) {
+                        if (!"_xlnm._FilterDatabase".equals(reader.getAttributeValue(null,"name"))
+                                || !FILTER_RANGE.matcher(reader.getElementText()).matches()) throw invalid();
+                    } else if (element.equals("t")) {
+                        var text=reader.getElementText();
+                        if (PRIVATE.matcher(text).find() || CREDENTIAL.matcher(text).find()) throw invalid();
+                    }
+                }
+            } finally { reader.close(); }
+        } catch (XMLStreamException invalidXml) { throw invalid(); }
+        return worksheet;
     }
 
     private static IllegalArgumentException invalid() {

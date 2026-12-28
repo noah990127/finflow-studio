@@ -161,6 +161,15 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     wetask.call("/account/claim?query=unexpected", {}, expect=404)
     assert wetask.sdk(cert).check_account_once(lambda _: None) is False
     assert wetask.sdk(cert).list_projects_once(lambda _: None) is False
+    for bridge in (outlook, wetask):
+        bridge.call("/evidence/claim", expect=404)
+        bridge.call("/evidence/claim?unexpected=yes", {}, expect=404)
+        for header in ({"Cookie":"bad=1"}, {"Origin":"https://example.invalid"},
+                       {"Authorization":"Bearer "+tokens["welink"]}):
+            bridge.call("/evidence/claim", {}, headers=header, expect=403)
+        bridge.call("/evidence/receipt", {"leaseId":"stale","state":"FAILED"}, expect=403)
+        assert bridge.sdk(cert).evidence_once(lambda _: None) is False
+    welink.call("/evidence/claim", {}, expect=404)
     wetask.call("/projects/claim", expect=404)
     wetask.call("/todos/claim", expect=404)
     wetask.call("/todos/claim?unexpected=true", {}, expect=404)

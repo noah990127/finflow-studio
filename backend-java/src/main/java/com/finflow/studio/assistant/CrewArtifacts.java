@@ -24,13 +24,27 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
-/** Explicit, version-pinned personal file input and fresh, native Word outputs. */
+/** Explicit, version-pinned personal file input and fresh, versioned office outputs. */
 @Service
 public class CrewArtifacts {
     public record Source(String id, int version) {}
     public record Choice(String id, int version, String name) {}
     public record Material(String name, String text) {}
-    public record Output(String projectId, String resourceId, int version, String checksum, String name) {}
+    public record Output(String projectId, String resourceId, int version, String checksum, String name, String format) {
+        public Output {
+            // Jobs created before format-aware delivery always published a DOCX.
+            format = format == null ? "docx" : format;
+            requireFormat(format);
+        }
+        public Output(String projectId, String resourceId, int version, String checksum, String name) {
+            this(projectId,resourceId,version,checksum,name,"docx");
+        }
+    }
+
+    private static void requireFormat(String format) {
+        if (!List.of("docx","xlsx","pptx","pdf").contains(Objects.toString(format,"")))
+            throw new IllegalArgumentException("请选择 Word、Excel、PowerPoint 或 PDF 成果");
+    }
     private record File(Choice choice, String checksum) {}
     private record Content(String name, String text, Map<String,BigDecimal> totals, String checksum) {}
     public record Input(String name, int version, String checksum, String text) {}
@@ -227,23 +241,53 @@ public class CrewArtifacts {
         return save(render(projectId, runId, title, text));
     }
 
+    public Output publish(String projectId, String runId, String title, String text, String format) {
+        return save(render(projectId,runId,title,text,format));
+    }
+
     DeliverableService.Rendered render(String projectId, String runId, String title, String text) {
+        return render(projectId,runId,title,text,"docx");
+    }
+
+    DeliverableService.Rendered render(String projectId, String runId, String title, String text, String format) {
         requireProject(projectId);
+        requireFormat(format);
         if (runId == null || runId.isBlank() || runId.length() > 64)
             throw new IllegalArgumentException("缺少协作记录");
         if (text == null || text.isBlank() || text.length() > 16000)
-            throw new IllegalArgumentException("请检查交付内容，Word 支持 1 至 16000 字");
-        String name = Objects.toString(title,"").replaceAll("[\\p{Cntrl}/\\\\]+"," ").strip();
-        if (name.isBlank()) name = "工作成果";
-        if (name.length() > 120) name = name.substring(0, Character.isHighSurrogate(name.charAt(119)) ? 119 : 120);
+            throw new IllegalArgumentException("请检查交付内容，正文支持 1 至 16000 字");
+        String name = title;
         String subtitle = "由 AI 成员生成 · " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " · 请对照原始材料核对";
+        var body=sections(text);
+        if ("pptx".equals(format)) {
+            // The native slide renderer treats leading JSON in paragraphs as a deck definition.
+            // Send only fixed headings and plain bullet text, never a model-defined layout.
+            if (body.size()>1 && body.getFirst().paragraphs().isEmpty()) {
+                name=body.removeFirst().heading();
+            }
+            body=body.stream().map(CrewArtifacts::slide).toList();
+        }
+        // Storage and attachment APIs append the chosen extension once.
+        name = Objects.toString(name,"").replaceAll("[\\p{Cntrl}/\\\\]+"," ").strip();
+        if (name.length() > 120) name = name.substring(0, Character.isHighSurrogate(name.charAt(119)) ? 119 : 120);
+        name=name.strip().replaceFirst("(?i)(?:\\.(?:docx?|xlsx?|pptx?|pdf|csv)\\s*)+$","").strip();
+        if (name.isBlank()) name = "工作成果";
         return deliverables.render(new CreateRequest(projectId,null,name,subtitle,
-                "docx",null,false,"IEEE",sections(text),"fixed",Map.of("crewRun",runId)));
+                format,null,false,"IEEE",body,"fixed",Map.of("crewRun",runId)));
     }
 
     Output save(DeliverableService.Rendered rendered) {
         var result = deliverables.saveRendered(rendered);
-        return new Output(result.projectId(),result.id(),result.currentVersion(),result.checksum(),result.name());
+        return new Output(result.projectId(),result.id(),result.currentVersion(),result.checksum(),result.name(),result.format());
+    }
+
+    private static SectionRequest slide(SectionRequest section) {
+        List<String> points=section.paragraphs().isEmpty() ? List.of(section.heading()) : section.paragraphs();
+        var bullets=points.stream().map(line->line.replaceFirst("^[-*•]\\s+","").strip())
+                .filter(s->!s.isEmpty())
+                .map(s->s.codePoints().filter(Character::isLetterOrDigit).count()<4 ? "要点说明　"+s : s)
+                .toList();
+        return new SectionRequest(section.heading(),List.of(),bullets,List.of(),List.of());
     }
 
     // Only headings and plain paragraphs. The response cannot set links, charts or template options.
@@ -281,10 +325,10 @@ public class CrewArtifacts {
         var spec = jdbc.sql("""
                 select v.source_spec_json from deliverable_resource r join deliverable_version v
                     on v.resource_id=r.id and v.version_number=r.current_version
-                where r.id=:id and r.project_id=:project and r.format='docx' and r.name=:name
+                where r.id=:id and r.project_id=:project and r.format=:format and r.name=:name
                       and r.current_version=1 and v.checksum=:checksum for update
                 """).param("id",output.resourceId()).param("project",output.projectId()).param("name",output.name())
-                .param("checksum",output.checksum()).query(String.class).optional();
+                .param("format",output.format()).param("checksum",output.checksum()).query(String.class).optional();
         if (spec.isEmpty()) return;
         var runId = json.readTree(spec.get()).path("presentation_brief").path("crewRun").asText("");
         if (runId.isBlank()) return;

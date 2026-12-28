@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
@@ -257,6 +257,55 @@ class Bridge:
         result = self._http.request("ready")
         _check(result.get("provider") == self.provider and result.get("ready") is True)
         return result
+
+    def evidence_once(self, read: Callable[[dict], dict]) -> bool:
+        """Collect one private, read-only excerpt with the employee's current delegation.
+
+        Verify the principal and the exact project independently. Return only a short excerpt,
+        never the raw response, a credential, a mail attachment, or provider metadata.
+        """
+        self._allow("wetask", "outlook")
+        from .v1 import _check_handler
+        _check_handler(read)
+        job = self._http.request("evidence/claim", {})
+        if not job:
+            return False
+        lease = _todo_text(job.get("leaseId"), 256, identifier=True)
+        body = {"leaseId": lease, "state": "FAILED"}
+        try:
+            scoped = self.provider == "wetask"
+            extra = {"projectKey"} if scoped else set()
+            _check(job.keys() == {"leaseId", "employeeId", "keyword"} | extra)
+            employee = _todo_text(job["employeeId"], 256, identifier=True)
+            keyword = _todo_text(job["keyword"], 64)
+            _check(len(keyword) >= 2 and keyword == keyword.strip() and keyword[0].isalnum()
+                   and all(c.isalnum() or c in " _.-" for c in keyword))
+            _check("://" not in employee)
+            fields = dict(employeeId=employee, keyword=keyword)
+            if scoped:
+                project = _todo_text(job["projectKey"], 256, identifier=True)
+                _check("://" not in project)
+                fields["projectKey"] = project
+            result = read(fields)
+            _check(type(result) is dict)
+            state = result["state"]
+            _check(type(state) is str and state in ("READY", "EMPTY", "DENIED"))
+            allowed = {"state", "verifiedEmployeeId"} | extra
+            if state == "READY":
+                allowed.add("excerpt")
+                _check(type(result["excerpt"]) is str)
+                _todo_text(result["excerpt"], 3000, multiline=True)
+            _check(result.keys() == allowed and type(result["verifiedEmployeeId"]) is str
+                   and result["verifiedEmployeeId"] == employee)
+            if scoped:
+                _check(type(result["projectKey"]) is str and result["projectKey"] == project)
+            body.update(result)
+        except Exception:
+            # Failed reads never relay vendor errors, partial text or unverified user identifiers.
+            body = {"leaseId": lease, "state": "FAILED"}
+        ack = self._http.request("evidence/receipt", body)
+        _check(ack.get("accepted") is True)
+        return True
 
     def list_todos_once(self, lookup: Callable[[str], tuple[str, Iterable[dict]] | None]) -> bool:
         """Read all pages through one verified personal WeTask session, never a service account.

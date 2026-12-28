@@ -1,6 +1,6 @@
 import type { WeTaskItem } from './weTaskInbox'
 import type { CrewRun } from '../domain/agentCrewRun'
-import { finalOutput } from '../domain/agentCrewRun.ts'
+import { crewFile, finalOutput } from '../domain/agentCrewRun.ts'
 
 export const workActions = {
   CLAIM: '认领', PROGRESS: '更新进度', SUBMIT: '提交成果', BLOCK: '反馈阻塞', RESUME: '恢复处理',
@@ -77,7 +77,7 @@ export function workFeedback(item: WeTaskItem, status: WorkStatus) {
 
 export function workFileIssue(file: Pick<File, 'name' | 'size'>) {
   if (file.name.length > 240 || file.name.lastIndexOf('.') < 1 || /[/\\]/.test(file.name)) return '请核对文件名，最长 240 个字符。'
-  if (!/\.(pdf|csv|docx|pptx)$/i.test(file.name)) return '请选用 PDF、CSV、DOCX 或 PPTX 文件。'
+  if (!/\.(pdf|csv|docx|xlsx|pptx)$/i.test(file.name)) return '请选用 PDF、CSV、DOCX、XLSX 或 PPTX 文件。'
   if (file.size <= 0 || file.size > 20 * 1024 * 1024) return '文件不能为空，且不能超过 20 MB。'
   return ''
 }
@@ -85,7 +85,9 @@ export function workFileIssue(file: Pick<File, 'name' | 'size'>) {
 export function selectedArtifact(sessionId: string, run: CrewRun): WorkArtifact | undefined {
   const output = run.work?.output
   if (!sessionId || !run.id || run.status !== 'SUCCEEDED' || !output || run.work?.target || !run.work?.wetaskVersion) return
-  return { sessionId, runId: run.id, name: output.name, version: output.version }
+  const file = crewFile(output)
+  if (!file || !Number.isSafeInteger(output.version) || output.version < 1) return
+  return { sessionId, runId: run.id, name: file.name, version: output.version }
 }
 
 // Pin the exact review supplied by the inbox. A later manual run in the same session
@@ -95,6 +97,7 @@ export function automaticReview(item: WeTaskItem, run: CrewRun) {
   if (auto?.state !== 'REVIEW' || !auto.sessionId || !auto.runId || run.id !== auto.runId ||
       !workVersion(item) || !run.work?.wetaskVersion || run.work.wetaskVersion > item.version ||
       run.work.submitted || run.work.report || run.work.source || run.work.sources?.length) return
+  if (auto.format && auto.format.toLowerCase() !== crewFile(run.work.output)?.format) return
   const file = selectedArtifact(auto.sessionId, run)
   const text = finalOutput(run)
   if (!file || !file.name || !Number.isSafeInteger(file.version) || file.version < 1 || !text) return
@@ -102,7 +105,13 @@ export function automaticReview(item: WeTaskItem, run: CrewRun) {
 }
 
 export function takeOverCommand(item: WeTaskItem) {
-  if (!workVersion(item) || !item.automation || !['ROUTING', 'QUEUED', 'RUNNING', 'REVIEW'].includes(item.automation.state)) return
+  if (!workVersion(item) || !item.automation || !['ROUTING', 'GATHERING', 'QUEUED', 'RUNNING', 'REVIEW'].includes(item.automation.state)) return
+  return { ...workIdentity(item), version: item.version, confirmed: true }
+}
+
+export function retryAutomationCommand(item: WeTaskItem) {
+  if (!workVersion(item) || item.automation?.state !== 'MANUAL' || item.automation.retryable !== true ||
+      item.automation.runId || !item.actions?.includes('PROGRESS') || !item.actions.includes('SUBMIT')) return
   return { ...workIdentity(item), version: item.version, confirmed: true }
 }
 

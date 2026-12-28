@@ -1,4 +1,5 @@
 import { ref, shallowRef } from 'vue'
+import { crewFormat } from '../domain/agentCrewRun.ts'
 import { inboxHint, type InboxPage } from './personal.ts'
 
 export type WeTaskSource = {
@@ -8,11 +9,16 @@ export type WeTaskSource = {
   asOf: string | null
   automatic?: boolean
   memberCount?: number
+  tools?: string[]
+  browserUrl?: string
 }
 export type WeTaskAutomation = {
-  state: 'ROUTING' | 'QUEUED' | 'RUNNING' | 'REVIEW' | 'MANUAL' | 'STOPPED' | 'SUBMITTING' | 'SUBMITTED'
+  state: 'ROUTING' | 'GATHERING' | 'QUEUED' | 'RUNNING' | 'REVIEW' | 'MANUAL' | 'STOPPED' | 'SUBMITTING' | 'SUBMITTED'
   memberName: string
   reason: string
+  format?: string
+  sources?: string[]
+  retryable?: boolean
   sessionId?: string
   runId?: string
 }
@@ -132,18 +138,64 @@ export function useWeTaskInbox(read: Read, visible: () => boolean = () => true) 
 }
 
 export function automationBusy(auto?: WeTaskAutomation) {
-  return !!auto && ['ROUTING', 'QUEUED', 'RUNNING', 'SUBMITTING'].includes(auto.state)
+  return !!auto && ['ROUTING', 'GATHERING', 'QUEUED', 'RUNNING', 'SUBMITTING'].includes(auto.state)
 }
 
 export function automationLabel(auto: WeTaskAutomation) {
   const state = {
-    ROUTING: '正在匹配 AI 成员', QUEUED: '等待执行', RUNNING: '正在执行', REVIEW: '成果待审核',
+    ROUTING: '正在匹配 AI 成员', GATHERING: '正在查找所需资料', QUEUED: '等待执行', RUNNING: '正在执行', REVIEW: '成果待审核',
     MANUAL: '需手动处理', STOPPED: '已转手动', SUBMITTING: '正在提交成果', SUBMITTED: '成果已同步',
   }[auto.state]
-  return [auto.memberName, state].filter(Boolean).join(' · ')
+  return [auto.memberName, state, crewFormat(auto.format)].filter(Boolean).join(' · ')
 }
 
-export function automationChoice(source: WeTaskSource) {
+export const weTaskTools = [
+  { key: 'MINUTES', name: '会议纪要' },
+  { key: 'MAIL', name: '我的 Outlook 邮件' },
+  { key: 'WETASK', name: '同项目的其他 WeTask 工单' },
+  { key: 'BROWSER', name: '本机浏览器指定页面' },
+] as const
+export type ToolGrant = { tools: string[]; browserUrl: string }
+
+// Unknown codes (including payload text) are never displayed as a source or sent back as grants.
+export function grantedTools(tools?: string[]) {
+  return weTaskTools.filter(({ key }) => Array.isArray(tools) && tools.includes(key))
+}
+
+export function readGrant(source: WeTaskSource): ToolGrant {
+  const tools = grantedTools(source.automatic ? source.tools : []).map(tool => tool.key)
+  return { tools, browserUrl: tools.includes('BROWSER') ? source.browserUrl ?? '' : '' }
+}
+
+// Mirror WeTaskBrowserReader.validate on the *raw* URL. new URL() would silently
+// normalize relative paths, encoded separators and control characters before review.
+const pageAddress = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?(\/[a-z0-9_./~-]*)?$/i
+const pageHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i
+const unsafePath = /(?:^|\/)(?:logout|signout|auth|token|callback|password|confirm|submit|approve|delete|remove|revoke)(?:\/|\.|$)/i
+
+export function validBrowserPage(value: string) {
+  if (value.length > 1024) return false
+  const match = pageAddress.exec(value.trim())
+  if (!match) return false
+  const [, host, port, path = '/'] = match
+  if (!host || host.length > 253 || !pageHost.test(host) || (port && (+port === 0 || +port > 65535))) return false
+  return !path.includes('//') && !path.split('/').some(s => s === '.' || s === '..') && !unsafePath.test(path)
+}
+
+export type AutomationCommand = { tenantId: string; enabled: boolean; confirmed: true; tools?: string[]; browserUrl?: string }
+
+// Explicit per-organization settings. Never turn all sources on when the server omits the grant fields.
+export function grantCommand(source: WeTaskSource, grant: ToolGrant): AutomationCommand | undefined {
+  if (!source.tenantId || typeof source.automatic !== 'boolean' || !Array.isArray(source.tools)
+      || !source.memberCount || source.memberCount < 1 || sourceIssue(source.state)) return
+  const tools = grantedTools(grant.tools).map(t => t.key)
+  if (tools.length !== grant.tools.length) return
+  const browserUrl = tools.includes('BROWSER') ? grant.browserUrl.trim() : ''
+  if (tools.includes('BROWSER') && !validBrowserPage(browserUrl)) return
+  return { tenantId: source.tenantId, enabled: true, confirmed: true, tools, ...(browserUrl && { browserUrl }) }
+}
+
+export function automationChoice(source: WeTaskSource): AutomationCommand | undefined {
   if (!source.tenantId || typeof source.automatic !== 'boolean') return
   // Pausing must remain available after a member is deleted or the provider disconnects.
   if (!source.automatic && (!source.memberCount || source.memberCount < 1 || sourceIssue(source.state))) return

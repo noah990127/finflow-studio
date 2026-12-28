@@ -26,7 +26,7 @@ def contract() -> dict:
         if provider == "welink":
             methods.extend(["pair_group", "share_chat"])
         else:
-            methods.extend(["dispatch_once", "reconcile_page"])
+            methods.extend(["dispatch_once", "reconcile_page", "evidence_once"])
             if provider == "wetask":
                 methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
                                 "list_todos_once", "todo_action_once"])
@@ -129,6 +129,10 @@ class Adapter:
         ack = http.request("workspace/receipt", body)
         _check(ack.get("state") == body["outcome"])
         return True
+
+    def evidence_once(self, read: Callable[[dict], dict]) -> bool:
+        """Read an authorized Outlook or project-scoped WeTask excerpt as the verified employee."""
+        return self._bridge.evidence_once(read)
 
     def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
         """Return the authenticated principal and their own WeTask projects."""

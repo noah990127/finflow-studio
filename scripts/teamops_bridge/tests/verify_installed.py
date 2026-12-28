@@ -40,6 +40,17 @@ class User:
         return json.loads(result.read())
 
 
+def bound_adapter(work, port, cert, tenant, tokens, provider, **handlers):
+    token_file = work / (provider + ".key")
+    token_file.write_text(tokens[provider], encoding="ascii")
+    os.environ.pop("TEAMOPS_BRIDGE_TOKEN", None)
+    os.environ.update(TEAMOPS_BRIDGE_URL=f"https://127.0.0.1:{port}", TEAMOPS_BRIDGE_TENANT=tenant,
+                      TEAMOPS_BRIDGE_PROVIDER=provider, TEAMOPS_BRIDGE_CA_FILE=str(cert),
+                      TEAMOPS_BRIDGE_TOKEN_FILE=str(token_file))
+    client = Adapter(tenant=tenant, provider=provider, **handlers)
+    assert client.ready() == {"provider": provider, "ready": True}
+    return client
+
 def verify(work, port, cert, tenant, project, tokens, password, member_password):
     approved = support["approved"]
     admin = User(port, cert, "organizer", password)
@@ -47,15 +58,7 @@ def verify(work, port, cert, tenant, project, tokens, password, member_password)
     base = "/api/teamops/" + tenant
 
     def bind(provider, **handlers):
-        token_file = work / (provider + ".key")
-        token_file.write_text(tokens[provider], encoding="ascii")
-        os.environ.pop("TEAMOPS_BRIDGE_TOKEN", None)
-        os.environ.update(TEAMOPS_BRIDGE_URL=f"https://127.0.0.1:{port}", TEAMOPS_BRIDGE_TENANT=tenant,
-                          TEAMOPS_BRIDGE_PROVIDER=provider, TEAMOPS_BRIDGE_CA_FILE=str(cert),
-                          TEAMOPS_BRIDGE_TOKEN_FILE=str(token_file))
-        client = Adapter(tenant=tenant, provider=provider, **handlers)
-        assert client.ready() == {"provider": provider, "ready": True}
-        return client
+        return bound_adapter(work, port, cert, tenant, tokens, provider, **handlers)
 
     outlook, welink = bind("outlook"), bind("welink")
     now = datetime.now(UTC).replace(microsecond=0)
@@ -125,6 +128,8 @@ def main():
     assert callable(Adapter.list_todos_once)
     assert "todo_action_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.todo_action_once)
+    assert callable(Adapter.evidence_once)
+    assert {p for p, v in contract()["providers"].items() if "evidence_once" in v["methods"]} == {"wetask", "outlook"}
     assert "workspace_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.workspace_once)
     with tempfile.TemporaryDirectory() as directory:
@@ -144,7 +149,22 @@ def main():
             "server.ssl.certificate-private-key=file:key.pem\n", encoding="ascii")
         with support["backend"](*launch, policy) as port:
             verify(work, port, cert, tenant, project, tokens, *secrets_pair)
-        print("PASS installed wheel, Spring HTTPS, meeting replay, approval, uncertain receipt, lookup, personal/team progress")
+
+        # Evidence is gated by workspace mode. Exercise the real, authenticated empty queues
+        # separately from the manual dispatch approval flow above.
+        settings = json.loads(policy.read_text(encoding="utf-8"))
+        settings["tenants"][tenant]["wetaskWorkspace"] = True
+        policy.write_text(json.dumps(settings), encoding="utf-8")
+
+        def unexpected_read(job):
+            raise AssertionError("no evidence jobs expected")
+
+        with support["backend"](*launch, policy) as port:
+            for provider in ("outlook", "wetask"):
+                client = bound_adapter(work, port, cert, tenant, tokens, provider)
+                assert client.evidence_once(unexpected_read) is False
+        print("PASS installed wheel, Spring HTTPS, meeting replay, approval, uncertain receipt, lookup, "
+              "personal/team progress, Outlook/WeTask evidence polling")
 
 
 if __name__ == "__main__":

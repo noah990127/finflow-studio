@@ -36,11 +36,13 @@ public class WeTaskAutoDispatcher {
     private final WeTaskCrewRouter router;
     private final AgentCrewRuns runs;
     private final WeTaskPersonalActions actions;
+    private final WeTaskResearch research;
     private final Semaphore reading=new Semaphore(32), matching=new Semaphore(4), checking=new Semaphore(32);
 
     WeTaskAutoDispatcher(JdbcTemplate db,TransactionTemplate tx,WeTaskInbox inbox,WeTaskAutomation settings,
                          WeTaskAutomationGuard guard,AgentCrewCatalog members,WeTaskCrewRouter router,
-                         AgentCrewRuns runs,WeTaskPersonalActions actions) {
+                         AgentCrewRuns runs,WeTaskPersonalActions actions,WeTaskResearch research) {
+        this.research=research;
         this.db=db;
         this.tx=tx;
         this.inbox=inbox;
@@ -111,7 +113,7 @@ public class WeTaskAutoDispatcher {
                 authorized(grant);
                 int open=db.queryForObject("""
                         select count(*) from team_wetask_auto_job where actor=? and tenant_id=?
-                        and state in ('ROUTING','QUEUED','RUNNING')
+                        and state in ('ROUTING','GATHERING','QUEUED','RUNNING')
                         """,Integer.class,actor,tenant);
                 Instant now=Instant.now();
                 int daily=db.queryForObject("""
@@ -140,7 +142,7 @@ public class WeTaskAutoDispatcher {
     List<Job> jobs(int limit,boolean monitor) {
         return tx.execute(s->{
             var now=Instant.now();
-            String phases=monitor?"state='RUNNING'":"state in ('ROUTING','QUEUED')";
+            String phases=monitor?"state='RUNNING'":"state in ('ROUTING','GATHERING','QUEUED')";
             var list=db.query("select * from team_wetask_auto_job where "+phases+"""
                      and due_at<=? order by due_at,id limit ? for update skip locked
                     """,(r,n)->new Job(r.getString("id"),new Grant(r.getString("tenant_id"),r.getString("actor"),
@@ -174,6 +176,20 @@ public class WeTaskAutoDispatcher {
         try (var ignored=ActorContext.bind(job.grant().actor())) {
             switch (job.phase()) {
                 case "ROUTING" -> route(job);
+                case "GATHERING" -> {
+                    if (!Boolean.TRUE.equals(tx.execute(s->lock(job)))) return;
+                    current(job);
+                    boolean ready=research.gather(job.id());
+                    tx.executeWithoutResult(s->{
+                        if (!lock(job)) return;
+                        current(job);
+                        db.update("""
+                                update team_wetask_auto_job set state=?,reason=?,due_at=?,lease_id=null,updated_at=?
+                                where id=?
+                                """,ready?"QUEUED":"GATHERING",ready?"已核对授权资料":"等待所需资料返回",
+                                time(Instant.now().plusSeconds(ready?0:3)),time(Instant.now()),job.id());
+                    });
+                }
                 case "QUEUED" -> {
                     if (!Boolean.TRUE.equals(tx.execute(s->lock(job)))) return;
                     runs.submitAutomatic(job.id(),current(job),members.require(job.member(),job.memberVersion()),job.lease());
@@ -186,6 +202,12 @@ public class WeTaskAutoDispatcher {
                 case "RUNNING" -> tx.executeWithoutResult(s->{ if (lock(job)) monitor(job); });
                 default -> throw denied();
             }
+        } catch (WeTaskResearch.Incomplete missing) {
+            tx.executeWithoutResult(s->{
+                if (!lock(job)) return;
+                settings.halt(job.id(),"MANUAL",missing.getMessage());
+                db.update("update team_wetask_auto_job set retryable=true where id=? and run_id is null",job.id());
+            });
         } catch (AccessDeniedException revoked) {
             finish(job,"工单、权限或成员已变化，请人工核对。");
         } catch (RuntimeException failure) {
@@ -208,18 +230,22 @@ public class WeTaskAutoDispatcher {
         var choice=router.choose(current(job),members.list());
         tx.executeWithoutResult(s->{
             if (!lock(job)) return;
-            current(job);
+            var item=current(job);
             var member=choice.member();
             if (member==null) {
                 settings.halt(job.id(),"MANUAL",choice.reason());
                 return;
             }
             members.require(member.id(),member.version());
+            research.plan(job.id(),item,choice);
             var now=time(Instant.now());
+            boolean gather=!choice.sources().isEmpty();
             db.update("""
-                    update team_wetask_auto_job set state='QUEUED',member_id=?,member_version=?,member_name=?,
-                      reason=?,lease_id=null,attempts=0,due_at=?,updated_at=? where id=?
-                    """,member.id(),member.version(),member.name(),choice.reason(),now,now,job.id());
+                    update team_wetask_auto_job set state=?,member_id=?,member_version=?,member_name=?,
+                      reason=?,planned_tools=?,output_format=?,lease_id=null,attempts=0,due_at=?,updated_at=? where id=?
+                    """,gather?"GATHERING":"QUEUED",member.id(),member.version(),member.name(),
+                    gather?"正在收集本次授权的资料":choice.reason(),String.join(",",choice.sources()),
+                    choice.format(),now,now,job.id());
         });
     }
 
@@ -232,6 +258,7 @@ public class WeTaskAutoDispatcher {
             settings.halt(job.id(),"MANUAL","AI 成员未完成工作，请查看执行记录。");
             return;
         }
+        if (success) db.update("delete from team_wetask_material where job_id=?",job.id());
         var writes=db.query("""
                 select state,remote_version from team_wetask_personal_action where automation_id=?
                 order by source_version desc
@@ -249,10 +276,10 @@ public class WeTaskAutoDispatcher {
                         reason="正在核对 WeTask 最新版本。";
                     } else if (writes.size()==2 && success) {
                         review=true;
-                        reason="文稿已生成，请审核后提交。";
+                        reason="成果已生成，请审核后提交。";
                     } else if (success) {
                         actions.progress(job.id(),job.version(),item,true);
-                        reason="文稿已生成，正在同步进度。";
+                        reason="成果已生成，正在同步进度。";
                     } else {
                         reason="正在处理，开工进度已同步。";
                     }

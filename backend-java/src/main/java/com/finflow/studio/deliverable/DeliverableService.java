@@ -69,6 +69,8 @@ public class DeliverableService {
         var format = normalizeFormat(request.format());
         if ("csv".equals(format)) throw new IllegalArgumentException("CSV 输出件需要导入已有表格文件");
         var payload = buildPayload(request);
+        if ("xlsx".equals(format))
+            return new Rendered(request,format,payload,StaticWorkbook.render(payload));
         var generated = worker.generateDeliverableArtifact(format, payload);
         payload.put("validation_report", generated.quality());
         return new Rendered(request,format,payload,generated.content());
@@ -249,7 +251,9 @@ public class DeliverableService {
                         """).param("id", id).param("version", current.currentVersion())
                 .query(String.class).optional()
                 .orElseThrow(() -> new IllegalArgumentException("输出版本不存在"));
-        var bytes = worker.generateDeliverable(current.format(), readMap(sourceSpec));
+        var payload=readMap(sourceSpec);
+        var bytes = "xlsx".equals(current.format()) ? StaticWorkbook.render(payload)
+                : worker.generateDeliverable(current.format(),payload);
         return createEditedVersion(id, current.currentVersion(), bytes);
     }
 
@@ -476,7 +480,7 @@ public class DeliverableService {
 
     private String normalizeFormat(String value) {
         var format = value.toLowerCase(Locale.ROOT).trim();
-        if (!List.of("pptx", "html_slides", "docx", "pdf", "mermaid", "excalidraw", "financial_report", "csv").contains(format)) throw new IllegalArgumentException("输出格式只支持 PPTX、网页演示、DOCX、PDF、CSV、Mermaid、Excalidraw 和财务报告");
+        if (!List.of("pptx", "xlsx", "html_slides", "docx", "pdf", "mermaid", "excalidraw", "financial_report", "csv").contains(format)) throw new IllegalArgumentException("输出格式只支持 PPTX、XLSX、网页演示、DOCX、PDF、CSV、Mermaid、Excalidraw 和财务报告");
         return format;
     }
 

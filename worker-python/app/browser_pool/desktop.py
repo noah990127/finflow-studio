@@ -11,9 +11,10 @@ import time
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
+CREW_READ = "/runner/crew/read"
 RUNNER = {"/runner/"+s for s in ("sites", "run", "inspect", "explore", "session/open", "session/observe",
     "session/act", "session/commit", "session/preview", "session/close", "session/login",
-    "session/restart_login", "session/resume", "session/status")}
+    "session/restart_login", "session/resume", "session/status")} | {CREW_READ}
 AGENT = {"/", "/procedures/export", "/procedures/validate", "/procedures/repair",
          "/procedures/progress", "/procedures/source-assessment"}
 CAPABILITIES = ["desktop-v1","archived-replay-v1","project-attachments-v1","attachment-evidence-v2",
@@ -154,8 +155,20 @@ class DesktopRouter:
         if path in RUNNER and "owner" in body and body["owner"]!=actor:
             return JSONResponse({"error":"身份不一致"},403)
         try:
+            if path == CREW_READ:
+                # Never send to a legacy browser credential or an account's different organization.
+                if not self.grant_url or body.get("owner") != actor or not peer.device or not peer.tenant or (
+                        body.get("device"), body.get("tenant")) != (peer.device, peer.tenant):
+                    return JSONResponse({"error":"请核对本组织的设备授权"},403)
+                reply = await peer.call(path,body)
+                current = await self.grant(digest=peer.credential)
+                if self.online.get(actor) is not peer or (
+                        current.get("owner"), current.get("device"), current.get("tenant")) != (
+                        actor, peer.device, peer.tenant):
+                    return JSONResponse({"error":"设备授权已改变"},403)
+                return reply
             return await peer.call(path,body)
-        except (TimeoutError, ConnectionError, WebSocketDisconnect, ValueError, KeyError, RuntimeError):
+        except (TimeoutError, ConnectionError, WebSocketDisconnect, httpx.HTTPError, ValueError, KeyError, RuntimeError):
             return JSONResponse({"error":"本机连接中断，执行结果待核对，请勿重复提交"},502)
 
     async def socket(self, ws):
@@ -179,6 +192,7 @@ class DesktopRouter:
                     return
                 owner=grant.get("owner")
                 peer.device=grant.get("device")
+                peer.tenant=grant.get("tenant")
             elif intro.get("unified"):
                 return
             else:
@@ -202,7 +216,8 @@ class DesktopRouter:
             if not owner or owner in self.online:
                 return await ws.send_json(dict(refused=True))
             self.online[owner]=peer
-            await ws.send_json(dict(owner=owner))
+            await ws.send_json(dict(owner=owner,device=peer.device,tenant=peer.tenant)
+                               if self.grant_url else dict(owner=owner))
             while True:
                 msg=await asyncio.wait_for(ws.receive_json(),45)
                 if await self.authorized(peer.credential)!=owner:

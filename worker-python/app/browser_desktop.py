@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
-from .browser_pool.desktop import LIMIT, RUNNER, allowed
+from .browser_pool.desktop import LIMIT, RUNNER, CREW_READ, allowed
 
 
 def endpoint(origin):
@@ -72,7 +72,7 @@ def idle_for_update():
     return not finalization or all(job.done() for job in finalization.jobs.values())
 
 
-async def session(ws, owner):
+async def session(ws, owner, desktop=None):
     from .browser_agent import service as agent
     from .browser_runner import app as runner
     write = asyncio.Lock()
@@ -84,15 +84,24 @@ async def session(ws, owner):
         try:
             if not allowed(path,body) or (use_runner and body.get("owner",owner)!=owner):
                 raise ValueError
-            key = os.environ["BROWSER_RUNNER_TOKEN" if use_runner else "BROWSER_AGENT_TOKEN"]
-            transport = httpx.ASGITransport(app=runner.app if use_runner else agent.app)
-            headers={"Authorization":"Bearer "+key,"X-Finflow-Owner":owner}
-            async with httpx.AsyncClient(transport=transport, base_url="http://desktop.invalid",trust_env=False) as client:
-                answer = await client.post(path.removeprefix("/runner"),json=body,headers=headers)
-                data = dict(id=msg["id"],status=answer.status_code,body=answer.json())
-                packet=json.dumps(data,allow_nan=False,ensure_ascii=False)
-                if len(packet.encode())>LIMIT:
+            if path == CREW_READ:
+                # Deliberately not an HTTP route on the browser runner service.
+                from .browser_runner.crew_read import read_page
+                if not desktop or not workstation():
                     raise ValueError
+                async with asyncio.timeout(35):
+                    result = await read_page(body, desktop, runner.browsers)
+                data = dict(id=msg["id"],status=200,body=result)
+            else:
+                key = os.environ["BROWSER_RUNNER_TOKEN" if use_runner else "BROWSER_AGENT_TOKEN"]
+                transport = httpx.ASGITransport(app=runner.app if use_runner else agent.app)
+                headers={"Authorization":"Bearer "+key,"X-Finflow-Owner":owner}
+                async with httpx.AsyncClient(transport=transport, base_url="http://desktop.invalid",trust_env=False) as client:
+                    answer = await client.post(path.removeprefix("/runner"),json=body,headers=headers)
+                    data = dict(id=msg["id"],status=answer.status_code,body=answer.json())
+            packet=json.dumps(data,allow_nan=False,ensure_ascii=False)
+            if len(packet.encode())>LIMIT:
+                raise ValueError
         except Exception:
             packet=json.dumps(dict(id=msg["id"],status=502,body={"error":"本机执行失败，请核对窗口和任务状态"}))
         async with write:
@@ -177,7 +186,7 @@ async def run(origin, home, pair, autostart=False, managed=None):
                     pair=False
                 print("已连接。浏览器将在这台电脑上打开。",flush=True)
                 delay=1
-                await session(ws,owner)
+                await session(ws,owner,hello if managed is not None else None)
         except (OSError, WebSocketException,TimeoutError):
             if pair:
                 raise ValueError("配对超时或连接失败，请核对授权与企业证书") from None
