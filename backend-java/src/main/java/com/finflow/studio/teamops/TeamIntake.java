@@ -1,5 +1,7 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.assistant.WorkspaceAgentRuntime;
+
 import com.finflow.studio.worker.WorkerClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -53,25 +55,29 @@ public class TeamIntake {
             """;
     private final TeamGovernance governance;
     private final WorkerClient worker;
+    private final WorkspaceAgentRuntime runtime;
     private final ObjectMapper json;
-    private final boolean modelEnabled;
+    private final String modelEnabled;
     private final String approved;
 
-    public TeamIntake(WorkerClient worker, ObjectMapper json, TeamGovernance governance,
+    public TeamIntake(WorkerClient worker, ObjectMapper json, TeamGovernance governance, WorkspaceAgentRuntime runtime,
                       @Value("${finflow.teamops.meeting-model-base-url:}") String approved,
-                      @Value("${finflow.teamops.meeting-model-enabled:false}") boolean modelEnabled) {
+                      @Value("${finflow.teamops.meeting-model-enabled:auto}") String modelEnabled) {
+        this.runtime = runtime;
         this.governance = governance;
         this.approved = approved.strip();
         this.worker = worker;
         this.json = json;
-        this.modelEnabled = modelEnabled;
+        this.modelEnabled = modelEnabled.strip().toLowerCase(Locale.ROOT);
+        if (!Set.of("auto","true","false").contains(this.modelEnabled))
+            throw new IllegalArgumentException("会议模型开关仅支持 auto、true 和 false");
     }
 
     Run generate(List<Segment> segments, boolean meeting, boolean allowModel, Map<String, String> people, ZonedDateTime base, String tenant) {
         long start = System.nanoTime();
         String model = "", hash = "", warning = "";
         Extraction output = null;
-        if (allowModel && modelEnabled) {
+        if (allowModel && ("true".equals(modelEnabled) || "auto".equals(modelEnabled) && runtime.site().workspaceText())) {
             if (segments.stream().mapToInt(s -> s.text().length()).sum() > 32_000) {
                 warning = "原文超过模型处理范围，已按本地规则整理。";
             } else {
@@ -79,7 +85,12 @@ public class TeamIntake {
                         "segments=" + segments.size())) {
                     var excerpts = minimize(segments, governance.maskingNames(tenant));
                     var snapshot = worker.fixedWorkModel("snapshot", Map.of(), Duration.ofSeconds(5));
-                    requireSafeEndpoint(snapshot,approved);
+                    if ("true".equals(modelEnabled) && !runtime.site().textSelected()) {
+                        // Explicitly enabled pre-upgrade deployments retain the existing HTTPS policy.
+                        requireSafeEndpoint(snapshot,approved);
+                    } else if (!runtime.approvedText(snapshot,approved)) {
+                        throw new IllegalStateException("工作台推理配置未通过校验，未发送资料");
+                    }
                     model = TeamIntakeRules.clip(Objects.toString(snapshot.get("model"), ""), 160);
                     hash = TeamIntakeRules.clip(Objects.toString(snapshot.get("hash"), ""), 128);
                     run.model(snapshot);

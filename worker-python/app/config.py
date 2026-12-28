@@ -103,6 +103,15 @@ class Settings(BaseSettings):
     research_discover_timeout_seconds: float = 45.0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
+    _explicit_runtime: bool = False
+
+    def model_post_init(self, __context) -> None:
+        self._explicit_runtime = "agent_runtime" in self.model_fields_set
+
+    @property
+    def explicit_runtime(self) -> bool:
+        return self._explicit_runtime
+
     @model_validator(mode="after")
     def load_model_keys(self) -> Self:
         # Do not populate os.environ. Legacy inline keys still follow the previous settings.

@@ -54,7 +54,7 @@ python3 -B scripts/verify-teamops-hierarchy.py --isolated --members 1000
 
 ## 实施前核对
 
-参考[今日重点与验收手册](teamops-today.md)核对新增表、内网模型和决策审批边界。决策草案单独配置 `FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL`，默认不启用。使用已批准的 HTTPS 推理端点，实际处理问题、标题和验收标准前请验证脱敏效果和模型服务的日志、留存及出网策略。 `--unavailable-model` 只验证不可用时能否继续手动操作。
+参考[今日重点与验收手册](teamops-today.md)核对新增表、内网模型和决策审批边界。决策草案复用[站点模型](teamops-model-configuration.md)，已有的 `FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL` 继续限制授权地址。使用已批准的 HTTPS 推理端点，实际处理问题、标题和验收标准前请验证脱敏效果和模型服务的日志、留存及出网策略。 `--unavailable-model` 只验证不可用时能否继续手动操作。
 
 ## 内网实测通过条件
 

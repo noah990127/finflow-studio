@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
+from .. import workspace_text
 from ..config import settings
 from ..integrations.search_provider import SearchProviderError
 from ..llm import llm
@@ -165,7 +166,7 @@ def _model():
             api_key=settings.deepseek_api_key,
             max_tokens=settings.openai_max_output_tokens,
         )
-    if llm.provider == "codex-cli" and llm.configured:
+    if llm.provider in {"codex-cli", "opencode"} and llm.configured:
         from ..integrations.codex_cli_chat_model import CodexCliChatModel
         return CodexCliChatModel()
     return None
@@ -739,6 +740,8 @@ def _needs_action_retry(goal: str, summary: str, staged_actions: list[AgentActio
 
 
 async def plan_with_agent(request: AgentPlanRequest, model_override: Any = None) -> Optional[AgentPlanResponse]:
+    if request.model_config_override and workspace_text.selected():
+        raise ValueError("工作台模型不接受个人配置")
     if not settings.agent_enabled or (not llm.configured and model_override is None and request.model_config_override is None):
         return None
     model = model_override or (custom_model(request.model_config_override) if request.model_config_override else _model())

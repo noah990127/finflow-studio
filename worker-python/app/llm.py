@@ -11,6 +11,8 @@ from typing import Any, AsyncIterator, Optional
 import httpx
 
 from .config import settings
+from . import workspace_text
+from .model_usage import call_start, receipt
 from .deepseek import deepseek
 from .integrations.search_provider import SearchProviderError, SearchProviderUnavailable
 from .research import search_web
@@ -79,10 +81,12 @@ def codex_progress_kind(event: dict[str, Any]) -> str | None:
 class LlmGateway:
     @property
     def provider(self) -> str:
-        return settings.llm_provider.strip().lower()
+        return settings.agent_runtime if workspace_text.selected() else settings.llm_provider.strip().lower()
 
     @property
     def configured(self) -> bool:
+        if workspace_text.selected():
+            return workspace_text.available() is not None
         if self.provider == "codex":
             return bool(settings.openai_api_key)
         if self.provider == "codex-cli":
@@ -93,6 +97,9 @@ class LlmGateway:
 
     @property
     def model(self) -> str:
+        if workspace_text.selected():
+            profile = workspace_text.available()
+            return profile.model if profile else "unavailable"
         if self.provider == "codex":
             return settings.openai_model
         if self.provider == "codex-cli":
@@ -102,6 +109,8 @@ class LlmGateway:
         return "local-extractive"
 
     async def complete(self, system: str, user: str) -> Optional[str]:
+        if workspace_text.selected():
+            return await workspace_text.infer(workspace_text.resolve(), system, user)
         if self.provider == "codex":
             return await self._complete_codex(system, user)
         if self.provider == "codex-cli":
@@ -111,6 +120,10 @@ class LlmGateway:
         return None
 
     async def stream_complete(self, system: str, user: str) -> AsyncIterator[str]:
+        if workspace_text.selected():
+            async for chunk in workspace_text.stream(workspace_text.resolve(), system, user):
+                yield chunk
+            return
         if self.provider == "codex":
             async for chunk in self._stream_codex(system, user):
                 yield chunk
@@ -179,7 +192,10 @@ class LlmGateway:
                         yield chunk
 
     def _codex_cli_path(self) -> Optional[str]:
-        candidates = [settings.codex_cli_path.strip(), shutil.which("codex") or "",
+        # Keep desktop bundle discovery on upgrades. A stale explicit path must
+        # not select some other codex binary on the worker's PATH.
+        executable = settings.codex_cli_path.strip() or "codex"
+        candidates = [shutil.which(executable) or "",
                       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                       "/Applications/ChatGPT.app/Contents/Resources/codex",
                       "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
@@ -220,7 +236,7 @@ class LlmGateway:
         errors = [line for line in lines if " error" in line.lower() or line.lower().startswith("error")]
         return (errors or lines or [""])[-1][:1000]
 
-    async def _codex_cli_events(self, system: str, user: str, *, idle_seconds: float, total_seconds: float):
+    async def _codex_cli_events(self, system: str, user: str, *, idle_seconds: float, total_seconds: float, pinned_model=None):
         """Shared isolated subprocess transport for text completion and streaming.
 
         No host tools; successful final file is authoritative. Heartbeats, startup
@@ -248,6 +264,8 @@ class LlmGateway:
                 command.extend(["--disable", feature])
             command.extend(["-c", 'web_search="disabled"'])
             model = self._codex_cli_model()
+            if pinned_model and (model or "codex-cli-default") != pinned_model:
+                raise ValueError("工作台模型已变化")
             if model:
                 command.extend(["--model", model])
             command.append("-")
@@ -256,9 +274,15 @@ class LlmGateway:
             last_kind = "waiting"
             last_item = None
             completed = False
+            env = self._codex_cli_environment(Path(directory))
+            if workspace_text.selected():
+                # Same allowlist as the site agent; never forward other service keys or alternate model settings.
+                env = {k: v for k, v in env.items() if k in {
+                    "PATH", "HOME", "LANG", "TMPDIR", "CODEX_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}}
             process = await asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, env=self._codex_cli_environment(Path(directory)),
+                stderr=asyncio.subprocess.PIPE, env=env, cwd=directory,
                 limit=8 * 1024 * 1024,
             )
             stderr_buffer = b""
@@ -283,6 +307,8 @@ class LlmGateway:
             try:
                 logging.getLogger(__name__).info("Text inference started model=%s input_chars=%d idle=%gs total=%gs", model, len(system)+len(user), idle_seconds, total_seconds)
                 yield {"type": "progress", "phase": "waiting", "elapsedSeconds": 0}
+                call = call_start(model or "codex-cli-default")
+                yield call
                 while True:
                     try:
                         raw = await asyncio.wait_for(process.stdout.readline(), remaining())
@@ -315,8 +341,15 @@ class LlmGateway:
                         if isinstance(item, dict):
                             last_item = item
                         yield {"type": "progress", "phase": kind, "elapsedSeconds": round(last-started, 1)}
+                    if (event_type in {"item.started", "item.completed"} and
+                            isinstance(item, dict) and item.get("type") in
+                            {"command_execution", "web_search", "mcp_tool_call", "file_change", "collab_tool_call"}):
+                        raise RuntimeError("文本推理不允许工具调用")
                     if event.get("type") == "turn.completed":
                         completed = True
+                        usage = event.get("usage") or {}
+                        yield receipt(call, usage.get("input_tokens"), usage.get("output_tokens"),
+                                      usage.get("cached_input_tokens"))
                     chunk = extract_codex_stream_text(event)
                     if chunk:
                         yield {"type": "text", "text": chunk}
@@ -358,23 +391,24 @@ class LlmGateway:
                         task.cancel()
                 await asyncio.gather(feed_task, stderr_task, return_exceptions=True)
 
-    async def _complete_codex_cli(self, system: str, user: str, *, idle_seconds=None, total_seconds=None, on_progress=None) -> Optional[str]:
+    async def _complete_codex_cli(self, system: str, user: str, *, idle_seconds=None, total_seconds=None, on_progress=None, pinned_model=None) -> Optional[str]:
         from contextlib import aclosing
         idle = settings.codex_cli_timeout_seconds if idle_seconds is None else idle_seconds
         total = settings.codex_cli_timeout_seconds if total_seconds is None else total_seconds
-        async with aclosing(self._codex_cli_events(system, user, idle_seconds=idle, total_seconds=total)) as events:
+        async with aclosing(self._codex_cli_events(system, user, idle_seconds=idle, total_seconds=total, pinned_model=pinned_model)) as events:
             async for event in events:
-                if event["type"] == "progress" and on_progress:
+                if event["type"] in {"progress", "model_start", "usage"} and on_progress:
                     on_progress(event)
                 if event["type"] == "complete":
                     return event["content"]
         raise RuntimeError("Codex CLI 没有返回完整可用内容")
 
-    async def _stream_codex_cli(self, system: str, user: str) -> AsyncIterator[str]:
+    async def _stream_codex_cli(self, system: str, user: str, *, pinned_model=None) -> AsyncIterator[str]:
         from contextlib import aclosing
         emitted = ""
         async with aclosing(self._codex_cli_events(system, user, idle_seconds=settings.codex_cli_timeout_seconds,
-                                                   total_seconds=settings.codex_cli_timeout_seconds)) as events:
+                                                   total_seconds=settings.codex_cli_timeout_seconds,
+                                                   pinned_model=pinned_model)) as events:
             async for event in events:
                 if event["type"] == "text":
                     text = event["text"]

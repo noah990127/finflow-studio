@@ -120,7 +120,7 @@ public class ArtifactQualityGate {
     }
     private String model(String session,Map<String,Object> snapshot,String prompt,Map<String,String> inputs,Runnable check,Consumer<Map<String,Object>> progress){
         check.run();
-        var configuration=models.resolve(session);
+        var configuration=models.textConfiguration(session,snapshot);
         var request=new LinkedHashMap<String,Object>();
         if(!configuration.isEmpty())request.put("configuration",configuration);
         request.put("snapshot",snapshot);request.put("prompt",prompt);request.put("inputs",inputs);

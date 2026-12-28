@@ -1,5 +1,7 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.assistant.WorkspaceAgentRuntime;
+
 import com.finflow.studio.worker.WorkerClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -29,11 +31,13 @@ public class TeamDecisionBrief {
             根据问题、任务名称和验收标准，提出两到三个可区分的可行方案。说明每项方案的取舍、
             具体影响及尚须验证的假设。推荐其中一个方案并说明应当改变选择的条件。
             不虚构已发生的事实、人员、审批、承诺、日期或量化收益。信息不足时写明应先核实什么。
-            仅输出 JSON，结构为 {"options":[{"title":"方案名称","impact":"取舍和影响"}],"recommendation":"建议及依据"}。
+            仅输出 JSON 对象。options 是两到三项的数组，每项的 title 和 impact 都是字符串，分别给出方案名称和影响。
+            recommendation 是字符串，写明具体建议及依据。
             标题不超过120字，影响与建议分别不超过1000字，禁止输出链接、代码或额外字段。
             """;
     private final TeamGovernance governance;
     private final WorkerClient worker;
+    private final WorkspaceAgentRuntime runtime;
     private final TeamDirectory directory;
     private final TeamDecisions decisions;
     private final TaskQuery tasks;
@@ -43,8 +47,9 @@ public class TeamDecisionBrief {
     private final Semaphore slots = new Semaphore(4);
 
     public TeamDecisionBrief(WorkerClient worker, TeamDirectory directory, TeamDecisions decisions, TaskQuery tasks,
-                             JdbcTemplate db, ObjectMapper json, TeamGovernance governance,
+                             JdbcTemplate db, ObjectMapper json, TeamGovernance governance, WorkspaceAgentRuntime runtime,
                              @Value("${finflow.teamops.decision-model-base-url:}") String approved) {
+        this.runtime = runtime;
         this.governance = governance;
         this.worker = worker;
         this.directory = directory;
@@ -64,7 +69,7 @@ public class TeamDecisionBrief {
     @GetMapping("/decision-brief-config")
     public Map<String,Boolean> config(@PathVariable String tenant) {
         directory.scope(tenant);
-        return Map.of("enabled",!pinned.isEmpty());
+        return Map.of("enabled",runtime.textAvailable(pinned));
     }
 
     private TaskModels.Task authorize(String tenant, String id, long version) {
@@ -84,7 +89,7 @@ public class TeamDecisionBrief {
     @PostMapping("/tasks/{id}/decision-brief")
     public Suggestion draft(@PathVariable String tenant,@PathVariable String id,@RequestBody Request command) {
         var scope = directory.scope(tenant);
-        if (pinned.isEmpty() || !command.confirmed) throw TeamDirectory.denied();
+        if (!command.confirmed || !runtime.textAvailable(pinned)) throw TeamDirectory.denied();
         var question = required(command.question,500,"决策问题");
         var key = required(command.requestId,128,"请求编号");
         authorize(tenant,id,command.taskVersion);
@@ -106,8 +111,7 @@ public class TeamDecisionBrief {
                 } catch (RuntimeException unavailable) {
                     throw new IllegalStateException("推理服务暂不可用，可继续手动填写");
                 }
-                if (!pinned.equals(snapshot.get("baseUrl")) || !(snapshot.get("tools") instanceof List<?> tools)
-                        || !tools.isEmpty()) throw new IllegalStateException("当前推理服务与组织配置不一致，未发送资料");
+                if (!runtime.approvedText(snapshot, pinned)) throw new IllegalStateException("当前推理服务与组织配置不一致，未发送资料");
                 hash = required(Objects.toString(snapshot.get("hash"),""),128,"推理版本");
                 var model = required(Objects.toString(snapshot.get("model"),""),160,"模型名称");
                 run.model(snapshot);

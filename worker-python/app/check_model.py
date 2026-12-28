@@ -9,9 +9,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-base-url", help="Exact base URL approved by the operator")
     parser.add_argument("--probe", action="store_true", help="Send a fixed, non-business text prompt (may incur charges)")
+    parser.add_argument("--allow-cli-default", action="store_true",
+                        help="For --probe only, explicitly accept a workspace CLI with no configured gateway URL")
     args = parser.parse_args()
-    if args.probe and not args.expected_base_url:
-        parser.error("--probe requires --expected-base-url")
+    if args.allow_cli_default and (not args.probe or args.expected_base_url is not None):
+        parser.error("--allow-cli-default requires --probe without --expected-base-url")
+    if args.probe and not (args.expected_base_url or args.allow_cli_default):
+        parser.error("--probe requires --expected-base-url or --allow-cli-default")
 
     # Import settings inside the diagnostic boundary. Never include provider messages,
     # configuration values, secret paths, user inputs or response text in the result.
@@ -22,8 +26,18 @@ def main():
         from .fixed_work import FixedModelRequest, execute_model, model_snapshot
 
         snapshot = model_snapshot()
-        result["provider"] = "openai" if snapshot["provider"] == "codex" else "deepseek"
-        if not snapshot["model"].strip() or not valid_model_gateway(snapshot["baseUrl"]) or snapshot["tools"]:
+        workspace = snapshot["provider"] == "workspace"
+        if workspace:
+            result.update(provider="workspace", runtime=snapshot["runtime"])
+        else:
+            result["provider"] = "openai" if snapshot["provider"] == "codex" else "deepseek"
+        cli_default = workspace and snapshot["transport"] == "isolated-cli" and snapshot["baseUrl"] == ""
+        if not snapshot["model"].strip() or snapshot["tools"]:
+            return 1
+        if not cli_default and not valid_model_gateway(snapshot["baseUrl"]):
+            return 1
+        if args.allow_cli_default and not cli_default:
+            result["stage"] = "base_url_mismatch"
             return 1
         if args.expected_base_url is not None and snapshot["baseUrl"] != args.expected_base_url:
             result["stage"] = "base_url_mismatch"

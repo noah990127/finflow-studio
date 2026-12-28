@@ -237,7 +237,7 @@ class TeamExecutionTest extends TeamDatabaseTest {
                 """;
         assertThat(model.parsePlan(json.readTree(data))).hasSize(2);
         for (String bad:List.of(data.replace("[1]","[2]"),data.replace("[1]","[1,1]"),
-                data.replace("验证","核对"),data.replace("准确",""),data.replace("[1]","[true]"))) {
+                data.replace("验证","核对"),data.replace("准确","可验证的结果和所需依据"),data.replace("准确",""),data.replace("[1]","[true]"))) {
             assertThatThrownBy(()->model.parsePlan(json.readTree(bad))).isInstanceOf(IllegalArgumentException.class);
         }
     }

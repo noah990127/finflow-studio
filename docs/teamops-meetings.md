@@ -36,7 +36,7 @@
 ## 模型边界
 
 - 默认只做本地规则整理。按「议题、事实、观点、决策、风险、待澄清」等明确标记分类。负责人只匹配授权名单，重名、多人和疑问保留待确认。日期支持今天、明天、后天、本周五、下周三等表达。日期基于会议时间解析，一句话交办基于提交时间。没有具体时刻时会标明建议时间，多个日期或无效时间留空。
-- 需经组织授权才将 Java 的 FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED 设为 true。Worker 按既有 FIXED_MODEL_PROVIDER 设置适用的 OpenAI 或 DeepSeek API 及密钥。请求的 allowModel 也须为 true。会议音视频由本地 Whisper 提取文字，独立模型只接收带编号的文字片段。会过滤已知成员名和账号、常见邮箱、号码、部分凭据及链接。这是尽力脱敏，专有名词、未登记人员和其他敏感事项可能保留。外发前按组织政策判断，涉密会议关闭模型。
+- 先核对组织授权。`FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED=auto` 复用已启用的[站点模型](teamops-model-configuration.md)，`false` 强制本地规则，`true` 兼容老站点的固定推理 API。请求还须明确设置 `allowModel=true`。会议音视频由本地 Whisper 提取文字，独立模型只接收带编号的文字片段。会过滤已知成员名和账号、常见邮箱、号码、部分凭据及链接。这是尽力脱敏，专有名词、未登记人员和其他敏感事项可能保留。外发前按组织政策判断，涉密会议关闭模型。
 - 模型使用既有 WorkerClient.fixedWorkModel 的快照和无工具推理。结构校验拒绝任意增加字段、伪造片段号和无原文支持的决策。模型不能指定负责人、日期或审批结果。输入超过 3.2 万字、模型不可用或结果不符合结构时，返回本地规则结果和原因。仍需人工核对事实。
 - 建议及模型版本、输入哈希、运行耗时保留在 team_intake_run。会议和文本保存在 team_meeting、team_meeting_segment，参会名单在 team_meeting_participant，纪要各版保存在 team_meeting_minutes。通过 team_event 审计发布和更正，通知只发给授权参会人。启动执行 team-meetings.sql 创建表和索引，升级前连同对象存储和密钥备份。回退时停用新版本服务，保留新增表和对象供恢复。
 

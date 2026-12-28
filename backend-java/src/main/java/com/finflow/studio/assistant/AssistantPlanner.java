@@ -267,7 +267,7 @@ public class AssistantPlanner {
         request.put("observation", observation == null ? Map.of() : observation);
         request.put("completed_actions", completedActions);
         if (models != null) {
-            var model = models.resolve(sessionId);
+            var model = models.textConfiguration(sessionId,null);
             if (!model.isEmpty()) request.put("model_config", model);
         }
         return request;

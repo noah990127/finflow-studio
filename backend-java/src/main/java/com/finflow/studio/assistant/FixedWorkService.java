@@ -907,7 +907,10 @@ public class FixedWorkService {
     }
 
     private Map<String, Object> modelRequest(String session) {
-        var config = models.resolve(session);
+        return modelRequest(session, null);
+    }
+    private Map<String, Object> modelRequest(String session,Map<String,?> version) {
+        var config = models.textConfiguration(session,version);
         return config.isEmpty() ? new LinkedHashMap<>() : new LinkedHashMap<>(Map.of("configuration", config));
     }
     private boolean active(String session) {
@@ -1252,7 +1255,7 @@ public class FixedWorkService {
      * generation and fixed replay. No partially returned text is saved. */
     private String generatePromptContent(String session,FixedWorkDefinition plan,FixedWorkDefinition.Step step,
                                          Map<String,String> texts,Runnable check,java.util.function.Consumer<Map<String,Object>> progress,boolean validateChecks) {
-        var request=modelRequest(session);
+        var request=modelRequest(session,plan.modelSnapshot());
         request.put("snapshot",plan.modelSnapshot());request.put("prompt",step.code());request.put("inputs",texts);
         Map<String,String> canonicalSources=null;
         if(step.code().startsWith(EvidenceModel.MARKER+"\n")){

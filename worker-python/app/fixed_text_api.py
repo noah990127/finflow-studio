@@ -39,9 +39,9 @@ class TransientInferenceError(RuntimeError):
     """Safe to repeat: no tools, side effects or completed artifact."""
 
 
-async def complete_api_text(provider, configuration, prompt, user, *, idle_seconds, total_seconds, on_progress, first_token_seconds=None, thinking=None, json_output=False):
+async def complete_api_text(provider, configuration, prompt, user, *, idle_seconds, total_seconds, on_progress, first_token_seconds=None, thinking=None, json_output=False, on_chunk=None):
     if configuration:
-        provider = "custom"
+        provider = "workspace" if provider == "workspace" else "custom"
         base, key, model = configuration.base_url, configuration.api_key.get_secret_value(), configuration.model
     elif provider == "deepseek":
         base, key, model = settings.deepseek_base_url, settings.deepseek_api_key, settings.deepseek_chat_model
@@ -58,10 +58,11 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
         path = "/chat/completions"
         payload = {"model": model, "stream": True, "max_tokens":settings.fixed_model_max_output_tokens, "messages": [
             {"role": "system", "content": prompt}, {"role": "user", "content": user}]}
-    if provider == "deepseek":
+    if provider in {"deepseek", "workspace"}:
         payload["stream_options"] = {"include_usage": True}
-    # Only opt in on the supported non-thinking endpoint. Keep custom and legacy transports unchanged.
-    if json_output and provider == "deepseek" and thinking == "disabled" and "json" in prompt.lower():
+    # Workspace requests explicitly opt in to JSON mode. Retain legacy endpoint behavior.
+    if json_output and (provider == "workspace" or
+                        (provider == "deepseek" and thinking == "disabled" and "json" in prompt.lower())):
         payload["response_format"] = {"type": "json_object"}
     if provider == "deepseek" and thinking is not None:
         payload["thinking"]={"type":"disabled" if thinking=="disabled" else "enabled"}
@@ -120,7 +121,7 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
                     response.raise_for_status()
                     lines = response.aiter_lines()
                     # DeepSeek may send the usage-only chunk after finish_reason.
-                    while not completed or (provider == "deepseek" and not usage):
+                    while not completed or (provider in {"deepseek", "workspace"} and not usage):
                         budget = min(total_seconds - (loop.time()-start), (idle_seconds - (loop.time()-last)) if started_inference else (first_token_seconds - (loop.time()-start)))
                         if completed:
                             budget = min(1.0, budget)
@@ -188,6 +189,8 @@ async def complete_api_text(provider, configuration, prompt, user, *, idle_secon
                                 progress("reasoning")
                             if isinstance(delta.get("content"), str) and delta["content"]:
                                 parts.append(delta["content"])
+                                if on_chunk is not None:
+                                    on_chunk(delta["content"])
                                 visible_chars+=len(delta["content"])
                                 progress("generating")
                             reason = choice.get("finish_reason")

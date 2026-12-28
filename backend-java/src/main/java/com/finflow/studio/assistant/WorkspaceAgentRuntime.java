@@ -3,6 +3,7 @@ package com.finflow.studio.assistant;
 import com.finflow.studio.worker.WorkerClient;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -12,9 +13,9 @@ import java.util.function.Consumer;
 @Component
 public final class WorkspaceAgentRuntime {
     private final WorkerClient worker;
-    private volatile Site cached = new Site(false, "codex-cli", false);
+    private volatile Site cached = new Site(false, "codex-cli", false, false, false);
     private volatile long expires = System.nanoTime();
-    public record Site(boolean online, String runtime, boolean scopedGateway) {}
+    public record Site(boolean online, String runtime, boolean scopedGateway, boolean textSelected, boolean workspaceText) {}
 
     public WorkspaceAgentRuntime(WorkerClient worker) { this.worker=worker; }
 
@@ -33,10 +34,47 @@ public final class WorkspaceAgentRuntime {
             boolean scoped=online && Boolean.TRUE.equals(info.get("scopedAgent"))
                     && Set.of("codex-cli","opencode").contains(mode);
             String runtime=online ? ("opencode".equals(mode)?"opencode":"codex-cli") : cached.runtime();
-            cached=new Site(online,runtime,scoped);
+            boolean selected=Boolean.TRUE.equals(info.get("workspaceTextSelected")) || Boolean.TRUE.equals(info.get("workspaceText"));
+            // Retain the previous selection during an outage. Never substitute a user key after a failed probe.
+            if (!"online".equals(info.get("status"))) selected=cached.textSelected();
+            boolean text=online && Boolean.TRUE.equals(info.get("workspaceText"))
+                    && Set.of("codex-cli","opencode").contains(mode);
+            cached=new Site(online,runtime,scoped,selected,text);
             expires=System.nanoTime()+TimeUnit.SECONDS.toNanos(online?30:5);
             return cached;
         }
+    }
+
+    /** Old endpoint pins remain restrictions. With no pin only a matching, tool-free site snapshot is accepted. */
+    public boolean textAvailable(String pin) {
+        var profile=site();
+        return profile.workspaceText() || !profile.textSelected() && !pin.isEmpty();
+    }
+
+    public static boolean workspaceSnapshot(Map<String,?> snapshot) {
+        if (snapshot==null || !"workspace-text-v1".equals(snapshot.get("executor"))
+                || !"workspace".equals(snapshot.get("provider"))
+                || !Set.of("codex-cli","opencode").contains(Objects.toString(snapshot.get("runtime"),""))
+                || !(snapshot.get("model") instanceof String model) || model.isBlank() || model.length()>160
+                || !(snapshot.get("hash") instanceof String hash) || !hash.matches("[0-9a-f]{64}")
+                || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()
+                || !(snapshot.get("baseUrl") instanceof String address)) return false;
+        // An isolated CLI can use its approved built-in provider without a configurable endpoint.
+        if (address.isEmpty()) return true;
+        try {
+            var uri=URI.create(address);
+            return "https".equals(uri.getScheme()) && uri.getHost()!=null && uri.getUserInfo()==null
+                    && uri.getRawQuery()==null && uri.getRawFragment()==null;
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    public boolean approvedText(Map<String,?> snapshot,String pin) {
+        var profile=site();
+        if (snapshot==null || !pin.isEmpty() && !pin.equals(snapshot.get("baseUrl"))) return false;
+        if (profile.textSelected())
+            return profile.workspaceText() && profile.runtime().equals(snapshot.get("runtime")) && workspaceSnapshot(snapshot);
+        return !pin.isEmpty() && "direct-api-v2".equals(snapshot.get("executor"))
+                && snapshot.get("tools") instanceof List<?> tools && tools.isEmpty();
     }
 
     public enum Context { PERSONAL, TEAM }

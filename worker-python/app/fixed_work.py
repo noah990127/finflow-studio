@@ -6,7 +6,8 @@ import json
 from pydantic import BaseModel, Field
 from .agent.model_config import AgentModelConfig
 from .config import settings
-from .llm import CodexCliTimeout, llm
+from . import workspace_text
+from .llm import CodexCliTimeout
 from .fixed_text_api import TransientInferenceError, complete_api_text
 
 
@@ -25,9 +26,9 @@ def fixed_provider(configuration=None):
         return "custom"
     selected=settings.fixed_model_provider
     if selected == "auto":
-        if llm.provider=="deepseek" and settings.deepseek_api_key:
+        if settings.llm_provider.strip().lower()=="deepseek" and settings.deepseek_api_key:
             selected="deepseek"
-        elif llm.provider=="codex" and settings.openai_api_key:
+        elif settings.llm_provider.strip().lower()=="codex" and settings.openai_api_key:
             selected="openai"
         elif settings.openai_api_key and not settings.deepseek_api_key:
             selected="openai"
@@ -48,6 +49,14 @@ _CURRENT_THINKING = object()
 
 
 def model_snapshot(configuration=None, *, thinking=_CURRENT_THINKING):
+    if workspace_text.selected():
+        if configuration is not None:
+            raise ValueError("工作台模型不接受个人配置")
+        return workspace_text.resolve().snapshot()
+    return _legacy_snapshot(configuration, thinking=thinking)
+
+
+def _legacy_snapshot(configuration, *, thinking):
     provider=fixed_provider(configuration)
     if provider=="custom":
         value={"provider":provider,"model":configuration.model,"baseUrl":configuration.base_url}
@@ -107,7 +116,16 @@ async def execute_model(request: FixedModelRequest, on_progress=lambda event: No
         raise ValueError("旧版固定工序使用Agent CLI，必须发布新的独立API推理版本；未启动旧执行")
     # Existing direct-API definitions lacking this policy keep their exact
     # original snapshot. New versions pin the explicit thinking mode.
-    if model_snapshot(request.configuration,thinking=request.snapshot.get("thinking")) != request.snapshot:
+    profile = None
+    if request.snapshot.get("executor") == "workspace-text-v1":
+        if request.configuration is not None:
+            raise ValueError("工作台模型不接受个人配置")
+        profile = workspace_text.resolve()
+        current = profile.snapshot()
+    else:
+        # Existing immutable API definitions explicitly select the old transport, never a fallback.
+        current = _legacy_snapshot(request.configuration, thinking=request.snapshot.get("thinking"))
+    if current != request.snapshot:
         raise ValueError("模型配置已变化，请通过 Agent 发布新的实现版本")
     if not request.prompt.strip():
         raise ValueError("固定提示词不能为空")
@@ -128,8 +146,11 @@ async def execute_model(request: FixedModelRequest, on_progress=lambda event: No
     try:
         # Also bound providers that do not use the CLI transport.
         async with asyncio.timeout(execution_budget()[2] + 5):
-            text = await complete_fixed_text(request.prompt, user, progress, request.configuration,thinking=request.snapshot.get("thinking"),
-                                             json_output=request.jsonOutput)
+            if profile:
+                text = await workspace_text.infer(profile, request.prompt, user, progress=progress, json_output=request.jsonOutput)
+            else:
+                text = await complete_fixed_text(request.prompt, user, progress, request.configuration, thinking=request.snapshot.get("thinking"),
+                                                 json_output=request.jsonOutput)
     except TimeoutError as exc:
         raise CodexCliTimeout("固定工序模型生成达到总时限，未保存成果；可继续执行", kind="total") from exc
     if not isinstance(text, str) or not text.strip():

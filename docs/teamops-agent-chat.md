@@ -6,8 +6,8 @@
 
 1. 先确认个人和团队处理用途均获批准。核对站点 Worker 的 `AGENT_ENABLED=true` 和 `AGENT_RUNTIME`。选择已有的 `opencode` 或 `codex-cli`，两边只部署一套。个人会话的「跟随工作台」和团队对话使用同一个默认运行时。个人显式选择的 CLI 仅影响那次个人会话。禁止复制个人密钥、用户配置目录、会话记录或连接给团队。旧版 deep-agents 不提供隔离的团队工具。
 2. 采用 OpenCode 时，检查 Worker 内已安装 v1，`OPENCODE_CLI_PATH` 可执行，`OPENCODE_MODEL` 和 `OPENCODE_PROVIDER_CONFIG` 指向获批的站点模型及受控配置。采用 Codex CLI 时，检查 Worker 内 `CODEX_CLI_PATH`、受控服务身份、已批准的模型和 CLI 版本。仅安装其中一种即可。员工无需安装这些运行时。WeLink CLI 与浏览器仍只在员工电脑上运行。审批前不要开启站点推理。升级时检查旧站点是否显式关闭了 AGENT_ENABLED，本版两个入口均遵守此开关。
-3. 先升级所有 Worker，再更新 Java 和 Web。团队对话无需设置 `FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL`。原有规划、进展评估、兼容版问题分类等独立功能仍沿用[固定模型配置](teamops-model-configuration.md)，保留已批准的原配置。个人和团队交互都使用 `/v1/agent/runs/stream` 和同一 MCP 网关。检查 `FINFLOW_AGENT_GATEWAY_BASE_URL` 在 Worker 网络内可达，禁止将 Worker 和 `/internal/` 转发到公网。所有副本使用相同站点设置、同步时钟和共享业务数据库。确认已应用 `team-decisions.sql`，多实例要先完成所有 Java 副本升级，再放团队对话流量。
-4. 检查 Worker 的 `/health` 返回 `continuousAgent=true`、`scopedAgent=true` 和正确的 `agentRuntimeMode`。用已入队工号确认 `GET /api/teamops/{tenant}/assistant` 返回 `available=true`。健康检查不发起推理，仍需实测凭据、模型、回调和组织权限。新开个人对话与团队对话分别写一句话，对照服务端运行时与实际用量回执。个人切换运行方式，重进团队应仍跟随站点。团队资料只能进当前团队上下文。
+3. 先升级所有 Worker，再更新 Java 和 Web。规划、进展评估等功能复用同一[站点模型](teamops-model-configuration.md)，已有的 Java 地址约束继续生效。个人和团队交互都使用 `/v1/agent/runs/stream` 和同一 MCP 网关。检查 `FINFLOW_AGENT_GATEWAY_BASE_URL` 在 Worker 网络内可达，禁止将 Worker 和 `/internal/` 转发到公网。所有副本使用相同站点设置、同步时钟和共享业务数据库。确认已应用 `team-decisions.sql`，多实例要先完成所有 Java 副本升级，再放团队对话流量。
+4. 检查 Worker 的 `/health` 返回 `continuousAgent=true`、`scopedAgent=true`、`workspaceText=true` 和正确的 `agentRuntimeMode`。用已入队工号确认 `GET /api/teamops/{tenant}/assistant` 返回 `available=true`。健康检查不发起推理，仍需实测凭据、模型、回调和组织权限。新开个人对话与团队对话分别写一句话，对照服务端运行时与实际用量回执。个人切换运行方式，重进团队应仍跟随站点。团队资料只能进当前团队上下文。
 5. 反代保留同源认证、NDJSON、UTF-8、长连接和逐段刷新，禁止缓存、缓冲和自动重试。每次提交按 `assistant.chat` 计一轮，可能包含多次推理，另按实际业务工具计量。每轮最多八次不同的成功读取，含服务端预取。单副本同时处理四轮，超出时请稍后重试。团队运行使用一次性作用域，数据库只存回调令牌摘要、授权摘要和临时查询状态，结束即删除，异常残留 630 秒失效、定期清理。每次读取重验账号、成员、组织策略、筛选范围和工具参数。组织暂停或凭据失效时禁止自动换模型。
 6. 默认「自动识别」保留明确的快捷操作、交办和个人连接查询，开放式问题进入对话。手动选择「Agent」可处理复杂指令。第一次点「允许并继续」后，本次对话可以连续追问。选「直接查询」可全程沿用原始查询工具。保留个人连接结果与模型上下文的隔离。
 

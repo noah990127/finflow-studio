@@ -121,8 +121,9 @@ public class TeamCrewTasks {
         if (target!=null) current(target, true);
         String tenant = target!=null ? target.tenantId() : report.tenantId();
         if (report!=null && !tenant.equals(report.tenantId())) throw TeamDirectory.denied();
-        if (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
-                || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty())
+        if (!com.finflow.studio.assistant.WorkspaceAgentRuntime.workspaceSnapshot(snapshot)
+                && (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
+                || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()))
             throw new IllegalStateException("AI 成员推理配置无效");
         var run = governance.start(tenant, TeamGovernance.PROGRESS, target==null ? "crew_report" : "owner_delegation");
         try {

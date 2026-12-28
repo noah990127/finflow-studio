@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from .. import workspace_text
 from ..config import settings
 from ..deepseek import deepseek
 from ..integrations.search_provider import provider_info
@@ -174,19 +175,23 @@ async def render_office_preview(file: UploadFile = File(...), original_name: str
 @app.get("/health")
 async def health() -> dict:
     from ..agent.opencode_runtime import scoped_runtime_ready
+    site_selected = workspace_text.selected()
+    profile = workspace_text.available() if site_selected else None
     skills = load_skills(settings.agent_skills_dir)
     runtime_mode = settings.agent_runtime
     return {
         "status": "online",
         "service": settings.service_name,
-        "llmConfigured": llm.configured,
+        "llmConfigured": (profile is not None) if site_selected else llm.configured,
         "llmProvider": llm.provider,
-        "llmModel": llm.model,
+        "llmModel": (profile.model if profile else "unavailable") if site_selected else llm.model,
+        "workspaceTextSelected": site_selected,
+        "workspaceText": profile is not None,
         "agentEnabled": settings.agent_enabled,
         "agentFramework": settings.agent_runtime,
         "agentRuntimeMode": runtime_mode,
         "continuousAgent": settings.agent_enabled,
-        "scopedAgent": settings.agent_enabled and scoped_runtime_ready(),
+        "scopedAgent": settings.agent_enabled and (not site_selected or profile is not None) and scoped_runtime_ready(),
         "agentSkillCount": len(skills),
         "agentMcpConfigured": True,
         "agentGateway": "studio-mcp",
@@ -209,7 +214,7 @@ async def llm_status() -> LlmStatus:
         configured=llm.configured,
         provider=llm.provider,
         model=llm.model,
-        message=None if llm.configured else "API Key 尚未配置，当前使用本地提取式分析",
+        message=None if llm.configured else "工作台模型尚不可用，当前使用本地提取式分析",
     )
 
 
@@ -293,6 +298,8 @@ async def run_continuous_agent(request: ContinuousAgentRequest) -> StreamingResp
                     raise ValueError("Invalid team agent context")
             elif request.run_id.startswith("team-"):
                 raise ValueError("Invalid personal agent context")
+            elif workspace_text.selected() and request.model_config_override:
+                raise ValueError("工作台模型不接受个人配置")
             runtime = {"opencode": run_opencode_stream, "codex-cli": run_codex_stream,
                        "deep-agents": run_continuous_agent_stream}[request.runtime or settings.agent_runtime]
             async for event in runtime(request):

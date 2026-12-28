@@ -10,7 +10,12 @@ import java.util.Map;
 public class AssistantModelSettings {
     private final JdbcTemplate jdbc;
     private final ModelSecretStore secrets;
-    public AssistantModelSettings(JdbcTemplate jdbc, ModelSecretStore secrets) { this.jdbc = jdbc; this.secrets = secrets; }
+    private final WorkspaceAgentRuntime runtime;
+    public AssistantModelSettings(JdbcTemplate jdbc, ModelSecretStore secrets, WorkspaceAgentRuntime runtime) {
+        this.jdbc = jdbc;
+        this.secrets = secrets;
+        this.runtime = runtime;
+    }
 
     public record Settings(String mode, String baseUrl, String model, boolean hasKey) {}
     public record Update(String mode, String baseUrl, String model, String apiKey) {
@@ -35,6 +40,13 @@ public class AssistantModelSettings {
             case "CODEX" -> "codex-cli";
             default -> null;
         };
+    }
+
+    /** Only a previously pinned custom definition can request a saved user key on a shared site. */
+    Map<String,String> textConfiguration(String sessionId, Map<String,?> version) {
+        if (version != null && !version.isEmpty())
+            return "custom".equals(version.get("provider")) ? resolve(sessionId) : Map.of();
+        return runtime.site().textSelected() ? Map.of() : resolve(sessionId);
     }
 
     public Map<String, String> resolve(String sessionId) {

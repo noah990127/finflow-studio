@@ -121,7 +121,7 @@ def run_private(page, lead, args, composer, session, members):
     assert set(body) == {"members", "input", "requestId"}
     if not args.model_url:
         assert 400 <= response.status < 500
-        expect(desk).to_contain_text("管理员尚未启用 AI 成员推理服务")
+        expect(desk).to_contain_text("工作台模型暂不可用，请管理员检查工作服务")
         assert get(page, root) == []
         print("PASS unconfigured inference blocked, draft intact and no background job created", flush=True)
     else:

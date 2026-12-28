@@ -31,6 +31,7 @@ BINDINGS = {
     "devicePackages": (JAVA, "FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH", "/opt/databuddy/desktop-packages"),
     "javaTrust": (JAVA, None, "/opt/databuddy/trust.jks"),
     "openaiKey": (WORKER, "OPENAI_API_KEY_FILE", "/run/secrets/openai-key"),
+    "opencodeProvider": (WORKER, "OPENCODE_PROVIDER_CONFIG", "/run/secrets/opencode-provider.json"),
     "deepseekKey": (WORKER, "DEEPSEEK_API_KEY_FILE", "/run/secrets/deepseek-key"),
     "workerCa": (WORKER, "SSL_CERT_FILE", "/opt/databuddy/trust.pem"),
 }
@@ -557,11 +558,41 @@ class Deployment:
                 configured[name.lower()] = endpoint(worker,name+"_BASE_URL")
                 require(model in self.names and worker.get(model) and worker[model]!="REPLACE_WITH_APPROVED_MODEL",
                         f"请配置实际模型 {model}")
+        meeting = java.get("FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED","auto").lower()
+        require(meeting in ("true","false","auto"), "会议模型开关仅支持 auto、true 和 false")
+        runtime = worker.get("AGENT_RUNTIME")
+        if worker.get("AGENT_ENABLED","false").lower()=="true" and runtime in {"opencode","codex-cli"}:
+            url = ""
+            if runtime == "opencode":
+                name = worker.get("OPENCODE_MODEL","")
+                require(matches(r"[a-zA-Z0-9_.:-]+/[a-zA-Z0-9_./:-]+", name) and len(name)<=160 and "://" not in name
+                        and worker.get("OPENCODE_PROVIDER_CONFIG"), "请配置 OPENCODE_MODEL 和 files.opencodeProvider")
+                if "opencodeProvider" in self.files:
+                    provider, model = name.split("/", 1)
+                    document_data = document(self.files["opencodeProvider"],"opencodeProvider")
+                    try:
+                        config = document_data["provider"][provider]
+                        options = config["options"]
+                        url = options["baseURL"]
+                        item = config.get("models",{}).get(model,{})
+                        require(not config.get("api") and isinstance(item,dict) and "baseURL" not in item.get("options",{})
+                                and not item.get("provider",{}).get("api"), "不允许覆盖已批准的站点模型端点")
+                        require(secure_url(url) and urlsplit(url).hostname.rstrip(".") not in
+                                {"api.openai.com","api.deepseek.com","model-gateway.example.internal"},
+                                "请配置已批准的企业 OpenCode HTTPS 端点")
+                        if provider=="deepseek" and not options.get("apiKey"):
+                            require(configured.get("deepseek")==url, "OpenCode 与密钥授权地址不一致")
+                    except (KeyError, AttributeError, TypeError, ValueError):
+                        raise Invalid("opencodeProvider 配置无效或缺少所选模型供应商") from None
+            # A config already inside the Worker image is verified by Java's snapshot guard at runtime.
+            if runtime == "codex-cli" or "opencodeProvider" in self.files:
+                require(all(pin==url for pin in approved), "Java 与工作台的模型授权地址不一致")
+            return
         if configured or approved:
             selected = worker.get("FIXED_MODEL_PROVIDER")
             require(selected in configured, "请选择已配置的固定推理服务 FIXED_MODEL_PROVIDER")
             require(all(url==configured[selected] for url in approved), "Java 与 Worker 的模型授权地址不一致")
-        if java.get("FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED")=="true":
+        if meeting=="true":
             require(java.get("FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL"), "启用会议模型时须配置授权地址")
 
     def docker(self, *args):

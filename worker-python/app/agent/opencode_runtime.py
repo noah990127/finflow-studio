@@ -7,7 +7,7 @@ import signal
 import sys
 import tempfile
 from ..model_usage import call_start, count, receipt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
@@ -377,6 +377,7 @@ class TextInference:
     timeout_seconds: int = 25
     idle_timeout_seconds: int = 25
     tool_timeout_seconds: int = 25
+    providers: dict | None = field(default=None, repr=False)
 
 
 async def run_opencode_stream(request):
@@ -390,15 +391,19 @@ async def run_opencode_stream(request):
         raise RuntimeError("OpenCode 模式使用管理员配置的模型，请先清除会话的自定义模型设置")
     # Isolate project configs and user state; only an explicitly approved model
     # provider config is imported. No inherited plugins, MCPs or shell tools.
-    provider_path = Path(settings.opencode_provider_config)
-    if not provider_path.is_file():
-        raise RuntimeError("请配置 OPENCODE_PROVIDER_CONFIG 指向批准的模型配置文件")
-    provider_config = json.loads(provider_path.read_text(encoding="utf-8"))
-    providers = configured_providers(provider_config)
+    if isinstance(request, TextInference) and request.providers is not None:
+        providers = request.providers
+    else:
+        provider_path = Path(settings.opencode_provider_config)
+        if not provider_path.is_file():
+            raise RuntimeError("请配置 OPENCODE_PROVIDER_CONFIG 指向批准的模型配置文件")
+        provider_config = json.loads(provider_path.read_text(encoding="utf-8"))
+        providers = configured_providers(provider_config)
     with tempfile.TemporaryDirectory(prefix="finflow-opencode-") as directory:
         root = Path(directory)
         if isinstance(request, TextInference):
-            config = {"autoupdate": False, "share": "disabled", "permission": {"*": "deny"}, "mcp": {}}
+            config = {"autoupdate": False, "share": "disabled", "permission": {"*": "deny"}, "mcp": {},
+                      "agent": {"build": {"prompt": "Follow the provided system requirements as a text-only service. Never use tools."}}}
             prompt = request.prompt
         else:
             request_path = root / "gateway.json"
@@ -469,7 +474,7 @@ async def run_opencode_stream(request):
                     except ValueError:
                         continue
                     if isinstance(request, TextInference) and event.get("type") == "tool_use":
-                        raise RuntimeError("意图识别不允许工具调用")
+                        raise RuntimeError("文本推理不允许工具调用")
                     if event.get("type") == "error":
                         raise RuntimeError("OpenCode 执行失败，请检查管理员模型与运行时配置")
                     if event.get("type") in {"text", "tool_use", "step_start", "step_finish"}:

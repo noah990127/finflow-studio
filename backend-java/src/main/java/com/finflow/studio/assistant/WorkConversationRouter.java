@@ -31,7 +31,7 @@ public class WorkConversationRouter {
 
     public Decision decide(String session, Map<String,String> context) {
         var request = new LinkedHashMap<String,Object>();
-        var configuration = models.resolve(session);
+        var configuration = models.textConfiguration(session,null);
         if (!configuration.isEmpty()) request.put("configuration", configuration);
         request.put("snapshot", worker.fixedWorkModel("snapshot", request, java.time.Duration.ofSeconds(10)));
         request.put("prompt", PROMPT);

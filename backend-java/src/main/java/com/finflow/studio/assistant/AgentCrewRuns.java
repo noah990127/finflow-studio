@@ -23,7 +23,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** One ordered run per conversation. No CLI, tool context, shared history or implicit document access. */
+/** One ordered run per conversation. No model-side tools, shared history or implicit document access. */
 @Service
 public class AgentCrewRuns {
     public record Summary(String id, String name, String title, String status,
@@ -41,11 +41,13 @@ public class AgentCrewRuns {
     private final CrewJobs jobs;
     private final CrewWorkExecutor executor;
     private final String endpoint;
+    private final WorkspaceAgentRuntime runtime;
     private final Map<String, Thread> active = new ConcurrentHashMap<>();
 
     public AgentCrewRuns(AgentCrewCatalog catalog, WorkerClient worker, CrewLeases leases,
-                         JdbcTemplate db, JsonMapper json, TransactionTemplate tx, CrewJobs jobs, CrewWorkExecutor executor,
+                         JdbcTemplate db, JsonMapper json, TransactionTemplate tx, CrewJobs jobs, CrewWorkExecutor executor, WorkspaceAgentRuntime runtime,
                          @Value("${finflow.crew.model-base-url:}") String configured) {
+        this.runtime = runtime;
         this.jobs = jobs;
         this.executor = executor;
         this.catalog = catalog;
@@ -116,6 +118,8 @@ public class AgentCrewRuns {
             throw new IllegalArgumentException("请提供有效的请求编号");
         var actor = owner(session);
         String hash = HashSupport.sha256(start == null ? "retry/" + priorId : json.writeValueAsString(start));
+        // Probe before locking a user row. A replay can still return its existing result during an outage.
+        boolean modelAvailable = runtime.textAvailable(endpoint);
         var submission = Objects.requireNonNull(tx.execute(status -> {
             // Serialize submissions and template edits per account, even for two tabs using the same request id.
             if (db.queryForList("select username from user_account where username=? and enabled=true for update",
@@ -128,7 +132,7 @@ public class AgentCrewRuns {
                     throw new IllegalStateException("这次请求的内容已改变，请重新提交");
                 return new Submission(get(session, (String) previous.getFirst().get("id")), false);
             }
-            if (endpoint.isEmpty()) throw new IllegalStateException("管理员尚未启用 AI 成员推理服务");
+            if (!modelAvailable) throw new IllegalStateException("工作台模型暂不可用，请管理员检查工作服务");
             if (Boolean.TRUE.equals(db.queryForObject("""
                     select exists(select 1 from assistant_crew_run where session_id=? and owner_id=? and status='RUNNING')
                     """, Boolean.class, session, actor))) throw new IllegalStateException("当前对话已有协作在执行，请先查看记录");
@@ -267,8 +271,7 @@ public class AgentCrewRuns {
             fail(run.id(),"推理服务暂不可用，请检查 Worker 和模型配置后继续。");
             return;
         }
-        if (!endpoint.equals(snapshot.get("baseUrl")) || !"direct-api-v2".equals(snapshot.get("executor"))
-                || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()) {
+        if (!runtime.approvedText(snapshot, endpoint)) {
             fail(run.id(),"推理地址或能力与批准的配置不一致，未发送协作内容。请联系管理员。");
             return;
         }

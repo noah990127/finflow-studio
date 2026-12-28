@@ -46,7 +46,7 @@
 
 ## 可选的 AI 起草
 
-默认关闭。部署方将 `FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL` 设置为批准的 HTTPS 地址后，系统还会核对实际推理地址是否一致、模型是否禁用了工具。可通过 `GET /api/teamops/{tenant}/decision-brief-config` 查看部署是否已配置。
+决策起草使用经批准的[站点模型](teamops-model-configuration.md)。已有的 `FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL` 继续限制地址。系统在发送资料前核对快照与工具范围。可通过 `GET /api/teamops/{tenant}/decision-brief-config` 查看部署是否已配置。
 
 具有提请资格的用户明确确认后，可向 `POST /api/teamops/{tenant}/tasks/{id}/decision-brief` 提交 `question`、`taskVersion`、`requestId` 和 `confirmed`。起草使用问题、任务标题和验收标准，发送前会遮盖已知成员姓名、邮箱、链接和部分号码。检测到常见凭据格式时中止生成，避免只遮挡其中一部分。自动遮盖无法识别所有敏感信息，请在确认前核对这三项内容。
 

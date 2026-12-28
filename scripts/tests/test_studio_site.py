@@ -49,6 +49,26 @@ class SiteTest(unittest.TestCase):
         (self.dir/field).write_text(value if isinstance(value,str) else json.dumps(value))
         self.save()
 
+    @unittest.skipUnless(shutil.which("docker"), "Docker Compose required")
+    def test_one_site_model_and_existing_endpoint_restrictions(self):
+        self.env.write_text(self.env.read_text().replace("AGENT_ENABLED=false","AGENT_ENABLED=true")
+                            .replace("AGENT_RUNTIME=codex-cli","AGENT_RUNTIME=opencode")
+                            .replace("OPENCODE_MODEL=","OPENCODE_MODEL=corp/chat"))
+        self.cli("check",ok=False)
+        provider = {"options":{"baseURL":"https://gateway.corp.example/v1", "apiKey":self.secret}}
+        self.add("opencodeProvider",{"provider":{"corp":provider}})
+        self.cli("check")
+        self.env.write_text(self.env.read_text()+"\nFINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL=https://gateway.corp.example/v1\n")
+        self.cli("check")
+        for bad in ("http://gateway.corp.example/v1", "https://other.corp.example", "https://test@corp.example"):
+            self.add("opencodeProvider",{"provider":{"corp":{"options":{"baseURL":bad,"apiKey":self.secret}}}})
+            self.cli("check",ok=False)
+        self.add("opencodeProvider",{"provider":{"corp":dict(provider,api="https://other.corp.example")}})
+        self.cli("check",ok=False)
+        provider["models"]={"chat":{"provider":{"api":"https://other.corp.example"}}}
+        self.add("opencodeProvider",{"provider":{"corp":provider}})
+        self.cli("check",ok=False)
+
     def test_no_clobber_and_no_secret_output(self):
         before = self.env.read_bytes()
         self.cli("init", "--project", "new", "--new", ok=False)

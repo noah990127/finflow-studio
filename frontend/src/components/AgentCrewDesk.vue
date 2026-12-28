@@ -404,7 +404,7 @@ function append() {
             </template>
           </section>
           <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
-          <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查模型配置。' }}</p>
+          <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查工作台模型服务。' }}</p>
           <p v-if="run.status === 'FAILED' && run.work?.batch">如资料已更新、不可用或超出限制，请新建协作并重新选择资料。</p>
           <p v-else-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
           <details>
