@@ -104,24 +104,10 @@ def _post(req,managed=False):
     raise ValueError()
 
 
-def _multipart(req, upload):
-    # Chromium represents a native File/blob as a separate entry in a multipart request.
-    # Reject opaque bodies, multiple files, unknown fields and any unverified bytes.
-    from email.parser import BytesParser
-    from email.policy import default
-    content=next((v for k,v in req.get("headers",{}).items() if k.lower()=="content-type"),"")
-    if not re.fullmatch(r"multipart/form-data;\s*boundary=[a-zA-Z0-9_-]{8,128}",content,re.I):
+def _verify_blob(blob,upload,delimiter):
+    """Hash CDP's base64 entries in slices, avoiding a second full allocation."""
+    if len(blob)!=4*((upload.size+2)//3):
         raise ValueError()
-    chunks=req.get("postDataEntries",[])
-    if len(chunks)!=3 or not all(x.get("bytes") for x in chunks):
-        raise ValueError()
-    head,blob,tail=(p["bytes"] for p in chunks)
-    if len(head)+len(tail)>45000 or len(blob)!=4*((upload.size+2)//3):
-        raise ValueError()
-    # The middle entry is the unmodified File. Keep it out of the MIME parser,
-    # hashing bounded slices instead of materializing several more full copies.
-    marker=secrets.token_hex(32).encode("ascii")
-    delimiter=b"--"+content.split("=",1)[1].encode("ascii")
     digest=hashlib.sha256()
     size=0
     previous=b""
@@ -134,23 +120,65 @@ def _multipart(req, upload):
         digest.update(block)
     if size!=upload.size or digest.hexdigest()!=upload.digest:
         raise ValueError()
-    body=base64.b64decode(head,validate=True)+marker+base64.b64decode(tail,validate=True)
-    msg=BytesParser(policy=default).parsebytes(b"Content-Type: "+content.encode("ascii")+b"\r\n\r\n"+body)
+
+
+def _multipart(req,upload):
+    # Chromium emits alternating envelope and File entries. A file input with "multiple"
+    # produces repeated parts under its name. Check the exact ordered set per input, even
+    # when the order users picked the controls differs from their order in the form.
+    from .crew_transfer import MAX_FILES, MAX_TOTAL
+    content=next((v for k,v in req.get("headers",{}).items() if k.lower()=="content-type"),"")
+    if not re.fullmatch(r"multipart/form-data;\s*boundary=[a-zA-Z0-9_-]{8,128}",content,re.I):
+        raise ValueError()
+    batch=isinstance(upload,dict)
+    expected=upload if batch else {None:(upload,)}
+    count=sum(len(files) for files in expected.values())
+    chunks=req.get("postDataEntries",[])
+    if (not 1<=count<=MAX_FILES or any(not items for items in expected.values())
+            or sum(f.size for items in expected.values() for f in items)>MAX_TOTAL
+            or len(chunks)!=2*count+1 or not all(x.get("bytes") for x in chunks)
+            or sum(len(x["bytes"]) for x in chunks[::2])>60000):
+        raise ValueError()
+
+    # Only parse the small envelope. Bind each omitted blob to its unique position
+    # in that envelope. Reject folded, duplicate or unrecognized headers.
+    delimiter=b"--"+content.split("=",1)[1].encode("ascii")
+    markers=[secrets.token_hex(32).encode("ascii") for _ in range(count)]
+    body=base64.b64decode(chunks[0]["bytes"],validate=True)
+    for i,marker in enumerate(markers):
+        body+=marker+base64.b64decode(chunks[2*i+2]["bytes"],validate=True)
+    parts=body.split(delimiter)
+    if parts[0] or parts[-1]!=b"--\r\n" or len(parts)>42+MAX_FILES:
+        raise ValueError()
+
     result={}
-    found=False
-    for part in msg.iter_parts():
-        name=part.get_param("name",header="content-disposition")
-        if not name or name in result or part.is_multipart() or part.get_content_disposition()!="form-data":
+    seen=0
+    for part in parts[1:-1]:
+        if not part.startswith(b"\r\n") or not part.endswith(b"\r\n"):
             raise ValueError()
-        data=part.get_payload(decode=True)
-        if part.get_filename() is None:
+        header,sep,data=part[2:-2].partition(b"\r\n\r\n")
+        match=re.fullmatch(rb'Content-Disposition: form-data; name="([a-zA-Z_][a-zA-Z0-9_-]{0,63}(?:\[\])?)"'
+                           rb'(?:; filename="([^"\r\n]+)"\r\nContent-Type: ([\w./+-]+))?',header)
+        if not sep or not match:
+            raise ValueError()
+        name=match[1].decode()
+        if match[2] is None:
+            if name in result or name in expected:
+                raise ValueError()
             result[name]=data.decode()
-        elif not found and part.get_filename()==upload.name and data==marker:
-            found=True
-            result[name]=upload.name
-        else:
+            continue
+        key=name if batch else None
+        prior=result.get(name,())
+        if (key not in expected or type(prior) is not tuple or len(prior)>=len(expected[key]) or
+                seen>=count or data!=markers[seen]):
             raise ValueError()
-    if not found:
+        item=expected[key][len(prior)]
+        if (match[2].decode()!=item.name or TYPES.get(item.name.rsplit(".",1)[-1].lower())!=match[3].decode()):
+            raise ValueError()
+        _verify_blob(chunks[2*seen+1]["bytes"],item,delimiter)
+        result[name]=prior+(item.name,) if batch else item.name
+        seen+=1
+    if seen!=count:
         raise ValueError()
     return result
 
@@ -163,6 +191,10 @@ def matches(data,fields):
     for name,(permitted,required) in fields.items():
         if name not in data:
             if required:
+                return False
+            continue
+        if type(permitted) is tuple:
+            if type(data[name]) is not tuple or data[name]!=permitted:
                 return False
             continue
         if type(permitted) is bool:

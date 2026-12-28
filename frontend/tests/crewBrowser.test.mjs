@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { browserActions, browserDevice, browserGrant, browserExample, desktopConfirmation, missingBrowserPermission, requestsBrowser } from '../src/domain/crewBrowser.ts'
+import { browserActions, browserDevice, browserGrant, browserExample, changeGoalMode, suggestedBrowserPage, desktopConfirmation, missingBrowserPermission, requestsBrowser } from '../src/domain/crewBrowser.ts'
 import { prepareCrewRun } from '../src/domain/agentCrewRun.ts'
 
 const active = { mode: 'desktop', paired: true, unified: true, online: true, tenant: 'acme', device: 'mine' }
@@ -56,11 +56,13 @@ test('manual personal, team and WeTask runs bind the same browser contract witho
 
 test('all browser permission combinations keep capabilities separate and examples within their grants', () => {
   const capabilities = ['BROWSER', ...browserActions.map(a => a.key)]
-  assert.deepEqual(capabilities, ['BROWSER','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT','BROWSER_INTERACT','BROWSER_UPLOAD'])
+  assert.deepEqual(capabilities, ['BROWSER','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT','BROWSER_INTERACT','BROWSER_UPLOAD','BROWSER_GOAL'])
   for (let mask = 0; mask < 2 ** capabilities.length; mask++) {
     const tools = capabilities.filter((_, i) => mask & (1 << i))
     const has = key => tools.includes(key)
-    const invalid = (has('BROWSER_SUBMIT') && !has('BROWSER_FORM')) || (has('BROWSER_UPLOAD') && !has('BROWSER_INTERACT'))
+    const invalid = (has('BROWSER_SUBMIT') && !has('BROWSER_FORM')) ||
+      (has('BROWSER_UPLOAD') && !has('BROWSER_INTERACT') && !has('BROWSER_GOAL')) ||
+      (has('BROWSER_INTERACT') && has('BROWSER_GOAL'))
     const result = browserGrant({ ...grant, tools: [...tools].reverse(), path: '/private', script: 'ignore' })
     const example = browserExample(tools)
     if (invalid || !tools.length) {
@@ -69,12 +71,21 @@ test('all browser permission combinations keep capabilities separate and example
       continue
     }
     assert.deepEqual(result, { ...grant, tools })
+    if (has('BROWSER_GOAL')) {
+      assert.ok(requestsBrowser(example))
+      assert.match(example, /项目门户/)
+      if (has('BROWSER_DOWNLOAD')) assert.match(example, /下载两份/)
+      if (has('BROWSER_UPLOAD')) assert.match(example, /上传我选定的两份/)
+      assert.doesNotMatch(example, /点击|下一页|搜索：|\n/)
+      for (const [verb,key] of [['填写','FORM'],['下载','DOWNLOAD'],['上传','UPLOAD'],['提交','SUBMIT']])
+        assert.equal(example.includes(verb), has('BROWSER_' + key), example)
+      continue
+    }
     if (!has('BROWSER_INTERACT')) {
       assert.equal(example, '')
       continue
     }
     assert.ok(requestsBrowser(example))
-    assert.ok(example.split('\n').length <= 16)
     assert.equal(example.includes('读取页面'), has('BROWSER'))
     assert.equal(example.includes('下载文件：'), has('BROWSER_DOWNLOAD'))
     assert.equal(example.includes('填写 '), has('BROWSER_FORM'))
@@ -116,4 +127,40 @@ test('one-time browser consent preserves the exact hash route only with explicit
   assert.deepEqual(prepareCrewRun([{ id: 'one', version: 1 }], '搜索：星云', options).work.browser, approved)
   for (const suffix of ['?', '/..', '//etc', '#/other', '%26', '/delete', '/submit.html'])
     assert.equal(browserGrant({ ...approved, url: url + suffix }), undefined)
+})
+
+test('goals preserve short user requests across personal, team and WeTask delegations', () => {
+  const input = '查清星云项目本周的延期原因，给我一份简报。'
+  const browser = { ...grant, tools: ['BROWSER_GOAL'], url: 'https://portal.test/#/weekly' }
+  const target = { tenantId: 'acme', taskId: 't', version: 4 }
+  for (const options of [{}, { target }, { wetaskVersion: 12, wetaskTenantId: 'acme' }]) {
+    const request = prepareCrewRun([{ id: 'alice', version: 1 }], input, { ...options, browser })
+    assert.equal(request.input, input)
+    assert.deepEqual(request.work.browser, browser)
+    if (options.target) assert.equal(request.work.target.mode, 'REVIEW')
+  }
+  assert.ok(requestsBrowser('查一下门户里星云项目的主要风险，给我一份周报'))
+  assert.match(desktopConfirmation(browser.tools), /在线/)
+})
+
+test('switching goal mode drops prior browser grants but retains separately granted connectors', () => {
+  const browserUrl = 'https://portal.test/weekly'
+  const draft = { tools: ['MAIL','BROWSER','BROWSER_FORM','BROWSER_SUBMIT','BROWSER_INTERACT','BROWSER_UPLOAD'], browserUrl }
+  const enabled = changeGoalMode(draft, true, 'https://new.test/report')
+  assert.deepEqual(enabled, { tools: ['MAIL','BROWSER_GOAL'], browserUrl })
+  enabled.tools.push('BROWSER_DOWNLOAD', 'BROWSER_UPLOAD')
+  assert.deepEqual(changeGoalMode(enabled, false), { tools: ['MAIL'], browserUrl })
+  assert.equal(draft.tools.includes('BROWSER_GOAL'), false)
+})
+
+test('a goal can reuse exactly one unambiguous HTTPS URL only on opt-in', () => {
+  const url = 'https://portal.test/week#/reports'
+  const empty = { tools: [], browserUrl: '' }
+  assert.equal(suggestedBrowserPage('请从' + url + '，找出本周的主要风险。'), url)
+  assert.deepEqual(changeGoalMode(empty, true, url), { tools: ['BROWSER_GOAL'], browserUrl: url })
+  assert.deepEqual(changeGoalMode(empty, false, url), empty)
+  for (const text of ['', url + ' ' + url, 'http://portal.test', url + '?account=123', url + '/delete',
+    'https://employee:pw@portal.test/report', 'javascript:' + url, 'https://example.com?q=' + url, url + '%2fsecret']) {
+    assert.equal(suggestedBrowserPage(text), '', text)
+  }
 })

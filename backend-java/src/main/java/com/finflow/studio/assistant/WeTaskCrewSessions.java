@@ -205,6 +205,10 @@ public class WeTaskCrewSessions {
         }
         var item=current(link,work);
         if (work.wetaskRequirements()!=null) return work; // retry, verified before execution
+        if (work.browser()!=null && work.browser().tools().contains(WebObjective.GOAL)) {
+            // Verify the original destinations before the privacy layer strips every link.
+            work.browser().checkUrls(item.title()+"\n"+Objects.toString(item.description(),""));
+        }
         var text="工单名称　" + item.title() + "\n说明　" + Objects.toString(item.description(),"")
                 + "\n状态　" + item.status() + "\n优先级　" + Objects.toString(item.priority(),"")
                 + "\n进度　" + (item.progress()==null ? "未提供" : item.progress()+"%")

@@ -94,7 +94,7 @@ public final class CrewWebSteps {
     private static final Pattern PLAIN_ROW=Pattern.compile("^([^：:，,]{1,80})[：:]\\s*(.+)$");
     private static final Pattern NARRATIVE=Pattern.compile("^(?:点击(?:率|量|数|次数|分析|统计|排行)|(?:翻页|下一页)(?![：:]|$))");
     private static IllegalArgumentException invalid() {
-        return new IllegalArgumentException("请逐行写明网页操作和界面上的名称，最多 16 步。上传、下载、提交各限一次，提交放在最后。");
+        return new IllegalArgumentException("请逐行写明网页操作和界面上的名称，长流程建议选择「自主完成网页目标」。每次最多上传和下载各 10 份，提交限一次且放在最后。");
     }
 
     /** Split commands without interpreting punctuation inside user-quoted labels as another operation. */
@@ -199,7 +199,8 @@ public final class CrewWebSteps {
         if (!dynamic) return Optional.empty();
         if (input.length()>4500 || PROHIBITED.matcher(input).find() || input.matches("(?s).*[?？].*")) throw invalid();
         var steps=new ArrayList<Step>();
-        var once=new HashSet<String>();
+        int downloads=0,uploads=0;
+        boolean submitted=false;
         boolean rows=false;
         int count=0;
         var instructions=new StringJoiner("，");
@@ -232,8 +233,11 @@ public final class CrewWebSteps {
                     rows=false;
                 }
             }
-            if (steps.size()>=16 || once.contains("submit") ||
-                    (Set.of("upload","download","submit").contains(step.action()) && !once.add(step.action()))) throw invalid();
+            if (uploads>0 && Set.of("read","download").contains(step.action()))
+                throw new IllegalArgumentException("请将读取和下载移到上传前，避免网页回传本机文件内容。");
+            if (steps.size()>=96 || submitted || ("upload".equals(step.action()) && ++uploads>10)
+                    || ("download".equals(step.action()) && ++downloads>10)) throw invalid();
+            submitted="submit".equals(step.action());
             steps.add(step);
         }
         if (steps.isEmpty() || (rows && count==0)) throw invalid();

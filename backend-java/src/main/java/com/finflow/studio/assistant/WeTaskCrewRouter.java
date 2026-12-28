@@ -102,6 +102,10 @@ public class WeTaskCrewRouter {
     }
 
     public Decision choose(WeTaskInbox.Item item,List<Crew> candidates) {
+        return choose(item,candidates,List.of());
+    }
+
+    public Decision choose(WeTaskInbox.Item item,List<Crew> candidates,List<String> grants) {
         if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current())) throw new AccessDeniedException("请先登录");
         var verified=current(item);
         if (verified.automation()==null || !"ROUTING".equals(verified.automation().state()))
@@ -114,13 +118,16 @@ public class WeTaskCrewRouter {
         var ticket=verified.title()+"\n"+Objects.toString(verified.description(),"");
         var normalizedTicket=normalized(ticket);
         if (UNSAFE.matcher(normalizedTicket).find()) return MANUAL;
+        boolean goal=WebObjective.applicable(ticket,grants);
         List<String> required;
         try {
-            required=CrewPlan.required(ticket);
+            if (goal) WebObjective.forTask(ticket,grants);
+            required=CrewPlan.sources(ticket,List.of(),goal);
         } catch (IllegalArgumentException unsafe) {
             return new Decision(null,"请核对网页步骤及权限，改为手动委派。");
         }
         if (normalizedTicket.strip().length()<4 || (REFERENCES.matcher(normalizedTicket).find()
+                && !(goal && (grants.contains("BROWSER_UPLOAD") || grants.contains("BROWSER_DOWNLOAD")))
                 && !required.contains("BROWSER_DOWNLOAD") && !(required.contains(CrewWebSteps.INTERACT)
                 && CrewWebSteps.from(ticket).orElseThrow().steps().stream().anyMatch(s->Set.of("download","upload").contains(s.action()))))) return MISSING;
 
@@ -145,9 +152,9 @@ public class WeTaskCrewRouter {
                 throw new IllegalStateException("工单或成员已变化，请重新匹配");
         }
         if (result.member()==null) return result;
-        var tools=CrewPlan.sources(ticket,result.sources());
+        var tools=CrewPlan.sources(ticket,result.sources(),goal);
         try {
-            String business=CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
+            String business=goal?ticket:CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
             return new Decision(result.member(),result.reason(),CrewPlan.format(CrewPlan.withoutLinks(business),result.format()),tools);
         } catch (IllegalArgumentException conflictingTypes) {
             return new Decision(null,"交付格式不明确或互相冲突，请核对要求。");

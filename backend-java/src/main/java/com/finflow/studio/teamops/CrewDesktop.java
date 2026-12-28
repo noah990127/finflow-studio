@@ -2,6 +2,7 @@ package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.CrewPlan;
 import com.finflow.studio.assistant.CrewWebSteps;
+import com.finflow.studio.assistant.WebObjective;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.annotation.JsonDeserialize;
@@ -27,6 +28,10 @@ public class CrewDesktop {
         }
     }
 
+    public static final class GoalFailure extends IllegalStateException {
+        GoalFailure(BrowserJourney.Stop stopped) { super(stopped.getMessage()); }
+    }
+
     private final TeamDirectory directory;
     private final WeTaskBrowserReader browser;
     private final WeTaskResearch privacy;
@@ -50,26 +55,35 @@ public class CrewDesktop {
             if (!Boolean.TRUE.equals(confirmed) || tenantId==null || tenantId.isBlank() || tools==null ||
                     tools.isEmpty() || new HashSet<>(tools).size()!=tools.size()
                     || tools.stream().anyMatch(t->!CrewPlan.browser(t) || !CrewPlan.TOOLS.contains(t))
-                    || (tools.contains(CrewWebSteps.UPLOAD) && !tools.contains(CrewWebSteps.INTERACT))
+                    || (tools.contains(CrewWebSteps.UPLOAD) && !WebObjective.usesTab(tools))
+                    || (tools.contains(WebObjective.GOAL) && tools.contains(CrewWebSteps.INTERACT))
                     || (tools.contains("BROWSER_SUBMIT") && !tools.contains("BROWSER_FORM"))) throw denied();
             if ((deviceId==null)!=(grantVersion==null) ||
                     (deviceId!=null && (!deviceId.matches("[A-Za-z0-9_-]{1,64}") ||
                             grantVersion<1 || grantVersion>Integer.MAX_VALUE))) throw denied();
             tools=List.copyOf(tools);
-            url=WeTaskBrowserReader.validate(url,tools.contains(CrewWebSteps.INTERACT));
+            url=WeTaskBrowserReader.validate(url,WebObjective.usesTab(tools));
             if (url.isBlank() || url.length()>1024) throw denied();
         }
 
         @Override public String toString() { return "Consent[redacted]"; }
 
+        public void checkUrls(String input) {
+            var links=WeTaskResearch.URL.matcher(input);
+            while (links.find()) {
+                if (!url.equals(WeTaskBrowserReader.validate(links.group(),WebObjective.usesTab(tools))))
+                    throw new IllegalArgumentException("任务中的网页与本次授权入口不同，请核对后再委派。");
+            }
+        }
+
         // Never send tool-derived text, uploaded files or another employee's task description to a form.
         public List<String> plan(String input) {
             if (input==null || input.isBlank() || input.length()>4500 || WeTaskResearch.SENSITIVE.matcher(input).find())
                 throw new IllegalArgumentException("请提供不含敏感信息的操作说明，最多 4500 字");
-            var links=WeTaskResearch.URL.matcher(input);
-            while (links.find()) {
-                if (!url.equals(WeTaskBrowserReader.validate(links.group(),tools.contains(CrewWebSteps.INTERACT))))
-                    throw new IllegalArgumentException("操作说明中的地址与本次授权页面不符");
+            checkUrls(input);
+            if (tools.contains(WebObjective.GOAL)) {
+                WebObjective.forTask(input,tools);
+                return List.of(WebObjective.GOAL);
             }
             var dynamic=CrewWebSteps.from(input);
             if (dynamic.isPresent()) {
@@ -101,7 +115,9 @@ public class CrewDesktop {
             report.accept(tool.equals("BROWSER_SUBMIT")?"请在本机确认表单内容和提交地址":"正在执行："+label);
             Runnable current=()->{ verify.run(); check(consent,results); };
             current.run();
-            var page=CrewWebSteps.INTERACT.equals(tool)
+            var page=WebObjective.GOAL.equals(tool)
+                    ? browser.pursue(consent.tenantId(),consent.url(),id,input,consent.tools(),consent,current,report)
+                    : CrewWebSteps.INTERACT.equals(tool)
                     ? browser.interact(consent.tenantId(),consent.url(),id,input,consent.tools(),consent,current,report)
                     : browser.actWithProof(consent,tool,id,input,current);
             current.run();

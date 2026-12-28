@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .crew_actions import BASE, SignedForm, consume, isolated, native_confirm, safe
 from .crew_dynamic_gate import Gate, RISK, _CSRF, _WRITE, _lookup, _pairs, entry_parts, url_parts
 from .crew_read import _EXTRACT, _SECRET, approved_origin, fresh_context
-from .crew_transfer import choose_upload, download_button, download_link, upload_file
+from .crew_transfer import Transfers, download_button, download_link, upload_file
 from .engine import sites
 
 _NAMES={"click":"点击","search":"搜索","next":"翻页","scroll":"滚动","wait":"等待",
@@ -36,9 +36,9 @@ def clean(text,limit):
 
 
 def validate_steps(steps):
-    if type(steps) is not list or not 1<=len(steps)<=16:
+    if type(steps) is not list or not 1<=len(steps)<=96:
         raise ValueError()
-    seen=set()
+    seen={"upload":0,"download":0}
     for i,s in enumerate(steps):
         if type(s) is not dict or set(s)!={"action","target","value"} or not all(type(x) is str for x in s.values()):
             raise ValueError()
@@ -48,10 +48,14 @@ def validate_steps(steps):
                 or (bool(v)!=(a in {"search","fill","select","check","scroll"}))
                 or (a=="check" and v not in {"true","false"}) or (a=="scroll" and v not in {"down","up"})
                 or (a in {"click","next"} and _SEND.search(t))
-                or (a in {"submit","upload","download"} and a in seen)
                 or (a=="submit" and (i!=len(steps)-1 or not _SUBMIT.fullmatch(t)))):
             raise ValueError()
-        seen.add(a)
+        if seen["upload"] and a in {"download","read"}:
+            raise ValueError("请先读取或下载资料，再上传文件。上传后不再回传网页内容。")
+        if a in seen:
+            seen[a]+=1
+            if seen[a]>10:
+                raise ValueError()
 
 
 def target(page,step):
@@ -91,7 +95,7 @@ _META=r"""el=>{
     const tag=el.tagName.toLowerCase();
     return {tag,type:el.type||'',role:el.getAttribute('role')||'',href:el.href||'',
         name:el.name||'',form:!!el.form,action:el.form?.action||'',hint:el.autocomplete||'',
-        placeholder:el.placeholder||'',
+        placeholder:el.placeholder||'',multiple:!!el.multiple,checked:!!el.checked,
         label:el.getAttribute('aria-label')||el.labels?.[0]?.innerText?.trim().replace(/\s+/g,' ')||'',
         caption:tag==='a'||tag==='button' ? el.innerText.trim() : '',
         value:el.type==='file'?el.files.length:(el.value||'')};
@@ -118,8 +122,8 @@ _FORM=r"""async (button,managed)=>{
             }
         } else if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
         if (el.type==='file') {
-            if (el.files.length!==1) return null;
-            value=el.files[0].name;
+            if (!el.files.length || el.files.length>10) return null;
+            value=Array.from(el.files,f=>f.name);
         }
         rows.push({name:el.name,value,label,type:el.type});
     }
@@ -157,7 +161,8 @@ def review_form(form,url,upload,managed=None):
     fields,lines={},[]
     for r in form["rows"]:
         name,value,label=r["name"],r["value"],r["label"]
-        if name in fields or not _LABEL.fullmatch(name):
+        field_name=name.removesuffix("[]") if r["type"]=="file" else name
+        if name in fields or not _LABEL.fullmatch(field_name):
             raise ValueError()
         if r["type"]=="hidden":
             if _CSRF.fullmatch(name) and re.fullmatch("[a-f0-9]{64}",value):
@@ -167,9 +172,16 @@ def review_form(form,url,upload,managed=None):
                     or not re.fullmatch("[a-zA-Z0-9_-]{1,48}",value)):
                 raise ValueError()
             label="隐藏字段 "+name
-        if not clean(name,64) or not clean(value,240) or not clean(label,120):
+        if not clean(name,64) or not clean(label,120):
             raise ValueError()
-        if r["type"]=="file" and (not upload or value!=upload.name):
+        if r["type"]=="file":
+            if (managed or not upload or not upload.get(name) or not isinstance(value,list)
+                    or tuple(value)!=tuple(f.name for f in upload[name]) or not all(clean(v,120) for v in value)):
+                raise ValueError()
+            fields[name]=(tuple(value),True)
+            lines.append(f"{label} ({name}) = "+", ".join(value))
+            continue
+        if not clean(value,240):
             raise ValueError()
         lines.append(f"{label} ({name}) = {value}")
         if managed and r["type"]=="checkbox":
@@ -178,7 +190,9 @@ def review_form(form,url,upload,managed=None):
             fields[name]=(value=="true",True)
         else:
             fields[name]=({value},True)
-    if not lines or sum(map(len,lines))>600:
+    if upload and set(upload)!={r["name"] for r in form["rows"] if r["type"]=="file"}:
+        raise ValueError()
+    if not lines or sum(map(len,lines))>1000:
         raise ValueError()
     return fields,lines
 
@@ -227,6 +241,7 @@ class Interaction:
         if stack:
             await stack.aclose()
         self.plan=self.gate=self.form=self.upload=self.page=self.signed=None
+        self.transfers=self.pending=None
         self.locator=self.handle=self.meta=self.body=self.nonce=None
         self.step=self.fields=self.last=self.url=self.result=self.managed=None
 
@@ -235,12 +250,12 @@ class Interaction:
         if timer and timer is not asyncio.current_task():
             timer.cancel()
 
-    def arm(self):
+    def arm(self,seconds=15):
         async def expire():
-            await asyncio.sleep(15)
+            await asyncio.sleep(seconds)
             if self.active and self.timer is asyncio.current_task():
                 await self.close()
-        self.deadline=time.monotonic()+15
+        self.deadline=time.monotonic()+seconds
         self.timer=asyncio.create_task(expire())
         self.jobs[self.timer]=self.stack
         self.timer.add_done_callback(self.jobs.pop)
@@ -266,6 +281,7 @@ class Interaction:
         self.plan=copy.deepcopy(body["steps"])
         self.index=0
         self.nonce=self.upload=self.signed=None
+        self.transfers=Transfers()
         self.reviewed=False
         self.stack=AsyncExitStack()
         main={k:body[k] for k in BASE}
@@ -352,19 +368,7 @@ class Interaction:
             check_meta(self.meta,self.step,self.url)
             self.form=None
             await self.approve()
-            if action=="submit":
-                self.managed=managed_submit(self.body["url"])
-                if self.managed and self.upload:
-                    raise ValueError()
-                self.form=await self.handle.evaluate(_FORM,self.managed)
-                self.fields,lines=review_form(self.form,self.url,self.upload,self.managed)
-                title="请核对本人一次性提交，取消或超时不会提交。\n"+self.step["target"]+" · "
-                title+=("JSON POST " if self.managed else "POST ")+self.form["url"]
-                if not await native_confirm(title+"\n\n"+"\n".join(lines)):
-                    raise ValueError()
-            if action=="upload":
-                self.upload=await choose_upload(self.url,lambda text:native_confirm(text,"确认上传"))
-                self.stack.callback(self.upload.close)
+            await self.review_sensitive(action)
             if not await self.unchanged():
                 raise ValueError()
             self.nonce=secrets.token_urlsafe(32)
@@ -375,6 +379,22 @@ class Interaction:
             raise
         finally:
             self.working=False
+
+    async def review_sensitive(self,action,remaining_files=None):
+        if action=="submit":
+            self.managed=managed_submit(self.body["url"])
+            if self.managed and self.upload:
+                raise ValueError()
+            self.form=await self.handle.evaluate(_FORM,self.managed)
+            self.fields,lines=review_form(self.form,self.url,self.upload,self.managed)
+            title="请核对本人一次性提交，取消或超时不会提交。\n"+self.step["target"]+" · "
+            title+=("JSON POST " if self.managed else "POST ")+self.form["url"]
+            if not await native_confirm(title+"\n\n"+"\n".join(lines)):
+                raise ValueError()
+        if action=="upload":
+            self.pending=await self.transfers.choose(self.url,self.meta["name"],self.meta["multiple"],
+                                                     lambda text:native_confirm(text,"确认上传"),remaining_files)
+            self.stack.callback(self.pending.close)
 
     async def submit(self):
         dest=self.form["url"]
@@ -413,13 +433,15 @@ class Interaction:
             ext=urlsplit(dest).path.rsplit(".",1)[-1].lower()
             try:
                 if dest and ext in {"xlsx","csv","pdf","docx","pptx"}:
-                    return await download_link(self.page,dest,ext,None,self.unchanged)
+                    return await download_link(self.page,dest,ext,None,self.unchanged,transfers=self.transfers)
                 self.gate.begin("download",set(),destination=dest,download_document=True)
-                return await download_button(self.page,self.locator,self.url,self.unchanged)
+                return await download_button(self.page,self.locator,self.url,self.unchanged,transfers=self.transfers)
             finally:
                 self.gate.begin("",set())
         if a=="upload":
-            return await upload_file(self.page,self.locator,self.url,self.upload,self.unchanged)
+            receipt=await upload_file(self.page,self.locator,self.url,self.pending,self.unchanged)
+            self.upload=self.transfers.uploads
+            return receipt
         if a in {"click","next"}:
             await el.click(timeout=5000)
         if a=="scroll":

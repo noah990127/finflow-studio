@@ -280,3 +280,21 @@ test('dynamic browser grants apply the same safe path rule to both sides of a ha
   for (const suffix of ['#', '#abc', '#//', '# ', '#?q=1', '#/a/禁用', '#/' + 'x'.repeat(1024)])
     assert.equal(command('https://portal.test/' + suffix), undefined, suffix)
 })
+
+test('autonomous website work requires an explicit new grant in this organization', () => {
+  const browserUrl = 'https://portal.test/work#/projects'
+  const source = { tenantId: 'org', state: 'READY', automatic: true, memberCount: 1, grantRevision, browserUrl,
+    tools: ['MAIL','BROWSER_INTERACT','BROWSER_UPLOAD'] }
+  assert.deepEqual(grantCommand(source, readGrant(source)).tools, source.tools)
+  assert.deepEqual(readGrant({ ...source, automatic: false }), { tools: [], browserUrl: '' })
+  for (const tools of [['BROWSER_GOAL'], ['BROWSER_UPLOAD', 'BROWSER_GOAL'],
+    ['MAIL','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT','BROWSER_UPLOAD','BROWSER_GOAL']]) {
+    assert.deepEqual(grantCommand(source, { tools, browserUrl }),
+      { tenantId: 'org', enabled: true, confirmed: true, grantRevision, tools, browserUrl })
+    assert.equal(grantCommand(source, { tools, browserUrl: '' }), undefined)
+    assert.deepEqual(readGrant({ ...source, tools }), { tools, browserUrl })
+  }
+  for (const tools of [['BROWSER_GOAL','BROWSER_INTERACT'], ['BROWSER_GOAL','BROWSER_SUBMIT'],
+    ['BROWSER_GOAL','BROWSER_GOAL'], ['BROWSER_UPLOAD']])
+    assert.equal(grantCommand(source, { tools, browserUrl }), undefined)
+})

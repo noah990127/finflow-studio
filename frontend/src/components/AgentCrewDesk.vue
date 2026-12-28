@@ -9,10 +9,10 @@ import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigu
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
-import { browserInputLimit, desktopConfirmation, requestsBrowser, type BrowserGrant } from '../domain/crewBrowser'
+import { browserInputLimit, desktopConfirmation, requestsBrowser, suggestedBrowserPage, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  wetask?: {tenantId: string; title: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
+  wetask?: {tenantId: string; title: string; description?: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
 const emit = defineEmits<{ append: [text: string]; selectArtifact: [run: CrewRun]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
@@ -46,6 +46,9 @@ const autoSubmit = ref(false)
 const browser = ref<BrowserGrant | null>()
 const draftTarget = shallowRef<WorkTarget>()
 const working = computed(() => !!props.target || !!props.wetask || tools.value)
+const suggestBrowser = computed(() => requestsBrowser(task.value) || requestsBrowser([
+  props.target?.title, props.criteria, props.wetask?.title, props.wetask?.description,
+].join('\n')))
 const readOnly = computed(() => (!!props.target || !!props.wetask) && props.disabled)
 const stale = computed(() => !sameTaskVersion(props.target, draftTarget.value))
 const current = computed(() => props.wetask
@@ -389,14 +392,14 @@ function append() {
           <label v-if="!target && !wetask" class="tools">
             <input v-model="tools" type="checkbox" aria-label="用工具完成" @change="toolsPicked = true" :disabled="posting"/>
             用工具完成
-            <span>按任务生成文件</span>
+            <span>操作本机网页、按任务生成文件</span>
           </label>
           <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
           <CrewWorkOptions v-if="working" v-model:browser="browser" v-model:report="report"
-            :tenant-id="target?.tenantId ?? wetask?.tenantId" :suggest-browser="requestsBrowser(task)" v-model:sources="sources" v-model:auto-submit="autoSubmit"
+            :tenant-id="target?.tenantId ?? wetask?.tenantId" :suggest-browser="suggestBrowser" :suggested-page="suggestedBrowserPage(task)" v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
-          <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将操作说明精简至 {{ browserInputLimit }} 字以内。</p>
+          <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将任务描述精简至 {{ browserInputLimit }} 字以内。</p>
           <button v-if="suggestion" type="button" class="flat brief" :disabled="posting || disabled"
             @click="addBrief">补充要求 · {{ suggestion.label }}</button>
           <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，仅接收任务、成员职责、授权资料与工具结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>

@@ -230,7 +230,10 @@ public class WeTaskAutoDispatcher {
 
     private void route(Job job) {
         if (!Boolean.TRUE.equals(tx.execute(s->lock(job)))) return;
-        var choice=router.choose(current(job),members.list());
+        var grant=job.grant();
+        var granted=guard.permissions(grant.tenant(),grant.actor(),grant.identity());
+        if (!granted.enabled()) throw denied();
+        var choice=router.choose(current(job),members.list(),granted.names());
         tx.executeWithoutResult(s->{
             if (!lock(job)) return;
             var item=current(job);
@@ -244,7 +247,8 @@ public class WeTaskAutoDispatcher {
             var now=time(Instant.now());
             boolean gather=!choice.sources().isEmpty();
             String ticket=item.title()+"\n"+Objects.toString(item.description(),"");
-            String business=CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
+            String business=choice.sources().contains(com.finflow.studio.assistant.WebObjective.GOAL)?ticket:
+                    CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
             var formats=CrewPlan.formats(business,choice.format());
             db.update("""
                     update team_wetask_auto_job set state=?,member_id=?,member_version=?,member_name=?,

@@ -85,6 +85,11 @@ class Report(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         if self.path=="/start":
             self.send_header("Set-Cookie","test_access=authorized; Secure; HttpOnly; SameSite=Strict; Path=/")
+        if self.path=="/page-two.csv":
+            self.send_header("Content-Type",TYPES["csv"])
+            self.end_headers()
+            self.wfile.write(b"month,count\nFebruary,364\n")
+            return
         if self.path.startswith("/report."):
             ext=self.path.split(".")[-1]
             self.send_header("Content-Type",TYPES[ext])
@@ -102,6 +107,12 @@ class Report(http.server.BaseHTTPRequestHandler):
         if self.path=="/work":
             self.wfile.write("""<!doctype html><title>Team</title><main>
                 <section aria-label="进度"><p id="progress">January</p></section>
+                <div hidden>Internal only</div><p>mail@example.org</p>
+                <div aria-hidden="true">do not show</div>
+                <span id="paging" aria-current="page">0</span>
+                <button onclick="paging.textContent=progress.textContent=String(++pageNumber)">查看更多</button>
+                <button onclick="window.location=pageNumber?'/page-two.csv':'/report.csv'">导出当前页</button>
+                <button>确认支付</button><button onclick="this.remove()">删除</button>
                 <button onclick="progress.textContent='February'">下一页</button>
                 <button onclick="history.pushState({},'', '/work#/detail')">展开详情</button>
                 <a href="https://other.localhost/report.csv">跨站资料</a>
@@ -125,6 +136,10 @@ class Report(http.server.BaseHTTPRequestHandler):
                     <label>本机附件<input type="file" name="attachment"></label>
                     <button>提交报告</button>
                 </form>
+                <form action="/attachment" enctype="multipart/form-data" method="post">
+                    <label>资料清单<input type="file" multiple name="files[]"></label>
+                    <button>提交记录</button>
+                </form>
                 <form id="weekly">
                     <input type="hidden" name="recordId" value="28">
                     <label>进展<input name="report"></label>
@@ -132,6 +147,14 @@ class Report(http.server.BaseHTTPRequestHandler):
                     <button id="save" type="button">保存</button>
                 </form>
                 <script>
+                let pageNumber=0;
+                document.querySelector('input[multiple]').onchange=e=>{
+                    const name=e.target.files[0].name;
+                    progress.innerText=name;
+                    const extra=document.createElement('button');
+                    extra.innerText=name;
+                    document.body.appendChild(extra);
+                };
                 save.onclick=async ()=>{
                     const data={recordId:weekly.recordId.value,report:weekly.report.value,ready:weekly.ready.checked};
                     const post=(path,body)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
@@ -289,7 +312,7 @@ async def interactive(base,desktop,browsers,upload_mib):
         widgets=tk._default_root.winfo_children()
         assert base in widgets[0]["text"] and "fixture001" not in widgets[0]["text"]
         next(w for w in widgets if w["text"]==button).invoke()
-    async def upload(plan):
+    async def upload(plan,many=False):
         path=Path.home()/"monthly.csv"
         with path.open("wb") as stream:
             stream.write(b"month,count\nApril,732\n")
@@ -297,6 +320,8 @@ async def interactive(base,desktop,browsers,upload_mib):
                 stream.write(b"A"*1021+b",1\n")
             stream.write(b"B"*999+b",1\n")
         assert path.stat().st_size==upload_mib*1024**2
+        extra=path.with_name("additional.csv")
+        extra.write_text("month,count\nMay,427\n",encoding="ascii")
         original=tk.Tk
         def open_dialog(*args,**kw):
             root=original(*args,**kw)
@@ -320,23 +345,40 @@ async def interactive(base,desktop,browsers,upload_mib):
                     root.after(100,choose)
                     return
                 root.tk.call(fields[-1],"delete","0","end")
-                root.tk.call(fields[-1],"insert","0",str(path))
+                selection=f'"{path}" "{extra}"' if many else str(path)
+                root.tk.call(fields[-1],"insert","0",selection)
                 root.tk.call(buttons[0],"invoke")
             root.after(200,choose)
             root.after(6000,root.destroy)
             return window
+        count=sum(r.startswith("POST /attachment") for r in Report.seen)
         tk.Tk=open_dialog
         try:
-            cmd=await stage(plan,0,"确认上传")
+            if many:
+                receipt=await turn("upload","资料清单",approval="确认上传")
+            else:
+                cmd=await stage(plan,0,"确认上传")
         finally:
             tk.Tk=original
-        receipt=await actions.complete(cmd)
-        assert "monthly" not in receipt["text"] and "732" not in receipt["text"]
-        assert not any(r.startswith("POST /attachment") for r in Report.seen)
-        result=await actions.complete(await stage(plan,1,"确认提交"))
+        if not many:
+            receipt=await actions.complete(cmd)
+        public=receipt["text"]+" ".join(a["label"] for a in receipt.get("actions",[]))
+        assert all(s not in public for s in ("monthly","additional.csv","732","427"))
+        assert sum(r.startswith("POST /attachment") for r in Report.seen)==count
+        if many:
+            assert receipt["files"]==2 and not receipt["text"] and not receipt["evidence"]
+            assert not any(a["action"]=="download" for a in receipt["actions"])
+            assert await actions.goal.page.locator("#progress").inner_text() in {path.name,extra.name}
+            result=await turn("submit","提交记录",approval="确认提交")
+            assert result["outcome"]=="submitted"
+        else:
+            result=await actions.complete(await stage(plan,1,"确认提交"))
+            assert "成功回执" in result["text"]
         records=[r for r in Report.seen if r.startswith("POST /attachment")]
-        assert "成功回执" in result["text"] and len(records)==1 and "April,732" in records[0]
-        assert str(path) not in records[0] and path.name not in result["text"]
+        assert len(records)==count+1 and "April,732" in records[-1]
+        assert str(path) not in records[-1] and path.name not in result["text"]
+        if many:
+            assert "May,427" in records[-1] and records[-1].count('name="files[]"')==2
     async def denied(coro):
         try:
             await coro
@@ -357,6 +399,45 @@ async def interactive(base,desktop,browsers,upload_mib):
                 await asyncio.gather(click,return_exceptions=True)
         assert reply["stepIndex"]==index and reply["url"]==url
         return {**{k:v for k,v in plan.items() if k!="steps"},"nonce":reply["nonce"],"stepIndex":index}
+    verbs=sorted(["read","click","next","download","search","scroll","fill","check","select","wait","submit","upload"])
+    state=None
+    async def turn(action,label="",value="",*,approval=None,modify=None,review=False):
+        nonlocal state
+        if action=="start":
+            state=dict(stepIndex=-1,operationId=label,actions=[])
+        identifier=action
+        if action not in {"start","finish","cancel"}:
+            chosen=[o for o in state["actions"] if o["action"]==action and o["label"]==label]
+            assert len(chosen)==1, (action,label,[(o["action"],o["label"]) for o in state["actions"]])
+            identifier=chosen[0]["id"]
+        params=dict(desktop,url=url,sessions=[sid],operationId=state["operationId"],
+                    tool="BROWSER_GOAL",stepIndex=state["stepIndex"]+1)
+        click=asyncio.create_task(answer(approval)) if approval else None
+        try:
+            choice=dict(id=identifier,value=value)
+            if review:
+                choice["review"]=True
+            if action=="upload":
+                choice["remainingFiles"]=2
+            pending=await actions.prepare(dict(params,choice=choice,permissions=verbs))
+        finally:
+            if click:
+                if not click.done():
+                    click.cancel()
+                await asyncio.gather(click,return_exceptions=True)
+        assert pending["session"]==sid and pending["url"]==url
+        if modify:
+            await modify(actions.goal.page)
+        result=await actions.complete(dict(params,nonce=pending["nonce"]))
+        assert result["stepIndex"]==params["stepIndex"] and result["url"]==url
+        previous={o["id"] for o in state["actions"]}
+        assert previous.isdisjoint({o["id"] for o in result["actions"]})
+        assert all(set(o)=={"id","label","action","options"} for o in result["actions"])
+        for private in ("fixture001","test_access","mail@example.org","Internal only","do not show","/api/search",
+                        "确认支付","删除","跨站资料"):
+            assert private not in json.dumps(result,ensure_ascii=False),private
+        state=result
+        return result
     try:
         short=[("next","",""),("read","","")]
         public=command("anonymous",short,[])
@@ -440,6 +521,69 @@ async def interactive(base,desktop,browsers,upload_mib):
         await main.goto(url)
         await upload(command("attach",[("upload","本机附件",""),("submit","提交报告","")],[sid]))
         print("PASS native file picker, upload review, confirmed multipart POST, no path or content in receipts",flush=True)
+        await turn("start","multi-upload")
+        await upload(None,True)
+        print("PASS one native multi-file approval, same-key multipart form submitted once, no file bytes in receipts",flush=True)
+        first=await turn("start","goal")
+        assert "January" in first["text"] and first["outcome"]=="ok"
+        async def replace(page):
+            await page.get_by_role("button",name="下一页").evaluate("el=>el.replaceWith(el.cloneNode(true))")
+        stale=await turn("next","下一页",modify=replace)
+        assert stale["outcome"]=="stale" and "January" in stale["text"]
+        assert "Found" in (await turn("search","查询","Weekly"))["text"]
+        assert "February" in (await turn("next","下一页"))["text"]
+        assert "280" in (await turn("download","导出当前页"))["evidence"]
+        for page in range(1,19):
+            assert str(page) in (await turn("click","查看更多"))["text"]
+        assert "364" in (await turn("download","导出当前页"))["evidence"]
+        for button in ("直接下载","下载表格"):
+            answer_file=await turn("download",button)
+            assert "280" in answer_file["evidence"] and answer_file["files"]==1
+            assert button not in [x["label"] for x in answer_file["actions"]]
+        for a,t,v in [("fill","标题","Hello"),("fill","日期","2026-02-01"),("check","完工","true"),("select","地区","华南")]:
+            assert (await turn(a,t,v))["outcome"]=="ok"
+        assert not await main.locator("#headline").input_value()
+        assert (await turn("submit","提交",approval="确认提交"))["outcome"]=="submitted"
+        assert sum(r.startswith("POST /submit ") and "subject=Hello" in r for r in Report.seen)==1
+        await denied(turn("start","goal"))
+        # A replacement control cannot inherit the previous observation's choice ID.
+        old=await turn("start","old-handle")
+        await turn("next","下一页")
+        old_key=next(o["id"] for o in old["actions"] if o["action"]=="next")
+        await denied(actions.prepare(dict(desktop,url=url,sessions=[sid],operationId="old-handle",
+            tool="BROWSER_GOAL",stepIndex=2,permissions=verbs,choice=dict(id=old_key,value=""))))
+        await turn("start","changed-grant")
+        verbs.remove("upload")
+        await denied(turn("next","下一页"))
+        verbs.append("upload")
+        verbs.sort()
+        await turn("start","credential-dialog")
+        async def secret(page):
+            await page.evaluate("""()=>{
+                const challenge=document.createElement('input');
+                challenge.setAttribute('autocomplete','one-time-code');
+                document.body.appendChild(challenge);
+            }""")
+        await denied(turn("next","下一页",modify=secret))
+        await turn("start","refuse-review-on-click")
+        await denied(turn("next","下一页",review=True))
+        await turn("start","draft-refused")
+        await denied(turn("fill","标题","拟写进展",review=True,approval="取消"))
+        await denied(turn("start","draft-refused"))
+        await turn("start","draft-approved")
+        await turn("fill","标题","拟写进展",review=True,approval="确认填写")
+        form=actions.goal.page
+        assert await form.locator("#headline").input_value()=="拟写进展"
+        await turn("fill","标题","替换草稿",review=True,approval="确认填写")
+        assert await form.locator("#headline").input_value()=="替换草稿"
+        assert not any("拟写进展" in r or "替换草稿" in r or "/autosave" in r for r in Report.seen)
+        await turn("cancel")
+        print("PASS nonliteral draft requires native confirmation, refusal stops execution, approval does not submit",flush=True)
+        await turn("start","cancel-goal")
+        assert (await turn("cancel"))["outcome"]=="cancelled" and not actions.goal.active
+        await turn("start","finish-goal")
+        assert (await turn("finish"))["outcome"]=="finished" and not actions.goal.active
+        print("PASS over 16 goal actions, DOM replacement replan, four downloads across SPA pages, protected form, grant change, OTP stop, cancel, finish, no replay",flush=True)
         print("PASS authorized personal SPA search, wait, pagination, click, scroll, dynamic select, scoped read,"
               " form/date/check, button download and one confirmed POST. Autosave, redirects, plan swaps and replay denied.",flush=True)
     finally:

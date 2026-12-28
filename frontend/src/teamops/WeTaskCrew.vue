@@ -121,7 +121,7 @@ function select(run: CrewRun) {
     <p v-if="issue" class="tf-error" role="alert">{{ issue }} <button type="button" class="tf-link" @click="read">刷新委派状态</button></p>
     <AgentCrewDesk v-if="session?.sessionId" ref="desk" :key="session.sessionId" :session-id="session.sessionId"
       :project-name="session.projectName" :has-attachment="false" :disabled="disabled"
-      :wetask="{ tenantId: item.tenantId, title: item.title, version: item.version, canSubmit }"
+      :wetask="{ tenantId: item.tenantId, title: item.title, description: item.description, version: item.version, canSubmit }"
       draft="请按这张工单的要求完成工作，生成可核对的交付成果，标明依据和需要确认的事项。"
       @select-artifact="select" @close="close"/>
   </div>

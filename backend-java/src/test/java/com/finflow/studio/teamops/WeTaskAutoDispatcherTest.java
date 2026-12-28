@@ -171,6 +171,37 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         assertThat(mockingDetails(browser).getInvocations()).hasSize(1);
     }
 
+    @Test void optedInGoalUsesOneLiveLeaseAndNeverReplaysAWebsiteAfterAnUncertainResponse() {
+        String text="查项目门户里的星云进度，下载两份明细，做一份简报";
+        snapshot(List.of(new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,text,BOTH)));
+        var id=db.queryForObject("select id from team_wetask_auto_job",String.class);
+        var item=inbox.requireCurrent(ORG,"B","check",7L);
+        var member=members.list().getFirst();
+        var choice=new com.finflow.studio.assistant.WeTaskCrewRouter.Decision(member,"测试","docx",List.of("BROWSER_GOAL"));
+        String url="https://reports.example.org/weekly#/portal";
+        db.update("update team_wetask_auto_policy set tools='G',browser_url=?",url);
+        assertThatThrownBy(()->research.plan(id,item,choice)).isInstanceOf(WeTaskResearch.Incomplete.class);
+        db.update("update team_wetask_auto_policy set tools='G,B_DOWNLOAD'");
+        research.plan(id,item,choice);
+        db.update("update team_wetask_auto_job set state='GATHERING',planned_tools='G',member_id=?,member_version=?",
+                member.id(),member.version());
+        doAnswer(call->{
+            Runnable check=call.getArgument(6);
+            java.util.function.Consumer<String> progress=call.getArgument(7);
+            for (int i=0;i<22;i++) {
+                check.run();
+                progress.accept("查看第 "+(i+1)+" 页");
+            }
+            assertThat(db.queryForObject("select reason from team_wetask_auto_job",String.class)).isEqualTo("查看第 22 页");
+            assertThat(db.queryForObject("select browser_dispatched from team_wetask_auto_job",Boolean.class)).isTrue();
+            throw new IllegalStateException("结果不明");
+        }).when(browser).pursue(eq(ORG),eq(url),eq(id),eq("周报\n"+text),anyList(),isNull(),any(),any());
+        dispatcher.process(dispatcher.jobs(1,false).getFirst());
+        assertThat(states()).containsExactly("MANUAL");
+        assertThat(db.queryForObject("select retryable from team_wetask_auto_job",Boolean.class)).isFalse();
+        assertThat(mockingDetails(browser).getInvocations()).hasSize(1);
+    }
+
     @Test void desktopActionsFitAnUpgradedLegacySchemaAndCannotReplayAnUncertainPost() {
         var current=new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,
                 "下载 weekly.xlsx，填写并提交表单\n项目：星云",BOTH);

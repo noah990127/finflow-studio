@@ -17,6 +17,43 @@ from urllib.parse import unquote, urlsplit
 from .crew_files import CHUNK, MAX_BYTES, TYPES, check_text, file_hash, inspect_report, save_stream
 from .engine import origin
 
+MAX_FILES = 10
+MAX_TOTAL = 128 * 1024 * 1024
+
+
+class Transfers:
+    """One serialized browser task owns its allowances. Never carry files across operations."""
+    def __init__(self):
+        self.uploads={}
+        self.upload_count=self.upload_bytes=0
+        self.download_count=self.download_bytes=0
+
+    def remaining_download(self):
+        if self.download_count>=MAX_FILES or self.download_bytes>=MAX_TOTAL:
+            raise ValueError("本次任务下载额度已用完")
+        return min(MAX_BYTES,MAX_TOTAL-self.download_bytes)
+
+    def charge_download(self,size):
+        if not 0<size<=self.remaining_download():
+            raise ValueError()
+        self.download_count+=1
+        self.download_bytes+=size
+
+    async def choose(self,url,name,multiple,confirm,remaining_files=None):
+        remaining=MAX_FILES-self.upload_count
+        if remaining_files is not None:
+            if type(remaining_files) is not int or not 1<=remaining_files<=remaining:
+                raise ValueError()
+            remaining=remaining_files
+        if (not isinstance(name,str) or name in self.uploads or len(name)>180 or type(multiple) is not bool
+                or self.upload_count>=MAX_FILES or self.upload_bytes>=MAX_TOTAL):
+            raise ValueError()
+        batch=await _select(url,name,multiple,confirm,remaining,MAX_TOTAL-self.upload_bytes)
+        self.uploads[name]=batch.files
+        self.upload_count+=len(batch.files)
+        self.upload_bytes+=sum(u.size for u in batch.files)
+        return batch
+
 
 def _site(url):
     parts=urlsplit(url)
@@ -113,55 +150,59 @@ def _extension(mime, suggested=""):
     return guessed
 
 
-def _write(stream,data):
-    if not data or len(data)>CHUNK or stream.tell()+len(data)>MAX_BYTES:
+def _write(stream,data,limit=MAX_BYTES):
+    if not data or len(data)>CHUNK or stream.tell()+len(data)>limit:
         raise ValueError()
     stream.write(data)
 
 
-async def _save(stream,extension,page,url,check):
+async def _save(stream,extension,page,url,check,transfers):
     await _verify(page,url,check)
     text=await asyncio.to_thread(inspect_report,extension,stream)
     await _verify(page,url,check)
+    if transfers:
+        transfers.charge_download(stream.seek(0,os.SEEK_END))
     return await asyncio.to_thread(save_stream,extension,stream,text)
 
 
-async def _fetch(page,link,label,approved,check):
+async def _fetch(page,link,label,approved,check,transfers):
+    limit=transfers.remaining_download() if transfers else MAX_BYTES
     await _verify(page,approved,check)
     if _site(link.removeprefix("blob:"))!=_site(approved):
         raise ValueError()
     async with _world(page) as world, asyncio.timeout(90):
-        await world.start(_GET,dict(url=link,page=approved,max=MAX_BYTES))
+        await world.start(_GET,dict(url=link,page=approved,max=limit))
         with tempfile.TemporaryFile() as stream:
             try:
                 extension=_extension(await world.call("function(){return this.mime}"),label)
                 while (chunk:=await world.call(_NEXT,CHUNK)) is not None:
                     if page.url!=approved:
                         raise ValueError()
-                    _write(stream,base64.b64decode(chunk,validate=True))
+                    _write(stream,base64.b64decode(chunk,validate=True),limit)
             finally:
                 with suppress(Exception):
                     await world.call("async function(){await this.reader.cancel()}")
-            return await _save(stream,extension,page,approved,check)
+            return await _save(stream,extension,page,approved,check,transfers)
 
 
-async def download_link(page,url,extension,permit,check):
+async def download_link(page,url,extension,permit,check,*,transfers=None):
     """An already selected static link, with one exact GET permitted in a restricted tab."""
     approved=page.url
     if extension not in TYPES or _site(url)!=_site(approved) or not urlsplit(url).path.lower().endswith("."+extension):
         raise ValueError()
     if permit is not None:
         permit.append((url,"GET",None))
-    return await _fetch(page,url,"file."+extension,approved,check)
+    return await _fetch(page,url,"file."+extension,approved,check,transfers)
 
 
-async def _response(session,event,page,approved,check):
+async def _response(session,event,page,approved,check,transfers):
+    limit=transfers.remaining_download() if transfers else MAX_BYTES
     req=event["request"]
     if (req["method"]!="GET" or _site(req["url"])!=_site(approved) or event.get("redirectedRequestId")
             or event.get("responseStatusCode")!=200 or event.get("resourceType") not in {"Document","XHR","Fetch"}):
         raise ValueError()
     headers={h["name"].lower():h["value"] for h in event.get("responseHeaders",[])}
-    if int(headers.get("content-length","0"))>MAX_BYTES:
+    if int(headers.get("content-length","0"))>limit:
         raise ValueError()
     # Trust neither a remote path nor a Content-Disposition name. Use only its final type hint.
     match=re.search(r"(?i)filename\*?\s*=\s*[^;]*\.([a-z0-9]{2,5})\"?(?:;|$)",headers.get("content-disposition",""))
@@ -174,7 +215,7 @@ async def _response(session,event,page,approved,check):
                 chunk=await session.send("IO.read",{"handle":handle,"size":CHUNK})
                 if chunk["data"]:
                     _write(stream,base64.b64decode(chunk["data"],validate=True)
-                           if chunk.get("base64Encoded") else chunk["data"].encode("utf-8"))
+                           if chunk.get("base64Encoded") else chunk["data"].encode("utf-8"),limit)
                 if chunk["eof"]:
                     break
         finally:
@@ -182,11 +223,13 @@ async def _response(session,event,page,approved,check):
                 await session.send("IO.close",{"handle":handle})
         # The response is consumed locally. Do not let the page launch or save another copy.
         await session.send("Fetch.fulfillRequest",{"requestId":event["requestId"],"responseCode":204,"body":""})
-        return await _save(stream,extension,page,approved,check)
+        return await _save(stream,extension,page,approved,check,transfers)
 
 
-async def download_button(page,locator,approved_url,check):
+async def download_button(page,locator,approved_url,check,*,transfers=None):
     """Capture one authorized click on this tab. Never alter browser-wide download policy."""
+    if transfers:
+        transfers.remaining_download()
     await _verify(page,approved_url,check)
     session=await page.context.new_cdp_session(page)
     queue=asyncio.Queue()
@@ -210,8 +253,8 @@ async def download_button(page,locator,approved_url,check):
             await locator.click(timeout=5000,no_wait_after=True)
             kind,event=await asyncio.wait_for(queue.get(),12)
             if kind=="blob":
-                return await _fetch(page,event.url,event.suggested_filename,approved_url,check)
-            result=await _response(session,event,page,approved_url,check)
+                return await _fetch(page,event.url,event.suggested_filename,approved_url,check,transfers)
+            result=await _response(session,event,page,approved_url,check,transfers)
             captured.discard(event["requestId"])
             return result
     finally:
@@ -227,7 +270,21 @@ async def download_button(page,locator,approved_url,check):
             await session.detach()
 
 
-def _windows_picker(title):
+def _windows_selection(buffer):
+    """Explorer returns a full path or folder + distinct leaf names, terminated by two NULs."""
+    from pathlib import PureWindowsPath
+    items,terminator,_=buffer.partition("\0\0")
+    if not terminator or not items:
+        raise ValueError()
+    folder,*names=items.split("\0")
+    if not names:
+        return (folder,)
+    if any(PureWindowsPath(n).name!=n or not n or n in {".",".."} or ":" in n for n in names):
+        raise ValueError()
+    return tuple(str(PureWindowsPath(folder,n)) for n in names)
+
+
+def _windows_picker(title,multiple=False):
     """Windows embeddable Python does not include Tcl/Tk. Use the OS common file dialog."""
     import ctypes as c
     from ctypes import wintypes as w
@@ -249,22 +306,27 @@ def _windows_picker(title):
     choice.file=c.cast(name,w.LPWSTR)
     choice.length=len(name)
     choice.title=title
-    # No shortcuts, recent-file history, directory changes, multiple selection or nonexistent files.
+    # No shortcuts, recent-file history, directory changes or nonexistent files.
     choice.flags=0x02000000|0x00100000|0x00080000|0x00001000|0x00000800|0x00000008
-    return name.value if c.windll.comdlg32.GetOpenFileNameW(c.byref(choice)) else ""
+    if multiple:
+        choice.flags|=0x00000200  # OFN_ALLOWMULTISELECT with OFN_EXPLORER
+    if not c.windll.comdlg32.GetOpenFileNameW(c.byref(choice)):
+        return ()
+    return _windows_selection(name[:]) if multiple else name.value
 
 
-def _native_picker():
+def _native_picker(multiple=False):
     title="Databuddy · 选择本次上传的文件"
     if sys.platform=="win32":
-        return _windows_picker(title)
+        return _windows_picker(title,multiple)
     import tkinter as tk
     from tkinter import filedialog
     root=tk.Tk()
     try:
         root.withdraw()
         root.attributes("-topmost",True)
-        return filedialog.askopenfilename(parent=root,title=title,
+        select=filedialog.askopenfilenames if multiple else filedialog.askopenfilename
+        return select(parent=root,title=title,
                 filetypes=[("办公文件",tuple("*."+ext for ext in TYPES))])
     finally:
         root.destroy()
@@ -284,6 +346,17 @@ class Upload:
     def close(self):
         object.__setattr__(self,"_expires",0)
         self._file.close()
+
+
+@dataclass(frozen=True,repr=False,eq=False)
+class Selection:
+    name: str
+    multiple: bool
+    files: tuple[Upload,...]
+
+    def close(self):
+        for upload in self.files:
+            upload.close()
 
 
 def _identity(info):
@@ -312,11 +385,13 @@ def _inspect_path(path):
     return _identity(info)
 
 
-def _snapshot(chosen,url):
+def _snapshot(chosen,url,remaining=MAX_BYTES):
     if not chosen:
         raise ValueError()
     path=Path(chosen)
     expected=_inspect_path(path)
+    if expected[2]>remaining:
+        raise ValueError()
     temp=tempfile.TemporaryFile()
     try:
         flags=os.O_RDONLY|getattr(os,"O_BINARY",0)|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0)
@@ -338,53 +413,90 @@ def _snapshot(chosen,url):
         raise
 
 
-async def choose_upload(approved_url,confirm):
-    """The native picker is the only source of a file name. No download or server path is accepted."""
-    _site(approved_url)
+async def _select(url,field,multiple,confirm,count,remaining):
+    """Only a native picker supplies file names. Approve all snapshots before releasing any."""
+    _site(url)
     if (os.environ.get("BROWSER_DESKTOP_SESSION")!="1" or os.environ.get("BROWSER_INTERACTIVE_HEADED")!="true"
-            or len(approved_url)>300):
+            or len(url)>300 or any(not c.isprintable() for c in field)):
         raise ValueError()
-    picked=_native_picker() if sys.platform=="darwin" else await asyncio.to_thread(_native_picker)
+    picked=[]
     try:
-        upload=await asyncio.to_thread(_snapshot,picked,approved_url)
-    except Exception:
-        raise ValueError("未选择可安全上传的办公文件") from None
-    try:
-        summary=("批准后网站可以立即读取整个文件。请核对本次上传，取消则不交给网站。\n"
-                 f"目标页面：{approved_url}\n文件：{upload.name}\n大小：{upload.size:,} 字节\n"
-                 f"SHA-256：{upload.digest}")
-        if await confirm(summary) is not True or upload._identity!=_inspect_path(upload._source):
-            raise ValueError()
-        object.__setattr__(upload,"_expires",time.monotonic()+120)
-        return upload
+        try:
+            args=(True,) if multiple else ()
+            selected=_native_picker(*args) if sys.platform=="darwin" else await asyncio.to_thread(_native_picker,*args)
+            paths=(selected,) if isinstance(selected,str) else tuple(selected)
+            if (not 1<=len(paths)<=count or (len(paths)>1 and not multiple)
+                    or len({Path(p).name.casefold() for p in paths})!=len(paths)):
+                raise ValueError()
+            for path in paths:
+                upload=await asyncio.to_thread(_snapshot,path,url,remaining)
+                picked.append(upload)
+                remaining-=upload.size
+        except Exception:
+            raise ValueError("请核对文件类型、大小和数量，勿选择同名文件") from None
+
+        # Keep prompts legible on small screens. Declining any page cancels the entire selection.
+        total=sum(f.size for f in picked)
+        summaries=[]
+        for i,f in enumerate(picked,1):
+            row=f"{i}. {f.name}  ·  {f.size:,} 字节\nSHA-256：{f.digest}"
+            if not summaries or len(summaries[-1])+len(row)>560:
+                summaries.append(row)
+            else:
+                summaries[-1]+="\n"+row
+        for index,summary in enumerate(summaries,1):
+            position=f"（{index}/{len(summaries)}）" if len(summaries)>1 else ""
+            question=(f"网站将能读取所选文件的全部内容。取消则整组不上传。{position}\n"
+                      f"目标页面：{url}\n"+(f"上传控件：{field}\n" if field else "")+
+                      f"共 {len(picked)} 份，{total:,} 字节\n"+summary)
+            if await confirm(question) is not True:
+                raise ValueError()
+        deadline=time.monotonic()+120
+        for f in picked:
+            if f._identity!=_inspect_path(f._source):
+                raise ValueError()
+            object.__setattr__(f,"_expires",deadline)
+        return Selection(field,multiple,tuple(picked))
     except BaseException:
-        upload.close()
+        for f in picked:
+            f.close()
         raise
 
 
-# Stage bounded pieces only inside a fresh isolated world. The page gets a File, never a local path.
-# Require a single, live target and the same HTTPS origin for any native form action.
-_INPUT = r"""({url})=>{
-    const inputs=document.querySelectorAll('input[type="file" i]');
-    const field=inputs[0];
-    if (location.href!==url || inputs.length!==1 || field.disabled || field.multiple ||
+async def choose_upload(approved_url,confirm):
+    """Compatibility for a single file input."""
+    return (await _select(approved_url,"",False,confirm,1,MAX_BYTES)).files[0]
+
+
+# Stage bounded pieces in an isolated world. The website receives no local paths and no partial
+# selection. Bind the selected set to one unchanged named control, even on a form with many inputs.
+_INPUT = r"""({url,name,multiple,single})=>{
+    const inputs=Array.from(document.querySelectorAll('input[type="file" i]'));
+    const targets=single?inputs:inputs.filter(el=>el.name===name);
+    const field=targets[0];
+    if (location.href!==url || targets.length!==1 || field.disabled || field.multiple!==multiple ||
         field.files.length || field.webkitdirectory || (field.form && new URL(field.form.action).origin!==location.origin))
         return null;
-    return {url,field,parts:[]};
+    return {url,field,name:field.name,multiple,parts:[],files:new DataTransfer()};
 }"""
 _CHUNK = r"""function(raw) {
     const data=Uint8Array.fromBase64 ? Uint8Array.fromBase64(raw) : Uint8Array.from(atob(raw),c=>c.charCodeAt(0));
     this.parts.push(new Blob([data]));
 }"""
-_INSTALL = r"""function({name,type,size}){
-    const {field,url}=this;
-    if (location.href!==url || !field.isConnected || field.disabled || field.multiple || field.files.length ||
-        field.webkitdirectory || field!==document.querySelector('input[type="file" i]') ||
-        (field.form && new URL(field.form.action).origin!==location.origin)) return false;
+_STAGE = r"""function({name,type,size}){
     const file=new File(this.parts,name,{type});
     if (file.size!==size) return false;
-    const files=new DataTransfer();
-    files.items.add(file);
+    this.files.items.add(file);
+    this.parts=[];
+    return true;
+}"""
+_INSTALL = r"""function(count){
+    const {field,url,name,multiple,files}=this;
+    const targets=Array.from(document.querySelectorAll('input[type="file" i]')).filter(el=>el.name===name);
+    if (location.href!==url || !field.isConnected || field.disabled || field.multiple!==multiple ||
+        field.files.length || field.webkitdirectory || targets.length!==1 || targets[0]!==field ||
+        (count>1 && !multiple) || files.files.length!==count ||
+        (field.form && new URL(field.form.action).origin!==location.origin)) return false;
     field.files=files.files;
     field.dispatchEvent(new Event('input',{bubbles:true}));
     field.dispatchEvent(new Event('change',{bubbles:true}));
@@ -393,29 +505,40 @@ _INSTALL = r"""function({name,type,size}){
 
 
 async def upload_file(page,locator,approved_url,upload,check):
-    """Release the selected snapshot once, only to the exact approved page and input."""
-    deadline=upload._expires
-    object.__setattr__(upload,"_expires",0)
-    if approved_url!=upload._url or time.monotonic()>=deadline:
+    """Release one reviewed selection once, only to its exact page and input."""
+    single=isinstance(upload,Upload)
+    batch=Selection("",False,(upload,)) if single else upload
+    deadline=min(f._expires for f in batch.files)
+    for f in batch.files:
+        object.__setattr__(f,"_expires",0)
+    if any(f._url!=approved_url for f in batch.files) or time.monotonic()>=deadline:
         raise ValueError()
-    await _verify(page,approved_url,check)
     files=page.locator('input[type="file" i]')
-    if await files.count()!=1 or await locator.and_(files).count()!=1:
-        raise ValueError()
-    async with _world(page) as world, asyncio.timeout(90):
-        await world.start(_INPUT,dict(url=approved_url))
-        digest=hashlib.sha256()
-        upload._file.seek(0)
-        while data:=upload._file.read(CHUNK):
-            if page.url!=approved_url:
-                raise ValueError()
-            digest.update(data)
-            await world.call(_CHUNK,base64.b64encode(data).decode("ascii"))
+
+    async def verify():
         await _verify(page,approved_url,check)
-        if (digest.hexdigest()!=upload.digest or upload._identity!=_inspect_path(upload._source)
-                or time.monotonic()>=deadline or await locator.and_(files).count()!=1):
+        if (await locator.and_(files).count()!=1 or time.monotonic()>=deadline
+                or (not single and (await locator.get_attribute("name") or "")!=batch.name)
+                or any(f._identity!=_inspect_path(f._source) for f in batch.files)):
             raise ValueError()
-        if await world.call(_INSTALL,dict(name=upload.name,type=TYPES[Path(upload.name).suffix[1:].lower()],
-                                          size=upload.size)) is not True:
+
+    await verify()
+    async with _world(page) as world, asyncio.timeout(90):
+        await world.start(_INPUT,dict(url=approved_url,name=batch.name,multiple=batch.multiple,single=single))
+        for f in batch.files:
+            digest=hashlib.sha256()
+            f._file.seek(0)
+            while data:=f._file.read(CHUNK):
+                if page.url!=approved_url:
+                    raise ValueError()
+                digest.update(data)
+                await world.call(_CHUNK,base64.b64encode(data).decode("ascii"))
+            if (digest.hexdigest()!=f.digest or await world.call(
+                    _STAGE,dict(name=f.name,type=TYPES[f._source.suffix[1:].lower()],size=f.size)) is not True):
+                raise ValueError()
+            # The submit gate only needs immutable metadata after the file has been staged.
+            f.close()
+        await verify()
+        if await world.call(_INSTALL,len(batch.files)) is not True:
             raise ValueError()
     return "本人已在本机确认，文件已交给指定网页。请核对网站接收结果。"

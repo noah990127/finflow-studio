@@ -16,6 +16,15 @@ class CrewDesktopTest {
         return new CrewDesktop.Consent("north",URL,List.of(names),true,"device-A",1L);
     }
 
+    @Test void aGoalUsesOnlyTheConfirmedSiteAndNeverInheritsAnOldGrant() {
+        assertThat(grant("BROWSER_GOAL").plan("找出星云项目延期的原因")).containsExactly("BROWSER_GOAL");
+        assertThatThrownBy(()->grant("BROWSER_GOAL","BROWSER_INTERACT")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->grant("BROWSER_GOAL").plan("查一下 https://else.example.org/weekly"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->grant("BROWSER_GOAL").plan("上传文件并填写表单")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(grant("BROWSER_GOAL","BROWSER_UPLOAD").plan("上传两份文件")).containsExactly("BROWSER_GOAL");
+        assertThat(grant("BROWSER").plan("查看网页")).containsExactly("BROWSER");
+    }
     @Test void grantsAreExplicitBoundedAndNeverInheritedFromTheModel() {
         assertThatThrownBy(()->grant("BROWSER_SUBMIT")).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(()->grant("BROWSER").plan("不要访问网页")).isInstanceOf(IllegalArgumentException.class);

@@ -7,7 +7,7 @@ import type { DesktopDevice } from '../teamops/welink'
 import { browserActions, browserDevice, browserGrant, type BrowserGrant, type ToolGrant } from '../domain/crewBrowser'
 import BrowserTaskControls from './BrowserTaskControls.vue'
 
-const props = defineProps<{ disabled: boolean; tenantId?: string; suggested?: boolean }>()
+const props = defineProps<{ disabled: boolean; tenantId?: string; suggested?: boolean; suggestedPage?: string }>()
 // Undefined means no request. Null means an incomplete choice, which blocks starting the run.
 const grant = defineModel<BrowserGrant | null>()
 const device = shallowRef<ReturnType<typeof browserDevice>>()
@@ -23,9 +23,9 @@ const selection = computed(() => !draft.value.tools.length ? undefined : !device
 }, props.tenantId) ?? null)
 const label = computed(() => {
   if (selection.value === null) return '请补全授权'
-  if (!selection.value) return '仅本次授权'
+  if (!selection.value) return '让 AI 自主完成网页目标'
   const tools = selection.value.tools
-  return tools.map(key => key === 'BROWSER' ? '读取指定页面' : browserActions.find(a => a.key === key)?.name).join('、')
+  return tools.filter(key => key !== 'BROWSER' || !tools.includes('BROWSER_GOAL')).map(key => key === 'BROWSER' ? '读取指定页面' : browserActions.find(a => a.key === key)?.name).join('、')
 })
 watch(selection, next => { grant.value = next })
 watch(() => props.tenantId, () => {
@@ -70,7 +70,7 @@ function toggle(event: Event) {
 </script>
 
 <template>
-  <details ref="details" :open="suggested" @toggle="toggle">
+  <details ref="details" :open="suggested || !!draft.tools.length" @toggle="toggle">
     <summary>本机浏览器 · {{ label }}</summary>
     <p v-if="loading" role="status">正在核对设备和组织…</p>
     <p v-else-if="issue" role="alert">{{ issue }}
@@ -78,10 +78,10 @@ function toggle(event: Event) {
     </p>
     <template v-else-if="device">
       <strong>{{ device.organization }} · {{ device.device }}</strong>
-      <BrowserTaskControls v-model="draft" single :disabled="disabled"/>
+      <BrowserTaskControls v-model="draft" single :disabled="disabled" :suggested-page="suggestedPage"/>
     </template>
   </details>
-  <p v-if="selection">点「开始协作」仅授权本次操作。相关摘录会传给工作台模型并可能写入成果。</p>
+  <p v-if="selection" class="grant">点「开始协作」仅授权本次任务从 <strong>{{ selection.url }}</strong> 开始。工作台模型会收到相关摘录，成果可能引用这些内容。</p>
   <p v-else-if="suggested && !loading && !issue && selection !== null">尚未授权本机浏览器，直接开始不会访问或操作网页。</p>
 </template>
 
@@ -89,6 +89,7 @@ function toggle(event: Event) {
 summary, button { cursor: pointer; min-height: 36px; padding-block: 8px; }
 summary { overflow-wrap: anywhere; }
 strong { display: block; margin-bottom: 8px; overflow-wrap: anywhere; font-weight: 500; }
+.grant strong { display: inline; }
 p { margin: 0; }
 button { color: var(--el-color-primary); border: 0; background: transparent; font: inherit; }
 :is(summary,button):focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }

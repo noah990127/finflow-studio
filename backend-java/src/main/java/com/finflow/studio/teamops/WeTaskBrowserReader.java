@@ -3,6 +3,8 @@ package com.finflow.studio.teamops;
 import com.finflow.studio.assistant.BrowserAuthorizationService;
 import com.finflow.studio.assistant.CrewWebSteps;
 import java.util.function.Consumer;
+import com.finflow.studio.assistant.BrowserGoalPlanner;
+import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.worker.WorkerClient;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,7 +34,11 @@ public class WeTaskBrowserReader {
     private final BrowserAuthorizationService grants;
     private final JdbcTemplate db;
 
-    WeTaskBrowserReader(TeamDevices devices,WorkerClient worker,BrowserAuthorizationService grants,JdbcTemplate db) {
+    private final BrowserGoalPlanner planner;
+
+    WeTaskBrowserReader(TeamDevices devices,WorkerClient worker,BrowserAuthorizationService grants,JdbcTemplate db,
+                        BrowserGoalPlanner planner) {
+        this.planner=planner;
         this.devices=devices;
         this.worker=worker;
         this.grants=grants;
@@ -150,6 +156,78 @@ public class WeTaskBrowserReader {
             return send(operation,request);
         } catch (IllegalStateException unavailable) {
             throw new CrewDesktop.StepFailure(index,steps.size(),steps.get(index));
+        }
+    }
+
+    private static final Set<String> OBSERVATION=Set.of("device","tenant","url","session","tool","operationId",
+            "stepIndex","text","actions","outcome","evidence","files");
+
+    /** The model sees an ephemeral menu. It never receives the WSS payload or a reusable capability. */
+    Page pursue(String tenant,String approvedUrl,String id,String goal,List<String> allowed,CrewDesktop.Consent once,
+                Runnable verify,Consumer<String> progress) {
+        if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current()) || id==null ||
+                !id.matches("[a-zA-Z0-9_-]{1,96}") || goal==null || WeTaskResearch.SENSITIVE.matcher(goal).find()) throw denied();
+        var objective=WebObjective.forTask(goal,allowed);
+        String actor=ActorContext.current(),url=validate(approvedUrl,true);
+        if (url.isBlank() || once!=null && (!tenant.equals(once.tenantId()) || !url.equals(once.url())
+                || !once.tools().equals(allowed))) throw denied();
+        var links=WeTaskResearch.URL.matcher(goal);
+        while (links.find()) if (!url.equals(validate(links.group(),true))) throw denied();
+        verify.run();
+        var selected=device(actor,tenant);
+        if (once!=null) match(selected,once);
+        var eligible=sessions(actor,url);
+        class Channel implements BrowserJourney.Transport {
+            final Set<String> used=new java.util.HashSet<>();
+            String session;
+            void current() {
+                verify.run();
+                if (!actor.equals(ActorContext.current())) throw denied();
+                if (session!=null) requireProof(tenant,url,proof(selected,url,session));
+                else {
+                    var live=device(actor,tenant);
+                    if (!live.id().equals(selected.id()) || live.grants().version()!=selected.grants().version()) throw denied();
+                }
+            }
+            void validateFrame(Map<String,Object> frame,Set<String> keys,int index) {
+                if (!frame.keySet().equals(keys) || !WebObjective.GOAL.equals(frame.get("tool"))
+                        || !id.equals(frame.get("operationId")) || !Integer.valueOf(index).equals(frame.get("stepIndex")))
+                    throw denied();
+                String actual=verifyReply(actor,tenant,url,selected,eligible,frame);
+                if (session!=null && !session.equals(actual)) throw denied();
+                session=actual;
+            }
+            @Override public Map<String,Object> exchange(int index,Map<String,Object> choice) {
+                current();
+                Map<String,Object> base=Map.of("owner",actor,"tenant",tenant,"device",selected.id(),"url",url,
+                        "sessions",eligible,"tool",WebObjective.GOAL,"operationId",id,"stepIndex",index);
+                var prepare=new LinkedHashMap<>(base);
+                prepare.put("permissions",objective.permissions());
+                prepare.put("choice",choice);
+                var pending=send("crew/prepare",prepare);
+                validateFrame(pending,PREPARED,index);
+                if (!(pending.get("nonce") instanceof String nonce) || !nonce.matches("[a-zA-Z0-9_-]{43}") ||
+                        !used.add(nonce)) throw denied();
+                var commit=new LinkedHashMap<>(base);
+                commit.put("nonce",nonce);
+                current();
+                var result=send("crew/complete",commit);
+                current();
+                validateFrame(result,OBSERVATION,index);
+                return result;
+            }
+        }
+        Channel channel=new Channel();
+        boolean done=false;
+        try {
+            var text=new BrowserJourney(planner,objective,tenant,goal,channel::current,progress,channel).run();
+            channel.current();
+            done=true;
+            return new Page(text,proof(selected,url,channel.session));
+        } catch (BrowserJourney.Stop stopped) {
+            throw new CrewDesktop.GoalFailure(stopped);
+        } finally {
+            grants.recordOperation("crew.goal",selected.id()+"\n"+url+"\n"+id,done);
         }
     }
 

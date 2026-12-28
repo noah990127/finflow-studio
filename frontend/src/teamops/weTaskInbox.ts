@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { crewFormat } from '../domain/agentCrewRun.ts'
-import { browserActions, missingBrowserPermission, needsBrowserPage, validBrowserPage, type ToolGrant } from '../domain/crewBrowser.ts'
+import { browserActions, dynamicBrowser, missingBrowserPermission, needsBrowserPage, validBrowserPage, type ToolGrant } from '../domain/crewBrowser.ts'
 export { validBrowserPage } from '../domain/crewBrowser.ts'
 import { inboxHint, type InboxPage } from './personal.ts'
 
@@ -159,9 +159,8 @@ export const readTools = [
   { key: 'MINUTES', name: '会议纪要' },
   { key: 'MAIL', name: '我的 Outlook 邮件' },
   { key: 'WETASK', name: '同项目的其他 WeTask 工单' },
-  { key: 'BROWSER', name: '本机浏览器指定页面' },
 ] as const
-const weTaskTools = [...readTools, ...browserActions]
+const weTaskTools = [...readTools, { key: 'BROWSER', name: '本机浏览器指定页面' }, ...browserActions]
 
 // Unknown codes (including payload text) are never displayed as a source or sent back as grants.
 export function grantedTools(tools?: string[]) {
@@ -190,7 +189,7 @@ export function grantCommand(source: WeTaskSource, grant: ToolGrant): Automation
   if (tools.some(t => missingBrowserPermission(t, tools))) return
   const needsUrl = needsBrowserPage(tools)
   const browserUrl = needsUrl ? grant.browserUrl.trim() : ''
-  if (needsUrl && !validBrowserPage(browserUrl, tools.includes('BROWSER_INTERACT'))) return
+  if (needsUrl && !validBrowserPage(browserUrl, dynamicBrowser(tools))) return
   return { tenantId: source.tenantId, enabled: true, confirmed: true, tools,
     ...(versioned && { grantRevision: source.grantRevision }), ...(browserUrl && { browserUrl }) }
 }

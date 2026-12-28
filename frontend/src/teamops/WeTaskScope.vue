@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../api/client'
-import { needsBrowserPage } from '../domain/crewBrowser'
+import { dynamicBrowser, needsBrowserPage } from '../domain/crewBrowser'
 import BrowserTaskControls from '../components/BrowserTaskControls.vue'
 import { automationChoice, grantCommand, grantedTools, readGrant, readTools, supportsToolGrants,
   type AutomationCommand, type WeTaskSource } from './weTaskInbox'
@@ -72,9 +72,8 @@ async function apply(command?: AutomationCommand) {
         </label>
       </div>
       <p v-if="draft.tools.includes('MINUTES')">仅查你有权查看的已发布纪要。工作台未找到时，可通过已授权的本机 WeLink 助手查询。</p>
-      <p v-if="draft.tools.includes('BROWSER')">上方的页面权限只允许读取。操作动态网页、下载、填写、提交或上传需单独授权。</p>
       <BrowserTaskControls v-model="draft" :disabled="disabled"/>
-      <p v-if="draft.tools.includes('BROWSER_INTERACT')" class="tf-alert">本授权适用于本组织后续工单，其他人也可能填写操作要求。请只授权工作专用页面。仅用一次时，可在工单中手动委派。</p>
+      <p v-if="dynamicBrowser(draft.tools)" class="tf-alert">授权适用于本组织现有及后续工单。工单要求可能由他人填写，请只选工作专用网站。只用一次可改为手动委派。</p>
       <p v-if="!source.automatic">点「开启自动分配」时一起授权。未勾选的资料不会自动读取。</p>
     </details>
     <p v-if="!supported && source.tools?.length" class="tf-alert">请刷新待办以核对资料授权。也可以暂停自动分配，撤销全部资料权限。</p>

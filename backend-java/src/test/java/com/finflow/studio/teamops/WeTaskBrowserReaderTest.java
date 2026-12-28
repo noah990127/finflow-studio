@@ -30,7 +30,8 @@ class WeTaskBrowserReaderTest {
     private final JdbcTemplate db=new JdbcTemplate(new DriverManagerDataSource(
             "jdbc:h2:mem:"+UUID.randomUUID()+";MODE=PostgreSQL;DB_CLOSE_DELAY=-1"));
     private final BrowserAuthorizationService grants=new BrowserAuthorizationService(JdbcClient.create(db),worker,new ObjectMapper());
-    private final WeTaskBrowserReader reader=new WeTaskBrowserReader(devices,worker,grants,db);
+    private final com.finflow.studio.assistant.BrowserGoalPlanner planner=mock(com.finflow.studio.assistant.BrowserGoalPlanner.class);
+    private final WeTaskBrowserReader reader=new WeTaskBrowserReader(devices,worker,grants,db,planner);
 
     @BeforeEach void schema() {
         db.execute("""
@@ -184,6 +185,48 @@ class WeTaskBrowserReaderTest {
         return Map.of("device","desktop","tenant","org","url",PAGE,"operationId","work","session",session,
                 "tool","BROWSER_INTERACT","stepIndex",index,name,content);
     }
+    private Map<String,Object> goalReply(int index,String session,String name,String value) {
+        var frame=new java.util.LinkedHashMap<>(stepReply(index,session,name,value));
+        frame.put("tool","BROWSER_GOAL");
+        return frame;
+    }
+
+    @Test void goalNeverSendsTheTaskOrPageToTheCommitAndCannotMoveBetweenSessions() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        grant("alice","live",PAGE);
+        try(var ignored=ActorContext.bind("alice")) {
+            var answer=goalReply(0,"live","text","项目摘录");
+            answer.putAll(Map.of("evidence","","actions",List.of(),"files",0,"outcome","ok"));
+            when(worker.browser(eq("crew/prepare"),any())).thenReturn(goalReply(0,"live","nonce","e".repeat(43)),
+                    goalReply(1,"","nonce","f".repeat(43)));
+            when(worker.browser(eq("crew/complete"),any())).thenAnswer(call->{
+                Map<String,Object> body=call.getArgument(1);
+                assertThat(body).doesNotContainKeys("task","choice","actions","text","permissions","goal","steps");
+                assertThat(body.toString()).doesNotContain("星云");
+                return answer;
+            });
+            when(planner.choose(any(),any(),any(),any())).thenReturn(new com.finflow.studio.assistant.BrowserGoalPlanner.Pick(0,"","项目摘录"));
+            assertThatThrownBy(()->reader.pursue("org",PAGE,"work","请查星云",List.of("BROWSER_GOAL"),null,()->{},s->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(1)).browser(eq("crew/complete"),any());
+            assertThat(db.queryForObject("select label from browser_authorization_audit",String.class))
+                    .doesNotContain("星云","项目摘录",PAGE);
+        }
+    }
+    @Test void goalRevocationBetweenPrepareAndCommitStopsBeforeInference() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        try(var ignored=ActorContext.bind("alice")) {
+            when(worker.browser(eq("crew/prepare"),any())).thenAnswer(call->{
+                when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(2)));
+                return goalReply(0,"","nonce","a".repeat(43));
+            });
+            assertThatThrownBy(()->reader.pursue("org",PAGE,"work","查星云",List.of("BROWSER_GOAL"),null,()->{},s->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,never()).browser(eq("crew/complete"),any());
+            verify(planner,never()).choose(any(),any(),any(),any());
+        }
+    }
+
     @Test void dynamicStepsStayInOneGrantAndEachCommitNeedsANewChallenge() {
         when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
         grant("alice","live",PAGE);

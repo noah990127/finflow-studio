@@ -200,9 +200,17 @@ public class CrewWorkExecutor {
 
         private List<String> formats() {
             if (work.automationId()!=null) return research.formats(work.automationId());
-            String request=work.browser()==null?run.input()
+            String request=work.browser()==null || work.browser().tools().contains(WebObjective.GOAL) ? run.input()
                     :CrewWebSteps.from(run.input()).map(CrewWebSteps.Plan::business).orElse(run.input());
             return CrewPlan.formatsForWork(work.context(),request);
+        }
+
+        private String browserTask() {
+            // Only a verified assignment may contribute context. Never append other materials or a prior model answer.
+            if (!work.browser().tools().contains(WebObjective.GOAL) || work.context().isBlank() ||
+                    work.target()==null && work.wetaskVersion()==null) return run.input();
+            String requirements=work.context().split(work.wetaskVersion()!=null ? "\n状态　" : "\n截止时间　",2)[0];
+            return run.input()+"\n关联任务要求：\n"+requirements;
         }
 
         private Optional<CrewOutputBrief.Sum> sum() {
@@ -222,7 +230,7 @@ public class CrewWorkExecutor {
                     if (round==0) {
                         prepare();
                         if (work.browser()!=null) {
-                            if (desktopInputs==null) desktopInputs=desktop.collect(work.browser(),run.id(),run.input(),
+                            if (desktopInputs==null) desktopInputs=desktop.collect(work.browser(),run.id(),browserTask(),
                                     this::check,phaseName->checkpoint(w->w.step(phaseName,phaseName)));
                             desktopInputs.addTo(fields);
                         }

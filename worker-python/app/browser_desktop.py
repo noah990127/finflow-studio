@@ -95,7 +95,7 @@ async def session(ws, owner, desktop=None):
                     raise ValueError
                 # Each dynamic interaction is prepared (including local review) and committed separately.
                 # The browser-pool call must outlive the GUI timeout, even when selecting a large file.
-                dynamic = body.get("tool") == "BROWSER_INTERACT"
+                dynamic = body.get("tool") in ("BROWSER_INTERACT", "BROWSER_GOAL")
                 timeout = {CREW_PREPARE: 100 if dynamic else 60, CREW_READ: 35, CREW_COMPLETE: 105}[path]
                 async with asyncio.timeout(timeout):
                     if path==CREW_READ:

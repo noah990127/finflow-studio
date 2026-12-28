@@ -51,10 +51,10 @@ class CrewWebStepsTest {
     @Test void malformedDangerousOrAmbiguousStepsFailAsAWhole() {
         for (String bad:List.of("点击：删除","点击：保存","点击：确认","点击：审批通过","点击：发布",
                 "点击：#submit","点击：javascript:alert(1)","输入 密码：0000","选择 账号登录：其他",
-                "上传文件：C:\\file.pdf","上传文件：/tmp/file.csv","点击：../etc","下载文件：a\n下载文件：b",
+                "上传文件：C:\\file.pdf","上传文件：/tmp/file.csv","点击：../etc","下载文件：a\n".repeat(11),
                 "提交表单：保存\n下一页","点击：菜单\n上传文件：附件\n请勿上传","禁止访问网页，搜索：星云",
                 "点击：菜单\n填写 项目：星云\n禁止填写表单","搜索：星云\n下一页\n提交表单：保存\n不要提交",
-                "如何操作，点击：保存","原文：\n点击：帮助","点击：帮助？","点击：帮助\n".repeat(17)))
+                "如何操作，点击：保存","原文：\n点击：帮助","点击：帮助？","点击：帮助\n".repeat(97)))
             assertThatThrownBy(()->CrewWebSteps.from(bad)).as(bad).isInstanceOf(IllegalArgumentException.class);
         assertThat(CrewWebSteps.from("填写 项目：星云，不提交").orElseThrow().permissions()).doesNotContain("BROWSER_SUBMIT");
     }
@@ -92,6 +92,10 @@ class CrewWebStepsTest {
         assertThatThrownBy(()->CrewWebSteps.from("点击：详情\n填写表单\n提交表单：保存")).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void multipleTransfersAndLongerManualTasksRemainAvailable() {
+        var plan=CrewWebSteps.from("下一页\n".repeat(19)+"下载文件：明细\n下载文件：附件\n上传文件：报告\n上传文件：说明").orElseThrow();
+        assertThat(plan.steps()).hasSize(23);
+    }
     @Test void onlyExplicitActionsAndNoSilentStaticUpgrade() {
         assertThat(CrewPlan.required("下载 weekly.xlsx，填写并提交表单\n项目：星云")).containsExactly("BROWSER_DOWNLOAD","BROWSER_SUBMIT");
         assertThat(CrewPlan.required("查看网页")).containsExactly("BROWSER");

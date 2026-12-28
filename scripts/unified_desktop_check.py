@@ -181,6 +181,19 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
             post("runner/crew/complete",command,status=502)
             post("runner/crew/prepare",dict(dynamic,stepIndex=0,steps=steps),status=502)
             print("PASS desktop JS pagination, live page read, step receipt and replay refusal",flush=True)
+            goal=dict(read,tool="BROWSER_GOAL",url=args.goal_url,operationId=str(uuid4()))
+            verbs=sorted(["click","read","search","next","wait","scroll"])
+            for index,action in enumerate(["start","cancel"]):
+                op=dict(goal,stepIndex=index)
+                packet=dict(op,permissions=verbs,choice=dict(id=action,value=""))
+                challenge=post("runner/crew/prepare",packet)
+                reply=post("runner/crew/complete",dict(op,nonce=challenge["nonce"]))
+                if index==0:
+                    assert "请选择" in reply["text"] and [e["label"] for e in reply["actions"] if e["action"]=="click"]==["星云项目","其他项目"], reply
+                    assert "782" not in str(reply)
+                else:
+                    assert reply["outcome"]=="cancelled"
+            print("PASS goal observation, live controls only, no hidden page content and clean cancellation",flush=True)
             if args.crew_model_port:
                 current,=actor.call(devices)["devices"]
                 grant=dict(tenantId=tenant,deviceId=read["device"],grantVersion=current["grants"]["version"],
@@ -201,6 +214,38 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
                 assert "782" in run["outputs"][-1]
                 assert actor.call(runs,request)["id"]==run["id"]
                 print("PASS authenticated Studio AI member, employee device, live JS navigation, model and Word delivery",flush=True)
+                # No procedure, labels, URLs or expected figure in the user's goal. Only the final
+                # page has the number. Build a fresh session to exclude the prior answer.
+                session=actor.call("/api/assistant/sessions",dict(title="网页目标",projectId=project["id"]),201)
+                runs="/api/assistant/sessions/"+session["id"]+"/crew-runs"
+                request=dict(requestId=str(uuid4()),members=request["members"],
+                             input="查清星云项目本周的总量是多少，给我一份 Word 简报。",
+                             work=dict(browser=dict(grant,tools=["BROWSER_GOAL"],url=args.goal_url)))
+                run=actor.call(runs,request)
+                stop=time.monotonic()+210
+                while run["status"]=="RUNNING" and time.monotonic()<stop:
+                    time.sleep(.6)
+                    run=actor.call(runs+"/"+run["id"])
+                assert run["status"]=="SUCCEEDED", (run["status"],run.get("error"),run["work"]["log"])
+                assert run["work"]["output"]["format"]=="docx" and "782" in run["outputs"][-1]
+                assert sum("打开相关内容" in line for line in run["work"]["log"])>=2
+                assert actor.call(runs,request)["id"]==run["id"]
+                print("PASS goal only, tool-free workspace planner, live choices, verified figure and Word delivery",flush=True)
+                session=actor.call("/api/assistant/sessions",dict(title="下载资料",projectId=project["id"]),201)
+                runs="/api/assistant/sessions/"+session["id"]+"/crew-runs"
+                request=dict(requestId=str(uuid4()),members=request["members"],
+                             input="下载星云项目的两份资料，分别是进度表和风险清单，核对后给我一份简报。",
+                             work=dict(browser=dict(grant,tools=["BROWSER_GOAL","BROWSER_DOWNLOAD"],url=args.library_url)))
+                run=actor.call(runs,request)
+                stop=time.monotonic()+210
+                while run["status"]=="RUNNING" and time.monotonic()<stop:
+                    time.sleep(.6)
+                    run=actor.call(runs+"/"+run["id"])
+                assert run["status"]=="SUCCEEDED", (run["status"],run.get("error"),run["work"]["log"])
+                files=[file.read_bytes() for file in (desk.home/"Downloads/Databuddy").glob("*.csv")]
+                assert len(files)==3 and b"category,total\nprogress,468\n" in files and b"category,total\nrisks,215\n" in files
+                assert sum("下载文件" in line for line in run["work"]["log"])==2
+                print("PASS result-only file request, workspace model selected two different links, both bytes verified",flush=True)
         yield
         actor.call(path+"/revoke",dict(confirmed=True))
         assert not manage()["paired"]

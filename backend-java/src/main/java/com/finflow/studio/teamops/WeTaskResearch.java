@@ -2,6 +2,7 @@ package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.CrewPlan;
 import com.finflow.studio.assistant.CrewWebSteps;
+import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.assistant.WeTaskCrewRouter;
 import com.finflow.studio.auth.ActorContext;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -93,6 +94,11 @@ public class WeTaskResearch {
                 """,job.member(),actor(),job.memberVersion()).isEmpty()) throw denied();
         var item=inbox.requireCurrent(job.tenant(),job.project(),job.ticket());
         if (!guard.requirements(item).equals(job.requirements()) || !WeTaskAutomationGuard.eligible(item)) throw denied();
+        if (WebObjective.GOAL.equals(tool)) {
+            String task=item.title()+"\n"+Objects.toString(item.description(),"");
+            if (!WebObjective.applicable(task,grant.names())) throw denied();
+            WebObjective.forTask(task,grant.names());
+        }
         if (CrewWebSteps.INTERACT.equals(tool)) {
             var plan=CrewWebSteps.from(item.title()+"\n"+Objects.toString(item.description(),"")).orElseThrow(TeamDirectory::denied);
             if (!grant.names().containsAll(plan.permissions())) throw denied();
@@ -112,8 +118,14 @@ public class WeTaskResearch {
         List<String> explicit;
         String keyword;
         try {
-            explicit=CrewPlan.required(text);
-            keyword=CrewPlan.keyword(item.title(),item.description());
+            boolean goal=names.contains(WebObjective.GOAL);
+            if (goal) {
+                if (names.stream().filter(CrewPlan::browser).count()!=1 || !WebObjective.applicable(text,grants.names()))
+                    throw new Incomplete("请确认工单需要在指定网站上处理。");
+                WebObjective.forTask(text,grants.names());
+            }
+            explicit=CrewPlan.sources(text,List.of(),goal);
+            keyword=CrewPlan.keyword(item.title(),item.description(),goal);
             if (names.contains(CrewWebSteps.INTERACT)) {
                 if (names.stream().filter(CrewPlan::browser).count()!=1 || !explicit.contains(CrewWebSteps.INTERACT))
                     throw new Incomplete("请核对动态网页步骤和本机权限。");
@@ -135,12 +147,12 @@ public class WeTaskResearch {
                     throw new Incomplete("请在工单中明确写出要执行的网页操作。");
                 if ("BROWSER_DOWNLOAD".equals(kind) && !URL.matcher(text).find() && !NAMED_DOWNLOAD.matcher(text).find())
                     throw new Incomplete("自动下载需要在工单中写明文件名或已授权的页面地址。");
-                if (grants.url().contains("#") && !CrewWebSteps.INTERACT.equals(kind))
+                if (grants.url().contains("#") && !WebObjective.usesTab(List.of(kind)))
                     throw new Incomplete("授权地址含有 #/ 路由，请写明动态网页操作。");
                 var links=URL.matcher(text);
                 while (links.find()) {
                     try {
-                        if (!grants.url().equals(WeTaskBrowserReader.validate(links.group(),CrewWebSteps.INTERACT.equals(kind))))
+                        if (!grants.url().equals(WeTaskBrowserReader.validate(links.group(),WebObjective.usesTab(List.of(kind)))))
                             throw new Incomplete("工单中的地址与授权页面不同，请人工核对。");
                     } catch (IllegalArgumentException invalid) {
                         throw new Incomplete("该网址不符合本机授权要求，请人工核对。");
@@ -158,7 +170,7 @@ public class WeTaskResearch {
                     insert into team_wetask_material(id,job_id,tenant_id,kind,state,keyword,excerpt,proof,expires_at)
                     values(?,?,?,?,?,?,?,?,?)
                     """,uuid(),id,item.tenantId(),CrewPlan.encodeTools(List.of(kind)),found==null?"WAITING":"READY",CrewPlan.browser(kind)?"":keyword,
-                    excerpt,found==null?"":found.proof(),time(Instant.now().plusSeconds(600)));
+                    excerpt,found==null?"":found.proof(),time(Instant.now().plusSeconds(WebObjective.GOAL.equals(kind)?1800:600)));
         }
     }
 
@@ -216,7 +228,7 @@ public class WeTaskResearch {
         if (pending.stream().anyMatch(e->!CrewPlan.browser(e.kind()))) return false;
         var entry=pending.getFirst();
         String tool=entry.kind();
-        boolean dynamic=CrewWebSteps.INTERACT.equals(tool);
+        boolean dynamic=WebObjective.usesTab(List.of(tool));
         if (dynamic && lease==null) throw denied();
         boolean submit="BROWSER_SUBMIT".equals(tool);
         boolean once=submit || dynamic;
@@ -252,16 +264,18 @@ public class WeTaskResearch {
         try {
             String instruction=current.title()+"\n"+Objects.toString(current.description(),"");
             if (dynamic) {
-                answer=browser.interact(tenant,grant.url(),id,instruction,grant.names(),null,verify,
-                        message->{
+                java.util.function.Consumer<String> progress=message->{
                             verify.run();
                             if (db.update("update team_wetask_auto_job set reason=? where id=? and state='GATHERING' and lease_id=?",
                                     message,id,lease)!=1) throw denied();
-                        });
+                        };
+                answer=WebObjective.GOAL.equals(tool)
+                        ? browser.pursue(tenant,grant.url(),id,instruction,grant.names(),null,verify,progress)
+                        : browser.interact(tenant,grant.url(),id,instruction,grant.names(),null,verify,progress);
             } else answer="BROWSER".equals(tool) ? browser.readWithProof(tenant,grant.url(),verify)
                     : browser.actWithProof(tenant,grant.url(),tool,id,instruction,verify);
         } catch (IllegalStateException | IllegalArgumentException unavailable) {
-            if (unavailable instanceof CrewDesktop.StepFailure) throw new Incomplete(unavailable.getMessage());
+            if (unavailable instanceof CrewDesktop.StepFailure || unavailable instanceof CrewDesktop.GoalFailure) throw new Incomplete(unavailable.getMessage());
             if (dynamic) throw new Incomplete("网页步骤未全部完成，请核对本机窗口、控件名称与网站记录。不会自动重放。");
             throw new Incomplete(submit?"未确认提交成功，请核对网站记录。为防重复，不会再次提交。":
                     CrewPlan.label(tool)+"未完成，请核对助手、页面、任务要求与授权。");
@@ -270,6 +284,10 @@ public class WeTaskResearch {
         if (db.update("""
                 update team_wetask_material set state='READY',excerpt=?,proof=? where id=? and state='READING'
                 """,minimize(tenant,answer.text()),answer.proof(),entry.id())!=1) throw denied();
+        // Reserve time for navigation without extending the lifetime of the captured excerpt or other sources.
+        if (WebObjective.GOAL.equals(tool))
+            db.update("update team_wetask_material set expires_at=? where id=? and state='READY'",
+                    time(Instant.now().plusSeconds(600)),entry.id());
         return pending.size()==1;
     }
 

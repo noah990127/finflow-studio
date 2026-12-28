@@ -33,6 +33,12 @@ class LocalPage(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.send_response(200)
+        if self.path in ("/progress.csv","/risks.csv"):
+            self.send_header("Content-Type","text/csv")
+            self.end_headers()
+            self.wfile.write(b"category,total\nprogress,468\n" if self.path=="/progress.csv"
+                             else b"category,total\nrisks,215\n")
+            return
         if self.path=="/weekly.csv":
             self.send_header("Content-Type","text/csv")
             self.end_headers()
@@ -40,6 +46,16 @@ class LocalPage(http.server.BaseHTTPRequestHandler):
             return
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.end_headers()
+        if self.path=="/library":
+            self.wfile.write("""<!doctype html><title>项目门户</title><main><h1>星云项目本周资料</h1>
+                <a href="/progress.csv">下载进度表</a><a href="/risks.csv">下载风险清单</a></main>""".encode())
+            return
+        if self.path=="/portal":
+            self.wfile.write("""<!doctype html><title>项目门户</title><main><h1>请选择要核对的项目</h1>
+                <button onclick="document.querySelector('main').innerHTML='<h1>星云项目</h1><button onclick=&quot;show()&quot;>本周进展详情</button>'">星云项目</button>
+                <button onclick="this.remove()">其他项目</button></main>
+                <script>function show(){document.querySelector('main').innerHTML='<h1>星云项目本周总量 782</h1>'}</script>""".encode())
+            return
         self.wfile.write(b"""<!doctype html><title>Desktop attendance</title>
         <button onclick="document.querySelector('h1').textContent='Checked in'">Check in</button>
         <h1>Welcome</h1>""")
@@ -129,8 +145,11 @@ def verify(root,args,stack):
             threading.Thread(target=reports.serve_forever,daemon=True).start()
             stack.callback(reports.shutdown)
             args.crew_url=f"https://reports.localhost:{reports.server_port}/weekly"
+            args.goal_url=f"https://reports.localhost:{reports.server_port}/portal"
+            args.library_url=f"https://reports.localhost:{reports.server_port}/library"
             env["BROWSER_SITES_JSON"]=json.dumps({**json.loads(env["BROWSER_SITES_JSON"]),
-                                                   "weekly":{"url":args.crew_url}})
+                                                   "weekly":{"url":args.crew_url},"portal":{"url":args.goal_url},
+                                                   "library":{"url":args.library_url}})
         def post(path,data,owner="organizer",status=200):
             r=service.post("/desktop-route/"+path,json=data,headers={
                 "X-Finflow-Owner":owner,"Authorization":"Bearer "+token})

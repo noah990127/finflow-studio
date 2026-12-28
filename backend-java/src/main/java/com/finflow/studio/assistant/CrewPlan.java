@@ -9,7 +9,7 @@ public final class CrewPlan {
     private CrewPlan() {}
     public static final Set<String> FORMATS=Set.of("docx","pdf","xlsx","pptx");
     public static final List<String> TOOLS=List.of("MINUTES","MAIL","WETASK","BROWSER",
-            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD);
+            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD,WebObjective.GOAL);
     // Keep file types separate from content descriptions. A PDF 汇报材料 is still just a PDF.
     private static final Pattern FORMAT=Pattern.compile(
             "(?<![a-z0-9])(?:(xlsx?|excel|spreadsheet)|(pptx?|powerpoint)|(word|docx?)|(pdf))(?![a-z0-9])"
@@ -171,6 +171,7 @@ public final class CrewPlan {
     // Keep the original VARCHAR(64) grants readable during upgrades, without altering a live column.
     public static String encodeTools(Collection<String> tools) {
         return String.join(",",tools.stream().map(s->switch (s) {
+            case WebObjective.GOAL -> "G";
             case CrewWebSteps.INTERACT -> "B_I";
             case CrewWebSteps.UPLOAD -> "B_U";
             default -> s.replace("BROWSER_","B_");
@@ -180,6 +181,7 @@ public final class CrewPlan {
     public static List<String> decodeTools(String stored) {
         return stored==null || stored.isBlank()?List.of():Arrays.stream(stored.split(","))
                 .map(s->switch (s) {
+                    case "G" -> WebObjective.GOAL;
                     case "B_I" -> CrewWebSteps.INTERACT;
                     case "B_U" -> CrewWebSteps.UPLOAD;
                     default -> s.startsWith("B_")?"BROWSER_"+s.substring(2):s;
@@ -204,6 +206,7 @@ public final class CrewPlan {
             case "MAIL" -> "Outlook 邮件";
             case "WETASK" -> "相关 WeTask 工单";
             case "BROWSER" -> "本机网页";
+            case WebObjective.GOAL -> "自主完成网页目标";
             case CrewWebSteps.INTERACT -> "本机动态网页操作";
             case CrewWebSteps.UPLOAD -> "本机选择并确认上传";
             case "BROWSER_DOWNLOAD" -> "本机下载资料";
@@ -227,6 +230,25 @@ public final class CrewPlan {
     }
 
     public static List<String> sources(String request,List<String> recommended) {
+        return sources(request,recommended,false);
+    }
+
+    public static List<String> sources(String request,List<String> recommended,boolean goal) {
+        if (goal) {
+            // Labels such as “邮件归档” and the word 项目 on a portal are not a request to
+            // query an employee's other accounts. Only explicit, separate source instructions qualify.
+            String business=QUOTES.matcher(withoutLinks(request)).replaceAll(" ");
+            var tools=new ArrayList<String>();
+            for (String part:business.split("[，,。；;\\n]")) {
+                if (mentions(part,NEGATIVE)) continue;
+                String consult="(?:结合|参考|另查|同时查|对照|根据|以及|再查|并查|比对|compare|using|consult)\\s*(?:本人|我的|相关|上周|本周|最新|已发布的|的|\\s){0,5}";
+                if (mentions(part,consult+"(?:WeLink\\s*)?(?:会议纪要|会议记录|周会纪要|meeting minutes)")) tools.add("MINUTES");
+                if (mentions(part,consult+"(?:邮箱|邮件|Outlook|e-?mail)")) tools.add("MAIL");
+                if (mentions(part,consult+"(?:WeTask|关联工单|同项目工单)")) tools.add("WETASK");
+            }
+            tools.add(WebObjective.GOAL);
+            return tools.stream().distinct().toList();
+        }
         // Form values and search terms are data, not connector queries. A model cannot
         // reinterpret a UI label such as “邮件” as permission to read an employee's mailbox.
         var dynamic=CrewWebSteps.from(request);
@@ -336,8 +358,12 @@ public final class CrewPlan {
     }
 
     public static String keyword(String title,String description) {
+        return keyword(title,description,false);
+    }
+
+    public static String keyword(String title,String description,boolean goal) {
         String text=title+"\n"+Objects.toString(description,"");
-        var dynamic=CrewWebSteps.from(text);
+        var dynamic=goal ? Optional.<CrewWebSteps.Plan>empty() : CrewWebSteps.from(text);
         if (dynamic.isPresent()) {
             text=dynamic.get().business();
             title=text.split("，",2)[0];

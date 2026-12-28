@@ -284,6 +284,8 @@ class CrewActions:
         self.jobs={}
         from .crew_dynamic import Interaction
         self.dynamic=Interaction(desktop,browsers,self.jobs)
+        from .crew_goal import Goal
+        self.goal=Goal(desktop,browsers,self.jobs)
 
     def _later(self, stack, delay, page=None):
         async def expire():
@@ -306,6 +308,7 @@ class CrewActions:
         return task
 
     async def close(self):
+        await self.goal.close()
         await self.dynamic.close()
         jobs=self.jobs.copy()
         for job in jobs:
@@ -319,6 +322,12 @@ class CrewActions:
             self.pending=None
 
     async def prepare(self, body):
+        if body.get("tool")=="BROWSER_GOAL":
+            if self.pending or self.dynamic.active:
+                raise ValueError()
+            return await self.goal.prepare(body)
+        if self.goal.active:
+            raise ValueError()
         if body.get("tool")=="BROWSER_INTERACT":
             if self.pending:
                 raise ValueError()
@@ -383,6 +392,8 @@ class CrewActions:
         return await page.evaluate(_FORM,{"url":body["url"]})==plan
 
     async def complete(self, command):
+        if command.get("tool")=="BROWSER_GOAL" or self.goal.active:
+            return await self.goal.complete(command)
         if command.get("tool")=="BROWSER_INTERACT" or self.dynamic.active:
             return await self.dynamic.complete(command)
         if self.pending is None:
