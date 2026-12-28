@@ -1,5 +1,5 @@
-from io import BytesIO
-from pathlib import Path, PureWindowsPath
+import json
+from pathlib import Path
 import runpy
 import tempfile
 import unittest
@@ -41,60 +41,73 @@ class WindowsInstallerTest(unittest.TestCase):
                 build["unpack"](path,root/"out")
             self.assertFalse((root/"outside").exists())
 
-    def test_lite_uses_only_pinned_runtime_dependencies(self):
-        full = build["requirements"](False).splitlines()
-        lite = build["requirements"](True).splitlines()
-        self.assertEqual(full, (build["FILES"]/"requirements.lock").read_text().splitlines())
-        self.assertTrue(set(lite) < set(full))
-        self.assertEqual({p.split("==")[0] for p in set(full)-set(lite)}, build["GMAIL_ONLY"])
-        names = {p.split("==")[0] for p in lite}
-        self.assertTrue({"playwright","browser-use","fastapi","websockets","pillow","cryptography"} <= names)
-        self.assertNotIn("google-api-python-client", names)
-        with zipfile.ZipFile(BytesIO(build["PACKAGE"]["browser_bundle"]()["runtime.pyz"])) as z:
-            self.assertIn("app/browser_agent/installed_chrome.py", z.namelist())
+    def test_offline_runtime_pins_chromium_and_installs_the_whole_lock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            root = cache/"payload"
+            with zipfile.ZipFile(cache/"python.zip","w") as z:
+                for name in ("python.exe","python313.dll","python313.zip"):
+                    z.writestr(name,name)
+            with zipfile.ZipFile(cache/"chromium.zip","w") as z:
+                for name in ("chrome.exe","chrome.dll","chrome_elf.dll"):
+                    z.writestr(f"ungoogled-chromium_{build['CHROMIUM']}_windows_x64/{name}",name)
+            assets = {name:(url,build["sha"](cache/name)) for name,(url,_) in build["ASSETS"].items()}
 
-    def test_only_lite_exe_can_accompany_full(self):
+            def install(command,check):
+                self.assertTrue(check)
+                self.assertIn("--no-index",command)
+                self.assertIn("--require-hashes",command)
+                self.assertEqual(Path(command[command.index("-r")+1]).read_bytes(),
+                                 (build["FILES"]/"requirements.lock").read_bytes())
+                libs = Path(command[command.index("--target")+1])
+                for package in ("browser_use","a2a","pypdf","fastapi","win32","websockets","googleapiclient"):
+                    (libs/package).mkdir(parents=True)
+                for name in ("playwright/driver/node.exe","pydantic_core/_pydantic_core.cp313-win_amd64.pyd"):
+                    (libs/name).parent.mkdir(parents=True)
+                    (libs/name).touch()
+
+            with patch.dict(build["ASSETS"],assets),patch("subprocess.run",side_effect=install) as pip:
+                digest = build["runtime"](root,cache,True)
+            pip.assert_called_once()
+            self.assertEqual(digest,build["sha"](root/"runtime.json"))
+            summary = json.loads((root/"runtime.json").read_bytes())
+            for name in ("chromium/chrome.exe","chromium/chrome.dll","chromium/chrome_elf.dll","python/python.exe"):
+                self.assertEqual(summary[name],build["sha"](root/name))
+            with zipfile.ZipFile(root/"runtime.pyz") as z:
+                self.assertIn("app/browser_desktop.py",z.namelist())
+                self.assertNotIn("app/browser_agent/installed_chrome.py",z.namelist())
+
+    def test_build_publishes_one_installer_and_refuses_a_mixed_directory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            def publish(*names):
-                lines = []
-                for name in names:
-                    path = root/name
-                    path.write_bytes(b"MZ"+name.encode())
-                    lines.append(f"{build['sha'](path)}  {name}\n")
-                (root/"SHA256SUMS").write_text("".join(lines))
-                site["check_packages"](root)
-            lite = build["LITE_NAME"]
-            publish(lite)
-            publish(lite,build["NAME"])
-            for invalid in (lite, lite.replace("exe","zip"), lite.replace("windows","linux")):
-                with self.assertRaises(site["Invalid"]):
-                    publish(lite, build["NAME"], invalid)
+            output = root/"dist"
+            args = ["build","--offline","--cache",str(root/"cache"),"--output",str(output)]
 
-    def test_chrome_lookup_rejects_path_overrides_and_unsigned_browsers(self):
-        module = runpy.run_path(str(ROOT/"worker-python/app/browser_agent/installed_chrome.py"))
-        resolve = module["resolve_chrome"]
-        # Only the path selection policy is portable. Signature verification
-        # and launch are covered by the Windows acceptance script.
-        roots = [PureWindowsPath("C:/Program Files"), PureWindowsPath("C:/Program Files (x86)"),
-                 PureWindowsPath("C:/Users/test/AppData/Local")]
-        candidates = [base/"Google/Chrome/Application/chrome.exe" for base in roots]
-        mapping = dict(zip(module["FOLDERS"], roots))
-        trusted = set()
-        with (patch.dict("os.environ", {"PATH":"C:/Temp", "BROWSER_EXECUTABLE_PATH":"C:/Temp/chrome.exe"}),
-              patch.dict(resolve.__globals__, {"_known_folder":mapping.get, "_trusted_chrome":trusted.__contains__}),
-              patch("sys.platform","win32"),
-              patch.object(PureWindowsPath,"is_file",lambda path:True,create=True),
-              patch.object(PureWindowsPath,"resolve",lambda path,strict:path,create=True)):
-            with self.assertRaises(FileNotFoundError):
-                resolve()
-            trusted.add(candidates[-1])
-            self.assertEqual(resolve(), candidates[-1])
-            trusted.add(candidates[0])
-            self.assertEqual(resolve(), candidates[0])
+            def installer(stage,options):
+                path = stage.parent/"databuddy-local-agent-windows-amd64.exe"
+                path.write_bytes(b"MZstandard")
+                return path
+
+            with (patch("sys.argv",args), patch.dict("os.environ",{}),
+                  patch("sys.stderr"),patch("builtins.print"),
+                  patch.dict(build["main"].__globals__,{"build":installer})):
+                build["main"]()
+                site["check_packages"](output)
+                self.assertEqual({p.name for p in output.iterdir()},{build["NAME"],"SHA256SUMS"})
+                extra = output/"databuddy-local-agent-windows-amd64-lite.exe"
+                extra.write_bytes(b"MZold")
+                with self.assertRaises(SystemExit):
+                    build["main"]()
+                with self.assertRaises(site["Invalid"]):
+                    site["check_packages"](output)
+                with (output/"SHA256SUMS").open("a") as manifest:
+                    manifest.write(f"{build['sha'](extra)}  {extra.name}\n")
+                with self.assertRaises(site["Invalid"]):
+                    site["check_packages"](output)
 
     def test_wheels_are_fully_pinned(self):
         lock=(build["FILES"]/"requirements.lock").read_text().splitlines()
+        self.assertTrue(any(line.startswith("google-api-python-client==") for line in lock))
         self.assertTrue(any(line.startswith("browser-use==0.13.14 ") for line in lock))
         for line in lock:
             self.assertRegex(line,r"^[a-z0-9-]+==[A-Za-z0-9.+]+ --hash=sha256:[0-9a-f]{64}$")

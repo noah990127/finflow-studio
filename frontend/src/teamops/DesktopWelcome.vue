@@ -15,7 +15,7 @@ const props = defineProps<{ actor: string }>()
 const teams = ref<Tenant[]>([])
 const tenant = ref('')
 const team = computed(() => teams.value.find(t => t.id === tenant.value))
-const packages = shallowRef<ReturnType<typeof packageLinks>>([])
+const installer = shallowRef<ReturnType<typeof packageLinks>[number]>()
 const title = {
   hidden: '', install: '连接桌面助手', offline: '还没连上这台电脑', ready: '已找到桌面助手',
   waiting: '正在等待助手启动', pairing: '正在连接这台电脑', confirm: '核对设备和权限',
@@ -88,7 +88,7 @@ async function detect(explicit = false, requested = '') {
     key = preference
     teams.value = list
     tenant.value = id
-    packages.value = packageLinks(id, released.items).filter(item => 'installer' in item)
+    installer.value = packageLinks(id, released.items).find(item => 'installer' in item)
     const remembered = selectedDesktop(items, read(key))
     const local = await probe()
     const blocked = !local && await detectionBlocked()
@@ -126,7 +126,7 @@ async function detect(explicit = false, requested = '') {
     else if (!explicit && remembered?.online) hide()
     else if (blocked) phase.value = 'blocked'
     else if (remembered || items.some(item => item.state !== 'REVOKED')) phase.value = 'offline'
-    else if (explicit || packages.value.length) phase.value = 'install'
+    else if (explicit || installer.value) phase.value = 'install'
   } catch (e) { if (!stale(n) && explicit) fail(e) }
   finally { if (!stale(n)) busy.value = false }
 }
@@ -239,22 +239,22 @@ onBeforeUnmount(() => {
         <p v-if="phase === 'install'">用本机 WeLink 查会议，或让 AI 在这台电脑上操作网页。只处理团队任务可以跳过。</p>
         <p v-else>助手可能已暂停，或浏览器未允许访问本地网络。已安装时直接打开即可。</p>
         <div class="actions">
-          <a v-if="phase === 'offline' || !packages.length" class="primary" href="databuddy-assistant://open/" @click="waitForInstall">打开本机助手</a>
-          <a v-else class="primary" :href="packages[0].href" download @click="waitForInstall"><Download :size="16"/>下载并连接</a>
+          <a v-if="phase === 'offline' || !installer" class="primary" href="databuddy-assistant://open/" @click="waitForInstall">打开本机助手</a>
+          <a v-else class="primary" :href="installer.href" download @click="waitForInstall"><Download :size="16"/>下载并连接</a>
           <button @click="dismiss">稍后再说</button>
         </div>
         <div class="actions">
-          <a v-if="phase === 'install' && packages.length" href="databuddy-assistant://open/" @click="waitForInstall">已安装，打开助手</a>
+          <a v-if="phase === 'install' && installer" href="databuddy-assistant://open/" @click="waitForInstall">已安装，打开助手</a>
           <details>
             <summary>更多方式</summary>
             <div class="actions">
-              <a v-for="pkg in packages.slice(phase === 'install' ? 1 : 0)" :key="pkg.href" :href="pkg.href" download @click="waitForInstall">{{ pkg.target.endsWith('lite') ? '下载轻量版' : '下载完整版' }}</a>
+              <a v-if="phase === 'offline' && installer" :href="installer.href" download @click="waitForInstall">下载 {{ installer.label }}</a>
               <button :disabled="busy" @click="detect(true, tenant)">重新检测</button>
               <a :href="manual" @click="hide">手动连接</a>
             </div>
           </details>
         </div>
-        <p v-if="packages[0]?.target.endsWith('lite')" class="ux-caption">默认下载轻量版。没有 Chrome 请在「更多方式」选完整版。</p>
+        <p v-if="phase === 'install' && installer" class="ux-caption">Windows x64 安装包内置 Python 和独立浏览器。</p>
       </template>
       <template v-else-if="phase === 'ready' && offer">
         <p>助手已启动，点击连接后自动配对，无需复制配对码。</p>

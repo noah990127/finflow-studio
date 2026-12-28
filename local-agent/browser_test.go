@@ -17,7 +17,7 @@ func TestBrowserCredentialAndRuntime(t *testing.T) {
 	t.Setenv("BROWSER_AGENT_TOKEN", "never-inherit")
 	t.Setenv("WELINK_TOKEN", "never-inherit")
 	t.Setenv("PYTHONPATH", "never-inherit")
-	if strings.Contains(strings.Join(browserEnv(), "\n"), "never-inherit") {
+	if strings.Contains(strings.Join(browserEnv(""), "\n"), "never-inherit") {
 		t.Fatal("unsafe environment")
 	}
 	old := browserSHA256

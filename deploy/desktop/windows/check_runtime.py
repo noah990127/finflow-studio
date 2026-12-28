@@ -21,17 +21,12 @@ def main():
         return 2
     browser_path = root/"chromium/chrome.exe"
     args = sys.argv[1:]
-    if args[:1] == ["--installer"]:
+    if len(args) == 2 and args[0] == "--installer":
         with open(args[1], "rb") as installer:
             (root/"installed.sha256").write_bytes(hashlib.file_digest(installer, "sha256").hexdigest().encode())
-        args = args[2:]
-    if args == ["--lite"]:
-        from app.browser_agent.installed_chrome import resolve_chrome
-        try:
-            browser_path = resolve_chrome()
-        except FileNotFoundError:
-            return 4
     elif args:
+        return 1
+    if not browser_path.is_file():
         return 1
     os.environ["BROWSER_EXECUTABLE_PATH"] = str(browser_path)
     with tempfile.TemporaryDirectory() as work:

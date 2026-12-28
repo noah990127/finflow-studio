@@ -61,7 +61,7 @@ func (d *device) browserKey() string {
 }
 
 // Never inherit arbitrary credentials, PYTHONPATH or service settings.
-func browserEnv() []string {
+func browserEnv(runtimeDir string) []string {
 	env := []string{}
 	for _, key := range strings.Fields(`PATH HOME USER USERNAME LANG LC_ALL SYSTEMROOT WINDIR USERPROFILE
         APPDATA LOCALAPPDATA TEMP TMP TMPDIR XDG_CONFIG_HOME XDG_RUNTIME_DIR DISPLAY XAUTHORITY
@@ -76,10 +76,8 @@ func browserEnv() []string {
 		}
 	}
 	if embeddedManifest != "" {
-		env = append(env, "PLAYWRIGHT_BROWSERS_PATH=0")
-		if systemChrome == "1" {
-			env = append(env, "DATABUDDY_SYSTEM_CHROME=1")
-		}
+		env = append(env, "PLAYWRIGHT_BROWSERS_PATH=0",
+			"BROWSER_EXECUTABLE_PATH="+filepath.Join(runtimeDir, "chromium", "chrome.exe"))
 	}
 	return env
 }
@@ -125,10 +123,7 @@ func (b *browserChild) sync(w *worker, enabled bool) {
 	cmd := exec.Command(python, "-I", "-B", archive)
 	hideBrowserConsole(cmd)
 	cmd.Dir = filepath.Dir(archive)
-	cmd.Env = browserEnv()
-	if embeddedManifest != "" && systemChrome != "1" {
-		cmd.Env = append(cmd.Env, "BROWSER_EXECUTABLE_PATH="+filepath.Join(cmd.Dir, "chromium", "chrome.exe"))
-	}
+	cmd.Env = browserEnv(cmd.Dir)
 	pipe, err := cmd.StdinPipe()
 	if err != nil {
 		return

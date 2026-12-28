@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build portable workstation ZIPs and SHA-256 manifest, optionally signing both Windows EXEs."""
+"""Build portable workstation ZIPs and SHA-256 manifest, optionally signing the Windows helpers."""
 import argparse
 import hashlib
 import io
@@ -100,7 +100,7 @@ def browser_bundle():
                ("desktop-browser-requirements.txt","browser-agent-requirements.txt")}}
 
 
-def build(directory, target, version, windows_signer=None, studio=None, embedded=None, lite=False, enterprise=None, update=None):
+def build(directory, target, version, windows_signer=None, studio=None, embedded=None, *, enterprise=None, update=None):
     system, arch = target.split("-")
     env = dict(os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
                GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local")
@@ -111,7 +111,7 @@ def build(directory, target, version, windows_signer=None, studio=None, embedded
     if embedded:
         flags += f" -X main.embeddedManifest={embedded}"
     if update:
-        if not enterprise or not re.fullmatch(r"db1-[0-9a-f]{64}-[1-9][0-9]{18}-(lite|full)", update):
+        if not enterprise or not re.fullmatch(r"db1-[0-9a-f]{64}-[1-9][0-9]{18}-full", update):
             raise ValueError("Invalid enterprise update stamp")
         flags += " -X main.updateStamp="+update
     if enterprise:
@@ -119,10 +119,6 @@ def build(directory, target, version, windows_signer=None, studio=None, embedded
                 and re.fullmatch(r"[0-9a-f]{64}", enterprise)):
             raise ValueError("Enterprise desktop requires a signed embedded Windows runtime")
         flags += " -X main.enterpriseDigest="+enterprise
-    if lite:
-        if system != "windows" or not embedded:
-            raise ValueError("Lite requires an embedded Windows runtime")
-        flags += " -X main.systemChrome=1"
     files = browser_bundle()
     flags += " -X main.browserSHA256="+hashlib.sha256(files["runtime.pyz"]).hexdigest()
     if system != "windows":

@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 class TeamDevicePackages {
     private static final int MAX_SIZE=16*1024*1024;
     private static final Pattern LINE=Pattern.compile(
-            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64)|windows-amd64-lite)\\.(zip|exe)");
+            "([0-9a-f]{64})  databuddy-local-agent-((?:windows|linux|darwin)-(?:amd64|arm64))\\.(zip|exe)");
     record Item(String target,String sha256,String format) {
         String name() {return "databuddy-local-agent-"+target+"."+format;}
     }
@@ -40,8 +40,7 @@ class TeamDevicePackages {
             var m=LINE.matcher(line);
             if (!m.matches() || !targets.add(m.group(2))) throw error();
             var item=new Item(m.group(2),m.group(1),m.group(3));
-            if (item.target().equals("windows-amd64-lite") ? !item.format().equals("exe")
-                    : item.format().equals("exe") && !item.target().equals("windows-amd64")) throw error();
+            if (item.format().equals("exe") && !item.target().equals("windows-amd64")) throw error();
             files.put(item,null);
         }
         if (files.isEmpty()) throw error();
@@ -112,7 +111,7 @@ class TeamDevicePackages {
     }
     // Only the immutable Windows installer snapshot is available to paired devices.
     ResponseEntity<?> update(String target,String expected) throws java.io.IOException {
-        if (!"windows-amd64".equals(target) && !"windows-amd64-lite".equals(target))
+        if (!"windows-amd64".equals(target))
             return ResponseEntity.badRequest().build();
         for (var entry:files.entrySet()) {
             var item=entry.getKey();

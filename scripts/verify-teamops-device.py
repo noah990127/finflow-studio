@@ -85,17 +85,15 @@ def check_packages(page, drawer, origin, path, packages):
     other = drawer.get_by_text("其他系统", exact=True)
     if other.count():
         other.click()
-    if {"windows-amd64-lite","windows-amd64"} <= {i["target"] for i in items if i.get("format")=="exe"}:
-        lite = drawer.get_by_role("link", name="下载 Windows x64 轻量版")
-        full = drawer.get_by_role("link", name="下载 Windows x64 完整版")
+    if any(i["target"] == "windows-amd64" and i.get("format") == "exe" for i in items):
+        installer = drawer.get_by_role("link", name="下载 Windows x64", exact=True)
+        expect(installer).to_have_attribute("href", path + "/windows-amd64")
         original = page.viewport_size
         for width in (360,1280):
             page.set_viewport_size(dict(width=width,height=840))
-            expect(lite).to_be_visible()
-            expect(full).to_be_visible()
+            expect(installer).to_be_visible()
             web["fits"](page)
-            for button in (lite,full):
-                assert button.evaluate("e=>e.getBoundingClientRect().right <= window.innerWidth")
+            assert installer.evaluate("e=>e.getBoundingClientRect().right <= window.innerWidth")
         if original:
             page.set_viewport_size(original)
     with page.context.browser.new_context(base_url=origin) as anonymous:

@@ -807,15 +807,19 @@ class TeamDevicesTest extends TeamDatabaseTest {
         String file="databuddy-local-agent-windows-amd64.exe";
         var source=java.nio.file.Files.writeString(temp.resolve(file),"MZapproved");
         String lite="databuddy-local-agent-windows-amd64-lite.exe";
-        var liteSource=java.nio.file.Files.writeString(temp.resolve(lite),"MZlite");
-        String manifest=hash("MZlite")+"  "+lite+"\n"+hash("MZapproved")+"  "+file+"\n";
-        var sums=java.nio.file.Files.writeString(temp.resolve("SHA256SUMS"),manifest);
+        java.nio.file.Files.writeString(temp.resolve(lite),"MZlite");
+        String manifest=hash("MZapproved")+"  "+file+"\n";
+        String retired=hash("MZlite")+"  "+lite+"\n"+manifest;
+        var sums=java.nio.file.Files.writeString(temp.resolve("SHA256SUMS"),retired);
+        assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(retired)))
+                .isInstanceOf(IllegalArgumentException.class);
+        java.nio.file.Files.writeString(sums,manifest);
         var server=new TeamDevicePackages(devices,temp.toString(),hash(manifest));
         try {
-            var liteResponse=server.download(tenant,"windows-amd64-lite");
-            assertThat(liteResponse.getHeaders().getContentDisposition().getFilename()).isEqualTo(lite);
-            var liteCopy=(org.springframework.core.io.FileSystemResource)liteResponse.getBody();
-            assertThatThrownBy(()->server.download("other","windows-amd64-lite")).isInstanceOf(AccessDeniedException.class);
+            assertThat(server.packages(tenant).get("items")).extracting(TeamDevicePackages.Item::target)
+                    .containsExactly("windows-amd64");
+            assertThat(server.download(tenant,"windows-amd64-lite").getStatusCode().value()).isEqualTo(404);
+            assertThat(server.update("windows-amd64-lite",null).getStatusCode().value()).isEqualTo(400);
             java.nio.file.Files.writeString(source,"MZchanged");
             var response=server.download(tenant,"windows-amd64");
             assertThat(response.getHeaders().getContentDisposition().getFilename()).isEqualTo(file);
@@ -824,16 +828,12 @@ class TeamDevicesTest extends TeamDatabaseTest {
             assertThatThrownBy(()->server.download("other","windows-amd64")).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(manifest)))
                     .isInstanceOf(IllegalArgumentException.class);
-            java.nio.file.Files.writeString(liteSource,"MZchanged");
-            assertThat(java.nio.file.Files.readString(liteCopy.getFile().toPath())).isEqualTo("MZlite");
-            assertThat(server.update("windows-amd64-lite",null).getBody())
-                    .isEqualTo(Map.of("sha256",hash("MZlite"),"size",6L));
-            assertThat(server.update("windows-amd64-lite",hash("MZlite")).getBody()).isSameAs(liteCopy);
+            assertThat(server.update("windows-amd64",null).getBody())
+                    .isEqualTo(Map.of("sha256",hash("MZapproved"),"size",10L));
             assertThat(server.update("windows-amd64",hash("MZlite")).getStatusCode().value()).isEqualTo(409);
             assertThat(server.update("windows-amd64",hash("MZapproved")).getBody()).isSameAs(snapshot);
             assertThat(server.update("../windows-amd64",null).getStatusCode().value()).isEqualTo(400);
             server.cleanup();
-            assertThat(liteCopy.exists()).isFalse();
             assertThat(snapshot.exists()).isFalse();
             String wrong=manifest.replace("windows","linux");
             java.nio.file.Files.writeString(sums,wrong);

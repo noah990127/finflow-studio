@@ -7,6 +7,7 @@ import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 api = runpy.run_path(str(ROOT/"scripts/enterprise_desktop.py"))
@@ -76,6 +77,36 @@ class EnterpriseRelease(unittest.TestCase):
             raise RuntimeError()
         with api["exclusive"](self.channel):
             self.assertFalse((self.channel/"current.json").exists())
+
+    def test_one_signed_candidate_and_no_rollback_to_mixed_packages(self):
+        p = self.load()
+        name = "databuddy-local-agent-windows-amd64.exe"
+        release = self.channel/"releases"/"v1"
+        release.mkdir(parents=True)
+
+        def installer(stage,args,*,enterprise):
+            self.assertRegex(args.update_stamp,r"^db1-[a-f0-9]{64}-[1-9][0-9]{18}-full$")
+            (stage.parent/name).write_bytes(b"MZstandard")
+
+        with (patch.dict(api["BUILD"],{"build":installer}), patch.dict("os.environ",{}),
+              patch.dict(api["build"].__globals__,{"source":lambda:"revision"})):
+            receipt = api["build"](p,"v1","revision",{},release)
+        packages = release/"packages"
+        verify = Mock()
+        with patch.dict(api["candidate"].__globals__,{"invoke":verify}):
+            self.assertEqual(api["candidate"](p,"v1",receipt["sha256"]),(packages,receipt))
+        verify.assert_called_once_with(p.signer,"verify-v1",packages/name)
+
+        # Even an independently pinned manifest cannot authorize the old pair of installers.
+        extra = packages/"databuddy-local-agent-windows-amd64-lite.exe"
+        extra.write_bytes(b"MZold")
+        sums = packages/"SHA256SUMS"
+        with sums.open("a") as f:
+            f.write(f"{api['sha'](extra)}  {extra.name}\n")
+        receipt["sha256"] = api["sha"](sums)
+        (release/"receipt.json").write_bytes(api["canonical"](receipt))
+        with self.assertRaises(Invalid):
+            api["release"](p,"v1",receipt["sha256"])
 
     def test_active_pointer_cannot_redirect_or_override_manifest(self):
         p = self.load()

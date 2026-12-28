@@ -42,7 +42,6 @@ export type Pairing = { code: string; expiresAt: string; meetingSource: MeetingS
 export type MessagePreview = { deviceId: string; fingerprint: string; target: string; text: string }
 
 const packageLabels = {
-  'windows-amd64-lite': 'Windows x64 轻量版',
   'windows-amd64': 'Windows x64', 'windows-arm64': 'Windows ARM64',
   'linux-amd64': 'Linux x64', 'linux-arm64': 'Linux ARM64',
   'darwin-amd64': 'macOS Intel', 'darwin-arm64': 'macOS Apple 芯片',
@@ -51,17 +50,12 @@ export type AgentPackage = { target: string; sha256: string; format?: 'zip' | 'e
 
 export function packageLinks(tenant: string, items: AgentPackage[]) {
   return Object.entries(packageLabels).flatMap(([target, label]) => {
-    const item = items.find(i => i.target === target && /^[0-9a-f]{64}$/i.test(i.sha256))
-    if (!item) return []
+    const approved = items.filter(i => i.target === target && /^[0-9a-f]{64}$/i.test(i.sha256))
     const href = '/api/teamops/' + encodeURIComponent(tenant) + '/devices/packages/' + target
-    if (target === 'windows-amd64-lite') {
-      return item.format === 'exe' ? [{ target, label, href, sha256: item.sha256, installer: true }] : []
-    }
-    if (item.format === 'exe' && target === 'windows-amd64') {
-      return [{ target, label: 'Windows x64 完整版', href, sha256: item.sha256, installer: true }]
-    }
-    if (item.format && item.format !== 'zip') return []
-    return [{ target, label, href, sha256: item.sha256 }]
+    const installer = target === 'windows-amd64' && approved.find(item => item.format === 'exe')
+    if (installer) return [{ target, label, href, sha256: installer.sha256, installer: true }]
+    const archive = approved.find(item => !item.format || item.format === 'zip')
+    return archive ? [{ target, label, href, sha256: archive.sha256 }] : []
   })
 }
 

@@ -32,18 +32,14 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 	if err != nil || !installerHash.Match(sum) {
 		return updateQueue{}
 	}
-	target := "windows-amd64"
-	if systemChrome == "1" {
-		target += "-lite"
-	}
 	offers := make(chan string, 1)
-	go w.api.pollUpdates(ctx, offers, dir, exe, target, string(sum))
+	go w.api.pollUpdates(ctx, offers, dir, exe, string(sum))
 	return updateQueue{offers: offers}
 }
 
 // Jitter both login and periodic checks to spread downloads across a fleet.
 // A failed poll is independent of the normal queue and device heartbeat.
-func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, target, installed string) {
+func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, installed string) {
 	delay := time.Minute + rand.N(4*time.Minute)
 	ignored := ""
 	for {
@@ -54,11 +50,11 @@ func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, tar
 		cleanupUpdates(dir)
 		delay = 4*time.Hour + rand.N(2*time.Hour)
 		var next updateInfo
-		if a.post(ctx, "/update", map[string]string{"target": target}, &next) != nil || !next.valid() ||
+		if a.post(ctx, "/update", map[string]string{"target": updateTarget}, &next) != nil || !next.valid() ||
 			next.SHA256 == installed || next.SHA256 == ignored {
 			continue
 		}
-		if a.stageUpdate(ctx, offers, dir, exe, target, next) {
+		if a.stageUpdate(ctx, offers, dir, exe, next) {
 			ignored = next.SHA256
 		}
 	}
@@ -88,7 +84,7 @@ func cleanupUpdates(dir string) {
 
 // Return true only for an authenticated but incompatible release. Keep
 // retrying transient failures, including a busy desktop and a failed self-test.
-func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe, target string, next updateInfo) bool {
+func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe string, next updateInfo) bool {
 	root, err := os.MkdirTemp(dir, ".upgrade-")
 	if err != nil {
 		return false
@@ -104,7 +100,7 @@ func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe, tar
 			return false
 		}
 	}
-	if a.download(ctx, target, next, path) != nil {
+	if a.download(ctx, next, path) != nil {
 		return false
 	}
 	if tmp, err := os.CreateTemp(dir, ".attempt-"); err == nil {

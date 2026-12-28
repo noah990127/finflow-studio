@@ -63,7 +63,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         properties.add("server.ssl.key-store", () -> store.toUri().toString());
         properties.add("server.ssl.key-store-password", () -> "changeit");
         var packages=Files.createDirectory(store.getParent().resolve("packages"));
-        var file=Files.writeString(packages.resolve("databuddy-local-agent-windows-amd64-lite.exe"),"MZrelease");
+        var file=Files.writeString(packages.resolve("databuddy-local-agent-windows-amd64.exe"),"MZrelease");
         var sums=Files.writeString(packages.resolve("SHA256SUMS"),digest(file)+"  "+file.getFileName()+"\n");
         for (var p:List.of(packages,file,sums)) p.toFile().deleteOnExit();
         var pin=digest(sums);
@@ -147,7 +147,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         var auth = "Bearer " + id + "." + secret;
         devicePost("status", null, "{}", 401);
         devicePost("status", auth + "x", "{}", 401);
-        var target="{\"target\":\"windows-amd64-lite\"}";
+        var target="{\"target\":\"windows-amd64\"}";
         devicePost("update",null,target,401);
         devicePost("update",auth,target,401);
         assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"PENDING\"}"));
@@ -161,11 +161,11 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"ACTIVE\"}"));
         var offer=devicePost("update",auth,target,200);
         assertThat(offer.get("size").asInt()).isEqualTo(9);
-        devicePost("update",auth,"{\"target\":\"windows-amd64-lite\",\"url\":\"external\"}",401);
+        devicePost("update",auth,"{\"target\":\"windows-amd64\",\"url\":\"external\"}",401);
         var download=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/update"))
                 .header("Content-Type","application/json").header("Authorization",auth)
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
-                        "target","windows-amd64-lite","sha256",offer.get("sha256").asString()))));
+                        "target","windows-amd64","sha256",offer.get("sha256").asString()))));
         var binary=client.send(download.build(),HttpResponse.BodyHandlers.ofByteArray());
         assertThat(binary.statusCode()).isEqualTo(200);
         assertThat(binary.headers().firstValue("Content-Length")).contains("9");

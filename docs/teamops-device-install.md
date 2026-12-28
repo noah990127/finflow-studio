@@ -6,7 +6,7 @@
 
 用本人工号登录内网 HTTPS 工作台。新版企业助手首次启动时会核对本机 WeLink，已登录时直接继续。未登录时按提示在本机扫码。个人和团队首页共用一个提示。已有组织成员资格、设备服务开启且内网发布了企业安装包时，按下面的方式连接。
 
-1. 新版助手已在运行且授权有效时直接使用。若首次连接，点击「下载并连接」，按 Windows 提示运行安装包，完成时保持「启动助手」勾选。已安装但未启动时点「已安装，打开助手」。已有 Chrome 优先用轻量版，其他电脑可展开「更多方式」选完整版。
+1. 新版助手已在运行且授权有效时直接使用。若首次连接，点击「下载并连接」，按 Windows 提示运行安装包，完成时保持「启动助手」勾选。已安装但未启动时点「已安装，打开助手」。Windows x64 标准版已内置 Python 和独立浏览器，无需预装 Chrome。
 2. 保持工作台页面打开。若浏览器询问是否允许访问本地网络，先核对公司工作台网址。确认后助手自动交换一次性配对信息，不用复制配对码。多组织用户先检查配对组织。未加入组织时请管理员先按工号加入，然后重新打开工作台。
 3. 在 Windows 弹窗核对地址、账号、组织和网页上的指纹，点击「是」同意登录自启和空闲更新。在网页按需勾选权限，点击「指纹一致，确认授权」。指纹不符时立即取消。以后使用同一系统账号登录即可。
 4. 不需要本机操作可以点「稍后再说」，同一浏览器账号和组织七天内不再主动提示。需要时从「桌面助手」点击「自动检测并连接本机」。浏览器拦截本机访问、旧版助手、端口被占用或希望仅本次运行时，请使用下方手动配对流程。已授权但暂时离线时检查启动状态，无需重装。
@@ -21,16 +21,17 @@
 
 ## 在本机打开助手
 
-在团队工作台打开「桌面助手」，下载适合系统和处理器的安装包。网页优先显示当前电脑系统的版本，其他平台可展开「其他系统」。展开「核对安装包 SHA-256」按文末说明校验。没有下载入口时，请从公司认可的渠道取得安装包和摘要。Windows x64 安装程序直接双击运行，按向导完成安装，首次启动后输入配对码。两个安装版都内置 Python，安装时会在独立的临时浏览器中自检。已安装 Google Chrome 的电脑推荐轻量版。找不到 Chrome 或公司策略不允许控制 Chrome 时，可按公司规定选完整版。助手使用独立的浏览器资料，不读取日常 Chrome 的标签页和登录状态。连接工作台需要网络。其他 ZIP 版本先完整解压再启动。
+在团队工作台打开「桌面助手」，下载适合系统和处理器的安装包。网页优先显示当前电脑系统的版本，其他平台可展开「其他系统」。展开「核对安装包 SHA-256」按文末说明校验。没有下载入口时，请从公司认可的渠道取得安装包和摘要。连接工作台需要网络。
+
+在 Windows x64 上双击标准版安装程序，按向导完成安装。安装时会用内置 Chromium 在临时目录中执行离线自检。助手使用独立的浏览器资料，不读取日常浏览器的标签页和登录状态。企业安装包按上文引导连接，通用包首次使用时按下方步骤手动配对。若公司分发的是 ZIP，请先完整解压再启动。
 
 | 系统 | 启动或首次配对 | 查看状态和更改设置 |
 | --- | --- | --- |
-| Windows x64 轻量版（本机 Chrome） | 双击 **databuddy-local-agent-windows-amd64-lite.exe** | 开始菜单 → Databuddy 助手设置 |
-| Windows x64 完整版（内置 Chromium） | 双击 **databuddy-local-agent-windows-amd64.exe** | 开始菜单 → Databuddy 助手设置 |
+| Windows x64 标准版（内置 Chromium） | 双击 **databuddy-local-agent-windows-amd64.exe** | 开始菜单 → Databuddy 助手设置 |
 | Windows ZIP 版 | 双击 **Start.cmd** | 双击 **Settings.cmd** |
 | macOS、Linux | 在解压目录运行 `./Start.sh` | 在解压目录运行 `./local-agent settings` |
 
-**升级或切换轻量版与完整版**无需先卸载。安装自检未通过会保留现有版本。切换浏览器后网站可能要求重新登录。升级前先结束在途任务，再运行新版安装程序，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
+**手动升级标准版**时先结束在途任务，再运行新版安装程序，无需先卸载。安装自检未通过会保留现有版本。升级后，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
 
 **从旧版独立助手迁移**时，先核对尚未结束的任务。原 WeLink 设备保留已有权限，不会自动得到网页操作权限。换用统一版前，记下项目绑定和周期授权，撤销旧设备并在本机设置中清除配对。撤销会移除原绑定。旧独立浏览器助手请在切换前解除绑定、停止进程并运行其 `desktop_start.py forget` 移除旧自启。不要复制设备文件或网站 Cookie。用统一版重新配对一次，再按需恢复绑定。
 
@@ -103,14 +104,14 @@ Windows 安装版打开开始菜单「Databuddy 助手设置」。其他版本�
 
 ## 给 IT 的分发说明
 
-- **Windows x64 优先使用离线安装版**。在构建机上执行 `python3 scripts/package-windows-desktop.py --cache "$CACHE" --studio "$STUDIO_ORIGIN"`。需要 Python 3.11+、pip、Go 1.26+ 和 NSIS 3。生成的 `artifacts/windows-desktop/` 可直接作为工作台分发目录。以下运行环境说明仅适用于 ZIP 版。
-- 使用 `python3 scripts/package-teamops-device.py --studio "$STUDIO_ORIGIN"` 构建统一包，地址为不带路径的 HTTPS 源。预装受信的 Python 3.12、Chrome/Chromium、企业 CA 和用户模型配置。建议 IT 将 `DATABUDDY_DESKTOP_PYTHON` 设为已装好 `desktop-browser-requirements.txt` 的专用 Python 绝对路径。未设置时安装程序通过系统 Python 3.12 创建用户虚拟环境，经 pip 安装二进制依赖。内网需预设受控 wheel 源或离线目录，禁止访问未批准的包源。
-- **先升级服务端，再分发新版助手**。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready` 和 `series/checked`。保留 `X-Databuddy-Series` 版本头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
+- **Windows x64 标准版**内置 Python、Playwright 和独立 Chromium。企业签名、受管适配器和空闲更新按[企业发行流程](enterprise-desktop-release.md)办理。通用 EXE 使用[标准版构建说明](windows-desktop-release.md)，每次在独立目录生成一个安装包及 `SHA256SUMS`。
+- **仅 ZIP 版**使用 `python3 scripts/package-teamops-device.py --studio "$STUDIO_ORIGIN"` 构建，地址为不带路径的 HTTPS 源。在目标电脑预装受信的 Python 3.12 和受管浏览器，并配置企业 CA 和用户模型。建议 IT 将 `DATABUDDY_DESKTOP_PYTHON` 设为已装好 `desktop-browser-requirements.txt` 的专用 Python 绝对路径。未设置时安装程序通过系统 Python 3.12 创建用户虚拟环境，经 pip 安装二进制依赖。内网需预设受控 wheel 源或离线目录，禁止访问未批准的包源。
+- **先核对发行目录，再升级服务端并分发新版助手**。如仍使用旧双包清单，请先按[历史发行目录处理](enterprise-desktop-release.md#历史发行目录处理)准备新渠道。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready` 和 `series/checked`。保留 `X-Databuddy-Series` 版本头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
 - **预装本机 CLI**。先按[本机连接器说明](../local-agent/CONNECTOR.md)部署已批准的原生程序。为每个系统用户单独准备 `welink-cli.json`，放在上表默认路径的 `exports` 上一级。Windows 例如 `%APPDATA%\Databuddy\local-agent\welink-cli.json`。限制 Windows 目录及文件的访问控制。Unix 下由该用户持有，目录权限 0700、文件权限 0600。配置 `expectedAccount`、`executable`、`commands.IDENTITY`、`LIST` 和 `IMPORT`，按审批选配 `SEND` 与 `targets`。账号由适配器在配对前和每次调用时核验，启动时显示的是预期值。登录凭据由本机受信程序管理，禁止写入配置、参数和发行包。
 - 首次启动优先校验个人配置目录里的 `welink-cli.json`。文件存在但校验不通过时停止配对。未预装时才建立专用导出目录及 `welink.json`，此模式只能用文件夹配对码。不会从解压目录或当前工作目录自动寻找配置。已经配对的设备固定使用原文件及其摘要。更换数据源必须先在网页撤销旧设备、在电脑上执行 `forget` 后重新配对。
 - 如需自定义目录或证书，可使用独立文件并手动配对。示例命令为 `./local-agent pair --server https://team.example.com --name Office --config /absolute/path/welink.json --ca /absolute/path/root.pem`，系统已信任时省略 `--ca`。先核对组织、账号、设备指纹及权限并在网页确认。手动执行 `./local-agent run` 即表示同意本机连接，只在前台运行，不会开启登录自启。更改配置或配对时指定的证书需撤销后重新配对。
 
-### 构建和校验
+### ZIP 构建和安装包校验
 
 从干净的仓库根目录使用 Python 3.11+、Go 1.26+ 和锁定的模块构建。首次构建需通过获准的模块源取得依赖。在备齐 Go 模块缓存的构建机上，可将 `GOPROXY` 设置为 `off` 离线构建。
 
@@ -123,10 +124,10 @@ python3 scripts/package-teamops-device.py --version pilot-1
 
 Windows 包包含无控制台窗口的后台程序 `Databuddy-Assistant.exe`。安装前，主程序 `local-agent.exe` 会核对后台程序的 SHA-256。企业签名时，先签署后台程序，再将其最终摘要编入 `local-agent.exe`，随后签署主程序并打包。单独替换后台程序会导致校验失败。
 
-通过独立可信渠道发布摘要。下载者在运行前核对安装包 的完整 SHA-256。Windows PowerShell 运行 `Get-FileHash .\databuddy-local-agent-windows-amd64.exe -Algorithm SHA256`，Linux 运行 `sha256sum databuddy-local-agent-linux-amd64.zip`，macOS 使用 `shasum -a 256` 加文件名。摘要不一致时停止运行。摘要本身不能证明发布者身份。
+通过独立可信渠道发布摘要。下载者在运行前核对安装包的完整 SHA-256。Windows PowerShell 运行 `Get-FileHash .\databuddy-local-agent-windows-amd64.exe -Algorithm SHA256`，Linux 运行 `sha256sum databuddy-local-agent-linux-amd64.zip`，macOS 使用 `shasum -a 256` 加文件名。摘要不一致时停止运行。摘要本身不能证明发布者身份。
 
 ### 可选的工作台下载入口
 
-1. 将获准的 EXE 或 ZIP 和最终版 `SHA256SUMS` 放入独立目录，保持构建时的包名。清单每行包含小写 SHA-256、两个空格和安装包文件名。Windows x64 可同时分发轻量版和完整版，其余系统和架构各提供一个包。完整版沿用原文件名，与 Windows x64 ZIP 二选一。Windows x64 的 EXE 限 512 MiB，其他 ZIP 限 16 MiB。不要把本机 CLI、个人配置或设备文件放入分发目录。
-2. 在受信的发布环境执行 `sha256sum SHA256SUMS`，将输出的 64 位小写摘要单独固定为部署变量 `FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256`。用 `FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH` 指向已审批目录的绝对路径。
-3. 在现有 Compose 部署参数后追加 `-f docker-compose.devices.yml`，确认 Java 服务能以只读方式访问文件。为每个 Java 实例预留至少一个安装包大小的临时磁盘空间。启动时服务验证清单和每个安装包的摘要，校验失败会中止启动。发布新版时同步更换目录和已核准的清单摘要，再重启服务。未启用下载入口时，仍可通过公司软件中心分发。
+1. 将获准的安装包和最终版 `SHA256SUMS` 放入新的独立目录，保留构建时的文件名。清单每行包含小写 SHA-256、两个空格和安装包文件名。每个系统与架构组合只允许一个文件。Windows x64 标准版 EXE 上限为 512 MiB，与同目标 ZIP 二选一。ZIP 上限为 16 MiB。目录中不得放置清单外的文件。旧双包清单会被拒绝，如有历史发行目录，请将其整体只读保留，禁止原地删包或改清单。
+2. 在受信的发布环境执行 `sha256sum SHA256SUMS`，独立核准清单文件的 SHA-256。手工部署时将其 64 位小写摘要固定为 `FINFLOW_TEAMOPS_DEVICE_MANIFEST_SHA256`，用 `FINFLOW_TEAMOPS_DEVICE_PACKAGE_PATH` 指向新目录的绝对路径。已采用 `desktop/current.json` 的站点按[企业发行流程](enterprise-desktop-release.md#历史发行目录处理)接入，无需手工设置这两个变量。
+3. 手工部署时在现有 Compose 部署参数后追加 `-f docker-compose.devices.yml`，确认 Java 服务能以只读方式访问文件。为每个 Java 实例预留至少一个安装包大小的临时磁盘空间。启动时服务验证清单和每个安装包的摘要，校验失败会中止启动。发布新版时同步更换目录和已核准的清单摘要，再重启服务。未启用下载入口时，仍可通过公司软件中心分发。

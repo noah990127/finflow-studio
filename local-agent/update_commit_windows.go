@@ -50,13 +50,9 @@ func (s store) commitUpdate(ctx context.Context, stage, root string) error {
 		return err
 	}
 	defer api.client.CloseIdleConnections()
-	target := "windows-amd64"
-	if systemChrome == "1" {
-		target += "-lite"
-	}
 	current := func() bool {
 		var release updateInfo
-		return api.post(ctx, "/update", map[string]string{"target": target}, &release) == nil &&
+		return api.post(ctx, "/update", map[string]string{"target": updateTarget}, &release) == nil &&
 			release.valid() && release.SHA256 == string(sum)
 	}
 	if !current() {

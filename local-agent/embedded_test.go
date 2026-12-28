@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestOfflineRuntimePinnedAndIsolated(t *testing.T) {
 	old, prev := embeddedManifest, browserSHA256
-	defer func() { systemChrome = "" }()
 	defer func() { embeddedManifest, browserSHA256 = old, prev }()
 	dir := t.TempDir()
 	manifest := map[string]string{}
@@ -39,8 +39,11 @@ func TestOfflineRuntimePinnedAndIsolated(t *testing.T) {
 	}
 	t.Setenv("BROWSER_EXECUTABLE_PATH", "unexpected-program")
 	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", "unexpected-program")
-	if strings.Contains(strings.Join(browserEnv(), "\n"), "unexpected-program") {
-		t.Fatal("external browser override")
+	env := browserEnv(dir)
+	if strings.Contains(strings.Join(env, "\n"), "unexpected-program") ||
+		!slices.Contains(env, "PLAYWRIGHT_BROWSERS_PATH=0") ||
+		!slices.Contains(env, "BROWSER_EXECUTABLE_PATH="+filepath.Join(dir, "chromium", "chrome.exe")) {
+		t.Fatal("browser must be pinned to the bundled Chromium executable")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "chromium", "chrome.exe"), []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
@@ -48,30 +51,14 @@ func TestOfflineRuntimePinnedAndIsolated(t *testing.T) {
 	if _, _, err := embeddedRuntime(dir); err == nil {
 		t.Fatal("replacement browser accepted")
 	}
-	t.Setenv("DATABUDDY_SYSTEM_CHROME", "1")
-	if strings.Contains(strings.Join(browserEnv(), "\n"), "DATABUDDY_SYSTEM_CHROME") {
-		t.Fatal("environment selected Lite in a full build")
-	}
-	systemChrome = "1"
-	if _, _, err := embeddedRuntime(dir); err == nil {
-		t.Fatal("Lite accepted a full manifest")
-	}
 	delete(manifest, "chromium/chrome.exe")
 	data, _ = json.Marshal(manifest)
 	embeddedManifest = fmt.Sprintf("%x", sha256.Sum256(data))
 	if err := os.WriteFile(pin, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := embeddedRuntime(dir); err != nil {
-		t.Fatal(err)
-	}
-	env := strings.Join(browserEnv(), "\n")
-	if !strings.Contains(env, "DATABUDDY_SYSTEM_CHROME=1") || strings.Contains(env, "unexpected-program") {
-		t.Fatal("Lite browser environment")
-	}
-	systemChrome = ""
 	if _, _, err := embeddedRuntime(dir); err == nil {
-		t.Fatal("full accepted a Lite manifest")
+		t.Fatal("accepted a manifest without Chromium")
 	}
 	if err := os.WriteFile(pin, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)

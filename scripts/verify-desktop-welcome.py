@@ -40,7 +40,8 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     panel = page.locator('[aria-label="连接本机桌面助手"]')
     page.goto("/")
     install = panel.get_by_role("link", name="下载并连接")
-    expect(install).to_have_attribute("href", path + "/packages/windows-amd64-lite")
+    expect(install).to_have_attribute("href", path + "/packages/windows-amd64")
+    expect(panel).to_contain_text("Windows x64 安装包内置 Python 和独立浏览器")
     def layout(name):
         for width in (1280, 360):
             page.set_viewport_size(dict(width=width, height=740))
@@ -52,7 +53,8 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
                 panel.screenshot(path=args.screenshots / f"{name}-{width}.png",mask=[panel.locator(".fingerprint")])
     layout("invite")
     panel.locator("summary").click()
-    expect(panel.get_by_role("link",name="下载完整版")).to_be_visible()
+    expect(panel.locator("a[download]")).to_have_count(1)
+    expect(panel.get_by_role("link",name="手动连接")).to_be_visible()
     layout("options")
     panel.get_by_role("button", name="稍后再说").click()
     page.reload()
@@ -62,7 +64,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     page.reload()
     with page.expect_download() as download:
         install.click()
-    assert download.value.suggested_filename.endswith("windows-amd64-lite.exe")
+    assert download.value.suggested_filename.endswith("windows-amd64.exe")
     download.value.delete()
     print("PASS nonblocking first login, dismiss, Windows download and 360px layout",flush=True)
     env = dict(os.environ, STUDIO_TEST_ENROLL_ORIGIN=origin, STUDIO_TEST_ENROLL_CA=str(cert))

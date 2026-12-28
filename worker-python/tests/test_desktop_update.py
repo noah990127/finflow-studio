@@ -1,4 +1,6 @@
 import asyncio
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +8,26 @@ import pytest
 from app import browser_desktop
 from app.browser_agent import finalization_jobs, service
 from app.browser_runner import app as runner
+
+
+def test_managed_startup_preserves_bundled_browser_and_profile(monkeypatch, tmp_path):
+    browser = str(tmp_path / "app" / "chromium" / "chrome.exe")
+    monkeypatch.setenv("BROWSER_EXECUTABLE_PATH", browser)
+    monkeypatch.setattr(browser_desktop, "workstation", lambda: True)
+    monkeypatch.setattr(browser_desktop.os, "umask", lambda _: None)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pipe = SimpleNamespace(isatty=lambda: False, buffer=BytesIO(b'{"owner":"test"}\n'))
+    monkeypatch.setattr(browser_desktop.sys, "stdin", pipe)
+    started = []
+
+    async def supervised(settings, home):
+        started.append((settings["owner"], home, browser_desktop.os.environ["BROWSER_EXECUTABLE_PATH"]))
+
+    monkeypatch.setattr(browser_desktop, "supervised", supervised)
+    browser_desktop.managed_main()
+    profile = tmp_path / ".databuddy" / "desktop-assistant"
+    assert profile.is_dir()
+    assert started == [("test", profile, browser)]
 
 
 @pytest.mark.asyncio

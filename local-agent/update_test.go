@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,18 +14,21 @@ import (
 	"time"
 )
 
-func TestReleaseRequiresSameScopeEditionAndIncreasingOrder(t *testing.T) {
+func TestReleaseRequiresSameScopeAndIncreasingFullStamp(t *testing.T) {
 	prefix := "db1-" + strings.Repeat("a", 64) + "-"
-	old := prefix + "1770000000000000000-lite"
-	next := prefix + "1770000000000000001-lite"
+	old := prefix + "1770000000000000000-full"
+	next := prefix + "1770000000000000001-full"
 	if !newer(old, next) {
 		t.Fatal("compatible update rejected")
 	}
-	for _, invalid := range []string{old, "", prefix + "1769999999999999999-lite", strings.Replace(next, "a", "b", 1),
-		strings.Replace(next, "lite", "full", 1), next + "\n", strings.Replace(next, "db1", "db2", 1)} {
-		if newer(old, invalid) || newer("", next) {
+	for _, invalid := range []string{old, "", prefix + "1769999999999999999-full", strings.Replace(next, "a", "b", 1),
+		prefix + "1770000000000000001-lite", next + "\n", strings.Replace(next, "db1", "db2", 1)} {
+		if newer(old, invalid) {
 			t.Fatalf("accepted %q", invalid)
 		}
+	}
+	if newer("", next) || releasePattern.MatchString(prefix+"1770000000000000000-lite") {
+		t.Fatal("accepted invalid installed release")
 	}
 }
 
@@ -40,6 +44,10 @@ func TestUpdateDownloadOnlyFromPairedTLSOrigin(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.URL.RequestURI() != apiPath+"/update" || r.Header.Get("Authorization") != w.d.authorization() {
 					t.Error("unsafe update request")
+				}
+				var body map[string]string
+				if json.NewDecoder(r.Body).Decode(&body) != nil || body["target"] != "windows-amd64" || body["sha256"] != good.SHA256 {
+					t.Error("unexpected update target or release")
 				}
 				switch kind {
 				case "short":
@@ -58,12 +66,12 @@ func TestUpdateDownloadOnlyFromPairedTLSOrigin(t *testing.T) {
 			w.api.base = srv.URL + apiPath
 			w.api.client.Transport = srv.Client().Transport
 			dest := filepath.Join(t.TempDir(), "installer")
-			err := w.api.download(t.Context(), "windows-amd64", good, dest)
+			err := w.api.download(t.Context(), good, dest)
 			if kind == "ok" {
 				if err != nil || !matchesFile(dest, good.SHA256) {
 					t.Fatal("download failed", err)
 				}
-				if w.api.download(t.Context(), "windows-amd64", good, dest) == nil {
+				if w.api.download(t.Context(), good, dest) == nil {
 					t.Fatal("overwrote destination")
 				}
 			} else if err == nil || private(dest, false) {

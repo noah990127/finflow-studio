@@ -29,13 +29,20 @@ function Get-DesktopWorker {
 function Get-DesktopStartup {
     return (Get-ItemProperty -LiteralPath $startup -Name 'Databuddy Assistant').'Databuddy Assistant'
 }
+function Assert-DesktopRuntime {
+    foreach ($file in 'chromium\chrome.exe','python\python.exe','python\Lib\site-packages\googleapiclient\__init__.py') {
+        if (-not (Test-Path -LiteralPath (Join-Path $app $file) -PathType Leaf)) {
+            throw "Incomplete desktop runtime, missing $file"
+        }
+    }
+}
+Assert-DesktopRuntime
 $oldHash = Get-Content -Raw -LiteralPath $baseline
 if ($oldHash -eq $ExpectedSHA256) { throw 'Already installed. Use a newer approved target.' }
 $oldWorker = Get-DesktopWorker
 $oldStart = $oldWorker.StartTime
 $oldFingerprint = Get-DesktopFingerprint
 $oldStartup = Get-DesktopStartup
-$lite = -not (Test-Path -LiteralPath "$app\chromium")
 $watch = [Diagnostics.Stopwatch]::StartNew()
 Write-Output 'Observing the paired worker. Release the approved package on the test channel.'
 while ($watch.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
@@ -46,18 +53,18 @@ while ($watch.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
         if ((Get-Content -Raw -LiteralPath $baseline) -eq $ExpectedSHA256) {
             Start-Sleep -Seconds 20
             $newWorker = Get-DesktopWorker
+            Assert-DesktopRuntime
             if ($newWorker.StartTime -le $oldStart -or
                 (Get-Content -Raw -LiteralPath $baseline) -ne $ExpectedSHA256 -or
                 (Get-DesktopStartup) -ne $oldStartup -or
-                (Get-DesktopFingerprint) -ne $oldFingerprint -or
-                $lite -ne (-not (Test-Path -LiteralPath "$app\chromium"))) {
-                throw 'Health, device, startup or edition changed unexpectedly.'
+                (Get-DesktopFingerprint) -ne $oldFingerprint) {
+                throw 'Health, device or startup changed unexpectedly.'
             }
             if ((Get-FileHash -LiteralPath $helper).Hash -ne (Get-FileHash -LiteralPath "$app\Databuddy-Assistant.exe").Hash -or
                 (Get-AuthenticodeSignature -LiteralPath $helper).Status -ne 'Valid') {
                 throw 'Invalid or unexpected login helper.'
             }
-            Write-Output 'PASS target installed, worker restarted, edition, device fingerprint and login entry preserved.'
+            Write-Output 'PASS target installed, worker restarted, embedded runtime, device fingerprint and login entry preserved.'
             exit 0
         }
     }

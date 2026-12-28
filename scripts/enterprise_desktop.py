@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build, sign and promote both Windows installers from an external desktop-release/v1 profile."""
+"""Build, sign and promote the Windows x64 installer from an external desktop-release/v1 profile."""
 import argparse
 import contextlib
 import hashlib
@@ -22,7 +22,7 @@ SITE = runpy.run_path(str(ROOT/"scripts/studio_site.py"))
 BUILD = runpy.run_path(str(ROOT/"scripts/package-windows-desktop.py"))
 require, Invalid, document = SITE["require"], SITE["Invalid"], SITE["document"]
 sha = BUILD["sha"]
-NAMES = [BUILD["LITE_NAME"], BUILD["NAME"]]
+NAME = BUILD["NAME"]
 PROTOCOL = "desktop-release/v1"
 
 
@@ -145,16 +145,17 @@ def build(p, version, revision, payload, work):
     # within the same consent scope. File rotations do not expand that scope.
     policy = json.loads(p.policy)
     scope = digest(canonical([p.studio, policy["protocol"], sorted(policy["aliases"])]))
-    args = SimpleNamespace(update_stamp=f"db1-{scope}-{time.time_ns()}", cache=p.cache, offline=True, studio=p.studio, version=version, windows_signer=p.signer)
+    # Keep the signed update channel recognized by installed standard clients.
+    args = SimpleNamespace(update_stamp=f"db1-{scope}-{time.time_ns()}-full", cache=p.cache, offline=True,
+                           studio=p.studio, version=version, windows_signer=p.signer)
     packages = work/"packages"
     packages.mkdir()
     os.environ["GOPROXY"]="off"
-    for lite in (True,False):
-        with tempfile.TemporaryDirectory(dir=packages) as stage:
-            BUILD["build"](Path(stage),args,lite,enterprise=payload)
+    with tempfile.TemporaryDirectory(dir=packages) as stage:
+        BUILD["build"](Path(stage),args,enterprise=payload)
     require(source()==revision, "构建过程中产品工作树已变化，拒绝发布")
     sums = packages/"SHA256SUMS"
-    sums.write_bytes("".join(f"{sha(packages/name)}  {name}\n" for name in NAMES).encode("ascii"))
+    sums.write_bytes(f"{sha(packages/NAME)}  {NAME}\n".encode("ascii"))
     SITE["check_packages"](packages)
     # Docker mounts just this leaf, read-only, for the unprivileged API UID.
     # Its parents stay private, including the release receipt and pointer.
@@ -184,8 +185,9 @@ def release(p, version, expected=None):
             receipt.get("studio")==digest(p.studio.encode()) and
             receipt.get("sha256")==sha(packages/"SHA256SUMS") and
             (expected is None or receipt["sha256"]==expected), "发行记录与站点或清单不符")
+    require({f.name for f in packages.iterdir()}=={NAME,"SHA256SUMS"},
+            "企业发行目录只允许 Windows x64 标准版和清单，请使用独立版本目录重新发行")
     SITE["check_packages"](packages)
-    require({f.name for f in packages.iterdir()}==set(NAMES)|{"SHA256SUMS"}, "必须同时包含轻量版和完整版")
     return path, receipt
 
 
@@ -197,7 +199,7 @@ def prepare(p, version):
     if receipt is not None:
         require(receipt["revision"]==revision and receipt["policy"]==digest(p.policy),
                 "版本已被不同的代码或私有组件使用，请指定新版本")
-        print("复用已核对的双版本发行包",version)
+        print("复用已核对的标准版发行包",version)
         return version
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         work = Path(tmp)
@@ -272,8 +274,7 @@ def candidate(p, version, expected=None):
     path,receipt = release(p,version,expected)
     require(receipt is not None, "未找到指定发行包")
     packages = path/"packages"
-    for name in NAMES:
-        invoke(p.signer,"verify-v1",packages/name)
+    invoke(p.signer,"verify-v1",packages/NAME)
     SITE["check_packages"](packages)
     require(sha(packages/"SHA256SUMS")==receipt["sha256"], "验签期间发行包发生变化")
     return packages,receipt
@@ -332,7 +333,7 @@ def promote(p, action, version):
         except (Exception, KeyboardInterrupt) as revert:
             raise Invalid("已恢复旧指针，旧服务健康检查未通过，请立即核对站点") from revert
         raise Invalid("发布未通过，已恢复上一版并通过健康检查") from exc
-    print("PASS 已发布轻量版和完整版",version,checksum)
+    print("PASS 已发布 Windows x64 标准版",version,checksum)
 
 
 def main():
@@ -361,7 +362,7 @@ def main():
     with exclusive(p.channel):
         if args.action in ("build","publish"):
             version = prepare(p,version)
-            print("双版本构建完成",version,flush=True)
+            print("Windows x64 标准版构建完成",version,flush=True)
             if args.action=="build":
                 return
         promote(p,args.action,version)

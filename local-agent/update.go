@@ -17,12 +17,14 @@ import (
 // Only the signed enterprise distribution sets this in both helper binaries.
 // Product version labels themselves may be non-ordered git revisions.
 var updateStamp string
-var releasePattern = regexp.MustCompile(`^db1-([0-9a-f]{64})-([1-9][0-9]{18})-(lite|full)$`)
+var releasePattern = regexp.MustCompile(`^db1-([0-9a-f]{64})-([1-9][0-9]{18})-full$`)
 var installerHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+const updateTarget = "windows-amd64"
 
 func newer(current, candidate string) bool {
 	old, next := releasePattern.FindStringSubmatch(current), releasePattern.FindStringSubmatch(candidate)
-	return old != nil && next != nil && old[1] == next[1] && old[3] == next[3] && old[2] < next[2]
+	return old != nil && next != nil && old[1] == next[1] && old[2] < next[2]
 }
 
 type updateInfo struct {
@@ -36,11 +38,11 @@ func (u updateInfo) valid() bool {
 
 // Only POST to the already paired HTTPS endpoint. No server-supplied URL,
 // command, path or arguments. A release switch during download causes a retry.
-func (a *API) download(ctx context.Context, target string, u updateInfo, path string) error {
+func (a *API) download(ctx context.Context, u updateInfo, path string) error {
 	if !u.valid() {
 		return errProtocol
 	}
-	body, _ := json.Marshal(map[string]string{"target": target, "sha256": u.SHA256})
+	body, _ := json.Marshal(map[string]string{"target": updateTarget, "sha256": u.SHA256})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/update", bytes.NewReader(body))
 	if err != nil {
 		return errServer
