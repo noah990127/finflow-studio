@@ -49,11 +49,11 @@ def browser_submit(port, password, session, chromium, dist, claim):
         page = web["workbench"](browser, f"http://127.0.0.1:{port}", dist, "alice", password, 1280, errors)
         page.goto("/#/")
         button(page,"我的待办").first.click()
-        feed = page.get_by_role("region",name="WeTask 待办",exact=True)
-        more = button(feed,"查看全部 WeTask 待办")
+        mine = page.get_by_role("dialog",name="我的待办",exact=True)
+        feed = mine.get_by_role("region",name="WeTask 待办",exact=True)
+        # The employee has no team tasks. The temporary two-row preview expands once both feeds load.
+        expect(mine.locator(".inbox > header")).to_contain_text("团队任务 0")
         expect(feed).to_contain_text("WT-A")
-        if more.is_visible():
-            more.click()
         record = feed.locator("article").filter(has_text="OTHER").filter(has_text="WT-A")
         button(record,"复核采购费用").click()
         detail = page.get_by_role("dialog",name="WeTask 工单",exact=True)

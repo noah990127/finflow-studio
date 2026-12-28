@@ -203,6 +203,7 @@ def verify_browser(args, port, tenant, tokens, passwords):
         expect(item).to_be_visible()
         web["fits"](employee)
         employee.set_viewport_size({"width": 360, "height": 840})
+        expect(mine.locator(".inbox > header")).to_contain_text("团队任务 ")
         more = button(feed, "查看全部 WeTask 待办")
         if more.is_visible():
             more.click()
