@@ -6,6 +6,20 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.*;
 
 class WebObjectiveTest {
+    @Test void systemSelectionOnlyAcceptsUniqueLiveCandidateNumbers() {
+        var planner=new BrowserGoalPlanner(null,null,null,null,null,new JsonMapper(),"");
+        assertThat(planner.indices("{\"systems\":[2,1]}",2)).containsExactly(2,1);
+        assertThat(planner.indices("{\"systems\":[]}",2)).isEmpty();
+        assertThat(planner.indices("{\"systems\":[\"候选 2\"]}",2)).containsExactly(2);
+        assertThat(planner.indices("{\"systems\":[2,\"候选 2\"]}",2)).isNull();
+        assertThat(planner.indices("{\"systems\":[\"候选 9\"]}",2)).isNull();
+        assertThat(planner.indices("{\"systems\":[\"候选 2 https://other.example\"]}",2)).isNull();
+        for (String bad:List.of("[0]","[2,2]","[1,2,3,4,5]","[6]","[1.0]","[\"1\"]","[true]","{}")) {
+            assertThat(planner.indices("{\"systems\":"+bad+"}",5)).isNull();
+        }
+        assertThat(planner.indices("{\"systems\":[1],\"url\":\"https://other.example.org\"}",2)).isNull();
+        assertThat(planner.indices("{\"systems\":[1],\"systems\":[2]}",2)).isNull();
+    }
     private static final List<String> TOOLS=List.of("BROWSER_GOAL","BROWSER_UPLOAD","BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT");
     @Test void positiveIntentAndIndividualPermissionsAreBothRequiredForWrites() {
         var read=WebObjective.forTask("核对星云本周的进展，不要上传、下载、填写或提交。",TOOLS);

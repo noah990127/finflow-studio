@@ -26,7 +26,10 @@ public class WeTaskAutomation {
     private final WeTaskAutomationGuard guard;
     private final WeTaskInbox inbox;
 
-    WeTaskAutomation(JdbcTemplate db,WeTaskAutomationGuard guard,WeTaskInbox inbox) {
+    private final CrewMemory memory;
+
+    WeTaskAutomation(JdbcTemplate db,WeTaskAutomationGuard guard,WeTaskInbox inbox,CrewMemory memory) {
+        this.memory=memory;
         this.db=db;
         this.guard=guard;
         this.inbox=inbox;
@@ -77,7 +80,12 @@ public class WeTaskAutomation {
             throw new IllegalArgumentException("请求提交还需授权本机填写表单");
         String tools=CrewPlan.encodeTools(CrewPlan.TOOLS.stream().filter(allowed::contains).toList());
         boolean page=allowed.stream().anyMatch(CrewPlan::browser);
-        String url=page?WeTaskBrowserReader.validate(input.browserUrl(),WebObjective.usesTab(allowed)):"";
+        String url;
+        if (allowed.contains(WebObjective.MEMORY)) {
+            if (allowed.stream().filter(CrewPlan::browser).count()!=1)
+                throw new IllegalArgumentException("常用系统与单次指定网页不能同时授权。");
+            url=memory.require(tenant,input.browserUrl(),null,null).revision();
+        } else url=page?WeTaskBrowserReader.validate(input.browserUrl(),WebObjective.usesTab(allowed)):"";
         if (page && (url.isBlank() || url.length()>1024))
             throw new IllegalArgumentException("请指定可访问的本人网页");
         var grants=guard.permissions(tenant,actor,auth);

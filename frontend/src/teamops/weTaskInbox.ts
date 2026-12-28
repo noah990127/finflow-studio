@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { crewFormat } from '../domain/agentCrewRun.ts'
-import { browserActions, dynamicBrowser, missingBrowserPermission, needsBrowserPage, validBrowserPage, type ToolGrant } from '../domain/crewBrowser.ts'
+import { browserActions, dynamicBrowser, missingBrowserPermission, needsBrowserPage, validBrowserPage, systemMemory, validSystemRevision, type ToolGrant } from '../domain/crewBrowser.ts'
 export { validBrowserPage } from '../domain/crewBrowser.ts'
 import { inboxHint, type InboxPage } from './personal.ts'
 
@@ -160,7 +160,8 @@ export const readTools = [
   { key: 'MAIL', name: '我的 Outlook 邮件' },
   { key: 'WETASK', name: '同项目的其他 WeTask 工单' },
 ] as const
-const weTaskTools = [...readTools, { key: 'BROWSER', name: '本机浏览器指定页面' }, ...browserActions]
+const weTaskTools = [...readTools, { key: 'BROWSER', name: '本机浏览器指定页面' }, ...browserActions,
+  { key: systemMemory, name: '按目标选择常用系统' }]
 
 // Unknown codes (including payload text) are never displayed as a source or sent back as grants.
 export function grantedTools(tools?: string[]) {
@@ -169,7 +170,7 @@ export function grantedTools(tools?: string[]) {
 
 export function readGrant(source: WeTaskSource): ToolGrant {
   const tools = grantedTools(source.automatic ? source.tools : []).map(tool => tool.key)
-  return { tools, browserUrl: needsBrowserPage(tools) ? source.browserUrl ?? '' : '' }
+  return { tools, browserUrl: needsBrowserPage(tools) || tools.includes(systemMemory) ? source.browserUrl ?? '' : '' }
 }
 
 export type AutomationCommand = { tenantId: string; enabled: boolean; confirmed: true; tools?: string[]; browserUrl?: string; grantRevision?: string }
@@ -188,7 +189,9 @@ export function grantCommand(source: WeTaskSource, grant: ToolGrant): Automation
   if (tools.length !== grant.tools.length) return
   if (tools.some(t => missingBrowserPermission(t, tools))) return
   const needsUrl = needsBrowserPage(tools)
-  const browserUrl = needsUrl ? grant.browserUrl.trim() : ''
+  const memory = tools.includes(systemMemory)
+  if (memory && (needsUrl || !validSystemRevision(grant.browserUrl))) return
+  const browserUrl = memory ? grant.browserUrl : needsUrl ? grant.browserUrl.trim() : ''
   if (needsUrl && !validBrowserPage(browserUrl, dynamicBrowser(tools))) return
   return { tenantId: source.tenantId, enabled: true, confirmed: true, tools,
     ...(versioned && { grantRevision: source.grantRevision }), ...(browserUrl && { browserUrl }) }

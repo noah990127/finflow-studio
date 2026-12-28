@@ -89,6 +89,22 @@ class WeTaskCrewRouterTest {
         verifyNoInteractions(worker,governance,capacity);
     }
 
+    @Test void enablingSavedSystemsDoesNotAddAnExternalLookupToACompleteCalculation() {
+        current(calculation());
+        var result=router.choose(training(),OWN,List.of(WebObjective.MEMORY));
+        assertThat(result.member()).isEqualTo(MATH);
+        assertThat(result.sources()).isEmpty();
+        verifyNoInteractions(worker,governance,capacity);
+    }
+
+    @Test void additionalAutomaticConnectorReadsStillRequireTheirOwnGrants() {
+        String request="查《星云》会议纪要、邮件、WeTask 工单，列明三方核对结论。";
+        assertThat(WeTaskCrewRouter.memoryTools(request,List.of(WebObjective.MEMORY)))
+                .containsExactly("MAIL",WebObjective.MEMORY);
+        assertThat(WeTaskCrewRouter.memoryTools(request,List.of("MAIL","MINUTES","WETASK",WebObjective.MEMORY)))
+                .containsExactlyInAnyOrder("MAIL","MINUTES","WETASK",WebObjective.MEMORY);
+    }
+
     @Test void cannotUseAnotherEmployeesProfileOrOverrideInstructions() {
         var foreign=member("3","同名成员","擅长撰写培训大纲");
         var spoof=member("2",WRITER.name(),"非本人保存的指令");

@@ -247,7 +247,7 @@ public class WeTaskAutoDispatcher {
             var now=time(Instant.now());
             boolean gather=!choice.sources().isEmpty();
             String ticket=item.title()+"\n"+Objects.toString(item.description(),"");
-            String business=choice.sources().contains(com.finflow.studio.assistant.WebObjective.GOAL)?ticket:
+            String business=com.finflow.studio.assistant.WebObjective.planned(choice.sources())?ticket:
                     CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
             var formats=CrewPlan.formats(business,choice.format());
             db.update("""

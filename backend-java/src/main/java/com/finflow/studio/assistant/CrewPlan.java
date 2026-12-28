@@ -9,7 +9,7 @@ public final class CrewPlan {
     private CrewPlan() {}
     public static final Set<String> FORMATS=Set.of("docx","pdf","xlsx","pptx");
     public static final List<String> TOOLS=List.of("MINUTES","MAIL","WETASK","BROWSER",
-            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD,WebObjective.GOAL);
+            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD,WebObjective.GOAL,WebObjective.MEMORY);
     // Keep file types separate from content descriptions. A PDF 汇报材料 is still just a PDF.
     private static final Pattern FORMAT=Pattern.compile(
             "(?<![a-z0-9])(?:(xlsx?|excel|spreadsheet)|(pptx?|powerpoint)|(word|docx?)|(pdf))(?![a-z0-9])"
@@ -172,6 +172,8 @@ public final class CrewPlan {
     public static String encodeTools(Collection<String> tools) {
         return String.join(",",tools.stream().map(s->switch (s) {
             case WebObjective.GOAL -> "G";
+            case WebObjective.MEMORY -> "M";
+            case "BROWSER_DOWNLOAD" -> "B_D";
             case CrewWebSteps.INTERACT -> "B_I";
             case CrewWebSteps.UPLOAD -> "B_U";
             default -> s.replace("BROWSER_","B_");
@@ -182,6 +184,8 @@ public final class CrewPlan {
         return stored==null || stored.isBlank()?List.of():Arrays.stream(stored.split(","))
                 .map(s->switch (s) {
                     case "G" -> WebObjective.GOAL;
+                    case "M" -> WebObjective.MEMORY;
+                    case "B_D" -> "BROWSER_DOWNLOAD";
                     case "B_I" -> CrewWebSteps.INTERACT;
                     case "B_U" -> CrewWebSteps.UPLOAD;
                     default -> s.startsWith("B_")?"BROWSER_"+s.substring(2):s;
@@ -206,6 +210,7 @@ public final class CrewPlan {
             case "MAIL" -> "Outlook 邮件";
             case "WETASK" -> "相关 WeTask 工单";
             case "BROWSER" -> "本机网页";
+            case WebObjective.MEMORY -> "常用系统与技能";
             case WebObjective.GOAL -> "自主完成网页目标";
             case CrewWebSteps.INTERACT -> "本机动态网页操作";
             case CrewWebSteps.UPLOAD -> "本机选择并确认上传";

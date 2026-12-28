@@ -246,6 +246,59 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
                 assert len(files)==3 and b"category,total\nprogress,468\n" in files and b"category,total\nrisks,215\n" in files
                 assert sum("下载文件" in line for line in run["work"]["log"])==2
                 print("PASS result-only file request, workspace model selected two different links, both bytes verified",flush=True)
+                # Independent TLS origins. Only the private system registry ever receives the URLs.
+                catalog=f"/api/teamops/{tenant}/crew-systems"
+                saved=actor.call(catalog)
+                for name,purpose,url in (("交付台","本周总量",args.goal_url),("成本台","预算金额",args.budget_url)):
+                    saved=actor.call(catalog+"/save",dict(name=name,purpose=purpose,url=url,kind="WEB",
+                        tools=["BROWSER_GOAL"],deviceId=grant["deviceId"],grantVersion=grant["grantVersion"],
+                        revision=saved["revision"],confirmed=True))
+                assert len(saved["systems"])==2 and not saved["skills"]
+                for count in (1,2):
+                    session=actor.call("/api/assistant/sessions",dict(title="跨系统核对",projectId=project["id"]),201)
+                    runs="/api/assistant/sessions/"+session["id"]+"/crew-runs"
+                    request=dict(requestId=str(uuid4()),members=request["members"],
+                        input="查清星云项目本周总量和预算金额，分别列出两个数字，给我一份 Word 简报。",
+                        work=dict(browser=dict(grant,tools=["BROWSER_MEMORY"],url=saved["revision"])))
+                    run=actor.call(runs,request)
+                    stop=time.monotonic()+260
+                    while run["status"]=="RUNNING" and time.monotonic()<stop:
+                        time.sleep(.6)
+                        run=actor.call(runs+"/"+run["id"])
+                    assert run["status"]=="SUCCEEDED",(run["status"],run.get("error"),run["work"]["log"])
+                    assert run["work"]["output"]["format"]=="docx"
+                    assert all(n in run["outputs"][-1] for n in ("782","325")),run["outputs"][-1][:500]
+                    learned=actor.call(catalog)
+                    assert learned["revision"]==saved["revision"] and len(learned["skills"])==1
+                    skill=learned["skills"][0]
+                    assert len(skill["systems"])==2 and skill["uses"]==count and skill["steps"]>=2
+                    assert set(skill)=={"id","label","systems","steps","uses","updatedAt"}
+                    assert skill["label"] in ("查询","核对","跨系统协作")
+                    if count==2:
+                        assert sum("已重新核对当前页面" in line for line in run["work"]["log"])>=2
+                    print(f"PASS cross-origin, goal-only, verified Word figures and private skill use {count}",flush=True)
+                saved=actor.call(catalog+"/forget",dict(id=skill["id"],revision=saved["revision"],confirmed=True))
+                assert not saved["skills"] and learned["revision"]!=saved["revision"]
+                # This wording matches neither an alias nor a URL. The real workspace model
+                # must choose a single candidate, with no previous skill or dialog history.
+                session=actor.call("/api/assistant/sessions",dict(title="预算核对",projectId=project["id"]),201)
+                runs="/api/assistant/sessions/"+session["id"]+"/crew-runs"
+                request=dict(requestId=str(uuid4()),members=request["members"],
+                    input="查询星云项目的预算是多少钱，给我一份 Word 简报。",
+                    work=dict(browser=dict(grant,tools=["BROWSER_MEMORY"],url=saved["revision"])))
+                run=actor.call(runs,request)
+                stop=time.monotonic()+150
+                while run["status"]=="RUNNING" and time.monotonic()<stop:
+                    time.sleep(.6)
+                    run=actor.call(runs+"/"+run["id"])
+                assert run["status"]=="SUCCEEDED",(run["status"],run.get("error"),run["work"]["log"])
+                assert "325" in run["outputs"][-1] and "782" not in run["outputs"][-1]
+                finance=next(s for s in saved["systems"] if s["name"]=="成本台")
+                assert actor.call(catalog)["skills"][0]["systems"]==[finance["id"]]
+                print("PASS semantic selection using the real workspace model with no URL or matching alias",flush=True)
+                for site in saved["systems"]:
+                    saved=actor.call(catalog+"/remove",dict(id=site["id"],revision=saved["revision"],confirmed=True))
+                assert not actor.call(catalog)["systems"]
         yield
         actor.call(path+"/revoke",dict(confirmed=True))
         assert not manage()["paired"]

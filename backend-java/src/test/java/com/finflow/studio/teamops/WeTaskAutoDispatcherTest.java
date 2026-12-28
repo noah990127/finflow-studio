@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.AgentCrewCatalog;
+import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.teamops.WeTaskAutoDispatcher.Grant;
@@ -119,7 +120,65 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
     }
 
     @Autowired WeTaskResearch research;
+    @Autowired CrewSystems systems;
+    @Autowired TeamDevices devices;
     @org.springframework.test.context.bean.override.mockito.MockitoBean WeTaskBrowserReader browser;
+
+    @Test void rememberedNativeRouteNeedsItsOwnAutomaticGrantAndFreshEvidenceThroughLearning() {
+        var current=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
+                "请核对采购费用 23 元和 28 元的合计，查《星云》WeTask 工单。",BOTH);
+        var related=new Todo("ref","A","001","其他项目","星云已核实","进行中","P2",0,null,3L,
+                "不向技能复制这段描述",List.of());
+        snapshot(List.of(current,related));
+        var code=devices.pairing(ORG,"CLI");
+        var device=devices.pair(new TeamDevices.Enrol(code.code(),"本机",TeamDevices.hash(id()).substring(0,43),
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        devices.approve(ORG,device.deviceId(),device.fingerprint(),new TeamDevices.Grants(false,false,true,0));
+        var before=systems.list(ORG).revision();
+        var library=systems.save(ORG,new CrewSystems.Save(before,true,device.deviceId(),1L,
+                "我的工单","查看项目工单","WETASK","",List.of("WETASK"),null));
+        // A saved system does not give autonomous assignments access to it.
+        dispatcher.process(dispatcher.jobs(1,false).getFirst());
+        assertThat(states()).containsExactly("MANUAL");
+        assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+        var memory=List.of(WebObjective.MEMORY);
+        assertThatThrownBy(()->automation.settings(new WeTaskAutomation.Settings(ORG,true,true,memory,before,revision())))
+                .isInstanceOf(IllegalStateException.class);
+        automation.settings(new WeTaskAutomation.Settings(ORG,true,true,memory,library.revision(),revision()));
+        var policy=guard.permissions(ORG,"host",guard.identity(ORG));
+        assertThat(policy.names()).containsExactly(WebObjective.MEMORY);
+        assertThat(policy.url()).isEqualTo(library.revision());
+        automation.retry(new WeTaskAutomation.Stop(ORG,"B","check",7L,true));
+        var job=dispatcher.jobs(1,false).getFirst();
+        dispatcher.process(job);
+        assertThat(states()).containsExactly("GATHERING");
+        dispatcher.process(dispatcher.jobs(1,false).getFirst());
+        assertThat(states()).containsExactly("QUEUED");
+        String manifest=db.queryForObject("select memory_manifest from team_wetask_material",String.class);
+        String site=library.systems().getFirst().id();
+        assertThat(manifest).contains(site,library.revision()).doesNotContain("星云","其他项目","采购费用",related.description());
+        assertThat(db.queryForObject("select proof from team_wetask_material",String.class))
+                .isEqualTo("memory:"+TeamDevices.hash(manifest));
+        assertThat(systems.list(ORG).skills()).isEmpty();
+        assertThatThrownBy(()->research.inputs(job.id())).isInstanceOf(AccessDeniedException.class);
+        db.update("update team_wetask_auto_job set state='RUNNING' where id=?",job.id());
+        assertThat(research.inputs(job.id()).values()).singleElement().asString()
+                .contains("星云已核实").doesNotContain(related.description());
+        db.update("update team_wetask_material set memory_manifest='{}'");
+        assertThatThrownBy(()->research.learn(job.id())).isInstanceOf(AccessDeniedException.class);
+        assertThat(systems.list(ORG).skills()).isEmpty();
+        db.update("update team_wetask_material set memory_manifest=?",manifest);
+        research.learn(job.id());
+        assertThat(systems.list(ORG).skills()).singleElement().satisfies(skill->{
+            assertThat(skill.systems()).containsExactly(site);
+            assertThat(skill.uses()).isEqualTo(1);
+        });
+        systems.remove(ORG,new CrewSystems.Change(library.revision(),true,site));
+        assertThatThrownBy(()->research.inputs(job.id())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->research.learn(job.id())).isInstanceOf(IllegalStateException.class);
+        assertThat(systems.list(ORG).skills()).isEmpty();
+        verifyNoInteractions(browser);
+    }
 
     @Test void unattendedDownloadNeedsASpecificTargetAndCannotBeIntroducedByTheRouter() {
         var ticket=new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,"下载附件",BOTH);

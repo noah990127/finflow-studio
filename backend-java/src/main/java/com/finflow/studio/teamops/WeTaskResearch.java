@@ -31,10 +31,12 @@ public class WeTaskResearch {
     private final TeamMeetings meetings;
     private final TeamDevices devices;
     private final WeTaskBrowserReader browser;
+    private final CrewMemory memory;
 
     WeTaskResearch(JdbcTemplate db,TransactionTemplate tx,TeamCrewTasks privacy,EnterprisePolicy policy,
                    WeTaskAutomationGuard guard,WeTaskInbox inbox,TeamMeetings meetings,TeamDevices devices,
-                   WeTaskBrowserReader browser) {
+                   WeTaskBrowserReader browser,CrewMemory memory) {
+        this.memory=memory;
         this.db=db;
         this.tx=tx;
         this.privacy=privacy;
@@ -50,7 +52,7 @@ public class WeTaskResearch {
         Incomplete(String safeMessage) { super(safeMessage); }
     }
 
-    record Entry(String id,String kind,String state,String keyword,String excerpt,String proof,Instant expires) {}
+    record Entry(String id,String kind,String state,String keyword,String excerpt,String proof,String manifest,Instant expires) {}
     private record Ticket(String tenant,String owner,String identity,String project,String ticket,long version,
                           String requirements,String member,int memberVersion,String state,String plan) {}
     private record Excerpt(String text,String proof) {}
@@ -74,7 +76,7 @@ public class WeTaskResearch {
         return db.query("""
                 select * from team_wetask_material where job_id=? order by kind
                 """,(r,n)->new Entry(r.getString("id"),CrewPlan.decodeTools(r.getString("kind")).getFirst(),r.getString("state"),r.getString("keyword"),
-                r.getString("excerpt"),r.getString("proof"),r.getTimestamp("expires_at").toInstant()),id);
+                r.getString("excerpt"),r.getString("proof"),r.getString("memory_manifest"),r.getTimestamp("expires_at").toInstant()),id);
     }
 
     private WeTaskAutomationGuard.Permissions permissions(String tenant) {
@@ -119,13 +121,20 @@ public class WeTaskResearch {
         String keyword;
         try {
             boolean goal=names.contains(WebObjective.GOAL);
+            boolean saved=names.contains(WebObjective.MEMORY);
+            if (saved) {
+                if (names.stream().filter(CrewPlan::browser).count()!=1 || !grants.names().contains(WebObjective.MEMORY)
+                        || WebObjective.excluded(text)) throw denied();
+                var scope=memory.require(item.tenantId(),grants.url(),null,null);
+                CrewRouting.linked(scope,text);
+            }
             if (goal) {
                 if (names.stream().filter(CrewPlan::browser).count()!=1 || !WebObjective.applicable(text,grants.names()))
                     throw new Incomplete("请确认工单需要在指定网站上处理。");
                 WebObjective.forTask(text,grants.names());
             }
-            explicit=CrewPlan.sources(text,List.of(),goal);
-            keyword=CrewPlan.keyword(item.title(),item.description(),goal);
+            explicit=CrewPlan.sources(text,List.of(),goal || saved);
+            keyword=CrewPlan.keyword(item.title(),item.description(),goal || saved);
             if (names.contains(CrewWebSteps.INTERACT)) {
                 if (names.stream().filter(CrewPlan::browser).count()!=1 || !explicit.contains(CrewWebSteps.INTERACT))
                     throw new Incomplete("请核对动态网页步骤和本机权限。");
@@ -143,6 +152,7 @@ public class WeTaskResearch {
                     throw new Incomplete("请授权本机填写并确认提交，指定要操作的页面。");
                 if (!kind.equals("BROWSER") && SENSITIVE.matcher(text).find())
                     throw new Incomplete("工单含有敏感字段，请手动处理。");
+                if (WebObjective.MEMORY.equals(kind)) continue;
                 if (!kind.equals("BROWSER") && !explicit.contains(kind))
                     throw new Incomplete("请在工单中明确写出要执行的网页操作。");
                 if ("BROWSER_DOWNLOAD".equals(kind) && !URL.matcher(text).find() && !NAMED_DOWNLOAD.matcher(text).find())
@@ -170,7 +180,7 @@ public class WeTaskResearch {
                     insert into team_wetask_material(id,job_id,tenant_id,kind,state,keyword,excerpt,proof,expires_at)
                     values(?,?,?,?,?,?,?,?,?)
                     """,uuid(),id,item.tenantId(),CrewPlan.encodeTools(List.of(kind)),found==null?"WAITING":"READY",CrewPlan.browser(kind)?"":keyword,
-                    excerpt,found==null?"":found.proof(),time(Instant.now().plusSeconds(WebObjective.GOAL.equals(kind)?1800:600)));
+                    excerpt,found==null?"":found.proof(),time(Instant.now().plusSeconds(WebObjective.planned(List.of(kind))?1800:600)));
         }
     }
 
@@ -228,7 +238,8 @@ public class WeTaskResearch {
         if (pending.stream().anyMatch(e->!CrewPlan.browser(e.kind()))) return false;
         var entry=pending.getFirst();
         String tool=entry.kind();
-        boolean dynamic=WebObjective.usesTab(List.of(tool));
+        boolean saved=WebObjective.MEMORY.equals(tool);
+        boolean dynamic=saved || WebObjective.usesTab(List.of(tool));
         if (dynamic && lease==null) throw denied();
         boolean submit="BROWSER_SUBMIT".equals(tool);
         boolean once=submit || dynamic;
@@ -247,6 +258,7 @@ public class WeTaskResearch {
         });
         String tenant=job.tenant();
         WeTaskBrowserReader.Page answer;
+        String manifest="";
         Runnable verify=()->{
             var active=check(id,"GATHERING",tool);
             if (!active.revision().equals(grant.revision())) throw denied();
@@ -269,7 +281,13 @@ public class WeTaskResearch {
                             if (db.update("update team_wetask_auto_job set reason=? where id=? and state='GATHERING' and lease_id=?",
                                     message,id,lease)!=1) throw denied();
                         };
-                answer=WebObjective.GOAL.equals(tool)
+                if (saved) {
+                    var collected=new HashSet<String>();
+                    entries.stream().filter(e->"READY".equals(e.state())).forEach(e->collected.add(e.kind()));
+                    var result=memory.execute(tenant,grant.url(),null,null,id,instruction,verify,progress,current,collected);
+                    manifest=memory.encode(result.manifest());
+                    answer=new WeTaskBrowserReader.Page(result.excerpt(),"memory:"+hash(manifest));
+                } else answer=WebObjective.GOAL.equals(tool)
                         ? browser.pursue(tenant,grant.url(),id,instruction,grant.names(),null,verify,progress)
                         : browser.interact(tenant,grant.url(),id,instruction,grant.names(),null,verify,progress);
             } else answer="BROWSER".equals(tool) ? browser.readWithProof(tenant,grant.url(),verify)
@@ -282,24 +300,34 @@ public class WeTaskResearch {
         }
         verify.run();
         if (db.update("""
-                update team_wetask_material set state='READY',excerpt=?,proof=? where id=? and state='READING'
-                """,minimize(tenant,answer.text()),answer.proof(),entry.id())!=1) throw denied();
+                update team_wetask_material set state='READY',excerpt=?,proof=?,memory_manifest=? where id=? and state='READING'
+                """,minimize(tenant,answer.text()),answer.proof(),manifest,entry.id())!=1) throw denied();
         // Reserve time for navigation without extending the lifetime of the captured excerpt or other sources.
-        if (WebObjective.GOAL.equals(tool))
+        if (saved || WebObjective.GOAL.equals(tool))
             db.update("update team_wetask_material set expires_at=? where id=? and state='READY'",
                     time(Instant.now().plusSeconds(600)),entry.id());
         return pending.size()==1;
     }
 
     /** Only the model's current execution receives the minimized text, never work_json or the public status. */
-    public Map<String,String> inputs(String id) {
+    public Map<String,String> inputs(String id) { return inputs(id,false); }
+
+    public void learn(String id) {
+        if (CrewPlan.decodeTools(ticket(id).plan()).contains(WebObjective.MEMORY)) inputs(id,true);
+    }
+
+    private Map<String,String> inputs(String id,boolean learn) {
         var job=ticket(id);
         var fields=new LinkedHashMap<String,String>();
         if (job.plan().isBlank()) return fields;
         for (var entry:entries(id)) {
             var grant=check(id,"RUNNING",entry.kind());
             if (!entry.expires().isAfter(Instant.now()) || !"READY".equals(entry.state()) || entry.excerpt().isBlank()) throw denied();
-            if (entry.proof().startsWith("local:")) {
+            if (WebObjective.MEMORY.equals(entry.kind())) {
+                var item=inbox.requireCurrent(job.tenant(),job.project(),job.ticket());
+                String instruction=item.title()+"\n"+Objects.toString(item.description(),"");
+                memory.verify(job.tenant(),grant.url(),null,null,instruction,memory.decode(entry.manifest(),entry.proof()),learn,item);
+            } else if (entry.proof().startsWith("local:")) {
                 var item=inbox.requireCurrent(job.tenant(),job.project(),job.ticket());
                 var actual=local(item,entry.kind(),entry.keyword());
                 if (actual==null || !actual.proof().equals(entry.proof())) throw denied();

@@ -126,3 +126,28 @@ create table if not exists team_wetask_account (
     lease_id varchar(36) unique, lease_until timestamp with time zone
 );
 create index if not exists team_wetask_checks on team_wetask_account(tenant_id,state,requested_at);
+
+-- Explicit, owner-private approvals. Each entry pins its device and grant generation.
+-- Retain the catalog generation when empty so a stale tab cannot restore an old grant.
+create table if not exists team_crew_catalog (
+    tenant_id varchar(64) not null,
+    username varchar(64) not null,
+    generation bigint not null,
+    systems_json text not null,
+    primary key (tenant_id,username),
+    foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+
+-- Only intent fingerprints, fixed categories and bounded action fingerprints. No page or task content.
+create table if not exists team_crew_skill (
+    id varchar(36) primary key,
+    tenant_id varchar(64) not null,
+    username varchar(64) not null,
+    signature varchar(64) not null,
+    label varchar(16) not null,
+    routes_json text not null,
+    successes integer not null,
+    updated_at timestamp with time zone not null,
+    unique (tenant_id,username,signature),
+    foreign key (tenant_id,username) references team_crew_catalog(tenant_id,username) on delete cascade
+);

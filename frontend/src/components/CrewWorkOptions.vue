@@ -3,15 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId } from 'vu
 import { request } from '../api/client'
 import { maxCrewSources, type WorkSource, type TeamReport } from '../domain/agentCrewRun'
 import CrewProjectTool from './CrewProjectTool.vue'
-import CrewBrowserPermission from './CrewBrowserPermission.vue'
-import type { BrowserGrant } from '../domain/crewBrowser'
 
-const props = defineProps<{ root: string; team: boolean; tenantId?: string; suggestBrowser?: boolean; suggestedPage?: string; independent?: boolean; disabled: boolean; deliveryBlock?: string; projectName?: string }>()
+const props = defineProps<{ root: string; team: boolean; hasBrowser: boolean; independent?: boolean; disabled: boolean; deliveryBlock?: string; projectName?: string }>()
 const fileId = useId()
 const sources = defineModel<WorkSource[]>('sources', { required: true })
 const report = defineModel<TeamReport>('report')
 const autoSubmit = defineModel<boolean>('autoSubmit')
-const browser = defineModel<BrowserGrant | null>('browser')
 const choices = shallowRef<WorkSource[]>([])
 const loading = ref(false)
 const issue = ref('')
@@ -77,10 +74,8 @@ onBeforeUnmount(() => controller.abort())
     <p v-if="sources.length">已选 {{ sources.length }} 份，授权内容会发给模型并可能写入成果。<template v-if="sources.length > 1">请在任务中说明核对重点。每份限 12,000 字，含差额统计共限 24,000 字。</template></p>
     <p v-else-if="!loading && !issue && !choices.length">本项目暂无可用资料，可直接根据任务文字生成。</p>
     <CrewProjectTool v-if="!independent" v-model="report" :root="root" :team="team" :disabled="disabled" @update:model-value="autoSubmit = false"/>
-    <CrewBrowserPermission v-model="browser" :tenant-id="tenantId ?? report?.tenantId"
-      :disabled="disabled" :suggested="suggestBrowser" :suggested-page="suggestedPage" @update:model-value="autoSubmit = false"/>
     <p v-if="team && deliveryBlock">{{ deliveryBlock }}</p>
-    <p v-else-if="team && browser !== undefined">使用本机浏览器时，必须由你确认后再提交团队验收。</p>
+    <p v-else-if="team && hasBrowser">使用常用系统或本机浏览器时，必须由你确认后再提交团队验收。</p>
     <p v-else-if="team && (report || sources.length > 1)">使用项目统计或多份资料时，请先核对成果，再提交给团队。</p>
     <template v-else-if="team">
       <label class="auto">

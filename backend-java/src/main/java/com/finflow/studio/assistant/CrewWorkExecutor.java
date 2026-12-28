@@ -57,6 +57,9 @@ public class CrewWorkExecutor {
     private Work commit(String session, String id, String expected, Function<Work,Work> change, boolean finish,
                         List<String> answers, String warning) {
         return Objects.requireNonNull(tx.execute(status -> {
+            // Same order as automation cancellation and catalog edits. Never wait on the
+            // owner lock while already holding the crew run that cancellation needs.
+            if (finish) db.queryForList("select username from user_account where username=? for update",ActorContext.current());
             var state=db.query("""
                     select work_json from assistant_crew_run where session_id=? and id=? and owner_id=?
                     and status=? and work_json is not null
@@ -188,7 +191,9 @@ public class CrewWorkExecutor {
                 checkpoint(w->w.withReceipt(receipt));
             }
             if (work.target()!=null && work.context().isEmpty()) {
-                var context=tasks.context(work.target());
+                var context=work.browser()!=null && work.browser().tools().contains(WebObjective.MEMORY)
+                        ? tasks.context(work.target(),text->desktop.bindLinks(work.browser(),text))
+                        : tasks.context(work.target());
                 if (context==null || context.isBlank()) throw new IllegalStateException("任务内容暂不可用");
                 checkpoint(w->{
                     var claimed=tasks.claim(w.target(),run.id(),run.name());
@@ -200,14 +205,14 @@ public class CrewWorkExecutor {
 
         private List<String> formats() {
             if (work.automationId()!=null) return research.formats(work.automationId());
-            String request=work.browser()==null || work.browser().tools().contains(WebObjective.GOAL) ? run.input()
+            String request=work.browser()==null || WebObjective.planned(work.browser().tools()) ? run.input()
                     :CrewWebSteps.from(run.input()).map(CrewWebSteps.Plan::business).orElse(run.input());
             return CrewPlan.formatsForWork(work.context(),request);
         }
 
         private String browserTask() {
             // Only a verified assignment may contribute context. Never append other materials or a prior model answer.
-            if (!work.browser().tools().contains(WebObjective.GOAL) || work.context().isBlank() ||
+            if (!WebObjective.planned(work.browser().tools()) || work.context().isBlank() ||
                     work.target()==null && work.wetaskVersion()==null) return run.input();
             String requirements=work.context().split(work.wetaskVersion()!=null ? "\n状态　" : "\n截止时间　",2)[0];
             return run.input()+"\n关联任务要求：\n"+requirements;
@@ -396,8 +401,12 @@ public class CrewWorkExecutor {
                             "未提交验收。请核对最新任务、前置条件及成果版本。");
                 }
             } else {
-                commit(session,run.id(),"RUNNING",w->w.step(
-                        w.target()==null && w.wetaskVersion()==null ? "成果已保存到个人项目" : "成果已就绪，等待本人核对",null),true,null,"");
+                commit(session,run.id(),"RUNNING",w->{
+                    if (desktopInputs!=null) desktop.learn(w.browser(),desktopInputs);
+                    if (w.automationId()!=null) research.learn(w.automationId());
+                    return w.step(w.target()==null && w.wetaskVersion()==null ?
+                            "成果已保存到个人项目" : "成果已就绪，等待本人核对",null);
+                },true,null,"");
             }
         }
     }

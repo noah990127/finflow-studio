@@ -360,19 +360,30 @@ public class TeamMeetings {
     @Transactional(readOnly = true)
     List<String> publishedForCrew(String tenant,String keyword) {
         if (keyword==null || keyword.isBlank()) return List.of();
+        return confirmedForCrew(tenant,keyword,false).stream().map(CrewNotes::text).toList();
+    }
+
+    record CrewNotes(String id,int version,String text) {}
+
+    @Transactional(readOnly = true)
+    List<CrewNotes> confirmedForCrew(String tenant,String keyword,boolean includeProject) {
         var filter=visibility(directory.scope(tenant));
         return jdbc.sql("""
-                select m.title,m.held_at,d.minutes_json from team_meeting m
+                select m.title,m.held_at,d.minutes_json,m.id,m.version from team_meeting m
                 join team_meeting_minutes d on d.tenant_id=m.tenant_id and d.meeting_id=m.id and d.version=m.version
                 """+filter.where()+"""
-                and m.status='CONFIRMED' and lower(m.title) like :keyword escape '!'
+                and m.status='CONFIRMED' and (lower(m.title) like :keyword escape '!'
+                    or (:includeProject and exists (select 1 from team_project p where p.tenant_id=m.tenant_id
+                        and p.id=m.project_id and lower(p.name) like :keyword escape '!')))
                 order by m.held_at desc,m.id limit 3
-                """).params(filter.params()).param("keyword","%"+keyword.toLowerCase(Locale.ROOT).replace("_","!_")+"%")
+                """).params(filter.params()).param("keyword",CrewNativeSources.containsLiteral(keyword))
+                .param("includeProject",includeProject)
                 .query((r,n)->{
                     var notes=json.readValue(r.getString(3),Minutes.class);
-                    return r.getString(1)+" · "+r.getTimestamp(2).toInstant()+"\n决策 "+String.join("，",notes.decisions())+
+                    String text=r.getString(1)+" · "+r.getTimestamp(2).toInstant()+"\n决策 "+String.join("，",notes.decisions())+
                             "\n事实 "+String.join("，",notes.facts())+"\n风险 "+String.join("，",notes.risks())+
                             "\n待确认 "+String.join("，",notes.questions());
+                    return new CrewNotes(r.getString(4),r.getInt(5),text);
                 }).list();
     }
 

@@ -50,6 +50,9 @@ class LocalPage(http.server.BaseHTTPRequestHandler):
             self.wfile.write("""<!doctype html><title>项目门户</title><main><h1>星云项目本周资料</h1>
                 <a href="/progress.csv">下载进度表</a><a href="/risks.csv">下载风险清单</a></main>""".encode())
             return
+        if self.path=="/budget":
+            self.wfile.write("""<!doctype html><title>财务门户</title><main><h1>星云项目预算金额 325 万元</h1></main>""".encode())
+            return
         if self.path=="/portal":
             self.wfile.write("""<!doctype html><title>项目门户</title><main><h1>请选择要核对的项目</h1>
                 <button onclick="document.querySelector('main').innerHTML='<h1>星云项目</h1><button onclick=&quot;show()&quot;>本周进展详情</button>'">星云项目</button>
@@ -144,12 +147,17 @@ def verify(root,args,stack):
             reports.socket=tls.wrap_socket(reports.socket,server_side=True)
             threading.Thread(target=reports.serve_forever,daemon=True).start()
             stack.callback(reports.shutdown)
+            finance=stack.enter_context(http.server.ThreadingHTTPServer(("127.0.0.1",0),LocalPage))
+            finance.socket=tls.wrap_socket(finance.socket,server_side=True)
+            threading.Thread(target=finance.serve_forever,daemon=True).start()
+            stack.callback(finance.shutdown)
+            args.budget_url=f"https://reports.localhost:{finance.server_port}/budget"
             args.crew_url=f"https://reports.localhost:{reports.server_port}/weekly"
             args.goal_url=f"https://reports.localhost:{reports.server_port}/portal"
             args.library_url=f"https://reports.localhost:{reports.server_port}/library"
             env["BROWSER_SITES_JSON"]=json.dumps({**json.loads(env["BROWSER_SITES_JSON"]),
                                                    "weekly":{"url":args.crew_url},"portal":{"url":args.goal_url},
-                                                   "library":{"url":args.library_url}})
+                                                   "library":{"url":args.library_url},"finance":{"url":args.budget_url}})
         def post(path,data,owner="organizer",status=200):
             r=service.post("/desktop-route/"+path,json=data,headers={
                 "X-Finflow-Owner":owner,"Authorization":"Bearer "+token})

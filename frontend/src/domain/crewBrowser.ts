@@ -70,20 +70,38 @@ export function browserDevice(status: BrowserStatus, organizations: Organization
 }
 
 const browserTools = ['BROWSER', ...browserActions.map(a => a.key)]
+export const systemMemory = 'BROWSER_MEMORY'
+export function validSystemRevision(value: string) {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+// The two modes use different consent and never inherit a URL or permissions
+// from each other. Keep independently selected WeTask data sources.
+export function changeSystemMode(current: ToolGrant, revision?: string): ToolGrant {
+  const tools = current.tools.filter(key => key !== systemMemory && !browserTools.includes(key))
+  if (revision && validSystemRevision(revision)) {
+    return { tools: [...tools, systemMemory], browserUrl: revision }
+  }
+  return { tools, browserUrl: '' }
+}
+
 // Only an explicit change of mode can grant autonomy. Drop all browser rights
 // on a mode switch so the planner never inherits prior upload or submit consent.
 export function changeGoalMode(current: ToolGrant, enabled: boolean, suggestion = ''): ToolGrant {
-  const tools = current.tools.filter(key => !browserTools.includes(key))
+  const { tools } = changeSystemMode(current)
+  const page = current.tools.includes(systemMemory) ? '' : current.browserUrl
   if (enabled) tools.push('BROWSER_GOAL')
-  const prefill = enabled && !current.browserUrl && validBrowserPage(suggestion, true)
-  return { tools, browserUrl: prefill ? suggestion.trim() : current.browserUrl }
+  const prefill = enabled && !page && validBrowserPage(suggestion, true)
+  return { tools, browserUrl: prefill ? suggestion.trim() : page }
 }
 
 export function browserGrant(input: BrowserGrant, scope?: string): BrowserGrant | undefined {
   if (typeof input?.tenantId !== 'string' || !input.tenantId.trim() || (scope && input.tenantId !== scope) || input.confirmed !== true ||
       !validDevice(input.deviceId, input.grantVersion) || !Array.isArray(input.tools) || !input.tools.length
-      || typeof input.url !== 'string' || !validBrowserPage(input.url, dynamicBrowser(input.tools))) return
-  const tools = browserTools.filter(key => input.tools.includes(key))
+      || typeof input.url !== 'string') return
+  const memory = input.tools.includes(systemMemory)
+  if (memory ? !validSystemRevision(input.url) : !validBrowserPage(input.url, dynamicBrowser(input.tools))) return
+  const tools = memory ? [systemMemory] : browserTools.filter(key => input.tools.includes(key))
   if (tools.length !== input.tools.length || tools.some(t => missingBrowserPermission(t, tools))) return
   return { tenantId: input.tenantId, deviceId: input.deviceId, grantVersion: input.grantVersion, url: input.url.trim(), tools, confirmed: true }
 }
@@ -133,6 +151,7 @@ export function browserExample(tools: string[]) {
 
 export function desktopConfirmation(tools?: string[]) {
   if (!Array.isArray(tools)) return ''
+  if (tools.includes(systemMemory)) return 'AI 成员会按目标选用已授权系统。请保持桌面助手在线，重要操作仍需你确认。'
   if (tools.includes('BROWSER_UPLOAD')) return '请留意本机桌面助手。上传时需由你选择文件并确认目标网站，提交另需确认。'
   if (tools.includes('BROWSER_GOAL')) return 'AI 成员会根据网页变化调整操作。请保持本机助手在线，重要操作需你确认。'
   if (tools.includes('BROWSER_SUBMIT') || tools.includes('BROWSER_INTERACT')) return '请留意本机桌面助手，重要操作需要你在电脑上确认。'

@@ -268,6 +268,11 @@ public class CrewJobs {
     }
 
     TeamCrewTasks.Permit authorize(String session, Work work, Map<String,Object> snapshot) {
+        if (work.wetaskVersion()==null && work.target()==null && work.report()==null && work.browser()!=null
+                && work.browser().tools().contains(WebObjective.MEMORY)) {
+            desktop.requireCurrent(work.browser());
+            return tasks.authorizeSystems(work.browser().tenantId(),snapshot);
+        }
         if (work.wetaskVersion()==null) return tasks.authorize(work.target(),work.report(),snapshot);
         return tasks.authorizeWeTask(wetask.verify(session,work),snapshot);
     }

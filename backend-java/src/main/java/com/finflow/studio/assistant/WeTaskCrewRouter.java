@@ -89,6 +89,18 @@ public class WeTaskCrewRouter {
         this.endpoint=endpoint.trim();
     }
 
+    static List<String> memoryTools(String ticket,List<String> grants) {
+        // Mail is never part of saved desktop authority. Existing explicitly granted
+        // connector searches continue using their own account and material leases.
+        var tools=new LinkedHashSet<String>();
+        var requested=CrewPlan.sources(ticket,List.of(),true);
+        for (String s:requested) if ("MAIL".equals(s) || !CrewPlan.browser(s) && grants.contains(s)) tools.add(s);
+        for (String s:CrewPlan.sources(ticket,List.of()))
+            if ("MAIL".equals(s) || !CrewPlan.browser(s) && grants.contains(s)) tools.add(s);
+        tools.add(WebObjective.MEMORY);
+        return List.copyOf(tools);
+    }
+
     private static String normalized(String value) {
         return Normalizer.normalize(value,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\p{Cf}","");
     }
@@ -119,15 +131,20 @@ public class WeTaskCrewRouter {
         var normalizedTicket=normalized(ticket);
         if (UNSAFE.matcher(normalizedTicket).find()) return MANUAL;
         boolean goal=WebObjective.applicable(ticket,grants);
+        boolean memory=grants.contains(WebObjective.MEMORY) && !WebObjective.excluded(ticket);
+        // The existing fast path for arithmetic with all operands on the ticket needs
+        // neither an online desktop nor a private catalog lookup.
+        if (memory && !normalizedTicket.matches("(?s).*(?:(?<!核)查|访问|核对资料|工单|系统|平台|会议|待办|网页|网站|登录|上传|下载|填写|提交|https?://|wetask|browser|dashboard|portal).*")
+                && explicitCalculation(normalizedTicket,members)!=null) memory=false;
         List<String> required;
         try {
             if (goal) WebObjective.forTask(ticket,grants);
-            required=CrewPlan.sources(ticket,List.of(),goal);
+            required=CrewPlan.sources(ticket,List.of(),goal || memory);
         } catch (IllegalArgumentException unsafe) {
             return new Decision(null,"请核对网页步骤及权限，改为手动委派。");
         }
         if (normalizedTicket.strip().length()<4 || (REFERENCES.matcher(normalizedTicket).find()
-                && !(goal && (grants.contains("BROWSER_UPLOAD") || grants.contains("BROWSER_DOWNLOAD")))
+                && !memory && !(goal && (grants.contains("BROWSER_UPLOAD") || grants.contains("BROWSER_DOWNLOAD")))
                 && !required.contains("BROWSER_DOWNLOAD") && !(required.contains(CrewWebSteps.INTERACT)
                 && CrewWebSteps.from(ticket).orElseThrow().steps().stream().anyMatch(s->Set.of("download","upload").contains(s.action()))))) return MISSING;
 
@@ -144,7 +161,7 @@ public class WeTaskCrewRouter {
         if (clean.length!=members.size()+1) return MANUAL;
         var ticketData=normalized(clean[0]);
         if (required.isEmpty() && NEEDS_FIGURES.matcher(ticketData).find() && !FIGURES.matcher(ticketData).find()) return MISSING;
-        var direct=required.stream().anyMatch(k->k.startsWith("BROWSER_"))?null:explicitCalculation(ticketData,members);
+        var direct=!memory && required.stream().anyMatch(k->k.startsWith("BROWSER_"))?null:explicitCalculation(ticketData,members);
         var result=direct!=null ? direct : infer(verified,members,clean);
         if (result.member()!=null) {
             var chosen=result.member();
@@ -152,9 +169,9 @@ public class WeTaskCrewRouter {
                 throw new IllegalStateException("工单或成员已变化，请重新匹配");
         }
         if (result.member()==null) return result;
-        var tools=CrewPlan.sources(ticket,result.sources(),goal);
         try {
-            String business=goal?ticket:CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
+            var tools=memory ? memoryTools(ticket,grants) : CrewPlan.sources(ticket,result.sources(),goal);
+            String business=goal || memory ? ticket:CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
             return new Decision(result.member(),result.reason(),CrewPlan.format(CrewPlan.withoutLinks(business),result.format()),tools);
         } catch (IllegalArgumentException conflictingTypes) {
             return new Decision(null,"交付格式不明确或互相冲突，请核对要求。");

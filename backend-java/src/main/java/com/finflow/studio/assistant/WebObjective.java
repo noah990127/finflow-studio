@@ -5,6 +5,8 @@ import java.util.regex.Pattern;
 
 /** Derive authority before looking at any page. Neither a model nor a connector can add a verb. */
 public record WebObjective(List<String> permissions,int downloads,int uploads,int downloadLimit,int uploadLimit,boolean fill,boolean submit) {
+    public static final String MEMORY="BROWSER_MEMORY";
+    public static boolean planned(Collection<String> tools) { return tools.contains(GOAL) || tools.contains(MEMORY); }
     public static final String GOAL="BROWSER_GOAL";
     private static final String SITE="网页|网站|门户|浏览器|页面|仪表盘|看板|https?://|\\b(?:browser|portal|website|dashboard|web ?page)\\b";
     private static final String NO="(?:不|别|不用|不要|禁止|无须|无需|不得|避免|切勿|勿|不能|暂缓|手动|人工|我来|请勿|do not|never|don't|without|no )";

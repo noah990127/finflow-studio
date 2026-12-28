@@ -250,7 +250,18 @@ public class WeTaskInbox {
     /** Resolve from a verified complete snapshot, never from the client's title, permissions or owner. */
     @Transactional(readOnly=true,noRollbackFor=AccessDeniedException.class)
     public Item requireCurrent(String tenant,String project,String external) {
-        if (!ActorContext.isBound() || tenant==null || project==null || external==null) throw denied();
+        if (project==null || external==null) throw denied();
+        var args=currentSnapshot(tenant);
+        args.put("key",project);
+        args.put("external",external);
+        var filter=VISIBLE.formatted(team.visibleTaskKeys(args,Set.of(tenant)));
+        return pages.query(COLUMNS+filter+
+                " and i.project_key=:key and i.external_id=:external",args,this::item)
+                .stream().findFirst().orElseThrow(TeamDirectory::denied);
+    }
+
+    private Map<String,Object> currentSnapshot(String tenant) {
+        if (!ActorContext.isBound() || tenant==null) throw denied();
         String actor=ActorContext.current();
         String employee=employee(tenant,actor);
         if (employee==null) throw denied();
@@ -264,12 +275,33 @@ public class WeTaskInbox {
         var args=new HashMap<String,Object>();
         args.put("actor",actor);
         args.put("ids",List.of(job.id()));
-        args.put("key",project);
-        args.put("external",external);
+        return args;
+    }
+
+    // Filter the complete, verified employee snapshot before limiting. Share the same visibility
+    // and deduplication rules as the inbox, without queuing a refresh during proof validation.
+    @Transactional(readOnly=true)
+    List<Item> currentForCrew(String tenant,String keyword) {
+        return currentForCrew(tenant,keyword,null);
+    }
+
+    @Transactional(readOnly=true)
+    List<Item> currentForCrew(String tenant,String keyword,Item self) {
+        var args=currentSnapshot(tenant);
+        args.put("term",keyword.toLowerCase(Locale.ROOT));
+        args.put("contains",CrewNativeSources.containsLiteral(keyword));
         var filter=VISIBLE.formatted(team.visibleTaskKeys(args,Set.of(tenant)));
-        return pages.query(COLUMNS+filter+
-                " and i.project_key=:key and i.external_id=:external",args,this::item)
-                .stream().findFirst().orElseThrow(TeamDirectory::denied);
+        if (self!=null) {
+            if (!tenant.equals(self.tenantId()) || self.projectKey()==null || self.externalId()==null) throw denied();
+            args.put("selfProject",self.projectKey());
+            args.put("selfTicket",self.externalId());
+            filter+=" and not (i.project_key=:selfProject and i.external_id=:selfTicket) ";
+        }
+        return pages.query(COLUMNS+filter+"""
+                and (lower(i.external_id)=:term or lower(i.project_key)=:term
+                     or lower(i.project_name) like :contains escape '!' or lower(i.title) like :contains escape '!')
+                order by i.due_at asc nulls last,i.project_key,i.external_id limit 8
+                """,args,this::item);
     }
 
     @Transactional(readOnly=true)

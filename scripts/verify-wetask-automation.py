@@ -58,14 +58,16 @@ def browser(port, password, args, approve):
         assert not errors, errors
 
 
-def pair(owner,tenant):
+def pair(owner,tenant,library=False):
     root="/api/teamops/"+tenant+"/devices"
     code=owner.call(root+"/pairing",dict(confirmed=True,meetingSource="CLI"))["code"]
     secret=secrets.token_urlsafe(32)
     result=Client(owner.port,"/device/teamops").call("/pair",dict(code=code,name="read-test",secret=secret,
                     meetingSource="CLI",capabilities=["LIST","IMPORT"],targets=[],unified=True))
     owner.call(root+"/"+result["deviceId"]+"/approve",dict(fingerprint=result["fingerprint"],confirmed=True,
-               grants=dict(version=0,meetings=True,browser=False,send=False)))
+               grants=dict(version=0,meetings=not library,browser=library,send=False)))
+    if library:
+        return result["deviceId"]
     return Client(owner.port,"/device/teamops",result["deviceId"]+"."+secret)
 
 
@@ -116,6 +118,14 @@ def verify(port, tenant, tokens, passwords, args):
     args.labels=[args.label,"PPT"] if args.bundle else [args.label]
     args.formats=[args.format,"pptx"] if args.bundle else [args.format]
     tools=["MINUTES","MAIL","WETASK"] if args.materials else []
+    if args.saved_systems:
+        device_id=pair(alice,tenant,True)
+        catalog="/api/teamops/"+tenant+"/crew-systems"
+        saved=alice.call(catalog+"/save",dict(revision=alice.call(catalog)["revision"],confirmed=True,
+            deviceId=device_id,grantVersion=1,name="个人工单",purpose="其他项目的待办",
+            kind="WETASK",tools=["WETASK"],url=""))
+        tools=["BROWSER_MEMORY"]
+        control["browserUrl"]=saved["revision"]
     control.update(tools=tools)
     if args.materials:
         device = pair(alice,tenant)
@@ -138,6 +148,8 @@ def verify(port, tenant, tokens, passwords, args):
         description+="另做一份 PPT 管理层汇报。"
     if args.materials:
         description+="查《星云》会议纪要、邮件、WeTask 工单，列明三方核对结论。"
+    if args.saved_systems:
+        description+="查《星云》WeTask 工单，列出核对结论。"
     for name, duties in (("采购复核员","核对采购费用、计算金额并撰写核查报告"),another):
         alice.call("/api/assistant/crews", dict(name=name,version=0,roles=[dict(name=name,instructions=duties)]))
     initial=alice.call(inbox,{})["sources"][0]
@@ -150,6 +162,8 @@ def verify(port, tenant, tokens, passwords, args):
         # A different project has the same external ID. Only the last page has an actionable ticket.
         other = dict(employeeId="E2",projectKey="EXTRA",externalId="WT-A",title="查阅记录",actions=[],
                      status="只读",version=8)
+        if args.saved_systems:
+            other["title"]="星云采购复核金额为 51 元"
         peer.call("/receipt",dict(leaseId=lease["leaseId"],state="PAGE",verifiedEmployeeId="E2",page=1,items=[other]))
         ticket = dict(employeeId="E2",projectKey="OTHER",externalId="WT-A",title=args.title,
                       actions=["PROGRESS","SUBMIT"],status="进行中",progress=progress,version=version,
@@ -218,6 +232,10 @@ def verify(port, tenant, tokens, passwords, args):
     if args.materials:
         assert queried=={"outlook","wetask","minutes"}, queried
         print("PASS strictly attributed WeLink, Outlook and WeTask read leases",flush=True)
+    if args.saved_systems:
+        learned=alice.call(catalog)["skills"]
+        assert len(learned)==1 and learned[0]["uses"]==1 and learned[0]["systems"]==[saved["systems"][0]["id"]]
+        print("PASS real model, one private skill after verified automatic cross-project evidence",flush=True)
     runs="/api/assistant/sessions/"+review["sessionId"]+"/crew-runs"
     assert len(alice.call(runs))==1
     detail=alice.call(runs+"/"+review["runId"])
@@ -307,9 +325,12 @@ def main():
     parser.add_argument("--bundle",action="store_true",help="Require Excel and PowerPoint in the same reviewed submission")
     parser.add_argument("--format",choices=["docx","xlsx","pptx","pdf"],default="docx")
     parser.add_argument("--materials",action="store_true",help="Require all three enterprise read paths")
+    parser.add_argument("--saved-systems",action="store_true",help="Read an explicitly saved personal WeTask source during automatic dispatch")
     parser.add_argument("--semantic",action="store_true",help="Route a writing assignment through the configured model")
     parser.add_argument("--dist",type=Path,default=Path(__file__).resolve().parents[1]/"frontend/dist")
     args=parser.parse_args()
+    if args.saved_systems and (args.chromium or args.semantic or args.materials):
+        parser.error("--saved-systems uses the authenticated API and a separate private source grant")
     if not __debug__:
         parser.error("Do not run with -O")
     with tempfile.TemporaryDirectory(prefix="wetask-auto-") as directory:

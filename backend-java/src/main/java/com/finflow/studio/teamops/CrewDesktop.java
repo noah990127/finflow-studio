@@ -36,7 +36,15 @@ public class CrewDesktop {
     private final WeTaskBrowserReader browser;
     private final WeTaskResearch privacy;
 
-    public CrewDesktop(TeamDirectory directory,WeTaskBrowserReader browser,WeTaskResearch privacy) {
+    private final CrewMemory memory;
+
+    CrewDesktop(TeamDirectory directory,WeTaskBrowserReader browser,WeTaskResearch privacy) {
+        this(directory,browser,privacy,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    CrewDesktop(TeamDirectory directory,WeTaskBrowserReader browser,WeTaskResearch privacy,CrewMemory memory) {
+        this.memory=memory;
         this.directory=directory;
         this.browser=browser;
         this.privacy=privacy;
@@ -62,7 +70,9 @@ public class CrewDesktop {
                     (deviceId!=null && (!deviceId.matches("[A-Za-z0-9_-]{1,64}") ||
                             grantVersion<1 || grantVersion>Integer.MAX_VALUE))) throw denied();
             tools=List.copyOf(tools);
-            url=WeTaskBrowserReader.validate(url,WebObjective.usesTab(tools));
+            if (tools.contains(WebObjective.MEMORY)) {
+                if (tools.size()!=1 || deviceId==null || url==null || !url.matches("[a-f0-9]{64}")) throw denied();
+            } else url=WeTaskBrowserReader.validate(url,WebObjective.usesTab(tools));
             if (url.isBlank() || url.length()>1024) throw denied();
         }
 
@@ -80,6 +90,7 @@ public class CrewDesktop {
         public List<String> plan(String input) {
             if (input==null || input.isBlank() || input.length()>4500 || WeTaskResearch.SENSITIVE.matcher(input).find())
                 throw new IllegalArgumentException("请提供不含敏感信息的操作说明，最多 4500 字");
+            if (tools.contains(WebObjective.MEMORY)) return tools; // CrewRouting validates against the pinned set.
             checkUrls(input);
             if (tools.contains(WebObjective.GOAL)) {
                 WebObjective.forTask(input,tools);
@@ -103,6 +114,8 @@ public class CrewDesktop {
     public static final class Materials {
         private final Map<String,String> inputs=new LinkedHashMap<>();
         private final List<String> proofs=new ArrayList<>();
+        private CrewMemory.Manifest manifest;
+        private String goal;
         public void addTo(Map<String,String> fields) { fields.putAll(inputs); }
     }
 
@@ -115,6 +128,14 @@ public class CrewDesktop {
             report.accept(tool.equals("BROWSER_SUBMIT")?"请在本机确认表单内容和提交地址":"正在执行："+label);
             Runnable current=()->{ verify.run(); check(consent,results); };
             current.run();
+            if (WebObjective.MEMORY.equals(tool)) {
+                var bundle=memory.execute(tenant,consent.url(),consent.deviceId(),consent.grantVersion(),id,input,verify,report);
+                results.goal=input;
+                results.manifest=bundle.manifest();
+                results.inputs.putAll(bundle.fields());
+                current.run();
+                return results;
+            }
             var page=WebObjective.GOAL.equals(tool)
                     ? browser.pursue(consent.tenantId(),consent.url(),id,input,consent.tools(),consent,current,report)
                     : CrewWebSteps.INTERACT.equals(tool)
@@ -129,15 +150,29 @@ public class CrewDesktop {
         return results;
     }
 
+    public String bindLinks(Consent consent,String text) {
+        return memory.bindLinks(consent,text);
+    }
+
     public void requireCurrent(Consent consent) {
         if (consent==null || consent.deviceId()==null || consent.grantVersion()==null)
             throw new com.finflow.studio.auth.AccessDeniedException("请在当前委派面板重新核对本人设备和权限");
         directory.scope(consent.tenantId());
-        browser.requireDevice(consent);
+        if (consent.tools().contains(WebObjective.MEMORY)) memory.check(consent);
+        else browser.requireDevice(consent);
     }
 
     public void check(Consent consent,Materials results) {
+        if (results.manifest!=null) {
+            memory.verify(consent.tenantId(),consent.url(),consent.deviceId(),consent.grantVersion(),results.goal,results.manifest,false);
+            return;
+        }
         requireCurrent(consent);
         for (String proof:results.proofs) browser.requireProof(consent.tenantId(),consent.url(),proof);
+    }
+
+    public void learn(Consent consent,Materials results) {
+        if (results!=null && results.manifest!=null)
+            memory.verify(consent.tenantId(),consent.url(),consent.deviceId(),consent.grantVersion(),results.goal,results.manifest,true);
     }
 }

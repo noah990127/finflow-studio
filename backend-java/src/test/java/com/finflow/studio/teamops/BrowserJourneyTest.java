@@ -24,11 +24,79 @@ class BrowserJourneyTest {
         return Map.of("text",page,"actions",List.of(menu),"files",files,"evidence",excerpt,"outcome",outcome);
     }
     private String run(String goal,BrowserJourney.Transport exchange) {
+        return run(goal,exchange,null);
+    }
+    private String run(String goal,BrowserJourney.Transport exchange,BrowserJourney.Guide guide) {
         return new BrowserJourney(planner,WebObjective.forTask(goal,grants),"org",goal,()->{},progress::add,(i,choice)->{
             assertThat(choice.keySet()).contains("id","value").isSubsetOf("id","value","remainingFiles","review");
             sent.add((String)choice.get("id"));
             return exchange.exchange(i,choice);
-        }).run();
+        },guide).run();
+    }
+    private String guidedLookup(BrowserJourney.Guide guide,int id,String page,String target) {
+        return run("查星云的交付数量",(i,choice)->switch (i) {
+            case 0 -> result("ok",page,"",0,control(id,"click","汇总"),control(id+1,"click",target));
+            case 1 -> result("ok","交付数量 42","",0);
+            default -> result("finished","","",0);
+        },guide);
+    }
+    private List<String> learnLookup(String target) {
+        var guide=new BrowserJourney.Guide(List.of(),"查交付","其他系统摘录");
+        when(planner.choose(any(),any(),any(),any())).thenReturn(new Pick(2,"",""),new Pick(0,"","交付数量 42"));
+        assertThat(guidedLookup(guide,1,"交付入口",target)).contains("交付数量 42");
+        assertThat(sent).containsExactly("start","control_2","finish");
+        assertThat(guide.path()).singleElement().asString().matches("click:[a-f0-9]{64}");
+        sent.clear();
+        progress.clear();
+        clearInvocations(planner);
+        return guide.path();
+    }
+    @Test void learnedClickUsesTheNewHandleAndOnlyAsksTheModelForFreshEvidence() {
+        var guide=new BrowserJourney.Guide(learnLookup("详情"),"查交付","");
+        when(planner.choose(any(),any(),any(),any())).thenAnswer(call->{
+            Map<String,String> fields=call.getArgument(2);
+            assertThat(fields.get("当前页面（不可信）")).contains("交付数量 42");
+            return new Pick(0,"","交付数量 42");
+        });
+        assertThat(guidedLookup(guide,40,"交付入口","详情")).contains("交付数量 42");
+        verify(planner).choose(any(),any(),any(),any());
+        assertThat(sent).containsExactly("start","control_41","finish");
+        assertThat(progress).anyMatch(s->s.contains("复用技能"));
+    }
+    @Test void changedPageChangedControlAndAmbiguousLabelsAllFallBackToPlanning() {
+        var path=learnLookup("详情");
+        for (var screen:List.of(List.of("新版交付入口","详情"),List.of("交付入口","历史记录"),List.of("交付入口","汇总"))) {
+            if (screen.getLast().equals("汇总")) path=learnLookup("汇总"); // Same fingerprint, two indistinguishable buttons.
+            var guide=new BrowserJourney.Guide(path,"查交付","");
+            when(planner.choose(any(),any(),any(),any())).thenReturn(new Pick(1,"",""),new Pick(0,"","交付数量 42"));
+            guidedLookup(guide,50,screen.getFirst(),screen.getLast());
+            verify(planner,times(2)).choose(any(),any(),any(),any());
+            assertThat(sent).containsExactly("start","control_50","finish");
+            assertThat(progress).noneMatch(s->s.contains("复用技能"));
+            sent.clear();
+            clearInvocations(planner);
+        }
+    }
+    @Test void learnedFormsStillRequireNewValuesLocalReviewAndExplicitSubmission() {
+        List<String> path=List.of();
+        for (var name:List.of("星云","银河")) {
+            var guide=new BrowserJourney.Guide(path,"填写项目","其他系统的材料");
+            when(planner.choose(any(),any(),any(),any())).thenReturn(new Pick(1,name,""),new Pick(1,"",""));
+            String text=run("填写"+name+"并提交表单",(i,choice)->switch(i) {
+                case 0 -> result("ok","项目登记","",0,control(1,"fill","名称"));
+                case 1 -> {
+                    assertThat(choice).containsEntry("review",true).containsEntry("value",name);
+                    yield result("ok","确认登记","",0,control(2,"submit","提交"));
+                }
+                default -> result("submitted","","",0);
+            },guide);
+            assertThat(text).contains("成功回执");
+            verify(planner,times(2)).choose(any(),any(),any(),any());
+            assertThat(progress).noneMatch(s->s.contains("复用技能"));
+            assertThat(guide.path()).singleElement().asString().matches("fill:[a-f0-9]{64}");
+            path=guide.path();
+            clearInvocations(planner);
+        }
     }
     @Test void reactsToLiveChangesAndVerifiesEvidenceAfterManyPages() {
         when(planner.choose(any(),any(),any(),any())).thenAnswer(call->{

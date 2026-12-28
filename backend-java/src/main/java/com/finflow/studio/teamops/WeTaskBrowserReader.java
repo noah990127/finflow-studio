@@ -165,9 +165,13 @@ public class WeTaskBrowserReader {
     /** The model sees an ephemeral menu. It never receives the WSS payload or a reusable capability. */
     Page pursue(String tenant,String approvedUrl,String id,String goal,List<String> allowed,CrewDesktop.Consent once,
                 Runnable verify,Consumer<String> progress) {
+        return visit(tenant,approvedUrl,id,goal,allowed,once,verify,progress,WebObjective.forTask(goal,allowed),null);
+    }
+
+    Page visit(String tenant,String approvedUrl,String id,String goal,List<String> allowed,CrewDesktop.Consent once,
+               Runnable verify,Consumer<String> progress,WebObjective objective,BrowserJourney.Guide guide) {
         if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current()) || id==null ||
                 !id.matches("[a-zA-Z0-9_-]{1,96}") || goal==null || WeTaskResearch.SENSITIVE.matcher(goal).find()) throw denied();
-        var objective=WebObjective.forTask(goal,allowed);
         String actor=ActorContext.current(),url=validate(approvedUrl,true);
         if (url.isBlank() || once!=null && (!tenant.equals(once.tenantId()) || !url.equals(once.url())
                 || !once.tools().equals(allowed))) throw denied();
@@ -220,7 +224,7 @@ public class WeTaskBrowserReader {
         Channel channel=new Channel();
         boolean done=false;
         try {
-            var text=new BrowserJourney(planner,objective,tenant,goal,channel::current,progress,channel).run();
+            var text=new BrowserJourney(planner,objective,tenant,goal,channel::current,progress,channel,guide).run();
             channel.current();
             done=true;
             return new Page(text,proof(selected,url,channel.session));

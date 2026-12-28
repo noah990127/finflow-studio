@@ -96,8 +96,13 @@ public class TeamCrewTasks {
     /** Never pass meeting sources, identity mappings, comment history, links or older submissions. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public String context(Target target) {
+        return context(target,java.util.function.UnaryOperator.identity());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public String context(Target target,java.util.function.UnaryOperator<String> bindLinks) {
         var task = current(target, true);
-        String text = "任务名称　" + task.title + "\n说明　" + task.description +
+        String text = bindLinks.apply("任务名称　" + task.title + "\n说明　" + task.description) +
                 "\n截止时间　" + task.dueAt + "\n验收标准　" + task.criteria;
         if ("RETURNED_FOR_REVISION".equals(task.status)) {
             var feedback = db.queryForList("""
@@ -126,6 +131,11 @@ public class TeamCrewTasks {
         String tenant = target!=null ? target.tenantId() : report.tenantId();
         if (report!=null && !tenant.equals(report.tenantId())) throw TeamDirectory.denied();
         return authorize(tenant,target,snapshot,target==null ? "crew_report" : "owner_delegation");
+    }
+
+    /** Saved system evidence can contain organizational data even in a private project. */
+    public Permit authorizeSystems(String tenant,Map<String,Object> snapshot) {
+        return authorize(tenant,null,snapshot,"private_systems");
     }
 
     /** The WeTask inbox verifies the employee grant. Charge the same policy without exposing the item. */

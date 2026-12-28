@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../api/client'
-import { dynamicBrowser, needsBrowserPage } from '../domain/crewBrowser'
-import BrowserTaskControls from '../components/BrowserTaskControls.vue'
+import { dynamicBrowser, needsBrowserPage, systemMemory } from '../domain/crewBrowser'
+import CrewBrowserPermission from '../components/CrewBrowserPermission.vue'
 import { automationChoice, grantCommand, grantedTools, readGrant, readTools, supportsToolGrants,
   type AutomationCommand, type WeTaskSource } from './weTaskInbox'
 
 const props = defineProps<{ source: WeTaskSource; disabled: boolean; inline?: boolean }>()
 const emit = defineEmits<{ saving: [active: boolean]; editing: [dirty: boolean]; recheck: [] }>()
 const saving = ref(false)
+const opened = ref(false)
+const systemBusy = ref(false)
 const issue = ref('')
 const controller = new AbortController()
 onBeforeUnmount(() => {
@@ -23,20 +25,21 @@ const draft = ref(readGrant(props.source))
 watch(() => JSON.stringify([props.source.tenantId, props.source.automatic, props.source.grantRevision, saved.value]), () => {
   draft.value = readGrant(props.source)
 })
-const needsUrl = computed(() => needsBrowserPage(draft.value.tools))
+const memory = computed(() => draft.value.tools.includes(systemMemory))
+const needsUrl = computed(() => memory.value || needsBrowserPage(draft.value.tools))
 const dirty = computed(() => {
   const local = grantedTools(draft.value.tools).map(t => t.key)
   return local.join(',') !== saved.value.tools.join(',') ||
     (needsUrl.value && draft.value.browserUrl.trim() !== saved.value.browserUrl)
 })
-const settings = computed(() => grantCommand(props.source, draft.value))
+const settings = computed(() => systemBusy.value ? undefined : grantCommand(props.source, draft.value))
 const change = computed(() => supported.value && !props.source.automatic ? settings.value : automationChoice(props.source))
 const label = computed(() => {
   if (dirty.value) return '有未保存的修改'
   const names = grantedTools(saved.value.tools).map(t => t.name)
   return names.length ? names.join('、') : '仅当前工单'
 })
-watch(dirty, current => emit('editing', current))
+watch(() => dirty.value || systemBusy.value, current => emit('editing', current))
 async function apply(command?: AutomationCommand) {
   if (!command || command.tenantId !== props.source.tenantId || saving.value || props.disabled) return
   saving.value = true
@@ -62,7 +65,7 @@ async function apply(command?: AutomationCommand) {
 <template>
   <section class="scope" role="group" :aria-label="source.tenantName">
     <strong v-if="!inline">{{ source.tenantName }}</strong>
-    <details v-if="supported">
+    <details v-if="supported" @toggle.once="opened = true">
       <summary>{{ inline ? '核对本组织资料授权' : '资料授权' }} · {{ label }}</summary>
       <p>仅在任务需要时查询。工作台模型会读取已勾选来源的相关摘录，摘要可能写入成果。成果经你确认后才提交。</p>
       <div class="choices">
@@ -72,9 +75,11 @@ async function apply(command?: AutomationCommand) {
         </label>
       </div>
       <p v-if="draft.tools.includes('MINUTES')">仅查你有权查看的已发布纪要。工作台未找到时，可通过已授权的本机 WeLink 助手查询。</p>
-      <BrowserTaskControls v-model="draft" :disabled="disabled"/>
-      <p v-if="dynamicBrowser(draft.tools)" class="tf-alert">授权适用于本组织现有及后续工单。工单要求可能由他人填写，请只选工作专用网站。只用一次可改为手动委派。</p>
-      <p v-if="!source.automatic">点「开启自动分配」时一起授权。未勾选的资料不会自动读取。</p>
+      <CrewBrowserPermission v-if="opened" v-model:policy="draft" :tenant-id="source.tenantId" :disabled="disabled"
+        @busy="systemBusy = $event"/>
+      <p v-if="memory" class="tf-alert">常用系统授权包含列表内的全部有效来源，包括已添加的会议纪要和个人 WeTask 待办。上方单独勾选可另外授权连接器查询。更改列表或忘记技能后，请重新核对并保存。</p>
+      <p v-if="memory || dynamicBrowser(draft.tools)" class="tf-alert">授权适用于本组织现有及后续工单。工单要求可能由他人填写，请只选工作专用系统。只用一次可改为手动委派。</p>
+      <p v-if="!source.automatic && !memory">点「开启自动分配」时一起授权。未勾选的资料不会自动读取。</p>
     </details>
     <p v-if="!supported && source.tools?.length" class="tf-alert">请刷新待办以核对资料授权。也可以暂停自动分配，撤销全部资料权限。</p>
     <p v-if="source.automatic && dirty" class="tf-alert">修改授权会停止本组织排队和执行中的自动任务，待审核成果会保留。</p>

@@ -184,6 +184,7 @@ create table if not exists team_wetask_material (
     lease_id varchar(36) unique, lease_until timestamp with time zone,
     expires_at timestamp with time zone not null, unique(job_id,kind)
 );
+alter table team_wetask_material add column if not exists memory_manifest text not null default '';
 create index if not exists wetask_material_take on team_wetask_material(tenant_id,kind,state,expires_at);
 create index if not exists wetask_material_expire on team_wetask_material(expires_at);
 

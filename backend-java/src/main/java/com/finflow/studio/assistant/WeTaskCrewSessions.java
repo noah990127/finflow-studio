@@ -48,10 +48,12 @@ public class WeTaskCrewSessions {
     private final ProjectService projects;
     private final TeamCrewTasks tasks;
     private final DeliverableService files;
+    private final com.finflow.studio.teamops.CrewSystems systems;
 
     public WeTaskCrewSessions(JdbcTemplate db,JsonMapper json,WeTaskInbox inbox,AssistantService assistant,
                               ProjectService projects,TeamCrewTasks tasks,DeliverableService files,
-                              WeTaskAutomationGuard guard) {
+                              WeTaskAutomationGuard guard,com.finflow.studio.teamops.CrewSystems systems) {
+        this.systems=systems;
         this.guard=guard;
         this.db=db;
         this.json=json;
@@ -209,7 +211,13 @@ public class WeTaskCrewSessions {
             // Verify the original destinations before the privacy layer strips every link.
             work.browser().checkUrls(item.title()+"\n"+Objects.toString(item.description(),""));
         }
-        var text="工单名称　" + item.title() + "\n说明　" + Objects.toString(item.description(),"")
+        String instruction="工单名称　" + item.title() + "\n说明　" + Objects.toString(item.description(),"");
+        if (work.browser()!=null && work.browser().tools().contains(WebObjective.MEMORY)) {
+            var c=work.browser();
+            if (!link.tenant().equals(c.tenantId())) throw denied();
+            instruction=systems.checkLinks(link.tenant(),c,instruction);
+        }
+        var text=instruction
                 + "\n状态　" + item.status() + "\n优先级　" + Objects.toString(item.priority(),"")
                 + "\n进度　" + (item.progress()==null ? "未提供" : item.progress()+"%")
                 + "\n截止时间　" + Objects.toString(item.dueAt(),"未提供");

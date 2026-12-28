@@ -8,6 +8,7 @@ import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigu
   canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
+import CrewBrowserPermission from './CrewBrowserPermission.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
 import { browserInputLimit, desktopConfirmation, requestsBrowser, suggestedBrowserPage, type BrowserGrant } from '../domain/crewBrowser'
 
@@ -44,6 +45,13 @@ const sources = shallowRef<WorkSource[]>([])
 const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
 const browser = ref<BrowserGrant | null>()
+const checkingSystems = ref(false)
+watch(browser, next => {
+  autoSubmit.value = false
+  // Personal tasks can now start from a goal alone. Keep the explicit tools
+  // off switch authoritative, regardless of task wording or saved systems.
+  if (next !== undefined && !props.target && !props.wetask && !toolsPicked.value) tools.value = true
+})
 const draftTarget = shallowRef<WorkTarget>()
 const working = computed(() => !!props.target || !!props.wetask || tools.value)
 const suggestBrowser = computed(() => requestsBrowser(task.value) || requestsBrowser([
@@ -90,7 +98,7 @@ const prepared = computed(() => {
     wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
-const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
+const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value && !checkingSystems.value)
 let ticket = 0
 let timer = 0
 const dirty = ref(false)
@@ -392,12 +400,15 @@ function append() {
           <label v-if="!target && !wetask" class="tools">
             <input v-model="tools" type="checkbox" aria-label="用工具完成" @change="toolsPicked = true" :disabled="posting"/>
             用工具完成
-            <span>操作本机网页、按任务生成文件</span>
+            <span>使用常用系统、操作本机网页、生成文件</span>
           </label>
           <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewWorkOptions v-if="working" v-model:browser="browser" v-model:report="report"
-            :tenant-id="target?.tenantId ?? wetask?.tenantId" :suggest-browser="suggestBrowser" :suggested-page="suggestedBrowserPage(task)" v-model:sources="sources" v-model:auto-submit="autoSubmit"
+          <CrewBrowserPermission v-if="working || !toolsPicked" v-model="browser" @busy="checkingSystems = $event"
+            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? report?.tenantId" :disabled="posting || readOnly || stale"
+            :suggested="suggestBrowser" :suggested-page="suggestedBrowserPage(task)"/>
+          <CrewWorkOptions v-if="working" :has-browser="browser !== undefined" v-model:report="report"
+            v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
           <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将任务描述精简至 {{ browserInputLimit }} 字以内。</p>
           <button v-if="suggestion" type="button" class="flat brief" :disabled="posting || disabled"
