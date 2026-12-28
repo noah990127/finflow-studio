@@ -26,7 +26,7 @@ import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
-const props = defineProps<{ account: string; project: Project | null; deferSession?: boolean; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
+const props = defineProps<{ account: string; project: Project | null; combinedInbox?: boolean; deferSession?: boolean; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
 const emit = defineEmits<{ workCreated: [sessionId: string]; workSelected: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string]; openBrowserView: [taskId: string]; browserViewEnded: [taskId: string] }>()
 const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
 const sharedTurns = ref<WorkConversationTurn[]>([])
@@ -376,7 +376,8 @@ onBeforeUnmount(() => {
         <strong>{{ assistant.input ? '发送前可以继续修改' : '今天想完成什么？' }}</strong>
         <p class="first-work-guide">{{ assistant.input ? '核对目标和引用的资料，点发送后开始处理。' : '说清想要的结果。需要使用资料时，可以先在项目中添加。' }}</p>
         <div v-if="!assistant.input && !controlsLocked && !assistant.busy && !assistant.selection && !waitingConfirmation" class="workspace-reads" aria-label="仅本人查看">
-          <button v-for="item in [{title:'我的待办', query:'我有哪些待办'}, {title:'今天的会议',query:'今天有哪些会议'}, {title:'WeTask 项目',query:'我有哪些 WeTask 项目'}]"
+          <button v-if="!combinedInbox" type="button" @click="assistant.input = '我有哪些待办'; send()">我的待办</button>
+          <button v-for="item in [{title:'今天的会议',query:'今天有哪些会议'}, {title:'WeTask 项目',query:'我有哪些 WeTask 项目'}]"
             :key="item.title" type="button" @click="assistant.input = item.query; send()">{{ item.title }}</button>
         </div>
         <details v-if="!assistant.input && assistant.sessionProjectId === project?.id && assistant.sessionId" class="ux-surface more-prompts">

@@ -53,31 +53,44 @@ class WeTaskQueue {
                 """,(r,i)->insert(scope,"PROGRESS",task.id,r.getString(3),task.version,
                 new Progress(r.getString(1),r.getString(2),action,task.status,task.progress)),scope.tenant(),task.id);
         if (!linked.isEmpty()) return;
-        // The owner can work while the initial dispatch is in flight. Keep actor, order and authorization
-        // from each action. A later reassignment must never redirect this progress to another work item.
+        // An adapter may be offline, or the manager may be correcting a failed assignment. Only the
+        // latest attempt can own new progress. A retry must not duplicate it for every earlier failure.
+        String employee;
+        try { employee = policy.employeeId(scope.tenant(),task.owner); }
+        catch (AccessDeniedException unmapped) { return; }
         var waiting=db.query("""
-                select employee_id,project_key from team_connector_job where tenant_id=? and object_id=?
-                and provider='wetask' and state in ('LEASED','UNCERTAIN')
-                """,(r,i)->insert(scope,"PROGRESS",task.id,r.getString(2),task.version,
-                new Progress("",r.getString(1),action,task.status,task.progress)),scope.tenant(),task.id);
+                select project_key from (
+                    select project_key,state,workspace_identity from team_connector_job
+                    where tenant_id=? and object_id=? and provider='wetask' order by attempt desc limit 1
+                ) dispatch where state in ('LEASED','UNCERTAIN')
+                   or (workspace_identity is not null and state in ('QUEUED','FAILED'))
+                """,(r,i)->insert(scope,"PROGRESS",task.id,r.getString(1),task.version,
+                new Progress("",employee,action,task.status,task.progress)),scope.tenant(),task.id);
         for (String id:waiting) db.update("update team_wetask_work set state='WAIT_LINK' where id=? and state='QUEUED'",id);
     }
 
-    void dispatched(String tenant,String task,String key,String external) {
+    void discardWaiting(String tenant,String task) {
+        // These records were never sent. A superseded assignee's work must not surface as a
+        // synchronization failure on the new owner's successfully linked task.
+        db.update("""
+                update team_wetask_work set state='DISCARDED',finished_at=current_timestamp,payload='{}'
+                where tenant_id=? and target=? and operation='PROGRESS' and state='WAIT_LINK'
+                """,tenant,task);
+    }
+
+    void dispatched(String tenant,String task,String key,String employee,String external) {
         var waiting=db.queryForList("""
                 select id,payload from team_wetask_work where tenant_id=? and target=? and project_key=?
                 and operation='PROGRESS' and state='WAIT_LINK'
                 """,tenant,task,key);
         for (var row:waiting) {
-            if (external==null) {
-                db.update("update team_wetask_work set state='FAILED',finished_at=current_timestamp,payload='{}' where id=?",
-                        row.get("id"));
-            } else {
-                var old=json.readValue(row.get("payload").toString(),Progress.class);
-                var progress=new Progress(external,old.employeeId(),old.action(),old.status(),old.progress());
-                db.update("update team_wetask_work set state='QUEUED',payload=? where id=?",json.writeValueAsString(progress),row.get("id"));
-            }
+            var old=json.readValue(row.get("payload").toString(),Progress.class);
+            if (!employee.equals(old.employeeId())) continue;
+            var progress=new Progress(external,employee,old.action(),old.status(),old.progress());
+            db.update("update team_wetask_work set state='QUEUED',payload=? where id=?",json.writeValueAsString(progress),row.get("id"));
         }
+        // Never replay old work to a replacement project or a different employee after a retry.
+        discardWaiting(tenant,task);
     }
 
     static boolean pending(JdbcTemplate db,String tenant,String target) {

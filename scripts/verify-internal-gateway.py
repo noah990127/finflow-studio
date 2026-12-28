@@ -16,7 +16,8 @@ import subprocess
 import tempfile
 import time
 
-from teamops_bridge import Bridge, BridgeError
+from teamops_bridge import Bridge, BridgeError, Receipt
+from teamops_bridge.v1 import Adapter
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = runpy.run_path(str(ROOT / "scripts/verify-teamops-enterprise.py"))
@@ -161,6 +162,10 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     assert wetask.sdk(cert).check_account_once(lambda _: None) is False
     assert wetask.sdk(cert).list_projects_once(lambda _: None) is False
     wetask.call("/projects/claim", expect=404)
+    wetask.call("/todos/claim", expect=404)
+    wetask.call("/todos/claim?unexpected=true", {}, expect=404)
+    wetask.call("/todos/claim", {}, headers={"Origin":"https://example.invalid"}, expect=403)
+    wetask.call("/todos/receipt", {"leaseId":"stale"}, expect=403)
     wetask.call("/workspace/claim", expect=404)
     wetask.call("/workspace/claim?unexpected=true", {}, expect=404)
     wetask.call("/workspace/claim", {}, headers={"Cookie": "ignored=yes"}, expect=403)
@@ -183,10 +188,31 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     meeting = FIXTURE["meeting"](admin, member, base, project, outlook, welink)
     FIXTURE["dispatch"](admin, member, base, "outlook", outlook, meeting, "mail-1")
     task = FIXTURE["assign"](admin, base, project, meeting)
-    FIXTURE["dispatch"](admin, member, base, "wetask", wetask, task, "WT-1")
+    def deliver(command):
+        assert command["actorEmployeeId"] == "E1"
+        assert command["objectId"] == task["id"] and command["payload"]["ownerEmployeeId"]=="E2"
+        return Receipt.sent("WT-1")
+    wetask.sdk(cert)
+    adapter = Adapter(provider="wetask", tenant=tenant, deliver=deliver, lookup=lambda _: Receipt.uncertain())
+    assert adapter.dispatch_once() == "SENT"
+    assert adapter.dispatch_once() is None
+    path = "/api/teamops/my-wetask-inbox"
+    assert member.call(path, {})["sources"][0]["state"] == "CHECKING"
+    def lookup(employee):
+        assert employee=="E2"
+        def records():
+            yield dict(employeeId="E2",externalId="WT-1",projectKey="OPS-1",title="已关联",status="待处理")
+            for i in range(211):
+                yield dict(employeeId="E2",externalId="T-"+str(i),projectKey="other",title="本人工作",status="待核对",
+                           progress=i%100,dueAt="2027-01-01T10:00:00+08:00")
+        return employee,records()
+    assert adapter.list_todos_once(lookup)
+    listing = member.call(path, dict(page=3,size=100))
+    assert listing["total"] == 211 and len(listing["items"]) == 11
+    assert not adapter.list_todos_once(lookup)
+    print("PASS automatic dispatch via SDK, HTTPS private paginated inbox and duplicate exclusion")
     assert wetask.sdk(cert).links(size=1)["items"][0]["taskId"] == task["id"]
     FIXTURE["progress"](admin, member, base, task, wetask)
-    from teamops_bridge.v1 import Adapter
     def execute(command):
         assert command["employeeId"] == "E1" and command["operation"] == "PROGRESS"
         assert command["fields"]["action"] == "ACCEPT" and command["expectedVersion"] == 3

@@ -34,10 +34,16 @@ export function workFollowup(input: string, meetings: boolean, projects: boolean
     return /(未|没有|没)/.test(input) ? '哪些项目未绑定 WeTask' : '哪些项目已绑定 WeTask'
   return followup(input, meetings)
 }
+// Keep other people's work, specific project searches and write requests out of the private list.
+export function myWeTaskLookup(input: string) {
+  const q = input.normalize('NFKC').toLowerCase().replace(/\s+/g, '').replace(/[?!。]+$/, '')
+  return /^(?:请|麻烦)?(?:帮我|给我)?(?:查看|查一下|查询|看看|看一下|列出|显示)?(?:我|本人)(?:的|在|有哪些|有什么|还有哪些|所有的?|全部的?)?we[-_]?task(?:里|中|上)?(?:的|有哪些|有什么|还有哪些)?(?:全部|所有|未完成)?的?(?:待办(?:任务)?|任务|工单)(?:有哪些|列表|清单|呢)?$/.test(q)
+    || /^(?:show|list)?mywe[-_]?task(?:tasks?|issues?|todos?)$/.test(q)
+}
 export function workQuestion(input: string) {
   const q = input.trim()
   if (q.startsWith('@') || q.length > 160) return false
-  if (teamInvite(q) || meetingLookup(q)) return true
+  if (teamInvite(q) || meetingLookup(q) || myWeTaskLookup(q)) return true
   const compact = q.normalize('NFKC').replace(/\s+/g, '')
   if (/we[-_]?tasks?/i.test(compact) && /(项目|参与|加入|空间|projects?|任务|工单|待办|issues?)/i.test(compact)
       && !/(创建|新建|修改|删除|发布|取消|分配|提交|写入|更新|同步到|解绑|帮我绑定|开发|设计|代码|实现|不要|不用|无需|别查|不查|别列|导出|生成|分享|总结|发送|create|delete|update|donot|don\x27t)/i.test(compact)) return true

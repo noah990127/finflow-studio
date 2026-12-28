@@ -2,6 +2,7 @@ package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.ActorContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.ObjectMapper;
@@ -29,12 +30,15 @@ public class WeTaskWorkspace {
     private final WeTaskProjects reads;
     private final TaskQuery tasks;
     private final WeTaskQueue queue;
+    private final EnterpriseDelivery delivery;
     private final JdbcTemplate db;
     private final TeamEvents events;
     private final ObjectMapper json;
 
     WeTaskWorkspace(EnterprisePolicy policy,EnterpriseProjectBindings bindings,TeamDirectory directory,TeamOrgService org,
-                    WeTaskProjects reads,TaskQuery tasks,WeTaskQueue queue,JdbcTemplate db,TeamEvents events,ObjectMapper json) {
+                    WeTaskProjects reads,TaskQuery tasks,WeTaskQueue queue,JdbcTemplate db,TeamEvents events,ObjectMapper json,
+                    EnterpriseDelivery delivery) {
+        this.delivery=delivery;
         this.policy=policy; this.bindings=bindings; this.directory=directory; this.org=org; this.reads=reads;
         this.tasks=tasks; this.queue=queue; this.db=db; this.events=events; this.json=json;
     }
@@ -76,16 +80,25 @@ public class WeTaskWorkspace {
     }
 
     @GetMapping(UI+"/tasks/{taskId}")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public State task(@PathVariable String tenant,@PathVariable String taskId) {
         tasks.get(directory.scope(tenant),taskId);
         if (!policy.workspace(tenant)) return new State("","","","OFF",0);
-        return db.query("""
+        var progress=db.query("""
                 select id,state,local_version from team_wetask_work where tenant_id=? and target=?
-                and operation='PROGRESS' order by local_version desc limit 1
+                and operation='PROGRESS' and state<>'DISCARDED' order by local_version desc limit 1
                 """,(r,i)->new State(r.getString(1),"PROGRESS",taskId,r.getString(2),r.getLong(3)),tenant,taskId)
-                .stream().findFirst().orElse(new State("","PROGRESS",taskId,
-                    db.queryForList("select 1 from team_connector_link where tenant_id=? and task_id=?",tenant,taskId)
-                        .isEmpty()?"UNLINKED":"LINKED",0));
+                .stream().findFirst().orElse(null);
+        boolean linked=!db.queryForList("select 1 from team_connector_link where tenant_id=? and task_id=?",tenant,taskId).isEmpty();
+        if (!linked) {
+            var creation=delivery.creation(tenant,taskId);
+            if (creation!=null) {
+                boolean active=Set.of("QUEUED","LEASED").contains(creation.state());
+                if (active && progress!=null && "WAIT_LINK".equals(progress.state())) return progress;
+                return new State(creation.id(),"DISPATCH",taskId,active?"CREATING":"CREATE_"+creation.state(),creation.version());
+            }
+        }
+        return progress!=null ? progress : new State("","PROGRESS",taskId,linked?"LINKED":"UNLINKED",0);
     }
 
     @GetMapping(UI+"/jobs/{id}")

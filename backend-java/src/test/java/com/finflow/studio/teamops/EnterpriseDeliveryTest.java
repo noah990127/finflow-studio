@@ -167,7 +167,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
             assertThat(job.idempotencyKey()).isEqualTo(plan.fingerprint());
             assertThat(job.payload()).isEqualTo(new EnterpriseDispatch.Mail(
                     "host@corp.example", plan.recipients(), plan.subject(), plan.body()));
-            assertThat(json.writeValueAsString(job)).doesNotContain(TRANSCRIPT, TOKEN);
+            assertThat(json.writeValueAsString(job)).doesNotContain(TRANSCRIPT, TOKEN, "actorEmployeeId");
             assertQueueContainsMetadataOnly(id, "LEASED");
             var sent = new Receipt(job.id(), job.lease(), "SENT", "message-1");
             assertThat(delivery.complete(TENANT, MAIL, sent, false).state()).isEqualTo("SENT");

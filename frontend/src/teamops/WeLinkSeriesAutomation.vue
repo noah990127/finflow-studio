@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { write } from './api'
 import { message } from './formSupport'
 import { dateTime } from './labels'
+import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import {
   automationCommand, seriesDraft, seriesGrant, seriesResult,
   type DesktopDevice, type MeetingBinding, type SeriesSettings,
@@ -14,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const rule = computed(() => seriesGrant(props.device, props.binding))
 const draft = ref<SeriesSettings>()
+const automatic = useAutomaticWeTask(props.tenant, () => draft.value?.autoAssign ? props.binding.projectId : '')
 const savedVersion = ref(-1)
 const busy = ref(false)
 const awaitingVersion = ref<number>()
@@ -94,6 +96,7 @@ async function save(enabled: boolean) {
       </label>
       <p v-if="!rule.assignmentAvailable" class="tf-meta">请管理员配置可信签名后再启用派单。仍可自动生成纪要。</p>
       <template v-if="draft.autoAssign">
+        <p v-if="automatic" class="tf-hint">派发后将在 WeTask 自动建单。会议原文只在工作台内查看。</p>
         <p class="tf-hint">你主持的会议默认仅识别你的交办。也可在项目连接里授权其他参会人。核实发言后，任务附上对应片段，进入负责人的待办，由你验收。身份不明时留待核对。</p>
         <label class="tf-field">
           <span>未指定期限时，会议后几天截止（1 至 30 天）</span>

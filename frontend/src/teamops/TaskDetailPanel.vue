@@ -19,6 +19,7 @@ import ExecutionAid from './ExecutionAid.vue'
 import StagePanel from './StagePanel.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
+import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import { actionCue, deliveryBlock, memberActions, openDraft, progressLine, reviewedText, saveDraft, taskActions, type ActionDraft } from './taskActionDraft'
 import './forms.css'
 
@@ -34,6 +35,7 @@ const names = computed(() => namesOf(props.directory))
 const { connectors, connectorError, retryConnectors } = useConnectors(() => props.directory)
 const detail = ref<TaskDetail>()
 const task = computed(() => detail.value?.task)
+const automatic = useAutomaticWeTask(props.tenant, () => task.value?.projectId)
 const source = computed(() => detail.value?.source)
 const block = computed(() => detail.value && deliveryBlock(detail.value))
 const actions = computed(() => task.value ? taskActions(task.value, !!block.value) : [])
@@ -353,8 +355,8 @@ function historyLabel(entry: Activity) {
             <div class="tf-row">
               <span class="tf-meta">人工进度</span>
               <button v-if="connectorError" class="tf-link" @click="retryConnectors">重新读取任务服务</button>
-              <ConnectorAction v-if="connectors?.wetask && !action && task.projectId && task.owner"
-                :key="task.id" destination="wetask" :tenant="tenant" :id="task.id" :version="task.version"
+              <ConnectorAction v-if="connectors?.wetask && !action && task.projectId && task.owner && !['DRAFT', 'PENDING_CONFIRMATION'].includes(task.status)"
+                :key="task.id" destination="wetask" :tenant="tenant" :id="task.id" :version="task.version" :automatic="automatic"
                 :task="{ title: task.title, owner: accountLabel(task.owner), project: names.project(task.projectId) }"
                 :revision="revision" @refresh="load" />
             </div>
@@ -449,6 +451,9 @@ function historyLabel(entry: Activity) {
           <AssigneeField v-if="action === 'ASSIGN' || action === 'APPROVE_TRANSFER'" v-model="form.owner" :tenant="tenant" :directory="directory"
             :unit-id="task.unitId" :project-id="task.projectId" :query="task.title"
             :excluded="task.status === 'REJECTED_CLAIM' ? [task.reviewer] : [task.owner, task.reviewer]" />
+          <p v-if="action === 'ASSIGN' && !task.owner && automatic !== false" class="tf-hint">
+            {{ automatic ? '' : '若项目已启用 WeTask 自动派单，' }}指派负责人后将在 WeTask 自动建单。
+          </p>
           <template v-if="action === 'HANDOVER'">
             <p class="tf-hint">交接后保留负责人和任务进展。请核对完整协作名单，停用或已离开当前范围的成员已取消勾选。</p>
             <div class="tf-field"><span>交接后的验收人</span>

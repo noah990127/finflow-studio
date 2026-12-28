@@ -8,6 +8,7 @@ import type { Objective } from './objectives'
 import { dateTime, namesOf, statusLabels } from './labels'
 import { defaultScope, message, toInstant, toLocal, unitPath } from './formSupport'
 import ScopeFields from './ScopeFields.vue'
+import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import './forms.css'
 
 type Step = { title: string; criteria: string; after: number[]; dueAt: string; owner: string; reason: string }
@@ -35,6 +36,7 @@ const project = computed(() => props.directory.projects.find(p => p.id === scope
 const title = ref('')
 const deadline = ref('')
 const preview = ref<Preview>()
+const automatic = useAutomaticWeTask(tenant, () => preview.value && scope.value.projectId)
 const method = ref('')
 const reviewer = ref('')
 const original = ref<Step[]>([])
@@ -226,6 +228,7 @@ const link = (id: string, capture = false) => '#/team?tenant=' + encodeURICompon
           </div>
         </details>
         <p v-if="chosen?.pitfalls" class="tf-hint">{{ chosen.pitfalls }}</p>
+        <p v-if="automatic" class="tf-hint">确认派发后，每项任务都会在 WeTask 自动建单。</p>
         <p v-for="alert in preview.alerts" :key="alert" class="tf-alert">{{ alert }}</p>
         <fieldset :disabled="busy" class="tf-stack">
           <div v-for="(s,i) in preview.steps" :key="i" class="tf-card tf-stack">

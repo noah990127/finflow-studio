@@ -1,20 +1,40 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { get, post, write } from './api'
 import { message } from './formSupport'
+import { assignmentStates, automaticWeTask, type ExternalProgress, type WeTaskSources } from './connectors'
 
 type Work = { id: string; target: string; state: string; version: number; operation: string }
-type Board = { enabled: boolean; sources: Record<string, 'LEGACY' | 'MANAGED' | 'REMOVED'>; pending: Work[] }
+type Board = WeTaskSources & { pending: Work[] }
 type Read = { id: string; state: string; items: { key: string; name: string }[] }
 const path = '/wetask-workspace'
-const active = (w: Work) => ['QUEUED', 'LEASED', 'UNCERTAIN', 'VERIFYING'].includes(w.state)
+const active = (w: Work) => ['QUEUED', 'LEASED', 'UNCERTAIN', 'VERIFYING', 'CREATING', 'WAIT_LINK'].includes(w.state)
 const statuses: Record<string, string> = {
-  REVIEW: '授权已变更，请管理员按原请求核对', WAIT_LINK: '等待派单确认',
+  REVIEW: '授权已变更，请管理员按原请求核对', ...assignmentStates,
   QUEUED: '待同步', LEASED: '同步中', FAILED: '同步失败，请核实 WeTask 权限',
   CONFLICT: '版本冲突，请核对 WeTask', REVOKED: '授权已变化，请重新核对',
   UNCERTAIN: '等待核对，勿重复提交', VERIFYING: '正在核对结果', SENT: '已同步',
 }
 const operations: Record<string,string> = {
   CREATE: '新建', CONNECT: '接入', REFRESH: '刷新', UPDATE: '修改', DELETE: '删除',
+}
+
+// Only the server decides whether to enqueue a delivery. Scope this disclosure to
+// the selected project and ignore late replies when the form changes scope.
+export function useAutomaticWeTask(tenant: string, project: () => string | undefined) {
+  const automatic = ref<boolean>()
+  watch(project, async (id, _, invalidate) => {
+    automatic.value = id ? undefined : false
+    if (!id) return
+    let active = true
+    invalidate(() => { active = false })
+    try {
+      const board = await get<WeTaskSources>(tenant, path)
+      if (active) automatic.value = automaticWeTask(board, id)
+    } catch (error) {
+      if (active && (error as {status?: number}).status === 404) automatic.value = false
+    }
+  }, { immediate: true })
+  return automatic
 }
 
 export function useWeTaskWorkspace(tenant: () => string, changed: (id: string) => void) {
@@ -137,23 +157,39 @@ export function useWeTaskWorkspace(tenant: () => string, changed: (id: string) =
   return { board, busy, issue, notice, reload, stage, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
 }
 
-export function useWeTaskProgress(tenant: string, id: string, version: () => number, linked: () => boolean) {
+export function useWeTaskProgress(tenant: string, id: string, version: () => number,
+  progress: () => ExternalProgress | undefined, refreshLink: () => void) {
   const state = ref('')
-  watch([version, linked], ([current, enabled], _, cleanup) => {
+  let refreshedVersion: number | undefined
+  watch([version, progress], ([current, snapshot], _, cleanup) => {
     state.value = ''
-    if (!enabled) return
+    if (!snapshot) return
+    const linked = snapshot.linked
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     cleanup(() => { stopped = true; clearTimeout(timer) })
     async function poll(delay = 1800) {
       try {
+        if (document.hidden) {
+          timer = setTimeout(() => poll(delay), delay)
+          return
+        }
         const reply = await get<Work>(tenant, path + '/tasks/' + encodeURIComponent(id))
         if (stopped) return
-        state.value = reply.state === 'REVIEW' ? statuses.REVIEW + ' · ' + reply.id
+        // A receipt can arrive between the two reads. Recheck once per revision without
+        // looping on a superseded assignment or a stale replica.
+        if (!linked && refreshedVersion !== current && reply.operation === 'PROGRESS'
+          && !['UNLINKED','WAIT_LINK','DISCARDED'].includes(reply.state)) {
+          refreshedVersion = current
+          refreshLink()
+          return
+        }
+        state.value = !linked ? assignmentStates[reply.state] || ''
+          : reply.state === 'REVIEW' ? statuses.REVIEW + ' · ' + reply.id
           : reply.version === current || active(reply) ? statuses[reply.state] || '' : ''
         if (active(reply)) timer = setTimeout(() => poll(Math.min(15000, delay * 1.5)), delay)
       } catch {
-        if (!stopped) state.value = '暂时无法核对同步状态'
+        if (!stopped && linked) state.value = '暂时无法核对同步状态'
       }
     }
     void poll()

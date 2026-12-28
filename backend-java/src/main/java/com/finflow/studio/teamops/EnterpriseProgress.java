@@ -32,10 +32,13 @@ public class EnterpriseProgress {
     private final TeamDirectory directory;
     private final TaskService tasks;
     private final TeamEvents events;
+    private final WeTaskQueue workspace;
     private final ObjectMapper json;
 
     public EnterpriseProgress(JdbcTemplate db, EnterprisePolicy policy, TeamDirectory directory,
-                              TaskService tasks, TeamEvents events, ObjectMapper json, EnterpriseProjectBindings bindings) {
+                              TaskService tasks, TeamEvents events, ObjectMapper json, EnterpriseProjectBindings bindings,
+                              WeTaskQueue workspace) {
+        this.workspace = workspace;
         this.db = db;
         this.policy = policy;
         this.bindings = bindings;
@@ -162,6 +165,8 @@ public class EnterpriseProgress {
                 values(?,?,?,?,?,?)
                 """,tenant,id,request.externalId,policy.employeeId(tenant,task.owner),
                 key,Timestamp.from(Instant.now()));
+        // This is an existing work item. Never apply progress intended for a failed creation to it.
+        workspace.discardWaiting(tenant,id);
         events.emit(tenant,request.requestId,"connector",id,"LINK_WETASK",Map.of("version",task.version),List.of());
         return state(tenant,id);
     }

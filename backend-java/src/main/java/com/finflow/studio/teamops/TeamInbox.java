@@ -251,6 +251,27 @@ public class TeamInbox {
                 member + "))))) ";
     }
 
+    private String responsibilities(List<Membership> memberships, Map<String,Object> args,
+                                    boolean extra, boolean deputy, boolean runs) {
+        boolean ownerOnly = !extra && !deputy;
+        var roles = ownerOnly ? OWNER_ONLY : OWNER + (extra ? OTHER_ROLES : "") + (deputy ? DEPUTY : "") + ROLES_JOIN;
+        return roles + FROM.formatted(runs ? WITH_RUNS : NO_RUNS)
+                + (ownerOnly ? " and t.tenant_id in (:tenants) and t.owner=:actor " : "") + scope(memberships,args);
+    }
+
+    // Use the same scope and roles as the all-items tab. A link alone must not hide an external
+    // responsibility after a transfer, loss of project access or a change of reviewer.
+    String visibleTaskKeys(Map<String,Object> args, Set<String> selected) {
+        var actor = actor();
+        var active = memberships(actor,true).stream().filter(m -> selected.contains(m.tenant())).toList();
+        if (active.isEmpty()) return "select tenant_id,id from team_task where 1=0";
+        args.put("actor",actor);
+        args.put("tenants",active.stream().map(Membership::tenant).toList());
+        args.put("now",Timestamp.from(Instant.now()));
+        return "select t.tenant_id,t.id " + responsibilities(active,args,active.stream().anyMatch(Membership::otherRoles),
+                active.stream().anyMatch(Membership::hasDeputy),false);
+    }
+
     public Page list(String filter, int page, int size) {
         return list(filter, page, size, 0);
     }
@@ -339,9 +360,7 @@ public class TeamInbox {
         args.put("startTomorrow", Timestamp.from(today.plusDays(1).atStartOfDay(policy.zone()).toInstant()));
         var limit = today.plusDays(1L + policy.dueDays()).atStartOfDay(policy.zone());
         args.put("dueLimit", Timestamp.from(limit.toInstant()));
-        var roles = ownerOnly ? OWNER_ONLY : OWNER + (extra ? OTHER_ROLES : "") + (deputy ? DEPUTY : "") + ROLES_JOIN;
-        var where = roles + FROM.formatted(runs ? WITH_RUNS : NO_RUNS)
-                + (ownerOnly ? " and t.tenant_id in (:tenants) and t.owner=:actor " : "") + scope(memberships,args);
+        var where = responsibilities(memberships,args,extra,deputy,runs);
         args.put("size",size);
         args.put("offset",(page - 1L) * size);
         // One indexed pass returns the most common page and every badge. The window sees

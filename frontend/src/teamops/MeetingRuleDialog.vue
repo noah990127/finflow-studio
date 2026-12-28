@@ -7,6 +7,7 @@ import { defaultScope, message } from './formSupport'
 import type { MeetingSummary } from './meetingApi'
 import type { Directory, Project } from './types'
 import ScopeFields from './ScopeFields.vue'
+import { useAutomaticWeTask } from './useWeTaskWorkspace'
 
 const props = defineProps<{ directory: Directory; actor: string; current?: MeetingSummary; project?: Project }>()
 const emit = defineEmits<{ close: [] }>()
@@ -15,6 +16,7 @@ const initial = props.project ? { unitId: props.project.unitId, projectId: props
   : props.current?.canEdit ? props.current : defaultScope(props.directory, props.actor)
 const unitId = ref(initial.unitId)
 const projectId = ref(initial.projectId)
+const automatic = useAutomaticWeTask(tenant, () => projectId.value)
 const stored = ref<MeetingRule>()
 const form = ref<MeetingRule>()
 const failure = ref('')
@@ -74,6 +76,7 @@ async function save() {
         <p class="tf-hint">你说“张三跟进预算复核”，系统核实是你发言且能唯一匹配到范围内的参会人张三后，任务会进入张三的个人待办，由你验收。其他建议留待核对。任务会附上对应的发言片段。完整纪要仍为私人草稿，不发送邮件。</p>
         <p v-if="projectId" class="tf-meta">你在项目连接中另行授权的参会人也可交办，仍由你验收。</p>
         <template v-if="form.enabled">
+          <p v-if="automatic" class="tf-hint">派发后将在 WeTask 自动建单。会议原文只在工作台内查看。</p>
           <label class="tf-field"><span>默认期限（自然日）</span>
             <input v-model.number="form.days" type="number" min="1" max="30" :disabled="busy" aria-label="默认期限（自然日）" />
             未指定期限时，从会议当天起算，按会议当地时间 18:00 截止。

@@ -259,6 +259,7 @@ class EnterpriseProgressTest extends TeamDatabaseTest {
         }
         bind(url,"peer","",2,key()).andExpect(status().isConflict());
         var job = delivery.claim("alpha","wetask");
+        assertThat(json.readTree(json.writeValueAsBytes(job)).has("actorEmployeeId")).isFalse();
         assertThat(((EnterpriseDispatch.Assignment)job.payload()).projectKey()).isEqualTo("C");
         bind(url,"peer","B",2,key()).andExpect(status().isConflict());
         report(job,"UNCERTAIN",null,false);

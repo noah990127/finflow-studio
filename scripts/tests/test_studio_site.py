@@ -228,7 +228,8 @@ class SiteTest(unittest.TestCase):
                         "-keyout",self.dir/"key","-out",self.dir/"cert"],
                        check=True, capture_output=True)
         self.manifest["files"].update(bridgeCert="cert",bridgeKey="key")
-        connectors = dict(wetaskWorkspace=True, wetaskToken=secrets.token_hex(32), outlookToken=secrets.token_hex(32),
+        connectors = dict(wetaskWorkspace=True, wetaskTaskBaseUrl="https://tasks.corp.example/issues/",
+                          wetaskToken=secrets.token_hex(32), outlookToken=secrets.token_hex(32),
                           people=dict(employee=dict(employeeId="E-1",email="employee@corp.example")),
                           projects=dict(team="TASK-1"), wetaskProjects={"TASK-2":"第二项目"})
         self.add("connectors",dict(tenants=dict(test=connectors)))
@@ -307,6 +308,9 @@ class SiteTest(unittest.TestCase):
             ("taskCli", dict(task, projects=dict(team=dict(task["projects"]["team"], writeFields=["*"])))),
             ("connectors", dict(tenants=dict(test=dict(connectors, welinkToken=connectors["outlookToken"])))),
             ("connectors", dict(tenants=dict(test=dict(connectors, chatEnabled=True)))),
+            ("connectors", dict(tenants=dict(test=dict(connectors, wetaskWorkspace=False)))),
+            ("connectors", dict(tenants=dict(test=dict(connectors, wetaskTaskBaseUrl="http://tasks.example/")))),
+            ("connectors", dict(tenants=dict(test=dict(connectors, wetaskTaskBaseUrl="https://bob@tasks.example/")))),
             ("connectors", dict(tenants=dict(test=dict(connectors, wetaskWorkspace="true")))),
             ("connectors", dict(tenants=dict(test=dict(wetaskWorkspace=True, outlookToken=connectors["outlookToken"])))),
             ("connectors", dict(tenants=dict(test=dict(connectors, people=dict(employee=dict(employeeId="E")))))),

@@ -2,11 +2,12 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { get, post } from './api'
 import EmployeeEnrollment from './EmployeeEnrollment.vue'
-import { teamInvite } from './assistantQuery'
+import { meetingLookup, myWeTaskLookup, teamInvite } from './assistantQuery'
 import type { Brief, Tenant, Directory } from './types'
 import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
-import { meetingLookup } from './assistantQuery'
+import WeTaskInbox from './WeTaskInbox.vue'
+import { usePersonalWeTask } from './usePersonalWeTask'
 
 const props = defineProps<{ actor: string; turn: number; question: string; preferred: string }>()
 const emit = defineEmits<{ close: []; answered: [turn: number, filter?: string]; selected: [tenant: string]; updated: [] }>()
@@ -21,6 +22,8 @@ function closeForm(saved: boolean) {
 const teams = shallowRef<Tenant[]>([])
 const tenant = ref('')
 const answer = shallowRef<Brief>()
+const { data, page, failed, loading, load } = usePersonalWeTask(() =>
+  answer.value?.filter === 'WETASK' && myWeTaskLookup(props.question) ? tenant.value : undefined)
 const issue = ref('')
 const busy = ref(true)
 let closed = false
@@ -96,6 +99,9 @@ function go(entry:string, id?:string) {
       <p v-else>{{ answer.answer }}</p>
       <div class="ux-caption">{{ answer.method }}</div>
       <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>
+      <WeTaskInbox v-if="data?.enabled || failed || loading" :data="data" :loading="loading" :failed="failed"
+        :page="page" :compact="false" @change="load($event)" @refresh="load(1, true)"/>
+      <p v-if="answer.filter === 'WETASK' && data?.enabled !== false" class="ux-caption">在个人工作台打开「我的待办」，可查看各组织的任务和其他 WeTask 待办。</p>
     </template>
   </section>
 </template>

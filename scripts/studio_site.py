@@ -256,13 +256,19 @@ def validate_connectors(policy):
     providers = {"welinkToken", "wetaskToken", "outlookToken"}
     maps = {"people", "projects", "wetaskProjects"}
     for tenant, entry in policy["tenants"].items():
-        require(identifier(tenant) and isinstance(entry, dict) and set(entry) <= providers | maps | {"chatEnabled","wetaskWorkspace"}
+        require(identifier(tenant) and isinstance(entry, dict) and set(entry) <= providers | maps | {"chatEnabled","wetaskWorkspace","wetaskTaskBaseUrl"}
                 and all(isinstance(entry.get(k, {}), dict) for k in maps)
                 and type(entry.get("wetaskWorkspace", False)) is bool
                 and (not entry.get("wetaskWorkspace") or "wetaskToken" in entry)
                 and type(entry.get("chatEnabled", False)) is bool
                 and (not entry.get("chatEnabled") or "welinkToken" in entry),
                 "连接策略租户字段、映射或聊天授权无效")
+        if "wetaskTaskBaseUrl" in entry:
+            base = entry["wetaskTaskBaseUrl"]
+            require(entry.get("wetaskWorkspace") and secure_url(base) and len(base) <= 512
+                    and re.fullmatch(r"[A-Za-z0-9_./~-]*", urlsplit(base).path)
+                    and not set(urlsplit(base).path.split("/")) & {".", ".."} and "//" not in urlsplit(base).path,
+                    "WeTask 任务链接须为管理员指定的 HTTPS 路径前缀")
         for field in providers & entry.keys():
             token = entry[field]
             require(matches(r"[a-zA-Z0-9._~+/-]{32,512}=*", token) and len(token) <= 512 and token not in tokens,

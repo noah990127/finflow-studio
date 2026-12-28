@@ -41,6 +41,20 @@ class EnterprisePolicyTest {
         return new EnterprisePolicy(file.toString(), json);
     }
 
+    @Test void taskLinksOnlyUseAnOperatorConfiguredHttpsPrefix() throws IOException {
+        var template = config.replace("\"north\":{", "\"north\":{\"wetaskWorkspace\":true,\"wetaskTaskBaseUrl\":\"URL\",");
+        var policy = load(template.replace("URL", "https://tasks.example/issues"));
+        assertThat(policy.taskUrl("north","ABC/1")).isEqualTo("https://tasks.example/issues/ABC%2F1");
+        assertThat(policy.taskUrl("north","..")).isEmpty();
+        assertThat(load(config).taskUrl("north","ABC/1")).isEmpty();
+        for (var invalid : List.of("http://tasks.example", "https://name@tasks.example", "https://tasks.example/a/../",
+                "https://tasks.example/p?foo=1", "https://tasks.example/#x", "https://tasks.example:70000")) {
+            assertThatThrownBy(() -> load(template.replace("URL",invalid))).isInstanceOf(IllegalStateException.class);
+        }
+        assertThatThrownBy(() -> load(template.replace("URL","https://tasks.example").replace("true","false")))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     @Test void noFileMeansNoConnectorsOrMappings() {
         var policy = new EnterprisePolicy("", json);
         for (String provider : List.of("welink", "wetask", "outlook")) {

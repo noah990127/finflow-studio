@@ -32,7 +32,7 @@ public class EnterprisePolicy {
 
     private record Tenant(Map<String, byte[]> digests, Map<String, String> usernames,
                           Map<String, String> employees, Map<String, String> emails, Map<String, String> projects,
-                          Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace) {}
+                          Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace, String taskBaseUrl) {}
     private final Map<String, Tenant> tenants;
     private final java.util.function.Predicate<String> employeeAllowed;
 
@@ -67,7 +67,7 @@ public class EnterprisePolicy {
 
     private static Tenant readTenant(JsonNode node, Set<String> tokens) {
         checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects",
-                "wetaskProjects", "chatEnabled", "wetaskWorkspace"));
+                "wetaskProjects", "chatEnabled", "wetaskWorkspace", "wetaskTaskBaseUrl"));
         var digests = new HashMap<String, byte[]>();
         for (String provider : PROVIDERS) {
             var field = node.get(provider + "Token");
@@ -126,8 +126,19 @@ public class EnterprisePolicy {
         if (node.has("wetaskWorkspace") && !node.get("wetaskWorkspace").isBoolean()) throw new IllegalArgumentException();
         boolean workspace = node.has("wetaskWorkspace") && node.get("wetaskWorkspace").booleanValue();
         if (workspace && !digests.containsKey("wetask")) throw new IllegalArgumentException();
+        String taskBaseUrl="";
+        if (node.has("wetaskTaskBaseUrl")) {
+            taskBaseUrl=node.get("wetaskTaskBaseUrl").stringValue();
+            if (!workspace || taskBaseUrl==null || taskBaseUrl.length()>512) throw new IllegalArgumentException();
+            var endpoint=java.net.URI.create(taskBaseUrl);
+            if (!"https".equals(endpoint.getScheme()) || endpoint.getHost()==null || endpoint.getPort()==0
+                    || endpoint.getPort()>65535 || endpoint.getUserInfo()!=null || endpoint.getRawQuery()!=null
+                    || endpoint.getRawFragment()!=null || !endpoint.getRawPath().matches("[A-Za-z0-9_./~-]*")
+                    || !endpoint.normalize().equals(endpoint)) throw new IllegalArgumentException();
+            if (!taskBaseUrl.endsWith("/")) taskBaseUrl+="/";
+        }
         return new Tenant(Map.copyOf(digests), Map.copyOf(usernames), Map.copyOf(employees),
-                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat, workspace);
+                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat, workspace, taskBaseUrl);
     }
 
     private static void checkFields(JsonNode node, Set<String> fields) {
@@ -161,6 +172,13 @@ public class EnterprisePolicy {
 
     public boolean workspace(String tenant) {
         return enabled(tenant,"wetask") && tenants.get(tenant).wetaskWorkspace();
+    }
+
+    // Only the operator can set the upstream host. Never use a link supplied by a connector or task title.
+    String taskUrl(String tenant,String id) {
+        String base=requireTenant(tenant).taskBaseUrl();
+        if (base.isEmpty() || ".".equals(id) || "..".equals(id)) return "";
+        return base+java.net.URLEncoder.encode(id,StandardCharsets.UTF_8);
     }
 
     boolean reserved(String tenant, String key) {

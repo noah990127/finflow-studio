@@ -22,6 +22,7 @@ Web 是团队共用入口。桌面端可以在支持安装的企业浏览器中�
 | 独立服务令牌、工号和项目映射、可选 Compose 叠加文件 | [部署策略](teamops-policy.md) |
 | Outlook 实例和系列、WeLink 转写、发言行号与自动派单 | [会议接收](teamops-agenda.md) |
 | 群配对、一次性加密、数据边界与撤销 | [消息隐私](teamops-chat.md) |
+| WeTask 项目自动建单、按员工授权同步全量待办 | [内网实施及验收](teamops-wetask-automation.md) |
 | WeTask 建单回执、关联、负责人事件、冲突和对账 | [进度回传](teamops-progress.md) |
 | HTTPS 客户端、只读探测、消息处理、领取与回执 | [内网 SDK](teamops-bridge.md) |
 | 个人项目组件已有的独立 CLI 连接 | [任务 CLI](task-cli.md) |

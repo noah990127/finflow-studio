@@ -24,10 +24,13 @@ public class TaskService {
     private final TaskQuery query;
     private final TeamEvidence evidence;
     private final WeTaskQueue outbox;
+    private final EnterpriseDelivery delivery;
     private final ObjectMapper json;
 
     public TaskService(JdbcTemplate db, TeamDirectory directory, TeamEvents events, TeamMeetings meetings,
-                       TaskQuery query, ObjectMapper json, TeamEvidence evidence, WeTaskQueue outbox) {
+                       TaskQuery query, ObjectMapper json, TeamEvidence evidence, WeTaskQueue outbox,
+                       EnterpriseDelivery delivery) {
+        this.delivery=delivery;
         this.outbox=outbox;
         this.db = db;
         this.directory = directory;
@@ -475,6 +478,9 @@ public class TaskService {
         // visibility, and materialize the response before taking the short revision write lock.
         if (!scope.actor().equals(directory.actor())) throw TeamDirectory.denied();
         var response = detail(scope,t.id);
+        // Use the persisted due date (including database precision) for the outbound digest.
+        if (Set.of("CONFIRM","ASSIGN","APPROVE_TRANSFER","APPROVE_EXTENSION","CANCEL","REJECT").contains(action))
+            delivery.taskChanged(scope,response.task(),action);
         events.emit(scope.tenant(),request,"task",t.id,action,details,recipients);
         if ("ACCEPT".equals(action)) events.dependenciesReady(scope.tenant(), t.id,
                 () -> directory.eligibleMembers(scope.tenant(),t.unitId,t.projectId));

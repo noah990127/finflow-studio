@@ -1,4 +1,18 @@
 export type Connectors = { chat?: boolean; outlook: boolean; welink: boolean; wetask: boolean }
+export type WeTaskSources = { enabled: boolean; sources: Record<string, 'LEGACY' | 'MANAGED' | 'REMOVED'> }
+
+export function automaticWeTask(board: WeTaskSources, project: string) {
+  return !!project && board.enabled && ['MANAGED', 'LEGACY'].includes(board.sources[project])
+}
+
+// Assignees receive a status only. No manager preview, employee mapping or retry permission.
+export const assignmentStates: Record<string, string> = {
+  CREATING: '自动建单中',
+  WAIT_LINK: '等待建单确认，进展已暂存',
+  CREATE_FAILED: '建单失败，请联系派单人重试',
+  CREATE_CANCELLED: '建单已取消，请联系派单人核对',
+  CREATE_UNCERTAIN: '建单结果待核对，请勿重复提交',
+}
 export type Destination = 'outlook' | 'wetask'
 export type Delivery = {
   state: 'READY' | 'UNAVAILABLE' | 'QUEUED' | 'LEASED' | 'SENT' | 'UNCERTAIN' | 'FAILED' | 'CANCELLED' | 'LINKED'
@@ -55,7 +69,9 @@ export function deliveryCommand(preview: Delivery, current: Delivery, version: n
   return { version, fingerprint: preview.fingerprint, confirmed: true }
 }
 
-export function canAssociate(delivery: Delivery, progress?: ExternalProgress) {
+export function canAssociate(delivery: Delivery, progress?: ExternalProgress, automatic = false) {
+  // In automatic mode only pre-existing, undispatched work may still need a manual link.
+  if (automatic && (delivery.state !== 'READY' || !delivery.canSend)) return false
   return !!progress?.canLink && !progress.linked && !progress.needsReconciliation
     && ['READY', 'UNAVAILABLE', 'FAILED', 'CANCELLED'].includes(delivery.state)
 }

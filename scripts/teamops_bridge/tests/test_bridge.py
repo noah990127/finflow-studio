@@ -24,6 +24,8 @@ from teamops_bridge.v1 import Adapter, Reconciliation, contract
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 PREFIX = "/internal/teamops/local/"
+TODO_CLAIM = {"leaseId": "personal-lease", "employeeId": "E001"}
+TODO = {"employeeId": "E001", "projectKey": "p1", "externalId": "WT-1", "title": "核验审批", "status": "待复核"}
 MEETING = {"externalId": "occurrence-5", "hostEmployeeId": "E1", "participantEmployeeIds": ["E2"],
            "title": "本周例会", "transcript": "决定：周五评审", "heldAt": "2026-05-13T08:00:00Z",
            "timeZone": "Asia/Shanghai", "consent": True}
@@ -140,6 +142,146 @@ class BridgeTest(unittest.TestCase):
         self.replies.append((200, {}))
         self.assertFalse(adapter.list_projects_once(lambda _: None))
 
+    def test_todos_stream_all_pages_deduplicate_per_project_and_filter_fields(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        lookups, checkpoints = [], []
+        expected = [dict(TODO, externalId=f"WT-{i}", progress=i % 101) for i in range(501)]
+        expected.append(dict(TODO, projectKey="另一个项目", dueAt="2026-05-13T08:00:00Z"))
+
+        def upstream():
+            for i, row in enumerate(expected):
+                if i and i % 100 == 0:
+                    checkpoints.append(len(self.calls))
+                    yield dict(TODO, title="重复条目")
+                yield dict(row, token=self.server.token, url="private", leaseId="other", raw={"secret": True})
+
+        def lookup(employee):
+            lookups.append(employee)
+            return "E001", upstream()
+
+        self.replies.append((200, TODO_CLAIM))
+        self.replies.extend([(200, {"accepted": True})] * 6)
+        self.assertTrue(adapter.list_todos_once(lookup))
+        self.assertEqual(lookups, ["E001"])
+        self.assertEqual(checkpoints, [2, 3, 4, 5, 6])
+        self.assertEqual(self.calls[0], ("POST", PREFIX + "wetask/todos/claim", {}))
+        self.assertEqual(len(self.calls), 7)
+        for page, call in enumerate(self.calls[1:], 1):
+            body = dict(leaseId="personal-lease", verifiedEmployeeId="E001", page=page,
+                        items=expected[(page-1)*100:page*100], state="READY" if page == 6 else "PAGE")
+            self.assertEqual(call, ("POST", PREFIX + "wetask/todos/receipt", body))
+
+    def test_todos_finish_empty_and_exact_page_reads_and_accept_field_limits(self):
+        bridge = Bridge.from_env()
+        row = dict(TODO, externalId="A_:.@/-" + "9" * 153, title="🚀" * 120, status="好" * 64,
+                   projectName="项" * 160, projectKey="目" * 256, priority="高" * 32,
+                   progress=100, dueAt="2028-02-29T13:30:00.123+08:00")
+        sparse = dict(TODO, title="核验　审批", projectName="", priority="")
+        for rows in ([], [row], [sparse], [dict(TODO, externalId=str(i)) for i in range(100)]):
+            self.replies.append((200, TODO_CLAIM))
+            pages = 1 + len(rows) // 100
+            self.replies.extend([(200, {"accepted": True})] * pages)
+            self.assertTrue(bridge.list_todos_once(lambda _: ("E001", rows)))
+            self.assertEqual(self.calls[-1][2], dict(leaseId="personal-lease", verifiedEmployeeId="E001",
+                                                      state="READY", page=pages, items=rows[(pages-1)*100:]))
+
+    def test_todos_supply_seconds_for_java_instant_without_losing_nanoseconds(self):
+        self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+        rows = [dict(TODO, externalId=str(i), dueAt=due) for i, due in enumerate(
+            ("2028-02-29T13:30+08:00", "2028-02-29T13:30Z", "2028-02-29T13:30:00.123456789Z"))]
+        self.assertTrue(Bridge.from_env().list_todos_once(lambda _: ("E001", rows)))
+        self.assertEqual([item["dueAt"] for item in self.calls[-1][2]["items"]],
+                         ["2028-02-29T13:30:00+08:00", "2028-02-29T13:30:00Z", "2028-02-29T13:30:00.123456789Z"])
+
+    def test_todos_login_mismatch_and_upstream_errors_do_not_disclose_identity_or_auth(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        consumed = []
+
+        def fail(employee):
+            raise RuntimeError(self.server.token)
+
+        def denied():
+            consumed.append(True)
+            yield TODO
+
+        for lookup, state in ((lambda _: None, "LOGIN_REQUIRED"), (fail, "UNAVAILABLE"),
+                              (lambda _: ("other", denied()), "MISMATCH"),
+                              (lambda _: ("", []), "UNAVAILABLE"), (lambda _: ("E001", {}), "UNAVAILABLE"),
+                              (lambda _: ("E001", ""), "UNAVAILABLE"), (lambda _: ("E001", None), "UNAVAILABLE")):
+            self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+            self.assertTrue(adapter.list_todos_once(lookup))
+            self.assertEqual(self.calls[-1][2], dict(leaseId="personal-lease", state=state, page=1, items=[]))
+        self.assertFalse(consumed)
+
+    def test_todos_abort_staged_and_pending_rows_on_late_error_or_foreign_duplicate(self):
+        bridge = Bridge.from_env()
+
+        def upstream():
+            for i in range(101):
+                yield dict(TODO, externalId=f"WT-{i}")
+            if foreign:
+                yield dict(TODO, employeeId="Other", token=self.server.token)
+            else:
+                raise TimeoutError(self.server.token)
+
+        for foreign in (False, True):
+            self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True}), (200, {"accepted": True})])
+            self.assertTrue(bridge.list_todos_once(lambda _: ("E001", upstream())))
+            self.assertEqual(self.calls[-2][2]["state"], "PAGE")
+            self.assertEqual(self.calls[-1][2], dict(leaseId="personal-lease", page=2, items=[],
+                                                      state="MISMATCH" if foreign else "UNAVAILABLE"))
+        self.assertNotIn(self.server.token, repr(self.calls))
+        self.assertNotIn("Other", repr(self.calls))
+        self.assertNotIn("READY", repr(self.calls))
+
+    def test_todos_do_not_turn_malformed_rows_into_successful_reads(self):
+        bridge = Bridge.from_env()
+        for field, values in (
+            ("employeeId", [None, ""]), ("externalId", ["!", "a" * 161, "含空 格"]),
+            ("projectKey", ["", "a b", "a\u3000b", "a" * 257]), ("projectName", ["a" * 161]),
+            ("title", [" ", "a\n", "a\u200b", "🚀" * 121, "\ud800"]), ("status", ["", "a" * 65]),
+            ("priority", ["a" * 33]), ("progress", [-1, 101, 2.5, True, "0"]),
+            ("dueAt", ["2026-02-29T12:00:00Z", "2026-01-01T01:00:00", "2026-01-01T01:00:00+08:99"]),
+        ):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+                    row = {**TODO, field: value}
+                    self.assertTrue(bridge.list_todos_once(lambda _: ("E001", [row])))
+                    self.assertEqual(self.calls[-1][2], dict(leaseId="personal-lease", page=1,
+                                                              items=[], state="UNAVAILABLE"))
+
+    def test_todos_prevalidate_callback_and_provider_and_stop_at_rejected_ack(self):
+        async def asynchronous(employee):
+            return None
+
+        def generator(employee):
+            yield TODO
+
+        bridge = Bridge.from_env()
+        for lookup in (None, lambda: None, lambda a, b: None, asynchronous, generator):
+            with self.assertRaises(BridgeError):
+                bridge.list_todos_once(lookup)
+        for provider in ("outlook", "welink"):
+            os.environ["TEAMOPS_BRIDGE_PROVIDER"] = provider
+            with self.assertRaises(BridgeError):
+                Adapter(tenant="local", provider=provider).list_todos_once(lambda _: None)
+        self.assertFalse(self.calls)
+        invoked = []
+        self.replies.append((200, {}))
+        self.assertFalse(bridge.list_todos_once(invoked.append))
+        self.replies.append((200, {"leaseId": "lease"}))
+        with self.assertRaises(BridgeError):
+            bridge.list_todos_once(invoked.append)
+        self.assertFalse(invoked)
+        rows = (dict(TODO, externalId=str(i)) for i in range(101))
+        self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": False})])
+        with self.assertRaises(BridgeError):
+            bridge.list_todos_once(lambda _: ("E001", rows))
+        self.assertEqual(next(rows)["externalId"], "100")
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.calls[-1][2]["state"], "PAGE")
+
     def test_personal_account_checks_are_read_only_and_redacted(self):
         adapter = Adapter(tenant="local", provider="wetask")
         def fail(_):
@@ -186,6 +328,8 @@ class BridgeTest(unittest.TestCase):
         spec = json.loads(cli.stdout)
         self.assertEqual(spec, contract())
         self.assertEqual(spec["protocol"], "teamops-bridge/v1")
+        self.assertEqual([name for name, service in spec["providers"].items()
+                          if "list_todos_once" in service["methods"]], ["wetask"])
         self.assertNotIn("dispatch_once", spec["providers"]["welink"]["methods"])
         self.assertNotIn("lease", spec["jobFields"])
         with tempfile.TemporaryDirectory() as work:
@@ -250,6 +394,15 @@ class BridgeTest(unittest.TestCase):
         self.replies.extend([(200, {"job": self.job()}), (200, {"state": "UNCERTAIN"})])
         self.assertEqual(adapter.dispatch_once(), "UNCERTAIN")
         self.assertEqual(set(writes[0]), set(contract()["jobFields"]))
+        self.assertEqual(contract()["providers"]["wetask"]["optionalJobFields"], ["actorEmployeeId"])
+        self.replies.extend([(200, {"job": dict(self.job(), actorEmployeeId="E2")}), (200, {"state": "UNCERTAIN"})])
+        self.assertEqual(adapter.dispatch_once(), "UNCERTAIN")
+        self.assertEqual(writes[-1]["actorEmployeeId"], "E2")
+        self.assertNotIn("lease", writes[-1])
+        self.replies.append((200, {"job": dict(self.job(), actorEmployeeId="")}))
+        with self.assertRaises(BridgeError):
+            adapter.dispatch_once()
+        self.assertEqual(len(writes), 2)
         rows = [dict(id=str(i), lease="private-" + str(i), idempotencyKey="key-" + str(i),
                      version=1, objectId="local") for i in range(1, 5)]
         for items, cursor in [([rows[0], {}], ""), (rows, "other"), ([rows[0]] * 2, "")]:
@@ -261,7 +414,7 @@ class BridgeTest(unittest.TestCase):
                              (200, {"state": "SENT"}), (200, {"state": "FAILED"})])
         self.assertEqual(adapter.reconcile_page("0", 4), Reconciliation(1, 1, 2, "4"))
         self.assertEqual(reads, [row["idempotencyKey"] for row in rows])
-        self.assertEqual(len(writes), 1)
+        self.assertEqual(len(writes), 2)
         self.assertEqual(self.calls[-2:], [
             ("POST", PREFIX + "wetask/reconcile", dict(id="1", lease="private-1", outcome="SENT", externalId="WT01")),
             ("POST", PREFIX + "wetask/reconcile", dict(id="2", lease="private-2", outcome="FAILED")),

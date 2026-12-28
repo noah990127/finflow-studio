@@ -1,0 +1,294 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.auth.FixedAccountService;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import static com.finflow.studio.teamops.EnterpriseDelivery.*;
+import static com.finflow.studio.teamops.TaskModels.*;
+import static org.assertj.core.api.Assertions.*;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:auto-dispatch;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "finflow.auth.default-username=host", "finflow.auth.default-password=assignment-test-password",
+        "finflow.storage.root=./target/auto-dispatch", "finflow.teamops.scan-start-ms=3600000",
+        "finflow.teamops.mail-policy=", "finflow.teamops.meeting-model-enabled=false"
+})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Transactional
+class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
+    private static final String TENANT = "auto", WT = "wetask", TOKEN = id();
+    @Autowired JdbcTemplate db;
+    @Autowired FixedAccountService accounts;
+    @Autowired TaskService tasks;
+    @Autowired TeamMeetings meetings;
+    @Autowired EnterpriseAutoAssign rules;
+    @Autowired EnterpriseDelivery delivery;
+    @Autowired WeTaskWorkspace workspace;
+    @Autowired ObjectMapper json;
+    private ActorContext.Scope host;
+
+    private static String id() { return UUID.randomUUID().toString(); }
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry registry) throws IOException {
+        var file = Files.createTempFile("auto-dispatch", ".json");
+        file.toFile().deleteOnExit();
+        Files.writeString(file, """
+                {"tenants":{"auto":{"wetaskToken":"%s","wetaskWorkspace":true,"projects":{"fixed":"P2"},
+                 "people":{"host":{"employeeId":"E1"},"alice":{"employeeId":"E2"},"bob":{"employeeId":"E3"}}}}}
+                """.formatted(TOKEN));
+        registry.add("finflow.teamops.connectors",file::toString);
+    }
+
+    @BeforeAll void directory() {
+        try (var ignored = ActorContext.bind("host")) {
+            db.update("""
+                    insert into team_tenant(id,name,created_by,created_at,bootstrap_request)
+                    values('auto','团队','host',current_timestamp,?)
+                    """,id());
+            for (var user : List.of("host","alice","bob","unmapped")) {
+                if (!user.equals("host")) accounts.accept(accounts.invite(user,false).token(),id());
+                db.update("""
+                        insert into team_member(tenant_id,username,display_name,role,position_name,enabled,version)
+                        values('auto',?,?,?,'',true,1)
+                        """,user,user,user.equals("host") ? "ADMIN" : "MEMBER");
+            }
+            for (var project : List.of("managed","fixed","local")) {
+                db.update("""
+                        insert into team_project(tenant_id,id,name,owner,goal,status,planned_progress,version)
+                        values('auto',?,?,'host','验收','ACTIVE',0,1)
+                        """,project,project);
+                for (var person : List.of("alice","bob","unmapped"))
+                    db.update("insert into team_project_member values('auto',?,?)",project,person);
+            }
+            db.update("""
+                    insert into team_wetask_binding(tenant_id,project_id,project_key,version,remote_version)
+                    values('auto','managed','P1',1,1)
+                    """);
+        }
+    }
+
+    @BeforeEach void signIn() { host = ActorContext.bind("host"); }
+    @AfterEach void signOut() { host.close(); }
+
+    private Input assignment(String project,String owner,boolean confirmed) {
+        return new Input("验收报告","提交结果","",project,null,List.of(),owner,"host",List.of(),"P2",
+                Instant.now().plusSeconds(86400),"完成核查",null,null,id(),confirmed,null,"manager",null);
+    }
+
+    private Task create() {
+        return tasks.create(TENANT,assignment("managed","alice",true)).task();
+    }
+
+    private Task act(Task task,String actor,String action,String owner) {
+        var command = new Command(action,task.version,id(),true,"调整安排",51,"仅团队可见",null,null,
+                null,"内部核对",null,owner,null,null,null);
+        try (var ignored = ActorContext.bind(actor)) {
+            var changed = tasks.act(TENANT,task.id,command).task();
+            assertThat(tasks.act(TENANT,task.id,command).task().version).isEqualTo(changed.version);
+            return changed;
+        }
+    }
+
+    private Preview preview(Task task) { return delivery.preview(TENANT,WT,task.id); }
+    private Job claim() { return delivery.claim(TENANT,WT); }
+    private Receipt sent(Job job) { return new Receipt(job.id(),job.lease(),"SENT","WT-1"); }
+
+    @Test void employeeSeesCreationAndExpiredLeaseWithoutPreviewOrDeliveryCredentials() {
+        var task = create();
+        try (var ignored = ActorContext.bind("alice")) {
+            assertThat(preview(task).state()).isEqualTo("UNAVAILABLE");
+            var pending = workspace.task(TENANT,task.id);
+            assertThat(pending.operation()).isEqualTo("DISPATCH");
+            assertThat(pending.state()).isEqualTo("CREATING");
+            assertThat(pending.version()).isEqualTo(task.version);
+            var job = claim();
+            var leased = workspace.task(TENANT,task.id);
+            assertThat(leased.state()).isEqualTo("CREATING");
+            assertThat(json.writeValueAsString(leased)).doesNotContain(
+                    job.lease(),job.idempotencyKey(),TOKEN,"actorEmployeeId","employeeId",task.title);
+            db.update("update team_connector_job set lease_until=? where tenant_id=? and id=?",
+                    java.sql.Timestamp.from(Instant.now().minusSeconds(1)),TENANT,job.id());
+            assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("CREATE_UNCERTAIN");
+            assertThat(claim()).isNull();
+            delivery.complete(TENANT,WT,sent(job),true);
+            assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("LINKED");
+        }
+    }
+
+    @Test void draftsAndUnassignedTasksWaitForOneFormalAssignment() {
+        tasks.create(TENANT,assignment("local","alice",true));
+        var draft = tasks.create(TENANT,assignment("fixed","alice",false)).task();
+        var unassigned = tasks.create(TENANT,assignment("managed","",true)).task();
+        assertThat(claim()).isNull();
+        var confirmed = act(draft,"host","CONFIRM",null);
+        assertThat(preview(confirmed).canSend()).isFalse();
+        var first = claim();
+        assertThat(first.objectId()).isEqualTo(draft.id);
+        assertThat(first.actorEmployeeId()).isEqualTo("E1");
+        assertThat(json.readTree(json.writeValueAsBytes(first)).get("actorEmployeeId").stringValue()).isEqualTo("E1");
+        assertThat(((EnterpriseDispatch.Assignment) first.payload()).projectKey()).isEqualTo("P2");
+        var assigned = act(unassigned,"host","ASSIGN","bob");
+        assertThat(preview(assigned).state()).isEqualTo("QUEUED");
+        assertThat(((EnterpriseDispatch.Assignment) claim().payload()).ownerEmployeeId()).isEqualTo("E3");
+        assertThat(claim()).isNull();
+    }
+
+    @Test void privateMeetingDirectiveQueuesOnceWithoutSpeechOrUnpublishedMinutes() {
+        String text = "主持人：请alice跟进接口联调。\nalice：内部评估。";
+        var meeting = meetings.create(TENANT,new TeamMeetings.Request(id(),"","managed",text,false,"UTC",
+                "私密周会","",List.of("alice"),true,Instant.now().minusSeconds(60)),null);
+        assertThat(claim()).isNull();
+        assertThat(rules.routeSeries(TENANT,meeting,text,List.of(1),"UTC",3,"提交联调结果",4,Instant.EPOCH)).isOne();
+        var job = claim();
+        assertThat(tasks.detail(TENANT,job.objectId()).task().title).contains("接口联调");
+        assertThat(job.actorEmployeeId()).isEqualTo("E1");
+        assertThat(((EnterpriseDispatch.Assignment)job.payload()).description()).contains(job.objectId());
+        assertThat(json.writeValueAsString(job)).doesNotContain("联调","内部评估","私密周会","alice");
+        assertThat(claim()).isNull();
+    }
+
+    @Test void progressBeforeClaimSurvivesExplicitFailureAndKeepsTheSameExternalCreationKey() {
+        var input = assignment("managed","alice",true);
+        var task = tasks.create(TENANT,input).task();
+        assertThat(tasks.create(TENANT,input).task().id).isEqualTo(task.id);
+        var started = act(task,"alice","CLAIM",null);
+        var changed = act(started,"alice","PROGRESS",null);
+        var submitted = act(changed,"alice","SUBMIT",null);
+        assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("WAIT_LINK");
+        assertThat(workspace.claim(TENANT,"Bearer " + TOKEN)).isEqualTo(java.util.Map.of());
+        var first = claim();
+        assertThat(first.version()).isEqualTo(task.version);
+        assertThat(first.idempotencyKey()).matches("[a-f0-9]{64}");
+        assertThat(json.writeValueAsString(first)).doesNotContain("仅团队可见","内部核对");
+        delivery.complete(TENANT,WT,new Receipt(first.id(),first.lease(),"FAILED",null),false);
+        var accepted = act(submitted,"host","ACCEPT",null);
+        assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("CREATE_FAILED");
+        var plan = preview(accepted);
+        assertThat(plan.canSend()).isTrue();
+        assertThat(plan.state()).isEqualTo("FAILED");
+        assertThat(claim()).isNull();
+        var retry = new Approval(id(),plan.version(),plan.fingerprint(),true);
+        delivery.approve(TENANT,WT,task.id,retry);
+        delivery.approve(TENANT,WT,task.id,retry);
+        assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("WAIT_LINK");
+        var job = claim();
+        assertThat(job.idempotencyKey()).isEqualTo(first.idempotencyKey());
+        assertThat(job.actorEmployeeId()).isEqualTo("E1");
+        assertThat(claim()).isNull();
+        delivery.complete(TENANT,WT,sent(job),false);
+        delivery.complete(TENANT,WT,sent(job),false);
+        long rev = 0;
+        for (var action : List.of("CLAIM","PROGRESS","SUBMIT","ACCEPT")) {
+            var next = (WeTaskWorkspace.Claim) workspace.claim(TENANT,"Bearer " + TOKEN);
+            var fields = (WeTaskQueue.Progress) next.fields();
+            assertThat(fields.externalId()).isEqualTo("WT-1");
+            assertThat(fields.action()).isEqualTo(action);
+            assertThat(next.expectedVersion()).isEqualTo(rev);
+            assertThat(next.employeeId()).isEqualTo(action.equals("ACCEPT") ? "E1" : "E2");
+            workspace.receipt(TENANT,"Bearer " + TOKEN,new WeTaskWorkspace.Receipt(next.leaseId(),"SENT",
+                    next.employeeId(),"P1","WT-1",++rev,null));
+        }
+        assertThat(workspace.claim(TENANT,"Bearer " + TOKEN)).isEqualTo(java.util.Map.of());
+    }
+
+    @Test void reassignmentReplacesOnlyUnleasedJobsAndNeverRedirectsOldProgress() {
+        var started = act(create(),"alice","CLAIM",null);
+        var transfer = act(started,"alice","REQUEST_TRANSFER",null);
+        var changed = act(transfer,"host","APPROVE_TRANSFER","bob");
+        var job = claim();
+        assertThat(((EnterpriseDispatch.Assignment) job.payload()).ownerEmployeeId()).isEqualTo("E3");
+        delivery.complete(TENANT,WT,new Receipt(job.id(),job.lease(),"UNCERTAIN",null),false);
+        var back = act(changed,"host","ASSIGN","alice");
+        assertThat(preview(back).state()).isEqualTo("UNCERTAIN");
+        assertThat(preview(back).canSend()).isFalse();
+        assertThat(claim()).isNull();
+        delivery.complete(TENANT,WT,sent(job),true);
+        assertThat(workspace.claim(TENANT,"Bearer " + TOKEN)).isEqualTo(java.util.Map.of());
+        assertThat(workspace.task(TENANT,job.objectId()).state()).isEqualTo("LINKED");
+        var linked = act(back,"host","ASSIGN","bob");
+        assertThat(preview(linked).state()).isEqualTo("LINKED");
+        assertThat(claim()).isNull();
+    }
+
+    @Test void newOwnerCanStartDuringReconciliationButOnlyTheirWorkFollowsTheCorrectedRetry() {
+        var task = create();
+        var job = claim();
+        var started = act(task,"alice","CLAIM",null);
+        delivery.complete(TENANT,WT,new Receipt(job.id(),job.lease(),"UNCERTAIN",null),false);
+        var assigned = act(started,"host","ASSIGN","bob");
+        var changed = act(assigned,"bob","CLAIM",null);
+        assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("CREATE_UNCERTAIN");
+        assertThat(claim()).isNull();
+        delivery.complete(TENANT,WT,new Receipt(job.id(),job.lease(),"FAILED",null),true);
+        var preview = preview(changed);
+        delivery.approve(TENANT,WT,task.id,new Approval(id(),preview.version(),preview.fingerprint(),true));
+        var retry = claim();
+        assertThat(((EnterpriseDispatch.Assignment)retry.payload()).ownerEmployeeId()).isEqualTo("E3");
+        delivery.complete(TENANT,WT,sent(retry),false);
+        var next = (WeTaskWorkspace.Claim)workspace.claim(TENANT,"Bearer " + TOKEN);
+        assertThat(next.employeeId()).isEqualTo("E3");
+        assertThat(((WeTaskQueue.Progress)next.fields()).action()).isEqualTo("CLAIM");
+        assertThat(db.queryForObject("""
+                select count(*) from team_wetask_work where tenant_id='auto' and target=? and state<>'DISCARDED'
+                """,Integer.class,task.id)).isOne();
+    }
+
+    @Test void deadlineChangeBeforePickupUsesTheApprovedDateAndRetainsPendingWork() {
+        var started = act(create(),"alice","CLAIM",null);
+        var due = started.dueAt.plusSeconds(3600);
+        Task extended;
+        try (var ignored = ActorContext.bind("alice")) {
+            var request = new Command("EXTEND",started.version,id(),true,"等待材料",null,null,null,null,
+                    null,null,due,null,null,null,null);
+            extended = tasks.act(TENANT,started.id,request).task();
+        }
+        act(extended,"host","APPROVE_EXTENSION",null);
+        var job = claim();
+        assertThat(((EnterpriseDispatch.Assignment)job.payload()).dueAt()).isEqualTo(due.toString());
+        assertThat(claim()).isNull();
+        delivery.complete(TENANT,WT,sent(job),false);
+        var next = (WeTaskWorkspace.Claim)workspace.claim(TENANT,"Bearer " + TOKEN);
+        assertThat(((WeTaskQueue.Progress)next.fields()).action()).isEqualTo("CLAIM");
+    }
+
+    @Test void aRevokedSessionOrProjectMembershipStopsQueuedDispatchAndReleasesWaitingProgress() {
+        var started = act(create(),"alice","CLAIM",null);
+        db.update("update user_account set session_version=session_version+1 where username='host'");
+        assertThat(claim()).isNull();
+        assertThat(preview(started).state()).isEqualTo("CANCELLED");
+        assertThat(workspace.task(TENANT,started.id).state()).isEqualTo("CREATE_CANCELLED");
+        assertThat(WeTaskQueue.pending(db,TENANT,started.id)).isFalse();
+        var another = create();
+        db.update("delete from team_project_member where tenant_id='auto' and project_id='managed' and username='alice'");
+        assertThat(claim()).isNull();
+        assertThat(preview(another).canSend()).isFalse();
+    }
+
+    @Test void missingMappingIsVisibleAndACancelledAssignmentCannotLeak() {
+        var task = tasks.create(TENANT,assignment("managed","unmapped",true)).task();
+        assertThat(preview(task).state()).isEqualTo("FAILED");
+        assertThat(workspace.task(TENANT,task.id).state()).isEqualTo("CREATE_FAILED");
+        assertThat(preview(task).reason()).contains("工号映射");
+        assertThat(preview(task).canSend()).isFalse();
+        var changed = act(task,"host","ASSIGN","alice");
+        var started = act(changed,"alice","CLAIM",null);
+        act(started,"host","CANCEL",null);
+        assertThat(claim()).isNull();
+        assertThat(WeTaskQueue.pending(db,TENANT,task.id)).isFalse();
+    }
+}

@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, CircleAlert, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
 import type { WorkspaceResource } from '../api/client'
 import { get, clearWrites } from './api'
 import { pollDelay } from './polling'
 import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
-import { filters, inboxFilters, inboxHint, inboxKey, inboxStep, nextInboxTask, personalDestination,
+import { filters, inboxFilters, inboxKey, inboxStep, nextInboxTask, personalDestination,
   type Filter, type InboxItem, type InboxPage, type TaskRef } from './personal'
+import { inboxBadge } from './weTaskInbox'
+import { usePersonalWeTask } from './usePersonalWeTask'
+import WeTaskInbox from './WeTaskInbox.vue'
 import type { Directory, Task } from './types'
 import TeamPager from './TeamPager.vue'
 import './team.css'
@@ -18,7 +21,7 @@ const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[] }>()
 const emit = defineEmits<{
-  count: [value: number | null, hint: string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  count: [value: number | null, hint: string, weTask: boolean]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -37,6 +40,12 @@ const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
 const showDecisions = computed(() => decisionTotal.value > 0 && filter.value !== 'AI_ATTENTION')
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
 const pending = computed(() => taskTotal.value + decisionTotal.value)
+const { data: weTask, failed: weTaskFailed, page: weTaskPage, loading: weTaskLoading, load: loadWeTask } = usePersonalWeTask()
+watch([result, issue, weTask, weTaskFailed], () => {
+  if (open.value && !result.value && !issue.value) return
+  const badge = inboxBadge(result.value, !!issue.value, weTask.value, weTaskFailed.value)
+  emit('count', badge.count, badge.hint, badge.enabled)
+})
 const expanded = ref(false)
 const options = computed(() => result.value && inboxFilters(result.value.counts, filter.value, expanded.value))
 // Drawer-local only. Never auto-open or perform an action on the next task.
@@ -67,7 +76,6 @@ async function refresh(force = false) {
     if (round !== generation || !data) return
     result.value = data
     loadedFilter.value = selected
-    emit('count', pending.value, inboxHint(data))
     waitingForSave.value = false
     failures = 0
     issue.value = ''
@@ -87,7 +95,6 @@ async function refresh(force = false) {
     if (round !== generation) return
     failures++
     issue.value = (e as Error).message
-    emit('count', null, '')
     if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
       result.value = undefined
       decision.value = undefined
@@ -123,6 +130,7 @@ function show() {
   filter.value = 'ALL'
   result.value = undefined
   changePage(1)
+  void loadWeTask(1)
 }
 function dismiss() {
   ++selection
@@ -161,6 +169,7 @@ function saved(id: string) {
   target.value = { ...target.value, id }
   revision.value++
   void refresh(true)
+  if (!document.hidden) void loadWeTask()
 }
 function teamRoute(key: string, id: string) {
   if (target.value) emit('meeting', '/team?' + new URLSearchParams({ tenant: target.value.tenantId, [key]: id }))
@@ -197,10 +206,13 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 </script>
 
 <template>
-  <el-drawer v-model="open" class="tf-drawer" append-to-body title="团队待办" size="min(550px, 100vw)">
+  <el-drawer v-model="open" class="tf-drawer" append-to-body :title="weTask?.enabled || weTaskFailed ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
+      <WeTaskInbox v-if="open && (weTask?.enabled || weTaskFailed || weTaskLoading)" :data="weTask" :page="weTaskPage"
+        :loading="weTaskLoading" :failed="weTaskFailed" :compact="!result || !!pending"
+        @change="loadWeTask($event)" @refresh="loadWeTask(1, true)"/>
       <header>
-        <span>{{ issue ? '待办同步中断' : result ? '任务 ' + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
+        <span>{{ issue ? '团队待办同步中断' : result ? (weTask?.enabled ? '团队任务 ' : '任务 ') + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
       <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
@@ -231,6 +243,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
           <p>当前筛选下没有任务。</p>
           <button class="team-link" @click="selectFilter('ALL')">查看全部任务</button>
         </template>
+        <p v-else-if="weTask?.enabled || weTaskFailed">暂无团队任务或待处理决策。</p>
         <p v-else>暂时没有待办。新分派的任务会自动出现在这里。</p>
       </div>
       <template v-else>

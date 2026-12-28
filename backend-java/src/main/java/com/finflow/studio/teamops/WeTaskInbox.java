@@ -1,0 +1,309 @@
+package com.finflow.studio.teamops;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.ActorContext;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.*;
+
+import static com.finflow.studio.teamops.TeamDirectory.denied;
+import static com.finflow.studio.teamops.TeamDevices.*;
+import static com.finflow.studio.teamops.TaskQuery.instant;
+
+/** A private, per-account view of the employee's open WeTask work across authorized organizations.
+ * External results never change team membership, create local tasks or become model context.
+ */
+@RestController
+public class WeTaskInbox {
+    static final String UI="/api/teamops/my-wetask-inbox";
+    static final String API="/internal/teamops/{tenant}/wetask/todos";
+    private final EnterprisePolicy policy;
+    private final JdbcTemplate db;
+    private final NamedParameterJdbcTemplate pages;
+
+    private final TeamInbox team;
+
+    WeTaskInbox(EnterprisePolicy policy,JdbcTemplate db,TeamInbox team) {
+        this.team=team;
+        this.policy=policy;
+        this.db=db;
+        this.pages=new NamedParameterJdbcTemplate(db);
+    }
+
+    public record Item(String tenantId,String tenantName,String externalId,String projectKey,String projectName,
+                       String title,String status,String priority,Integer progress,Instant dueAt,String url) {}
+    public record Source(String tenantId,String tenantName,String state,Instant asOf) {}
+    public record Page(boolean enabled,long total,List<Item> items,List<Source> sources) {}
+    public record Claim(String leaseId,String employeeId) {}
+    public record Todo(String externalId,String projectKey,String employeeId,String projectName,String title,
+                       String status,String priority,Integer progress,Instant dueAt) {}
+    public record Receipt(String leaseId,String state,String verifiedEmployeeId,Integer page,List<Todo> items) {}
+    private record Member(String tenant,String name,int version,long session) {}
+    private record Job(String id,String actor,int version,long session,String employeeHash,String state,
+                       Instant requested,Instant expires,Instant synced,String visible,String lease,int page) {}
+
+    @ModelAttribute
+    void protect(HttpServletRequest request,HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
+        if ("cross-site".equalsIgnoreCase(request.getHeader("Sec-Fetch-Site")) ||
+                (request.getRequestURI().startsWith("/internal/") &&
+                 (request.getHeader("Cookie")!=null || request.getHeader("Origin")!=null))) throw denied();
+    }
+
+    private static Job job(ResultSet r,int i) throws SQLException {
+        return new Job(r.getString("id"),r.getString("username"),r.getInt("member_version"),
+                r.getLong("session_version"),r.getString("employee_hash"),r.getString("state"),
+                instant(r,"requested_at"),instant(r,"expires_at"),instant(r,"synced_at"),
+                r.getString("visible_id"),r.getString("lease_id"),r.getInt("next_page"));
+    }
+
+    private static void require(boolean valid) {
+        if (!valid) throw new IllegalArgumentException("请核对 WeTask 待办内容、归属和分页");
+    }
+
+    private String employee(String tenant,String actor) {
+        if (!policy.workspace(tenant) || "default".equalsIgnoreCase(actor)) return null;
+        try { return policy.employeeId(tenant,actor); }
+        catch (AccessDeniedException denied) { return null; }
+    }
+
+    private static int number(Object value,int max) {
+        if (value instanceof Integer n && n>0 && n<=max) return n;
+        throw new IllegalArgumentException("待办页码和数量无效");
+    }
+
+    @PostMapping(value=UI, consumes="application/json")
+    @Transactional
+    public Page inbox(@RequestBody Map<String,Object> body) {
+        require(Set.of("page","size","refresh","tenantId").containsAll(body.keySet()) &&
+                body.getOrDefault("refresh",false) instanceof Boolean);
+        String selected=null;
+        if (body.containsKey("tenantId")) {
+            require(body.get("tenantId") instanceof String);
+            selected=text((String)body.get("tenantId"),64,false);
+        }
+        int page=number(body.getOrDefault("page",1),10_000_000);
+        int size=number(body.getOrDefault("size",20),100);
+        boolean refresh=Boolean.TRUE.equals(body.get("refresh"));
+        if (!ActorContext.isBound()) throw denied();
+        String actor=ActorContext.current();
+        if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of());
+        // Serialize only this employee's tabs. Do not queue work for inactive users or lock an entire tenant.
+        if (db.queryForList("select username from user_account where username=? and enabled=true for update",actor).isEmpty())
+            throw denied();
+        var members=db.query("""
+                select m.tenant_id,t.name,m.version,u.session_version from team_member m
+                join team_tenant t on t.id=m.tenant_id join user_account u on u.username=m.username
+                where m.username=? and m.enabled=true and u.enabled=true order by m.tenant_id
+                """,(r,i)->new Member(r.getString(1),r.getString(2),r.getInt(3),r.getLong(4)),actor);
+        if (selected!=null) {
+            String filter=selected;
+            members=members.stream().filter(m->filter.equals(m.tenant())).toList();
+            if (members.isEmpty()) throw denied();
+        }
+        List<Source> sources=new ArrayList<>();
+        List<String> visible=new ArrayList<>();
+        Set<String> activeTenants=new HashSet<>();
+        Instant now=Instant.now();
+        for (var member:members) {
+            String tenant=member.tenant();
+            if (!policy.workspace(tenant)) continue;
+            String employee=employee(tenant,actor);
+            Job previous=db.query("select * from team_wetask_todo_read where tenant_id=? and username=? for update",
+                    WeTaskInbox::job,tenant,actor).stream().findFirst().orElse(null);
+            if (previous!=null && (employee==null || !hash(employee).equals(previous.employeeHash())
+                    || member.version()!=previous.version() || member.session()!=previous.session() || !previous.expires().isAfter(now))) {
+                db.update("delete from team_wetask_todo_read where id=?",previous.id());
+                previous=null;
+            }
+            if (employee==null) {
+                sources.add(new Source(tenant,member.name(),"UNMAPPED",null));
+                continue;
+            }
+            String state="CHECKING";
+            Instant synced=null;
+            if (previous==null) {
+                db.update("""
+                        insert into team_wetask_todo_read(id,tenant_id,username,member_version,session_version,
+                            employee_hash,state,requested_at,expires_at) values(?,?,?,?,?,?,'CHECKING',?,?)
+                        """,uuid(),tenant,actor,member.version(),member.session(),hash(employee),time(now),time(now.plusSeconds(180)));
+            } else {
+                state=previous.state();
+                synced=previous.synced();
+                if (state.equals("CHECKING") && previous.requested().isBefore(now.minusSeconds(90))) {
+                    fail(previous,"UNAVAILABLE",now);
+                    state="UNAVAILABLE";
+                    synced=null;
+                } else {
+                    if (previous.visible()!=null) {
+                        visible.add(previous.id());
+                        activeTenants.add(tenant);
+                    }
+                    Instant last=synced!=null ? synced : previous.requested();
+                    if (!state.equals("CHECKING") && last.isBefore(now.minusSeconds(refresh ? 5 : 50))) {
+                        db.update("""
+                                update team_wetask_todo_read set state='CHECKING',requested_at=?,expires_at=?,
+                                  next_page=1,lease_id=null,lease_until=null where id=?
+                                """,time(now),time(now.plusSeconds(180)),previous.id());
+                        state="CHECKING";
+                    }
+                }
+            }
+            sources.add(new Source(tenant,member.name(),state,synced));
+        }
+        if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources);
+        var args=new HashMap<String,Object>(Map.of("actor",actor,"ids",visible,"size",size,"start",(page-1)*size));
+        var filter=VISIBLE.formatted(team.visibleTaskKeys(args,activeTenants));
+        Long total=pages.queryForObject("select count(*) "+filter,args,Long.class);
+        var items=pages.query("""
+                select t.name as tenant_name,r.tenant_id,i.*
+                """+filter+"""
+                 order by i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start
+                """,args,(r,i)->new Item(r.getString("tenant_id"),r.getString("tenant_name"),
+                r.getString("external_id"),r.getString("project_key"),r.getString("project_name"),
+                r.getString("title"),r.getString("status"),r.getString("priority"),r.getObject("progress",Integer.class),
+                instant(r,"due_at"),policy.taskUrl(r.getString("tenant_id"),r.getString("external_id"))));
+        return new Page(true,total,items,sources);
+    }
+
+    // Keep an external item unless the exact same, still-open assignment is already in TeamInbox.
+    // An identical title or an external ID in another project is never sufficient.
+    private static final String VISIBLE="""
+             from team_wetask_todo_item i join team_wetask_todo_read r on i.read_id=r.id and i.batch_id=r.visible_id
+             join team_tenant t on r.tenant_id=t.id
+             join team_member m on m.tenant_id=r.tenant_id and m.username=r.username and m.version=r.member_version and m.enabled=true
+             join user_account u on u.username=r.username and u.session_version=r.session_version and u.enabled=true
+             where r.username=:actor and r.id in (:ids)
+               and not exists (select 1 from team_connector_link l join (%s) a
+                    on a.tenant_id=l.tenant_id and a.id=l.task_id
+                    where l.tenant_id=r.tenant_id and l.project_key=i.project_key and l.external_id=i.external_id)
+            """;
+
+    private void authorize(String tenant,String auth) {
+        policy.authorize(tenant,"wetask",auth);
+        if (!policy.workspace(tenant)) throw denied();
+    }
+
+    private String verified(String tenant,Job job) {
+        String employee=employee(tenant,job.actor());
+        if (employee==null || !hash(employee).equals(job.employeeHash())) return null;
+        return db.queryForList("""
+                select 1 from team_member m join user_account u on u.username=m.username
+                where m.tenant_id=? and m.username=? and m.version=? and u.session_version=?
+                and m.enabled=true and u.enabled=true
+                """,tenant,job.actor(),job.version(),job.session()).isEmpty() ? null : employee;
+    }
+
+    @PostMapping(API+"/claim")
+    @Transactional
+    public Object claim(@PathVariable String tenant,@RequestHeader(value="Authorization",required=false) String auth) {
+        authorize(tenant,auth);
+        Instant now=Instant.now();
+        var work=db.query("""
+                select * from team_wetask_todo_read where tenant_id=? and state='CHECKING'
+                and expires_at>? and requested_at>? and (lease_until is null or lease_until<=?)
+                order by requested_at,id limit 1 for update skip locked
+                """,WeTaskInbox::job,tenant,time(now),time(now.minusSeconds(90)),time(now));
+        if (work.isEmpty()) return Map.of();
+        var job=work.getFirst();
+        String employee=verified(tenant,job);
+        if (employee==null) {
+            db.update("delete from team_wetask_todo_read where id=?",job.id());
+            return Map.of();
+        }
+        // Reads can be retried from page one. Never mix pages from two attempts.
+        if (job.lease()!=null) db.update("delete from team_wetask_todo_item where read_id=? and batch_id=?",job.id(),job.lease());
+        String lease=uuid();
+        db.update("""
+                update team_wetask_todo_read set lease_id=?,lease_until=?,requested_at=?,expires_at=?,next_page=1 where id=?
+                """,lease,time(now.plusSeconds(45)),time(now),time(now.plusSeconds(180)),job.id());
+        return new Claim(lease,employee);
+    }
+
+    private void fail(Job job,String state,Instant now) {
+        db.update("delete from team_wetask_todo_item where read_id=?",job.id());
+        db.update("""
+                update team_wetask_todo_read set state=?,requested_at=?,expires_at=?,lease_id=null,lease_until=null,
+                  synced_at=null,visible_id=null,next_page=1 where id=?
+                """,state,time(now),time(now.plusSeconds(120)),job.id());
+    }
+
+    private static String text(String value,int max,boolean optional) {
+        if (optional && value==null) return "";
+        require(value!=null && (optional || !value.isBlank()) && value.length()<=max
+                && value.codePoints().noneMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT));
+        return value;
+    }
+
+    @PostMapping(API+"/receipt")
+    @Transactional
+    public Map<String,Boolean> receipt(@PathVariable String tenant,
+            @RequestHeader(value="Authorization",required=false) String auth,@RequestBody Receipt receipt) {
+        authorize(tenant,auth);
+        var now=Instant.now();
+        var job=db.query("""
+                select * from team_wetask_todo_read where tenant_id=? and state='CHECKING'
+                and lease_id=? and lease_until>? and expires_at>? for update
+                """,WeTaskInbox::job,tenant,receipt.leaseId(),time(now),time(now)).stream()
+                .findFirst().orElseThrow(TeamDirectory::denied);
+        String actor=verified(tenant,job);
+        if (actor==null) {
+            db.update("delete from team_wetask_todo_read where id=?",job.id());
+            return Map.of("accepted",false);
+        }
+        require(receipt.page()!=null && receipt.page()==job.page() && receipt.items()!=null &&
+                receipt.items().size()<=100 && receipt.state()!=null);
+        var ack=Map.of("accepted",true);
+        String state=receipt.state();
+        if (Set.of("UNAVAILABLE","LOGIN_REQUIRED","MISMATCH").contains(state)) {
+            require(receipt.items().isEmpty());
+            fail(job,state,now);
+            return ack;
+        }
+        require("READY".equals(state) || "PAGE".equals(state) && !receipt.items().isEmpty());
+        if (!actor.equals(receipt.verifiedEmployeeId()) ||
+                receipt.items().stream().anyMatch(t->t==null || !actor.equals(t.employeeId()))) {
+            fail(job,"MISMATCH",now);
+            return ack;
+        }
+        var entries=new ArrayList<Object[]>();
+        for (var item:receipt.items()) {
+            require(item.externalId()!=null && item.externalId().matches("[A-Za-z0-9_:.@/-]{1,160}"));
+            require(text(item.projectKey(),256,false).codePoints().noneMatch(c->Character.isWhitespace(c)||Character.isSpaceChar(c)));
+            require(item.progress()==null || item.progress()>=0 && item.progress()<=100);
+            entries.add(new Object[]{job.id(),job.lease(),item.externalId(),item.projectKey(),text(item.projectName(),160,true),
+                    text(item.title(),240,false),text(item.status(),64,false),text(item.priority(),32,true),
+                    item.progress(),item.dueAt()==null?null:time(item.dueAt())});
+        }
+        if (!entries.isEmpty()) db.batchUpdate("""
+                insert into team_wetask_todo_item(read_id,batch_id,external_id,project_key,project_name,
+                    title,status,priority,progress,due_at) values(?,?,?,?,?,?,?,?,?,?)
+                """,entries);
+        if ("PAGE".equals(state)) {
+            db.update("""
+                    update team_wetask_todo_read set next_page=next_page+1,lease_until=?,requested_at=?,expires_at=? where id=?
+                    """,time(now.plusSeconds(45)),time(now),time(now.plusSeconds(180)),job.id());
+        } else {
+            db.update("""
+                    update team_wetask_todo_read set visible_id=?,state='READY',synced_at=?,expires_at=?,
+                    lease_id=null,lease_until=null,next_page=1 where id=?
+                    """,job.lease(),time(now),time(now.plusSeconds(180)),job.id());
+            db.update("delete from team_wetask_todo_item where read_id=? and batch_id<>?",job.id(),job.lease());
+        }
+        return ack;
+    }
+
+    @Scheduled(fixedDelay=60000)
+    public void expire() {
+        db.update("delete from team_wetask_todo_read where expires_at<=?",time(Instant.now()));
+    }
+}

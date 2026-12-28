@@ -83,3 +83,27 @@ create table if not exists team_wetask_work (
 );
 create index if not exists team_wetask_work_pending on team_wetask_work(tenant_id,state,created_at);
 create index if not exists team_wetask_work_target on team_wetask_work(tenant_id,target,local_version);
+
+-- NULL preserves version-pinned manual approvals. Automatic jobs also pin both employee identities.
+alter table team_connector_job add column if not exists workspace_identity varchar(64);
+
+-- Private, short-lived personal WeTask snapshots. Never materialize external tasks as team assignments.
+-- Each pull stages pages under a unique lease. A completed snapshot becomes visible atomically.
+create table if not exists team_wetask_todo_read (
+    id varchar(36) primary key, tenant_id varchar(64) not null, username varchar(64) not null,
+    member_version integer not null, session_version bigint not null, employee_hash varchar(64) not null,
+    state varchar(24) not null, requested_at timestamp with time zone not null, expires_at timestamp with time zone not null,
+    lease_id varchar(36) unique, lease_until timestamp with time zone, next_page integer not null default 1,
+    visible_id varchar(36), synced_at timestamp with time zone, unique(tenant_id,username),
+    foreign key(tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_wetask_todo_due on team_wetask_todo_read(tenant_id,state,requested_at);
+create index if not exists team_wetask_todo_expiry on team_wetask_todo_read(expires_at);
+create table if not exists team_wetask_todo_item (
+    read_id varchar(36) not null references team_wetask_todo_read(id) on delete cascade,
+    batch_id varchar(36) not null, external_id varchar(160) not null, project_key varchar(256) not null,
+    project_name varchar(160) not null, title varchar(240) not null, status varchar(64) not null,
+    priority varchar(32) not null, progress integer check(progress between 0 and 100), due_at timestamp with time zone,
+    primary key(read_id,batch_id,project_key,external_id)
+);
+create index if not exists team_wetask_todo_sort on team_wetask_todo_item(read_id,batch_id,due_at);

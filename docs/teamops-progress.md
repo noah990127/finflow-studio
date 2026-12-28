@@ -14,7 +14,7 @@
 
 ## 关联单个任务
 
-- 发布新任务后，收到成功的派单回执才建立关联。已有 WeTask 任务可由有管理权限的人员在任务详情核对项目、负责人和外部任务编号，选择「关联已有任务」并确认。手动关联不发起远程建单，服务端也不会向企业查询编号。
+- 启用[企业项目模式](teamops-wetask-workspace.md)后，项目内正式指派会自动请求建单，收到成功回执即建立关联。对于旧模式或已有的未投递任务，可由有管理权限的人员在任务详情核对项目、负责人和外部任务编号，选择「关联已有任务」并确认。手动关联不发起远程建单，服务端也不会向企业查询编号。
 - 每个组织内，本地任务与 WeTask 编号一一对应。仅允许已指派且处于待认领、执行中、受阻或退回修改状态的任务关联，且项目和当前负责人都有配置映射。若已排队、派送中、结果待核对或已发送，须先核查原派单。
 - 任务详情的 `GET /api/teamops/{tenant}/tasks/{id}/external-progress` 使用登录会话和当前任务权限。返回 `linked`、`canLink`、`externalId`、`projectKey`、`linkedAt`、`syncedAt`、`sourceVersion`、`lastAction`、`needsReconciliation`。未回传时回传时间和源版本为空。关联有效时另有当前工作台版本 `taskVersion` 及来源 `source`，来源与内部对账接口的判断一致。
 - `canLink` 为真时，向同一路径 POST `{"externalId":"WT-18","projectKey":"P01","version":4,"confirmed":true,"requestId":"link-01"}`。此处使用任务详情的**本地任务版本**，并原样传回 GET 显示的项目键。旧客户端仅在固定映射下可省略 `projectKey`。项目内选择的目标若缺少键或键已变化，返回 HTTP 409，须刷新后重新核对。

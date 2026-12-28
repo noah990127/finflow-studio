@@ -1,5 +1,6 @@
 """End-to-end WeTask HTTP contract checks against the packaged Java service and a disposable database."""
 import argparse
+from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import runpy
@@ -70,8 +71,8 @@ def verify(port, tenant, project, tokens, passwords):
     task = support["assign"](admin, base, project, published)
     dispatch = base + "/connectors/wetask/" + task["id"]
     plan = admin.call(dispatch)
-    admin.call(dispatch, approved(version=plan["version"], fingerprint=plan["fingerprint"]))
-    initial = wt.call("/claim", {})["job"]
+    assert plan["state"] == "QUEUED" and not plan["canSend"]
+    assert member.call(ui + "/tasks/" + task["id"])["state"] == "CREATING"
     path = base + "/tasks/" + task["id"]
     def act(who, version, action, **fields):
         return who.call(path + "/actions", approved(version=version, action=action, **fields))["task"]
@@ -79,8 +80,14 @@ def verify(port, tenant, project, tokens, passwords):
     changed = act(member, started["version"], "PROGRESS", progress=43, note="仅团队可见")
     assert member.call(ui + "/tasks/" + task["id"])["state"] == "WAIT_LINK"
     assert not wt.call("/workspace/claim", {})
+    # Work may start before the creation worker has even picked up the assignment.
+    initial = wt.call("/claim", {})["job"]
+    assert initial["actorEmployeeId"] == "E1"
+    assert initial["objectId"] == task["id"] and initial["payload"]["ownerEmployeeId"] == "E2"
+    assert not wt.call("/claim", {})["job"]
     wt.call("/receipt", dict(id=initial["id"], lease=initial["lease"], outcome="SENT", externalId="WT-1"))
     assert admin.call(base + "/tasks")["items"][0]["progress"] == 43
+    verify_inbox(member, admin, base, wt, task)
     for client, mine in ((admin, False), (member, True)):
         answer = client.call(base + "/brief", dict(q="查看 WeTask 任务", mine=mine))
         assert answer["filter"] == "WETASK" and answer["sources"][0]["id"] == task["id"]
@@ -111,16 +118,119 @@ def verify(port, tenant, project, tokens, passwords):
     assert not wt.call("/workspace/claim", {})
     print("PASS meeting, in-flight assignment, employee progress, receipt ordering, no echo, submission and acceptance")
 
+    # Pre-authorized host directives go through the same queue even if the team completes work offline.
+    support["host_directives"](admin, member, base, project, bridges["welink"])
+    auto = wt.call("/claim", {})["job"]
+    assert auto["payload"]["projectKey"] == "OPS-1" and auto["payload"]["ownerEmployeeId"] == "E2"
+    assert "请陈静跟进这个事" not in json.dumps(auto, ensure_ascii=False)
+    assert not wt.call("/claim", {})["job"]
+    wt.call("/receipt", dict(id=auto["id"], lease=auto["lease"], outcome="SENT", externalId="WT-2"))
+    for rev, actor, action in [(1, "E2", "CLAIM"), (2, "E2", "PROGRESS"), (3, "E2", "SUBMIT"), (4, "E1", "ACCEPT")]:
+        item = claim("PROGRESS", actor)
+        assert item["fields"]["action"] == action
+        send(receipt(item, rev, key="OPS-1", externalId="WT-2"))
 
-def verify_browser(args, port, tenant, tokens, password):
+    fields = dict(title="领导直接交办", criteria="核实项目进度", priority="P2", projectId=project, owner="alice",
+                  reviewer="organizer", dueAt=(datetime.now(UTC) + timedelta(days=3)).isoformat())
+    admin.call(base + "/tasks", dict(approved(**fields), confirmed=False))
+    assert not wt.call("/claim", {})["job"]
+    command = approved(**fields)
+    formal = admin.call(base + "/tasks", command)["task"]
+    assert admin.call(base + "/tasks", command)["task"]["id"] == formal["id"]
+    direct = wt.call("/claim", {})["job"]
+    assert direct["objectId"] == formal["id"] and direct["payload"]["title"] == fields["title"]
+    assert not wt.call("/claim", {})["job"]
+    wt.call("/receipt", dict(id=direct["id"], lease=direct["lease"], outcome="UNCERTAIN"))
+    assert not wt.call("/claim", {})["job"]
+    assert member.call(ui + "/tasks/" + formal["id"])["state"] == "CREATE_UNCERTAIN"
+    assert wt.call("/uncertain")["items"][0]["idempotencyKey"] == direct["idempotencyKey"]
+    wt.call("/reconcile", dict(id=direct["id"], lease=direct["lease"], outcome="SENT", externalId="WT-3"))
+    print("PASS automatic meeting and leader dispatch, draft exclusion, completed-before-claim, uncertain reconciliation")
+
+
+def verify_inbox(member, admin, base, wt, task):
+    path = "/api/teamops/my-wetask-inbox"
+    member.call(path, {"employeeId":"E1"}, expect=400)
+    member.call(path, {"size":101}, expect=400)
+    member.call(path, dict(tenantId="no-such-team"), expect=403)
+    member.call(path, dict(tenantId=123), expect=400)
+    assert member.call(path, dict(tenantId=base.split("/")[-1]))["sources"][0]["state"] == "CHECKING"
+    assert member.call(path, {"refresh":True})["total"] == 0
+    job = wt.call("/todos/claim", {})
+    assert job["employeeId"] == "E2" and wt.call("/todos/claim", {}) == {}
+    def row(project, key, title):
+        return dict(projectKey=project, projectName="外部项目", externalId=key, employeeId="E2",
+                    status="处理中", title=title, progress=15, dueAt="2027-01-01T10:00:00+08:00")
+    batch = dict(leaseId=job["leaseId"], verifiedEmployeeId="E2", page=1, state="PAGE",
+                 items=[row("OPS-1", "WT-1", task["title"]), row("OTHER", "WT-1", "本人的独立工作")])
+    wt.call("/todos/receipt", dict(batch, page=2), expect=400)
+    assert wt.call("/todos/receipt", batch)["accepted"]
+    assert member.call(path,{})["total"] == 0
+    more = [row("OTHER", "WT-" + str(i), "其他项目 " + str(i)) for i in range(2,46)]
+    assert wt.call("/todos/receipt", dict(batch, state="READY", page=2, items=more))["accepted"]
+    wt.call("/todos/receipt", batch, expect=403)
+    records = [member.call(path, dict(page=i, size=20)) for i in (1,2,3)]
+    assert all(p["total"]==45 and p["sources"][0]["state"]=="READY" for p in records)
+    rows = [t for page in records for t in page["items"]]
+    assert len(rows)==len({r["externalId"] for r in rows})==45 and all(r["projectKey"]=="OTHER" for r in rows)
+    assert all("employeeId" not in r and "leaseId" not in r for r in rows)
+    assert admin.call(path,{})["total"] == 0 and admin.call(base + "/tasks")["total"] == 1
+    wrong = wt.call("/todos/claim", {})
+    assert wrong["employeeId"] == "E1"
+    wt.call("/todos/receipt", dict(batch, state="READY", leaseId=wrong["leaseId"], verifiedEmployeeId="E1"))
+    rejected = admin.call(path,{})
+    assert rejected["sources"][0]["state"] == "MISMATCH" and rejected["total"]==0
+    assert member.call(path,{})["total"] == 45
+    print("PASS private, atomic, paginated employee inbox, exact link deduplication, cross-user rejection")
+
+
+def verify_browser(args, port, tenant, tokens, passwords):
     from playwright.sync_api import sync_playwright, expect
     web = runpy.run_path(str(Path(__file__).with_name("verify-teamops-handoff.py")))
     button = web["button"]
     errors = []
     bridge = Client(port, "/internal/teamops/" + tenant + "/wetask", tokens["wetask"])
     with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium) as browser:
+        employee = web["workbench"](browser, f"http://127.0.0.1:{port}", args.dist.resolve(),
+                                    "alice", passwords[1], 1280, errors)
+        with employee.expect_response(lambda r: r.url.endswith("/my-wetask-inbox")) as loaded:
+            employee.goto("/#/")
+        assert loaded.value.ok and loaded.value.json()["enabled"]
+        button(employee.locator(".project-manager-toolbar"), "我的待办").click()
+        mine = employee.get_by_role("dialog", name="我的待办", exact=True)
+        feed = mine.get_by_role("region", name="WeTask 待办", exact=True)
+        link = feed.get_by_role("link", name="本人的独立工作")
+        expect(link).to_have_attribute("href", "https://tasks.corp.example/issues/WT-1")
+        expect(link).to_have_attribute("rel", "noopener noreferrer")
+        web["fits"](employee)
+        employee.set_viewport_size({"width": 360, "height": 840})
+        more = button(feed, "查看全部 WeTask 待办")
+        if more.is_visible():
+            more.click()
+        button(feed, "下一页").press("Enter")
+        expect(feed).to_contain_text("2 / 3")
+        expect(link).not_to_be_visible()
+        web["fits"](employee)
+        # Once the short refresh coalescing window passes, a revoked grant must remove the
+        # previous snapshot, including after navigating away from page one.
+        stamp = datetime.fromisoformat(loaded.value.json()["sources"][0]["asOf"])
+        wait = 5100 - int((datetime.now(UTC) - stamp).total_seconds() * 1000)
+        if wait > 0:
+            employee.wait_for_timeout(min(wait, 5200))
+        with employee.expect_response(lambda r: r.url.endswith("/my-wetask-inbox")
+                                       and r.request.post_data_json.get("refresh")) as refreshed:
+            button(feed, "刷新 WeTask").click()
+        assert refreshed.value.json()["sources"][0]["state"] == "CHECKING"
+        request = bridge.call("/todos/claim", {})
+        assert request["employeeId"] == "E2"
+        bridge.call("/todos/receipt", dict(leaseId=request["leaseId"], page=1, state="LOGIN_REQUIRED", items=[]))
+        expect(feed).to_contain_text("请重新登录本人 WeTask 账号", timeout=10000)
+        expect(feed.locator("article")).to_have_count(0)
+        employee.context.close()
+        print("PASS automatic personal WeTask read, secure link, 360px keyboard pagination and grant revocation")
+
         page = web["workbench"](browser, f"http://127.0.0.1:{port}", args.dist.resolve(),
-                                "organizer", password, 1280, errors)
+                                "organizer", passwords[0], 1280, errors)
         page.goto("/#/team?tenant=" + tenant)
         button(page.get_by_role("navigation", name="团队工作台"), "项目").click()
         expect(button(page, "新建 WeTask 项目")).to_be_visible()
@@ -180,12 +290,12 @@ def main():
         tokens = {p: secrets.token_hex(32) for p in support["PROVIDERS"]}
         policy = support["write_policy"](folder, tenant, project, tokens)
         config = json.loads(policy.read_text())
-        config["tenants"][tenant]["wetaskWorkspace"] = True
+        config["tenants"][tenant].update(wetaskWorkspace=True, wetaskTaskBaseUrl="https://tasks.corp.example/issues/")
         policy.write_text(json.dumps(config))
         with support["backend"](args.java, args.jar.resolve(), folder, passwords[0], policy) as port:
             verify(port, tenant, project, tokens, passwords)
             if args.chromium:
-                verify_browser(args, port, tenant, tokens, passwords[0])
+                verify_browser(args, port, tenant, tokens, passwords)
 
 
 if __name__ == "__main__":

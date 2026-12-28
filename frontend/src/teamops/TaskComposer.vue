@@ -14,6 +14,7 @@ import AssigneeField from './AssigneeField.vue'
 import ScopeFields from './ScopeFields.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
+import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import './forms.css'
 
 const props = defineProps<{
@@ -27,6 +28,7 @@ const fixed = props.draft || props.parent
 const defaults = defaultScope(props.directory, props.actor, props.unitId, props.projectId)
 const unitId = ref(fixed?.unitId ?? defaults.unitId)
 const projectId = ref(fixed?.projectId ?? defaults.projectId)
+const automatic = useAutomaticWeTask(props.tenant, () => projectId.value)
 const text = ref(props.seed || '')
 const allowModel = ref(!props.playbook)
 const groupProject = ref('')
@@ -171,6 +173,9 @@ async function save(confirmed: boolean) {
         h('div', { class: 'ux-surface tf-form tf-stack', style: { maxHeight: '50dvh', overflow: 'auto' } }, [
           h('strong', body.title),
           h('p', who),
+          automatic.value !== false && h('p', { class: 'tf-hint' },
+            (automatic.value ? '' : '若项目已启用 WeTask 自动派单，') +
+            (body.owner ? '派发后' : '指派负责人后') + '将在 WeTask 自动建单，同步任务名称、说明、验收标准、负责人、优先级和截止时间。'),
           body.plannedStartAt && h('p', '计划开始　' + dateTime(body.plannedStartAt)),
           props.playbook ? h('p', '来源　项目方法第 ' + props.playbook.version + ' 版')
             : body.referenceId && h('p', '来源编号　' + body.referenceId),

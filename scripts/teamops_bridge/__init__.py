@@ -1,16 +1,17 @@
 """TeamOps handoff for a trusted intranet adapter. No vendor SDKs or startup actions."""
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from inspect import iscoroutinefunction
 import re
 from typing import Literal, Self
+import unicodedata
 from urllib.parse import urlencode
 
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
@@ -21,6 +22,9 @@ __all__ = ["Bridge", "BridgeError", "Receipt", "CalendarEvent", "Meeting", "Prog
 
 # Match Java Pattern's \R. Python splitlines() recognizes extra separators.
 _LINE_BREAK = re.compile(r"\r\n|[\n\v\f\r\x85\u2028\u2029]")
+_TODO_DUE_AT = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2}(?:\.\d{1,9})?)?"
+    r"(Z|[+-](?:(?:0\d|1[0-7]):[0-5]\d|18:00))", re.ASCII)
 
 
 def _check(condition, message="TeamOps 响应字段无效。"):
@@ -119,6 +123,8 @@ def _validate_job(job: dict, provider: str):
         _check(expiry.tzinfo is not None and expiry > datetime.now(UTC), "租约已过期，请核对服务器时钟。")
     except ValueError:
         raise BridgeError("租约时间无效。") from None
+    if "actorEmployeeId" in job:
+        _check(provider == "wetask" and _text(job["actorEmployeeId"]) and len(job["actorEmployeeId"]) <= 256)
     payload = job.get("payload")
     _check(isinstance(payload, dict) and payload.keys() == _PAYLOAD_FIELDS[provider])
     if provider == "outlook":
@@ -130,6 +136,71 @@ def _validate_job(job: dict, provider: str):
         _check(all(_text(payload.get(key)) for key in
                    ("title", "criteria", "ownerEmployeeId", "projectKey", "dueAt", "priority")))
         _check(isinstance(payload.get("description"), str))
+
+
+def _todo_text(value, limit, *, identifier=False, optional=False):
+    _check(isinstance(value, str) and len(value) <= limit and (optional or value.strip())
+           and all(unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in value)
+           and len(value.encode("utf-16-le")) <= 2 * limit)
+    if identifier:
+        _check(not any(c.isspace() for c in value))
+    return value
+
+
+def _todo_item(row, employee):
+    external = row["externalId"]
+    _check(_text(external) and re.fullmatch(r"[A-Za-z0-9_:.@/-]{1,160}", external))
+    item = dict(employeeId=employee, externalId=external,
+                projectKey=_todo_text(row["projectKey"], 256, identifier=True),
+                title=_todo_text(row["title"], 240), status=_todo_text(row["status"], 64))
+    for key, limit in (("projectName", 160), ("priority", 32)):
+        if row.get(key) is not None:
+            item[key] = _todo_text(row[key], limit, optional=True)
+    if (progress := row.get("progress")) is not None:
+        _check(type(progress) is int and 0 <= progress <= 100)
+        item["progress"] = progress
+    if (due := row.get("dueAt")) is not None:
+        match = _TODO_DUE_AT.fullmatch(due)
+        _check(match)
+        datetime.fromisoformat(due)  # Also check the calendar date and time.
+        # Java Instant requires seconds. Preserve any supplied nanoseconds.
+        minute, seconds, zone = match.groups()
+        item["dueAt"] = minute + (seconds or ":00") + zone
+    return item
+
+
+def _todo_pages(lookup, employee):
+    # Only PAGE receipts are staged. READY commits the entire read after upstream exhaustion.
+    try:
+        answer = lookup(employee)
+        if answer is None:
+            yield "LOGIN_REQUIRED", []
+            return
+        _check(isinstance(answer, tuple) and len(answer) == 2)
+        actual, rows = answer
+        _check(_text(actual))
+        if actual != employee:
+            yield "MISMATCH", []
+            return
+        _check(not isinstance(rows, (str, bytes, bytearray, Mapping)))
+        seen, items = set(), []
+        for row in rows:
+            _check(isinstance(row, dict) and _text(row.get("employeeId")))
+            if row["employeeId"] != employee:  # Check even duplicates across page boundaries.
+                yield "MISMATCH", []
+                return
+            item = _todo_item(row, employee)
+            key = (item["projectKey"], item["externalId"])
+            if key not in seen:
+                seen.add(key)
+                items.append(item)
+                if len(items) == 100:
+                    yield "PAGE", items
+                    items = []
+        yield "READY", items
+    except Exception:
+        # No exception text, credentials, or incomplete items in a failure receipt.
+        yield "UNAVAILABLE", []
 
 
 class Bridge:
@@ -157,6 +228,27 @@ class Bridge:
         result = self._http.request("ready")
         _check(result.get("provider") == self.provider and result.get("ready") is True)
         return result
+
+    def list_todos_once(self, lookup: Callable[[str], tuple[str, Iterable[dict]] | None]) -> bool:
+        """Read all pages through one verified personal WeTask session, never a service account.
+        Return None from lookup only for missing authorization. Raise on any incomplete read.
+        """
+        self._allow("wetask")
+        from .v1 import _check_handler
+        _check_handler(lookup)
+        job = self._http.request("todos/claim", {})
+        if not job:
+            return False
+        lease = _todo_text(job.get("leaseId"), 256, identifier=True)
+        employee = _todo_text(job.get("employeeId"), 256, identifier=True)
+        for page, (state, items) in enumerate(_todo_pages(lookup, employee), start=1):
+            body = dict(leaseId=lease, state=state, page=page, items=items)
+            if state in ("PAGE", "READY"):
+                body["verifiedEmployeeId"] = employee
+            # Never retry or continue reading after a missing or rejected acknowledgement.
+            ack = self._http.request("todos/receipt", body)
+            _check(ack.get("accepted") is True)
+        return True
 
     def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
         """One WeTask personal read. Require upstream identity, never a catalog/service account.
@@ -348,6 +440,8 @@ class Bridge:
             return None
         # Preserve the server's id and lease separately from mutable adapter input.
         public = {key: job[key] for key in _PUBLIC_JOB}
+        if "actorEmployeeId" in job:
+            public["actorEmployeeId"] = job["actorEmployeeId"]
         try:
             outcome = handler(public)
             if not isinstance(outcome, Receipt):

@@ -13,6 +13,7 @@ import {
 
 const props = defineProps<{
   tenant: string; destination: Destination; id: string; version: number; revision: number
+  automatic?: boolean
   task?: { title: string; owner: string; project: string }
 }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -37,9 +38,11 @@ onBeforeUnmount(() => { mounted = false; generation++ })
 const state = computed(() => progress.value?.linked ? 'LINKED' : delivery.value?.state)
 const sendable = computed(() => delivery.value && !progress.value?.linked && !progress.value?.needsReconciliation
   && canDeliver(delivery.value, props.version))
-const linkable = computed(() => delivery.value && canAssociate(delivery.value, progress.value))
+const linkable = computed(() => delivery.value && canAssociate(delivery.value, progress.value, props.automatic))
+const retrying = computed(() => props.automatic && sendable.value && ['FAILED', 'CANCELLED'].includes(state.value ?? ''))
 const outbound = useWeTaskProgress(props.tenant, props.id, () => props.version,
-  () => !mail && !!progress.value?.linked && !progress.value.needsReconciliation)
+  () => !mail && !progress.value?.needsReconciliation && (progress.value?.linked
+    || delivery.value?.state === 'UNAVAILABLE' && !delivery.value.reason) ? progress.value : undefined, load)
 const origin = computed(() => {
   const source = weTaskOrigin(progress.value, props.version)
   if (!outbound.value || progress.value?.taskVersion !== props.version || progress.value?.needsReconciliation) return source
@@ -48,12 +51,12 @@ const origin = computed(() => {
 })
 const status = computed(() => {
   switch (state.value) {
-    case 'READY': return mail ? '可发送' : '可发布'
-    case 'SENT': return mail ? '已发送' : '已发布'
-    case 'QUEUED': return '排队中'
-    case 'LEASED': return mail ? '发送中' : '发布中'
-    case 'FAILED': return mail ? '发送失败' : '发布失败'
-    case 'CANCELLED': return '已取消'
+    case 'READY': return mail ? '可发送' : props.automatic ? '尚未建单' : '可发布'
+    case 'SENT': return mail ? '已发送' : props.automatic ? '已建单' : '已发布'
+    case 'QUEUED': return props.automatic ? '等待自动建单' : '排队中'
+    case 'LEASED': return mail ? '发送中' : props.automatic ? '自动建单中' : '发布中'
+    case 'FAILED': return mail ? '发送失败' : props.automatic ? '建单失败' : '发布失败'
+    case 'CANCELLED': return props.automatic ? '建单已取消' : '已取消'
     case 'UNCERTAIN': return '结果待核对'
     case 'LINKED': return origin.value.label
     default: return '未就绪'
@@ -91,12 +94,12 @@ async function load() {
 }
 
 watch([() => props.version, () => props.revision], load, { immediate: true })
-// Expiry has no writer to bump the tenant revision. Re-read while a delivery is in flight.
-watch(state, (current, _, invalidate) => {
-  if (current !== 'LEASED') return
+// The connector can acknowledge a new assignment without changing the task version.
+watch([state, () => props.automatic], ([current, automatic], _, invalidate) => {
+  if (current !== 'LEASED' && !(automatic && current === 'QUEUED')) return
   const timer = setInterval(() => {
     if (document.visibilityState === 'visible' && !busy.value && !loading.value) void load()
-  }, 15000)
+  }, automatic ? 3000 : 15000)
   invalidate(() => clearInterval(timer))
 })
 
@@ -141,12 +144,13 @@ function refresh() {
   </button>
   <template v-else-if="delivery">
     <button v-if="sendable && state === 'READY'" class="tf-link" @click="open('send')">
-      <Mail v-if="mail" :size="14" /><ListPlus v-else :size="15" />{{ mail ? '用 Outlook 发送' : '发布到 WeTask' }}
+      <Mail v-if="mail" :size="14" /><ListPlus v-else :size="15" />{{ mail ? '用 Outlook 发送' : automatic ? '补建 WeTask 工单' : '发布到 WeTask' }}
     </button>
+    <span v-else-if="state === 'UNAVAILABLE' && outbound" class="tf-meta" role="status">WeTask · {{ outbound }}</span>
     <button v-else-if="state !== 'UNAVAILABLE' || delivery.reason" class="tf-link sync-state" :class="{ done }"
       :title="state === 'LINKED' ? origin.hint : delivery.reason || '查看详情'"
       @click="open(sendable ? 'send' : 'status')">
-      <CircleCheck v-if="done" :size="14" />{{ service }} · {{ status }}
+      <CircleCheck v-if="done" :size="14" />{{ service }} · {{ status }}{{ retrying ? '，核对并重试' : '' }}
     </button>
     <button v-if="linkable" class="tf-link" @click="open('link')"><Link2 :size="14" />关联已有任务</button>
   </template>
@@ -202,7 +206,7 @@ function refresh() {
         </button>
         <button v-else-if="changed" class="tf-btn" @click="open(review.mode === 'link' && linkable ? 'link' : sendable ? 'send' : 'status')">重新核对</button>
         <button v-else class="tf-btn primary" :disabled="busy || (review.mode === 'link' && !validId)" @click="confirm">
-          {{ busy ? '提交中…' : review.mode === 'link' ? '确认关联' : mail ? '确认发送' : '确认发布' }}
+          {{ busy ? '提交中…' : review.mode === 'link' ? '确认关联' : mail ? '确认发送' : retrying ? '确认重试' : automatic ? '确认补建' : '确认发布' }}
         </button>
       </div>
     </template>

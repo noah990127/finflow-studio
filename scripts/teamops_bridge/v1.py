@@ -3,7 +3,7 @@
 The enterprise service owns authentication, scheduling and source checkpoints.
 The SDK never discovers plugins or loads code from a path supplied in a request.
 """
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import inspect
 from typing import Literal
@@ -28,7 +28,8 @@ def contract() -> dict:
         else:
             methods.extend(["dispatch_once", "reconcile_page"])
             if provider == "wetask":
-                methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once"])
+                methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
+                                "list_todos_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -36,6 +37,7 @@ def contract() -> dict:
             "required": sorted(schema.__required_keys__),
             "optional": sorted(schema.__optional_keys__),
         }
+    providers["wetask"]["optionalJobFields"] = ["actorEmployeeId"]
     return {"protocol": PROTOCOL, "version": __version__, "providers": providers,
             "jobFields": list(_PUBLIC_JOB), "outcomes": ["SENT", "FAILED", "UNCERTAIN"]}
 
@@ -131,6 +133,10 @@ class Adapter:
     def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
         """Return the authenticated principal and their own WeTask projects."""
         return self._bridge.list_projects_once(lookup)
+
+    def list_todos_once(self, lookup: Callable[[str], tuple[str, Iterable[dict]] | None]) -> bool:
+        """Look up the verified employee and stream only that person's WeTask to-dos."""
+        return self._bridge.list_todos_once(lookup)
 
     def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
         """Read the effective employee from the personal WeTask MCP session."""
