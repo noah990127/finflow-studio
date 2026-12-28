@@ -1,4 +1,5 @@
 import type { AgendaEntry, MeetingResult } from './types'
+import { meetingOperationRequest } from './meetingOperation.ts'
 
 export function employeeNumbers(text: string) {
   return text.split(/[\s,，、;；]+/).filter(Boolean)
@@ -17,6 +18,8 @@ const subject = /会议|日程|例会|晨会|早会|晚会|周会|月会|开会|
 const edit = /纪要|转写|记录|写一|转发|创建|取消|发送|改期|邀请|预订|开个会|预约|安排[一场个]|安排.*参加|帮我安排|帮我约|约个|删除|整理|导入|绑定|下载|总结|提取|发布|生成|设计|制作|分析|任务|待办|交办|逾期|进展|不要|不查|别查|无需|改到|改成|帮我定|(?:create|cancel|delete|reschedule|book|send|set up|summarize)\b/i
 export function meetingLookup(input: string) {
   const text = input.normalize('NFKC').trim().replace(/[?!。！]+$/, '')
+  // Leave less explicit management requests to the team Agent's proposal flow.
+  if (meetingOperationRequest(text) || /(?:设置|设为|以后|今后|每次|配置|改成|打开).*自动|(?:挂到|归到|归入|连到|接到|接入).*项目/.test(text)) return false
   if (/^(?:帮我)?(?:看看|看一下|查一下)?我?今天有哪些(?:会议和待办|待办和会议)[?。]*$/.test(text)) return true
   return text.length <= 120 && subject.test(text) && !edit.test(text) &&
     /^(?:我的|今天|今日|现在|明|这周|下周|本周|昨日|昨|上午|下午|最近|目前|周|接下来|下一|下个|日程|会议|例会|my |next |today)|[查问看列找览搜显几哪有时]|日程表|meetings?\b|calendar\b/i.test(text)

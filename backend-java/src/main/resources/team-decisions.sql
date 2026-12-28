@@ -64,3 +64,14 @@ create table if not exists team_agent_context (
     foreign key (tenant_id, username) references team_member(tenant_id,username) on delete cascade
 );
 create index if not exists team_agent_expiry on team_agent_context(expires_at);
+
+-- Confirmations live outside the model run and can be handled by any Studio replica.
+-- Keep the selected references, rule settings and fingerprint, never a question, title, transcript or device credential.
+create table if not exists team_agent_meeting_turn (
+    turn_key varchar(64) primary key, tenant_id varchar(64) not null, username varchar(64) not null,
+    owner_hash varchar(64) not null, context_hash varchar(64) not null, intent varchar(16) not null,
+    preview_id varchar(36) unique, snapshot_json text not null default '', state varchar(16) not null,
+    binding_id varchar(64) not null default '', expires_at timestamp with time zone not null,
+    foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_agent_meeting_expiry on team_agent_meeting_turn(expires_at);

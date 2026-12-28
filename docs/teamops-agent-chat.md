@@ -2,14 +2,40 @@
 
 请拉取 `codex/teamops`，在获批的隔离验收站点更新 Web、Java 和匹配版本的 Python Worker，保留现有 SSO、员工授权、仓外适配和桌面助手。不要推送代码、导出企业资料或将凭据写入产品仓。请实际调通，遇到问题先定位模型、权限、网关、工具或 UI 所在层，修正仓外适配后复测。
 
+## 在对话中管理例会
+
+有项目管理权限的成员在团队对话使用「自动识别」或「Agent」。首次使用先在本人电脑配对桌面助手，并授权 WeLink 读取和导入。未授权时，操作卡提供桌面助手入口。大多数场景只需说目标、核对内容、点一次确认。
+
+| 在团队对话中输入 | 工作台会做什么 |
+| --- | --- |
+| 绑定例会 | 查询本人电脑上的会议。选项目、会议及仅本场或整个周期 |
+| 把今天的「研发周会」整个系列绑定到「星云」项目并开启自动纪要 | 找到唯一匹配时直接展示确认内容，绑定和启用在同一事务内完成 |
+| 给研发周会开自动化 | 使用已有周期绑定。正在生效的模型整理和自动派单设置会保留，可在确认前调整 |
+| 暂停「研发周会」的会后自动处理 | 保留项目绑定及已导入的私密草稿，停止后续自动处理 |
+| 解除「研发周会」绑定 | 解除所选绑定。取消单场覆盖后，该场可能重新沿用所在周期的规则 |
+
+没有指定日期时优先查找仍有效的同名系列记录，否则默认查今天。多个设备、项目或同名会议会分别提示选择。没有系列编号的场次只能单独绑定。工作台不会覆盖已有的其他项目绑定。预览从发起到失效最多十分钟，切换选项后只认最新预览。
+
+新规则只处理授权后召开的会议，默认生成私密草稿。组织模型整理、自动派发明确交办分别授权，发布和外发仍沿用原审批。自动派单还要求[可信会议签名](teamops-work-accounts.md)及业务校验。启用 WeTask 联动的项目会按原有规则建单。已有规则的验收标准、默认期限和补查设置会显示在确认内容中。
+
 ## 共用工作台 Agent
 
 1. 先确认个人和团队处理用途均获批准。核对站点 Worker 的 `AGENT_ENABLED=true` 和 `AGENT_RUNTIME`。选择已有的 `opencode` 或 `codex-cli`，两边只部署一套。个人会话的「跟随工作台」和团队对话使用同一个默认运行时。个人显式选择的 CLI 仅影响那次个人会话。禁止复制个人密钥、用户配置目录、会话记录或连接给团队。旧版 deep-agents 不提供隔离的团队工具。
 2. 采用 OpenCode 时，检查 Worker 内已安装 v1，`OPENCODE_CLI_PATH` 可执行，`OPENCODE_MODEL` 和 `OPENCODE_PROVIDER_CONFIG` 指向获批的站点模型及受控配置。采用 Codex CLI 时，检查 Worker 内 `CODEX_CLI_PATH`、受控服务身份、已批准的模型和 CLI 版本。仅安装其中一种即可。员工无需安装这些运行时。WeLink CLI 与浏览器仍只在员工电脑上运行。审批前不要开启站点推理。升级时检查旧站点是否显式关闭了 AGENT_ENABLED，本版两个入口均遵守此开关。
 3. 先升级所有 Worker，再更新 Java 和 Web。规划、进展评估等功能复用同一[站点模型](teamops-model-configuration.md)，已有的 Java 地址约束继续生效。个人和团队交互都使用 `/v1/agent/runs/stream` 和同一 MCP 网关。检查 `FINFLOW_AGENT_GATEWAY_BASE_URL` 在 Worker 网络内可达，禁止将 Worker 和 `/internal/` 转发到公网。所有副本使用相同站点设置、同步时钟和共享业务数据库。确认已应用 `team-decisions.sql`，多实例要先完成所有 Java 副本升级，再放团队对话流量。
 4. 检查 Worker 的 `/health` 返回 `continuousAgent=true`、`scopedAgent=true`、`workspaceText=true` 和正确的 `agentRuntimeMode`。用已入队工号确认 `GET /api/teamops/{tenant}/assistant` 返回 `available=true`。健康检查不发起推理，仍需实测凭据、模型、回调和组织权限。新开个人对话与团队对话分别写一句话，对照服务端运行时与实际用量回执。个人切换运行方式，重进团队应仍跟随站点。团队资料只能进当前团队上下文。
-5. 反代保留同源认证、NDJSON、UTF-8、长连接和逐段刷新，禁止缓存、缓冲和自动重试。每次提交按 `assistant.chat` 计一轮，可能包含多次推理，另按实际业务工具计量。每轮最多八次不同的成功读取，含服务端预取。单副本同时处理四轮，超出时请稍后重试。团队运行使用一次性作用域，数据库只存回调令牌摘要、授权摘要和临时查询状态，结束即删除，异常残留 630 秒失效、定期清理。每次读取重验账号、成员、组织策略、筛选范围和工具参数。组织暂停或凭据失效时禁止自动换模型。
+5. 反代保留同源认证、NDJSON、UTF-8、长连接和逐段刷新，禁止缓存、缓冲和自动重试。使用模型的对话按 `assistant.chat` 计一轮，可能包含多次推理，另按实际业务工具计量。每轮最多 16 次工具调用，含预取和操作建议。单副本同时处理四轮，超出时请稍后重试。团队运行使用一次性作用域，数据库只存回调令牌摘要、授权摘要和临时查询状态，结束即删除，异常残留 630 秒失效、定期清理。每次读取重验账号、成员、组织策略、筛选范围和工具参数。组织暂停或凭据失效时禁止自动换模型。
 6. 默认「自动识别」保留明确的快捷操作、交办和个人连接查询，开放式问题进入对话。手动选择「Agent」可处理复杂指令。第一次点「允许并继续」后，本次对话可以连续追问。选「直接查询」可全程沿用原始查询工具。保留个人连接结果与模型上下文的隔离。
+
+## 内网 Agent 验收任务
+
+请使用公司批准的验收账号和隔离测试项目，拉取本次提交。先核对[标准版发行](enterprise-desktop-release.md)的清单和签名，再依次升级 Worker、所有 Java 副本和 Web。检查共享数据库已创建 `team_agent_meeting_turn`。若使用历史多包清单，先准备独立的新目录和核准摘要，再切换站点。禁止在服务器执行个人 CLI，禁止推送私有适配。
+
+1. 用有项目管理权限的工号配对并授权本人电脑。另备普通成员和另一个组织的账号。在关闭模型推理的情况下，输入上表第二句，检查团队对话能直接发起查询。本人电脑应只收到所选日期的一条 LIST 请求。核对同名、多个设备、无系列号、离线、未登录和项目筛选。遇到歧义必须选清楚。
+2. 确认前检查项目和自动规则都没有变化。取消、等待十分钟失效、变更项目成员、收回设备权限和停用 `meeting.prepare_management` 后，原预览均不得生效。以其他工号或跨组织确认也应失败。点两次确认或换副本重试，只能创建一个绑定和一条规则。模拟启用失败，核实新增绑定一并回滚。
+3. 在启用模型的站点输入“把「研发周会」归入星云项目”，检查工具轨迹。模型只能调用 `meeting.prepare_management` 提议一种操作，不能携带设备、确认值或授权选项。仅提议时不能触发本机读取，需用户在卡片中主动查询。输入「怎么绑定例会」和「不要绑定周会」，不得触发读写。检查后续模型请求没有卡片的私有选项或回执。
+4. 在获准的测试系列完成一场新会议，实测本机转写、私密纪要、人工发布、签名校验、授权派单及测试 WeTask 项目回写。关闭派单时不得建单。缺少可信签名时不得绕过。暂停后检查绑定仍在且自动任务停止，解除后检查规则清理及历史草稿保留。记录脱敏结果和失败原因。
+5. 预览、确认、取消走同源登录接口 `/api/teamops/{tenant}/assistant/meetings/{prepare|confirm|cancel}`。确认和取消只接受预览编号和布尔值 `confirmed=true`。检查 `assistant.chat`、`meeting.list_mine`、`project.list_mine` 和 `meeting.prepare_management` 开关。直达操作无需模型推理，提交确认时单独按[会议管理能力](teamops-governance.md)计次。操作成功以服务端回执和业务记录为准。
 
 ## 必测场景
 
@@ -22,10 +48,11 @@
 
 ## 自动验收
 
-先构建前后端。先独立验证工具通道，再验证模型主动选择工具。下面第一条命令在有 Java 21 和 Python Worker 依赖的开发机上运行，`STUDIO_TEST_PYTHON` 使用虚拟环境解释器绝对路径。它启动真实 Java HTTP 服务和 Python stdio MCP，验证查询、追查详情和拒绝写入。以下脚本只在本机临时数据库和隔离浏览器中运行，但会向指定的真实模型发起推理。指定已获批准、仅监听本机的 Worker 端口，使用安装了 Playwright 的 Python 运行。
+先构建前后端。先独立验证工具通道，再验证模型主动选择工具。下面第一条命令在有 Java 21 和 Python Worker 依赖的开发机上运行，`STUDIO_TEST_PYTHON` 使用虚拟环境解释器绝对路径。它启动真实 Java HTTP 服务和 Python stdio MCP，验证查询、追查详情和拒绝写入。会议操作脚本启动真实 Java 服务与临时数据库，使用可控的桌面协议回执，不会启动企业 CLI。`--ui` 还会验证构建后的前端在桌面和窄屏中的操作。仅测 HTTP 时可省略 `--ui`，这条脚本无需 Playwright。带模型端口的脚本会向指定的真实模型发起推理。指定已获批准、仅监听本机的 Worker 端口，使用安装了 Playwright 的 Python 运行。
 
 ```sh
-(cd backend-java && STUDIO_TEST_PYTHON=/absolute/path/to/worker-venv/bin/python mvn -Dtest=TeamTaskTest test)
+(cd backend-java && STUDIO_TEST_PYTHON=/absolute/path/to/worker-venv/bin/python mvn -Dtest=TeamTaskTest,TeamAgentBindingTest,TeamAgentMeetingIntentTest,TeamAgentMeetingsTest package)
+python3 scripts/verify-teamops-meeting-actions.py --ui
 python3 scripts/verify-teamops-agent.py --model-worker-port "$WORKER_PORT" --require-tool-call
 python3 scripts/verify-teamops-project-questions.py
 python3 -I scripts/check_welink_boundary.py

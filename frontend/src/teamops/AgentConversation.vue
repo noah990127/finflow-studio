@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { askAgent, type Source, type Turn } from './teamAgent'
+import MeetingOperation from './MeetingOperation.vue'
+import { meetingOperationRequest, type MeetingOperation as Operation } from './meetingOperation'
 import { namesOf, statusLabels, riskLabels } from './labels'
 import type { Directory } from './types'
 
 const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean }>()
-const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [] }>()
+const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [quiet?: boolean]; device: []; changed: [] }>()
 const names = computed(() => namesOf(props.directory))
 const history = shallowRef<Turn[]>([])
+// Private desktop choices and receipts are never model turns, evidence or draft material.
+const meeting = shallowRef<{question: string; initial?: Operation}>()
+const receipt = shallowRef<{ message: string; summary?: string[] }>()
+const reviewing = computed(() => !!meeting.value && !receipt.value)
 const viewport = ref<HTMLElement>()
 const waiting = ref('')
 const progress = ref('')
@@ -24,10 +30,12 @@ function link(s: Source) {
 function stop() {
   active?.abort()
   active = undefined
-  emit('busy',false)
+  emit('busy',reviewing.value)
   progress.value = ''
 }
 function reset() {
+  meeting.value = undefined
+  receipt.value = undefined
   stop()
   enabled.value = false
   waiting.value = issue.value = ''
@@ -39,12 +47,28 @@ function reveal() {
   void nextTick(() => { if (viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight })
 }
 function submit(text: string, previous = '') {
+  if (reviewing.value) return
+  meeting.value = undefined
+  receipt.value = undefined
   stop()
+  if (meetingOperationRequest(text)) return review(text)
   if (previous) history.value = [{type:'answer', question:previous, text:'此前直接查询，需重新查询最新数据。', evidence:[]}]
   waiting.value = text
   issue.value = ''
   if (enabled.value) void send()
   reveal()
+}
+function review(question: string, initial?: Operation) {
+  waiting.value = issue.value = ''
+  meeting.value = { question, initial }
+  emit('busy',true)
+  reveal()
+}
+function finish(message: string, summary?: string[]) {
+  receipt.value = {message, summary}
+  emit('busy',false)
+  if (summary) emit('changed')
+  emit('focus',true)
 }
 function direct() {
   const text = waiting.value
@@ -63,24 +87,25 @@ async function send() {
     const result = await askAgent(props.directory.tenant.id, props.scope, question, history.value, ctl.signal,
       label => { if (!ctl.signal.aborted) progress.value = label })
     if (ctl.signal.aborted) return
+    if (result.type === 'operation') return review(question, result.operation)
     history.value = [...history.value.slice(-9), { ...result, question }]
     waiting.value = ''
     reveal()
   } catch (e) {
     if (!ctl.signal.aborted) issue.value = e instanceof Error && e.name === 'Error' ? e.message : '连接中断，请重试或使用直接查询。'
   } finally {
-    if (active === ctl) { stop(); emit('focus') }
+    if (active === ctl) { stop(); if (!reviewing.value) emit('focus') }
   }
 }
 defineExpose({ reset, submit, stop })
 </script>
 
 <template>
-  <section v-if="waiting || history.length" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
+  <section v-if="waiting || history.length || meeting" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
     <header>
       <strong>团队助手</strong>
-      <span class="ux-caption">仅本页 · 不会自动派发或发送</span>
-      <button type="button" class="team-link" @click="reset(); emit('focus')">新对话</button>
+      <span class="ux-caption">仅本页 · 会议操作需本人确认</span>
+      <button type="button" class="team-link" :disabled="reviewing" @click="reset(); emit('focus')">新对话</button>
     </header>
     <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
       <article v-for="(turn, i) in history" :key="i">
@@ -100,7 +125,7 @@ defineExpose({ reset, submit, stop })
           </div>
         </details>
         <p v-else class="ux-caption">本轮未读取团队记录，涉及实际进展的内容尚未核实。</p>
-        <footer v-if="i === history.length-1 && !waiting">
+        <footer v-if="i === history.length-1 && !waiting && !meeting">
           <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
             @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
           <button class="team-link" type="button" title="仅带入你输入的问题，不包含团队数据和回答" @click="emit('personal',turn.question)">转到个人 Agent 处理</button>
@@ -108,7 +133,15 @@ defineExpose({ reset, submit, stop })
         <span v-if="turn.type === 'ask'" class="ux-caption">在上方继续补充即可</span>
       </article>
       <p v-if="waiting" class="question">{{ waiting }}</p>
+      <p v-if="meeting" class="question">{{ meeting.question }}</p>
     </div>
+    <MeetingOperation v-if="meeting && !receipt" :tenant="directory.tenant.id" :question="meeting.question"
+      :filters="scope" :initial="meeting.initial" @device="emit('device')" @finished="finish"/>
+    <p v-if="receipt" role="status">{{ receipt.message }}</p>
+    <details v-if="receipt?.summary">
+      <summary>查看已确认的内容</summary>
+      <p v-for="(line, index) in receipt.summary" :key="index">{{ line }}</p>
+    </details>
     <p v-if="waiting && !enabled">允许工作台 Agent 使用当前团队的资料？会将脱敏后的问题、最近四轮对话和可见工作摘要交给工作台模型。个人会话不会带入。</p>
     <p v-if="issue" role="alert" class="team-alert">{{ issue }}</p>
     <footer v-if="waiting">

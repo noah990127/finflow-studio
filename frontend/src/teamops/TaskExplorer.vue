@@ -14,7 +14,7 @@ import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
-const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: [] }>()
+const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: []; changed: [] }>()
 const manager = computed(() => canAssignTasks(props.directory))
 const dashboard = props.mode === 'overview'
 const mine = props.mode === 'mine'
@@ -109,7 +109,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
 <template>
   <div class="explorer ux-surface">
     <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL || filtered" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
-      @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')"/>
+      @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')" @changed="emit('changed')"/>
     <slot name="today"/>
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>

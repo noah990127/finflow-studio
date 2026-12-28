@@ -43,6 +43,7 @@ public class TeamGovernance {
         known.put(EXECUTION, new Agent(EXECUTION, "项目规划", true));
         known.put(PROGRESS, new Agent(PROGRESS, "进展评估与成果初稿", true));
         for (var tool : TeamTools.TOOLS) known.put(tool.name(), new Agent(tool.name(), tool.description(), false));
+        known.put(TeamAgentMeetings.TOOL, new Agent(TeamAgentMeetings.TOOL, "团队对话 · 会议绑定与自动化", false));
         known.put(CHAT, new Agent(CHAT, "团队对话 Agent（按每轮计量）", true));
         known.put(ROUTE, new Agent(ROUTE, "工作助手问题识别", true));
         AGENTS = Collections.unmodifiableMap(known);

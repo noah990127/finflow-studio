@@ -10,14 +10,24 @@ from pathlib import Path
 import httpx
 
 
+TEAM_MEETING_TOOL = "meeting.prepare_management"
+TEAM_MEETING_ACTIONS = ("BIND", "BIND_ENABLE", "ENABLE", "PAUSE", "UNBIND")
+
+
+def allowed_team_tool(tool, mode, risk):
+    if tool == TEAM_MEETING_TOOL:
+        return mode == "PROPOSE" and risk == "CONFIRM_REQUIRED"
+    return mode == "READ" and risk == "READ_ONLY"
+
+
 def team_functions(capabilities):
-    """Expose the server's small read catalog as typed MCP functions without accepting arbitrary names."""
+    """Only typed reads and an explicit, non-executing meeting proposal are available."""
     functions = {}
     for item in capabilities:
         name = item["id"].replace(".", "_")
         if (not name.isascii() or not name.isidentifier() or name in functions
                 or name in {"find_skills", "workflow_status", "catalog", "execute"}
-                or item["mode"] != "READ" or item["risk"] != "READ_ONLY"):
+                or not allowed_team_tool(item["id"], item["mode"], item["risk"])):
             raise ValueError("Invalid team capability")
         functions[name] = item
     return functions
@@ -61,6 +71,9 @@ class GatewayBridge:
             item = team_functions(self.config["capabilities"]).get(name)
             if not item or not isinstance(arguments, dict):
                 raise ValueError("Unsupported team tool")
+            if item["id"] == TEAM_MEETING_TOOL and (
+                    set(arguments) != {"input"} or arguments["input"] not in TEAM_MEETING_ACTIONS):
+                raise ValueError("Only a meeting operation category can be proposed")
             name, arguments = "execute", {"tool": item["id"], "arguments": arguments}
         # Skill discovery is local to the run's trusted skill snapshot. Support both
         # the direct MCP tool and the catalog/execute path used for platform tools.

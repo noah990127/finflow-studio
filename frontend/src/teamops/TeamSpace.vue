@@ -391,7 +391,7 @@ function subtask(parent: Task) {
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
       <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
-        @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')">
+        @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
         <template #today>
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
             :revision="snapshot" @open="inspect" @decision="decide" @decisions="navigate('decisions')" @drill="navigate('tasks', {}, $event)"

@@ -11,12 +11,13 @@ import { get, post } from './api'
 import AgentConversation from './AgentConversation.vue'
 import { offerPersonalDraft } from './agentHandoff'
 import { directQuestion } from './teamAgent'
+import { meetingOperationRequest } from './meetingOperation'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
 const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; hasTasks: boolean; admin?: boolean; revision: number }>()
 const examples = computed(() => props.hasTasks ? ['生成日报', '生成周报'] : ['今天有哪些会议', '我的 WeTask 项目'])
-const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
+const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope]; changed: [] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
 const dismissed = ref(false)
@@ -37,10 +38,11 @@ function converse(text: string) {
   agent.value?.submit(text,previous)
 }
 const shortcuts = computed(() => actionsFor(props.directory, !!props.admin))
-const shortcut = computed(() => mode.value === 'auto' && !props.scope.projectId && !props.scope.owner && !props.scope.unitId
+const meetingAction = computed(() => ['auto','agent'].includes(mode.value) && meetingOperationRequest(prompt.value))
+const shortcut = computed(() => !meetingAction.value && mode.value === 'auto' && !props.scope.projectId && !props.scope.owner && !props.scope.unitId
   && !/^(?:我|本人)的会议[?？。]*$/.test(prompt.value.trim())
   ? shortcutFor(prompt.value, shortcuts.value) : undefined)
-const draft = computed(() => mode.value !== 'agent' && !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
+const draft = computed(() => !meetingAction.value && mode.value !== 'agent' && !shortcut.value && isDraftRequest(prompt.value, mode.value, props.canCreate))
 const inferred = computed(() => draft.value ? draftScope(props.directory, prompt.value, props.scope) : {})
 const copyMessage = ref('')
 const manualText = ref('')
@@ -113,6 +115,7 @@ async function copyReport() {
 }
 async function submit() {
   if (asking.value || running.value) return
+  if (meetingAction.value) return converse(prompt.value.trim())
   if (mode.value === 'auto') {
     const seed = teamInvite(prompt.value)
     if (seed || prompt.value.trim() === '按工号添加') {
@@ -200,7 +203,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
     <div class="composer" @keydown.esc="dismissed = true">
       <form @submit.prevent="submit" :aria-busy="asking || running">
         <Sparkles :size="19" aria-hidden="true"/>
-        <select v-if="canCreate || available" v-model="mode" aria-label="工作助手模式" @change="resetDialog">
+        <select v-if="canCreate || available" v-model="mode" :disabled="running" aria-label="工作助手模式" @change="resetDialog">
           <option value="auto">自动识别</option>
           <option v-if="available" value="agent">Agent</option>
           <option value="query">直接查询</option>
@@ -215,11 +218,17 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
           <ArrowRight :size="17"/>
         </button>
+        <button v-else-if="meetingAction" type="submit" class="send" aria-label="核对会议操作" title="核对会议操作" :disabled="asking || running">
+          <ArrowRight :size="17"/>
+        </button>
         <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || running || !prompt.trim()">
           <ArrowRight :size="17"/>
         </button>
       </form>
-      <div v-if="shortcut" class="suggest" role="status">
+      <div v-if="meetingAction" class="suggest" role="status">
+        <strong>核对 WeLink 会议</strong>确认后才会更改绑定或自动处理设置。
+      </div>
+      <div v-else-if="shortcut" class="suggest" role="status">
         <button type="button" class="team-link" @click="submit"><strong>{{ shortcut.label }}</strong><ArrowUpRight :size="14"/></button>
         {{ shortcut.detail }}
       </div>
@@ -227,14 +236,17 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <strong>将生成任务草稿{{ inferred.projectId ? ' · ' + names.project(inferred.projectId) : inferred.unitId ? ' · ' + names.unit(inferred.unitId) : '' }}</strong>
         可能调用组织配置的模型，核对后才能派发。
       </div>
-      <div class="suggest examples" :class="{ hidden: dismissed || !!prompt.trim() }" aria-label="常用问题" role="group">
+      <div class="suggest examples" :class="{ hidden: dismissed || !!prompt.trim() || running }" aria-label="常用问题" role="group">
         <button v-for="example in examples" :key="example"
           type="button" :disabled="asking || running" @click="run(example, true)">{{ example }}<ArrowUpRight :size="12"/></button>
+        <button v-if="directory.managedProjects.length && ['auto','agent'].includes(mode)"
+          type="button" :disabled="asking || running" @click="converse('绑定例会并开启会后自动处理')">绑定例会并开启会后自动处理<ArrowUpRight :size="12"/></button>
         <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
       </div>
     </div>
     <AgentConversation ref="agent" :directory="directory" :scope="scope" :can-create="canCreate"
-      @focus="editor?.focus()" @personal="offerPersonalDraft(actor,$event)" @busy="running = $event" @open="emit('open',$event)"
+      @device="emit('shortcut',{action:'device'})" @changed="emit('changed')"
+      @focus="editor?.focus(); dismissed = !!$event" @personal="offerPersonalDraft(actor,$event)" @busy="running = $event" @open="emit('open',$event)"
       @draft="emit('create',$event,draftScope(directory,$event,scope))" @direct="run($event,true)"/>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }}</p>
     <div v-if="asking && !answer" class="team-box team-empty" role="status">正在查询你有权查看的信息…</div>
@@ -251,7 +263,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
       <div v-if="available && mode === 'auto' && !answer.meetings && !answer.projects && !['PROJECT_GUIDE'].includes(answer.filter)">
         <button type="button" class="team-link" @click="converse(question)">交给 Agent 分析</button>
       </div>
-      <p v-if="!available && ['GUIDE','ASK_AI'].includes(answer.filter)" class="ux-caption">当前仅能直接查询。请管理员检查工作台 Agent 的运行状态和团队对话权限。</p>
+      <p v-if="!available && ['GUIDE','ASK_AI'].includes(answer.filter)" class="ux-caption">当前可直接查询或管理会议。若需模型分析，请管理员检查工作台 Agent 的运行状态和团队对话权限。</p>
       <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
         <details v-if="answer.sources.length">

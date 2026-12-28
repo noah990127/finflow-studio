@@ -289,12 +289,13 @@ async def run_continuous_agent(request: ContinuousAgentRequest) -> StreamingResp
             if not settings.agent_enabled:
                 raise ValueError("工作台 Agent 已由管理员关闭")
             if request.workspace == "TEAM":
+                from ..agent.opencode_bridge import allowed_team_tool
                 if (request.runtime != settings.agent_runtime or request.runtime not in {"codex-cli", "opencode"}
                         or not request.run_id.startswith("team-") or request.session_id != request.run_id
                         or request.page != "team" or request.execution_mode != "APPROVAL" or request.continuation
-                        or request.project_id or request.resources or not 1 <= request.max_tool_calls <= 8
+                        or request.project_id or request.resources or not 1 <= request.max_tool_calls <= 16
                         or request.model_config_override or request.selection or request.resume or request.approval_count
-                        or any(c.risk != "READ_ONLY" or c.mode != "READ" for c in request.capabilities)):
+                        or any(not allowed_team_tool(c.id, c.mode, c.risk) for c in request.capabilities)):
                     raise ValueError("Invalid team agent context")
             elif request.run_id.startswith("team-"):
                 raise ValueError("Invalid personal agent context")

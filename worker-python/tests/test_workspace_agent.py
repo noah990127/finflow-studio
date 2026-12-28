@@ -41,7 +41,9 @@ def test_scoped_mcp_has_no_personal_tools_or_prompt_credentials(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [
     {"workspace": "PERSONAL"}, {"project_id": "private"}, {"runtime": "codex-cli"},
-    {"session_id": "private"}, {"max_tool_calls": 9}, {"resume": True}, {"execution_mode": "AUTO"},
+    {"session_id": "private"}, {"max_tool_calls": 17},
+    {"capabilities": [dict(id="meeting.prepare_management", title="会议", description="提议", mode="WRITE", risk="HIGH")]},
+    {"capabilities": [dict(id="meeting.confirm", title="会议", description="确认", mode="PROPOSE", risk="CONFIRM_REQUIRED")]}, {"resume": True}, {"execution_mode": "AUTO"},
     {"capabilities": [dict(id="send", title="发信", description="外发", mode="WRITE", risk="HIGH")]},
 ])
 async def test_invalid_context_stops_before_starting_a_cli(monkeypatch, invalid):
@@ -63,6 +65,29 @@ async def test_global_shutdown_rejects_both_workspaces(monkeypatch):
         response = await run_continuous_agent(request)
         events = [json.loads(line) async for line in response.body_iterator]
         assert len(events) == 1 and "关闭" in events[0]["message"]
+
+
+def test_team_meeting_tool_only_proposes_a_category(tmp_path):
+    import httpx
+    from app.agent.opencode_bridge import TEAM_MEETING_TOOL
+
+    request = team(max_tool_calls=16, capabilities=[
+        dict(id=TEAM_MEETING_TOOL, title="会议", description="绑定会议", mode="PROPOSE", risk="CONFIRM_REQUIRED")])
+    sent = []
+    def handler(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"success": True, "output": "尚未执行"})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        pending = tmp_path / "approval.json"
+        bridge = GatewayBridge(json.loads(gateway_payload(request)), client, pending)
+        assert [tool["name"] for tool in bridge.tools()] == ["meeting_prepare_management"]
+        for args in ({"input": "ENABLE", "confirmed": True}, {"input": "BIND", "deviceId": "other"},
+                     {"input": "CONFIRM"}, {"input": "UNBIND", "previewId": "x"}, {}):
+            with pytest.raises(ValueError):
+                bridge.call("meeting_prepare_management", args)
+        bridge.call("meeting_prepare_management", {"input": "BIND_ENABLE"})
+        assert sent == [{"tool": TEAM_MEETING_TOOL, "arguments": {"input": "BIND_ENABLE"}}]
+        assert not pending.exists()
 
 
 def test_textual_tool_requests_are_not_results():

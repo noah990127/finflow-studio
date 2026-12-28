@@ -31,12 +31,17 @@ public class TeamAgent {
                           Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent) {}
     public record Source(String kind, String id, String title, String owner) {}
     public record Evidence(String label, String summary, List<Source> sources) {}
-    public record Result(String type, String text, List<Evidence> evidence) {}
+    public record Result(String type,String text,List<Evidence> evidence,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         TeamAgentMeetings.Card operation) {
+        Result(String type,String text,List<Evidence> evidence) { this(type,text,evidence,null); }
+    }
     enum Action {
         TASKS("task.search","任务"), SEARCH("task.search_by_keyword","检索任务"), DETAIL("task.get","任务进展"),
         STAGES("task.get_stages","阶段验收"), WEEK("team.get_weekly_report","七日进展"),
         GOALS("project.get_objective_risks","目标偏差"), DECISIONS("decision.search","待决策事项"),
         PROJECTS("project.list_mine","参与项目"), METHODS("playbook.search","团队方法"),
+        MANAGE(TeamAgentMeetings.TOOL,"会议绑定与自动化"),
         MEETINGS("meeting.list_mine","会议时间"), TODAY("team.get_today","今日重点");
 
         String policy() { return this==SEARCH?"task.search":tool; }
@@ -45,6 +50,7 @@ public class TeamAgent {
     }
     record Step(Action action,String input) {}
     private final WorkspaceAgentRuntime agent;
+    private final TeamAgentMeetings meetings;
     private final String gateway;
     private final Semaphore slots=new Semaphore(4);
     private final TeamTools tools;
@@ -55,11 +61,12 @@ public class TeamAgent {
     private final TeamNoticePolicy clock;
     private final TransactionTemplate transaction;
 
-    TeamAgent(WorkspaceAgentRuntime agent,
+    TeamAgent(WorkspaceAgentRuntime agent,TeamAgentMeetings meetings,
               @Value("${finflow.agent.gateway-base-url:http://127.0.0.1:8080}") String gateway, TeamTools tools,TeamGovernance governance,TeamDirectory directory,
               ObjectMapper json,JdbcTemplate db,TeamNoticePolicy clock,PlatformTransactionManager manager) {
         this.transaction=new TransactionTemplate(manager);
         this.agent=agent;
+        this.meetings=meetings;
         this.gateway=gateway;
         this.tools=tools;
         this.governance=governance;
@@ -112,7 +119,7 @@ public class TeamAgent {
 
     private record Identity(int memberVersion,int accountVersion) {}
 
-    private static final int MAX_READS=8;
+    private static final int MAX_TOOL_CALLS=16;
     private record Snapshot(String project,String unit,String owner,boolean mine,List<String> taskIds,
                             List<Step> calls,List<Evidence> evidence,Set<Action> allowed) {}
     private record Grant(String tenant,String actor,String access,Snapshot snapshot) {}
@@ -138,7 +145,7 @@ public class TeamAgent {
         try (var actor=ActorContext.bind(grant.actor())) {
             Snapshot state=grant.snapshot();
             var turn=new Turn(grant.tenant(),new Request("读取",List.of(),state.project(),state.unit(),
-                    state.owner(),state.mine(),true));
+                    state.owner(),state.mine(),true),true);
             if (!turn.access().equals(grant.access())) throw TeamDirectory.denied();
             turn.restore(state);
             var step=turn.decode(body);
@@ -196,7 +203,10 @@ public class TeamAgent {
         private final Set<Step> called=new LinkedHashSet<>();
         private final EnumSet<Action> allowed=EnumSet.allOf(Action.class);
 
-        Turn(String tenant,Request r) {
+        private final Request request;
+        Turn(String tenant,Request r) { this(tenant,r,false); }
+        private Turn(String tenant,Request r,boolean callback) {
+            request=r;
             if (!r.consent()) throw TeamDirectory.denied();
             this.tenant=tenant;
             scope=directory.scope(tenant);
@@ -218,6 +228,9 @@ public class TeamAgent {
             var paused=governance.paused(tenant);
             allowed.removeIf(action -> paused.contains(action.policy()));
             inputs.add(required(r.question(),2000,"问题"));
+            if (scope.managedProjects().isEmpty() || !allowed.contains(Action.MEETINGS)
+                    || !allowed.contains(Action.PROJECTS) || !project.isEmpty() && !scope.managedProjects().contains(project)
+                    || !callback && !TeamAgentMeetingIntent.maySuggest(inputs.getFirst())) allowed.remove(Action.MANAGE);
             if (r.history()!=null) {
                 if (r.history().size()>4) throw new IllegalArgumentException("对话过长");
                 for (var h:r.history()) {
@@ -278,12 +291,15 @@ public class TeamAgent {
                     }
                     case DETAIL,STAGES -> "input 为本轮任务结果中的任务序号字符串，如 1";
                     case SEARCH,METHODS -> "input 为查询关键词";
+                    case MANAGE -> "仅在用户明确要求操作时发起本人确认卡。BIND 绑定会议，BIND_ENABLE 绑定并开启会后自动处理，ENABLE 开启，PAUSE 暂停，UNBIND 解绑。不能确认、不能执行或读取私有会议。";
                     case MEETINGS -> "input 为今天、明天、本周或下周。仅工作台时间，不提供转写或本机日历";
                     default -> "无需参数";
                 };
                 if (usesInput(action)) properties.put("input",Map.of("type","string","maxLength",120));
+                boolean propose=action==Action.MANAGE;
+                if (propose) properties.put("input",Map.of("type","string","enum",TeamAgentMeetings.ACTIONS));
                 return Map.<String,Object>of("id",action.tool,"title",action.label,"description",action.label+"。"+hint,
-                        "mode","READ","risk","READ_ONLY","inputSchema",Map.of("type","object",
+                        "mode",propose?"PROPOSE":"READ","risk",propose?"CONFIRM_REQUIRED":"READ_ONLY","inputSchema",Map.of("type","object",
                                 "properties",properties,"additionalProperties",false,
                                 "required",usesInput(action) && action!=Action.METHODS?List.of("input"):List.of()));
             }).toList();
@@ -291,7 +307,7 @@ public class TeamAgent {
 
         private boolean usesInput(Action a) {
             return switch(a) {
-                case DETAIL,STAGES,SEARCH,METHODS,MEETINGS -> true;
+                case DETAIL,STAGES,SEARCH,METHODS,MEETINGS,MANAGE -> true;
                 default -> false;
             };
         }
@@ -318,7 +334,17 @@ public class TeamAgent {
                     Timestamp.from(Instant.now().plusSeconds(630)));
         }
 
+        private Result proposal(String suggestion) {
+            authorize();
+            var card=meetings.propose(tenant,TeamAgentMeetings.Prepare.from(request),suggestion);
+            return new Result("operation",card.message(),List.of(),card);
+        }
+
         Result execute(Consumer<String> progress) {
+            if (TeamAgentMeetingIntent.parse(inputs.getFirst(),ZonedDateTime.now(clock.zone()))!=null) {
+                progress.accept("正在核对本人设备和项目权限");
+                return proposal(null);
+            }
             if (!agent.site().scopedGateway() || !slots.tryAcquire()) throw new IllegalStateException("工作台助手暂不可用");
             String id="team-"+TeamDevices.uuid(),token=TeamDevices.uuid()+TeamDevices.uuid();
             try (var run=governance.start(tenant,TeamGovernance.CHAT,"workspace=TEAM")) {
@@ -331,7 +357,7 @@ public class TeamAgent {
                     read(new Step(Action.TASKS,initial));
                 }
                 var request=agent.prepare(WorkspaceAgentRuntime.Context.TEAM,id,context.get("1"),id,gateway,token,
-                        null,catalog(),history,MAX_READS-called.size(),600,180,45);
+                        null,catalog(),history,MAX_TOOL_CALLS-called.size(),600,180,45);
                 request.put("observation",Map.of("date",LocalDate.now(clock.zone()).toString(),"myTasksOnly",mine,
                         "results",mask(evidence.stream().map(Evidence::summary).toList())));
                 register(id,token);
@@ -356,8 +382,10 @@ public class TeamAgent {
                 restore(state.snapshot());
                 var answer=required(content,16000,"回答");
                 TeamIntake.minimize(List.of(new TeamMeetingTranscript.Segment("","","",answer)),Map.of());
+                var suggested=called.stream().filter(s->s.action()==Action.MANAGE).findFirst();
+                var result=suggested.isPresent()?proposal(suggested.get().input()):new Result("answer",answer,evidence());
                 run.success();
-                return new Result("answer",answer,evidence());
+                return result;
             } finally {
                 try { db.update("delete from team_agent_context where run_id=?",id); }
                 finally { slots.release(); }
@@ -367,10 +395,17 @@ public class TeamAgent {
         void read(Step step) {
             var action=step.action();
             String input=step.input();
-            if (!allowed.contains(action) || action.tool.isEmpty() || called.size()>=MAX_READS || !called.add(step))
+            if (!allowed.contains(action) || action.tool.isEmpty() || called.size()>=MAX_TOOL_CALLS
+                    || called.stream().anyMatch(s->s.action()==Action.MANAGE) || !called.add(step))
                 throw TeamDirectory.denied();
             var args=new LinkedHashMap<String,Object>();
             switch (action) {
+                case MANAGE -> {
+                    if (!TeamAgentMeetings.ACTIONS.contains(input)) throw TeamDirectory.denied();
+                    authorize();
+                    evidence.add(new Evidence(action.label,"仅建议打开操作卡。尚未查询设备、绑定会议或更改自动化，请用户在工作台核对。",List.of()));
+                    return;
+                }
                 case TASKS,SEARCH,WEEK -> {
                     args.put("unitId",unit);
                     args.put("projectId",project);

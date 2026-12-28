@@ -10,6 +10,8 @@
 
 ## 工作入口
 
+要把例会接入项目，在[团队对话](teamops-agent-chat.md#在对话中管理例会)输入「绑定例会」。可选本场或整个系列，也可以一次说清项目和会后自动处理要求。操作卡会核对本人电脑、项目和授权，确认后生效。
+
 [个人设备与 WeLink CLI](teamops-devices.md)由员工自己的电脑执行，适合只有桌面登录态的企业。
 
 [目标分工、执行跟踪与复盘](teamops-execution.md)串联计划、派发、个人执行、独立验收和方法复用。配套操作包括[授权与审计](teamops-governance.md)、[草稿与项目计划](teamops-planning.md)、[忙闲和转派](teamops-staffing.md)、[综合简报](teamops-publications.md)、[会议跟进](teamops-meeting-quality.md)及[转写恢复](teamops-transcription-recovery.md)。
