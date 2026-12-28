@@ -98,8 +98,7 @@ def verify(browser, dist, port, passwords, unavailable_model):
     expect(manager.locator(".today .lead")).to_contain_text(question, timeout=15000)
     assert admin.call(base + "/today")["decisionCount"] == 1
     # An open decision is independent of assignment, coordination and acceptance.
-    expect(manager.locator(".cards button.DECISION span")).to_have_text("待跟进")
-    expect(manager.locator(".cards button.DECISION strong")).to_have_text("0")
+    expect(manager.get_by_label("按任务状态筛选").locator("option[value=DECISION]")).to_have_text("待跟进 · 0")
     button(manager, "通知").click()
     manager.locator(".el-drawer button.notice").first.click()
     expect(manager.locator(".record h2")).to_have_text(question)

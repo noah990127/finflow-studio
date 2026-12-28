@@ -548,7 +548,7 @@ class TeamTaskTest extends TeamDatabaseTest {
         try (var ignored = ActorContext.bind(manager)) {
             assertThat(list("DECISION").total()).isOne();
             assertThat(analytics.brief(tenant,"哪些任务待跟进？","","","",false).answer())
-                    .contains("待跟进任务 1 项","决策中心").doesNotContain("待决策 1 项");
+                    .contains("待跟进任务 1 项","从「今日」查看决策记录").doesNotContain("待决策 1 项","决策中心");
             assertThatThrownBy(() -> act(submitted,"RETURN",Map.of())).isInstanceOf(IllegalArgumentException.class);
             returned = act(submitted,"RETURN",Map.of("reason","补一份凭据"));
         }

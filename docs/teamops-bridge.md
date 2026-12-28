@@ -2,6 +2,8 @@
 
 企业适配器保存在 Studio 工作树之外。把 `scripts/teamops_bridge/` 打成独立 wheel，安装到该适配器自己的 Python 环境中。常规接入和群配对仅依赖 Python 3.11+ 标准库。可选的聊天片段转交还需 `cryptography`。Java 端先按[企业接入说明](teamops-enterprise.md)配置租户、授权、员工和项目映射，并为内网 Agent 开通工作台的 HTTPS 地址。
 
+项目由 WeTask 管理并自动写回工单进度的站点，另见[项目、个人进展与双向核对](teamops-wetask-workspace.md)。该模式需使用 1.3.0 或兼容版本的 SDK，在仓外适配层实现受限操作与幂等核对。
+
 **交给内网 Agent 的工作**按接入范围选择。仅同步输入时只需第一项，外发需要第二、三项，个人账号核验使用第四项。
 
 1. 验证上游身份、事件签名、权限和会议授权，读取获准的数据，按下文将每条事件转成 `dict`。由内网服务持久保存上游游标和待确认事件。
@@ -51,6 +53,7 @@ def bind_wetask(studio_tenant_id, deliver, lookup):
 | 调用 | 行为 |
 | --- | --- |
 | `client.ingest(event)` | 将一条已验签、标准化的输入按绑定服务固定送到会议、日程或进度端点。厂商消息不能指定工作台路由。核对返回结果后再提交上游检查点 |
+| `client.workspace_once(execute, lookup)` | 仅 WeTask。投递一项已经确认的项目变更或任务进度，不确定时只核对原幂等键 |
 | `client.list_projects_once(lookup_projects)` | 仅 WeTask。按已验证的个人委托读取项目编号、名称，空队列返回 `False` |
 | `client.links(after="", size=100)` | 仅 WeTask。读取授权任务关联，核对项目、工号和版本 |
 | `client.dispatch_once()` | 仅 WeTask、Outlook。配置外发时必须同时提供同步的 `deliver(job)` 和 `lookup(idempotency_key)`。空队列返回 `None`，否则返回工作台确认的状态。回调签名不合规时不领取任务 |

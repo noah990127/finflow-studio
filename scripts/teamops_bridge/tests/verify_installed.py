@@ -121,6 +121,8 @@ def main():
     assert callable(Adapter.check_account_once)
     assert "list_projects_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.list_projects_once)
+    assert "workspace_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.workspace_once)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         secrets_pair = [secrets.token_urlsafe(32) for _ in range(2)]

@@ -1192,7 +1192,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="error" role="alert">{{ error }} <button type="button" class="text-button" @click="projectStore.initialize(account)">重试</button></p>
          <PersonalStart v-else-if="!sharedActive && !sharedRouteLoading && (!projectStore.projects.length || firstProject === project?.id)"
-            v-model="firstGoal" first :project-created="!!firstProject" :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
+            v-model="firstGoal" first :actor="account" :project-created="!!firstProject" :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
          <p v-else-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
          <div v-else class="project-list">
           <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ item.id === project?.id && !sharedActive ? '当前项目' : '打开项目' }}</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>

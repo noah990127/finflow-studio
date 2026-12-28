@@ -20,39 +20,46 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
     errors = []
     with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium,
             args=["--ignore-certificate-errors-spki-list=" + pin]) as browser:
-        for name, width, password, heading in (("organizer", 1280, passwords[0], "管理概览"),
+        for name, width, password, heading in (("organizer", 1280, passwords[0], "团队进展"),
                                                 ("alice", 360, passwords[1], "我的任务")):
             page = web["workbench"](browser, origin, args.dist.resolve(), name, password, width, errors)
             page.goto("/#/team?tenant="+tenant)
             nav = page.get_by_role("navigation", name="团队工作台")
             expect(page.locator("main h1")).to_have_text(heading)
-            expect(nav.get_by_role("button")).to_have_count(5)
-            for label in ("首页", "任务", "会议", "项目", "更多"):
+            expect(nav.get_by_role("button")).to_have_count(3)
+            for label in ("今日", "项目", "会议"):
                 expect(button(nav, label)).to_be_visible()
-            more = button(nav, "更多")
-            more.focus()
-            page.keyboard.press("ArrowDown")
-            expect(button(nav,"决策中心")).to_be_focused()
-            page.keyboard.press("Escape")
-            expect(more).to_be_focused()
-            more.click()
-            expect(button(nav, "组织")).to_be_visible()
+            expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
             assert nav.evaluate("e => e.scrollWidth <= e.clientWidth+1")
             if args.screenshots:
                 page.screenshot(path=args.screenshots / f"menu-{width}.png")
-            button(nav, "方法库").click()
-            expect(page.locator("main h1")).to_have_text("方法库")
-            expect(more).to_have_attribute("aria-expanded","false")
-            button(nav,"任务").click()
-            expect(page.locator("main h1")).to_have_text("任务中心")
-            if name=="organizer":
-                button(page.locator("main .heading").first,"我的任务").click()
-                expect(page.locator("main h1")).to_have_text("我的任务")
-            button(nav,"首页").click()
+            button(page, "查看我的任务" if name == "organizer" else "查看团队任务").click()
+            expect(page.locator("main h1")).to_have_text("我的任务" if name == "organizer" else "团队任务")
+            expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
+            button(nav, "项目").focus()
+            page.keyboard.press("Enter")
+            button(page, "项目方法库").click()
+            expect(page.locator("main h1")).to_have_text("项目方法库")
+            expect(button(nav, "项目")).to_have_attribute("aria-current", "page")
+            button(page, "切换组织").click()
+            page.get_by_role("menuitem", name="组织与成员", exact=True).click()
+            expect(page.locator("main h1")).to_have_text("组织与成员")
+            button(page, "返回今日").click()
+            button(page, "决策记录").click()
+            expect(page.locator("main h1")).to_have_text("决策记录")
+            button(nav, "今日").click()
+            expect(page.locator("main h1")).to_have_text(heading)
             prompt=page.get_by_label("查询团队进展", exact=True)
-            prompt.fill("我有哪些wetask项目")
+            prompt.focus()
+            shortcut = button(page.get_by_role("group", name="常用问题"), "我的 WeTask 项目")
+            expect(shortcut).to_be_visible()
+            web["fits"](page)
             with page.expect_response(lambda r:r.url.endswith("/my-wetask-projects")) as query:
-                prompt.press("Enter")
+                if name == "organizer":
+                    prompt.fill("我有哪些wetask项目")
+                    prompt.press("Enter")
+                else:
+                    shortcut.click()
             assert query.value.ok,query.value.status
             def lookup(employee):
                 assert employee == ("E1" if name=="organizer" else "E2")
@@ -85,7 +92,7 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
             expect(page.locator("main h1")).to_have_text("项目")
             assert "project="+project in page.url
             expect(page.locator("main")).to_contain_text("验收项目")
-            button(nav,"首页").click()
+            button(nav,"今日").click()
             prompt.fill("写一段节日寄语")
             prompt.press("Enter")
             button(page, "转到个人 Agent 处理").click()
@@ -111,7 +118,7 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
             assert not any("/messages" in url or "/runs" in url for url in writes)
             expect(composer).to_have_value("")
             page.context.close()
-            print("PASS",width,"role landing, more, keyboard, WeTask, binding follow-up, link, private assistant",flush=True)
+            print("PASS",width,"role landing, contextual navigation, keyboard, WeTask, binding follow-up, link, private assistant",flush=True)
         assert not errors, errors
 
 

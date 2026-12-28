@@ -273,11 +273,25 @@ public class TeamOrgService {
         history(tenant, "member", user, member.version(), member);
     }
 
+    boolean managed(String tenant,String id) {
+        return !blank(id).isEmpty() && jdbc.sql("""
+                select count(*) from team_wetask_binding where tenant_id=? and project_id=? and remote_version is not null
+                """).param(tenant).param(id).query(Integer.class).single()>0;
+    }
+
     public Project project(String tenant, EditProject request) {
         confirm(request.confirmed());
         var prior = events.begin(tenant, request.requestId(), request);
         var scope = directory.scope(tenant);
         if (prior != null) return findProject(scope, prior).forScope(scope);
+        return prepareProject(tenant,request,true);
+    }
+
+    // Validate exactly the same ownership, roster, dates and version at staging, claim and receipt.
+    @Transactional(noRollbackFor={IllegalArgumentException.class, IllegalStateException.class, com.finflow.studio.auth.AccessDeniedException.class})
+    Project prepareProject(String tenant, EditProject request, boolean commit) {
+        confirm(request.confirmed());
+        var scope = directory.scope(tenant);
         String unit = blank(request.unitId()), id = blank(request.id());
         scope.requireManage(unit, id);
         var previous = id.isEmpty() ? null : findProject(scope, id);
@@ -321,6 +335,7 @@ public class TeamOrgService {
         var project = new Project(id, required(request.name(), 150, "项目名称"), unit, owner,
                 text(request.goal(), 2000, "项目目标"), status, List.copyOf(members), start, due, milestones,
                 request.plannedProgress(), request.version() + 1, plan(scope,unit,previous,request.plan()));
+        if (!commit) return project;
         saveProject(tenant, project);
         if (previous != null && !previous.owner().equals(owner)) added.add(owner);
         events.emit(tenant, request.requestId(), "project", id, previous == null ? "CREATE" : "UPDATE",

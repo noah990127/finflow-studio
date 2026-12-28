@@ -87,8 +87,8 @@ def verify(browser, port, passwords, dist):
     assert result["id"] == project and result["plan"]["priority"] == "P1" and len(result["plan"]["unitIds"]) == 1
     assert not staff.call(base + "/directory")["projects"][0]["plan"]["unitIds"]
     expect(editor).not_to_be_visible()
-    button(navigation, "更多").click()
-    button(navigation, "组织").click()
+    button(page, "切换组织").click()
+    page.get_by_role("menuitem", name="组织与成员", exact=True).click()
     button(page, "变更历史").click()
     history = page.get_by_role("dialog", name="组织变更历史")
     history.get_by_role("combobox", name="记录类型").select_option("project")

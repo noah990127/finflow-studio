@@ -75,3 +75,12 @@ test('a goal issue shows the actual gap, and drafts link to the private meeting'
   assert.deepEqual(choices.map(x => [x.target, x.id]), [['project', 'q'], ['meeting', 'private']])
   assert.match(choices[0].detail, /还需提高 2 项/)
 })
+
+test('members see their own next action first even with a decision, review and imminent meeting', () => {
+  for (const reason of ['MY_NEXT', 'MY_RESPONSE']) {
+    const queue = { items: [review, { ...claim, reason }] }
+    const choices = todayActions({ ...empty, decisions: [decision], queue }, agenda, undefined, id => id, true)
+    assert.deepEqual(choices.map(item => item.id), [claim.id, decision.id, review.id])
+    assert.equal(choices[0].label, reason === 'MY_NEXT' ? '请认领' : '查看协调意见')
+  }
+})

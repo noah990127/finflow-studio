@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { actionsFor, choicesFor, landingTenant, shortcutFor } from '../src/teamops/teamShortcuts.ts'
+import { actionsFor, canAssignTasks, canLead, choicesFor, landingTenant, shortcutFor } from '../src/teamops/teamShortcuts.ts'
 
 const root = { id: 'org', name: '北区', role: 'ADMIN' }
 const member = { username: 'chen', displayName: '陈静', unitId: 'sales', enabled: true }
@@ -62,4 +62,13 @@ test('implicit landing revalidates the last tenant, explicit denied links never 
   assert.equal(landingTenant(teams, 'org', 'other'), 'org')
   assert.equal(landingTenant(teams, 'deleted', 'org'), '')
   assert.equal(landingTenant([], '', 'other'), '')
+})
+
+test('a management overview alone cannot grant task or goal creation', () => {
+  const viewer = { ...directory, tenant: { ...root, role: 'LEADER' }, managedProjects: [], managedUnits: [] }
+  assert.ok(canLead(viewer))
+  assert.equal(canAssignTasks(viewer), false)
+  assert.ok(!actionsFor(viewer, true).some(a => a.action === 'task' || a.action === 'goal'))
+  assert.ok(canAssignTasks({ ...viewer, managedUnits: [''] }))
+  assert.ok(canAssignTasks({ ...viewer, managedProjects: ['one'] }))
 })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { teamInvite, workQuestion, followup, meetingLookup, agendaItems } from '../src/teamops/assistantQuery.ts'
+import { teamInvite, workQuestion, followup, workFollowup, meetingLookup, agendaItems } from '../src/teamops/assistantQuery.ts'
 
 test('the personal assistant routes only workspace reads, never ordinary project instructions', () => {
   for (const text of ['看一下我现在有哪些会议','我今天有几个会？','明天下午有会吗？','我的会议','我的周报','今天先做什么','我有哪些待办','下周二的日程','my meetings today'])
@@ -20,6 +20,13 @@ test('a short date follows the last meeting question only', () => {
   assert.equal(followup('那明天下午呢？',true),'明天下午有哪些会议')
   assert.equal(followup('明天呢',false),'明天呢')
   assert.equal(followup('现在有什么任务',true),'现在有什么任务')
+})
+
+test('both workspaces keep linked tasks and project follow-ups on the private scoped read path', () => {
+  for (const text of ['我有哪些 WeTask 任务', '查一下 WeTask 工单', 'WeTask 待办']) assert.ok(workQuestion(text))
+  for (const text of ['帮我修改 WeTask 任务','给我提交 WeTask 工单','取消我在 WeTask 的任务']) assert.equal(workQuestion(text),false)
+  assert.equal(workFollowup('那未绑定的呢',false,true),'哪些项目未绑定 WeTask')
+  assert.equal(workFollowup('已关联的呢',false,false),'已关联的呢')
 })
 
 test('calendar and desktop are ordered by instant, respecting the exclusive end and separate same-provider rows',()=>{

@@ -108,7 +108,7 @@ public class TeamAgent {
     private static final class Disconnected extends RuntimeException {}
 
     private static final Set<String> FILTERS=Set.of("OPEN","ALL","TODAY","OVERDUE","BLOCKED","RISK",
-            "SUBMITTED","MY_REVIEW","IN_PROGRESS","PENDING_CLAIM","ACCEPTED","DUE","STALE","UNASSIGNED");
+            "SUBMITTED","MY_REVIEW","IN_PROGRESS","PENDING_CLAIM","ACCEPTED","DUE","STALE","UNASSIGNED","WETASK");
 
     private record Identity(int memberVersion,int accountVersion) {}
 

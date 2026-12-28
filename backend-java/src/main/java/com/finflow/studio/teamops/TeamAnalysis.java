@@ -212,6 +212,14 @@ public class TeamAnalysis {
         String q = text(question,500,"问题");
         var scope = directory.scope(tenant);
         boolean scoped=!clean(unitId).isEmpty() || !clean(projectId).isEmpty() || !clean(owner).isEmpty();
+        String topic=TeamProjectLookup.normalize(q);
+        if (projects.linkedTasks(tenant,topic)) {
+            var page=query.list(scope,unitId,projectId,owner,"WETASK","",mine || topic.contains("我"),1,8);
+            StringBuilder result=new StringBuilder("已关联 WeTask 的工作台任务 "+page.total()+" 项。");
+            for (var t : page.items()) result.append("\n· ").append(t.title).append(" · ").append(t.progress).append("%");
+            return new Brief(result.toString(),page.asOf(),"WETASK",page.items(),
+                    "按工作台权限和最近进展统计，最多列出 8 项。未接入的 WeTask 工单不在此列表中",unitId,projectId,owner);
+        }
         var search=java.util.regex.Pattern.compile("^(?:请)?(?:帮我)?(?:找一下|查一下|搜一下|搜索|查找|检索|搜搜|找找)(?:有关|关于)?(.{1,100}?)(?:相关的|的)?(会议纪要|纪要|决策|团队资料|相关资料|任务)[？?。]?$").matcher(q);
         if (search.matches() && !q.matches(".*(哪些|什么|几条|今天|本周|多少|我|逾期|未完成|风险|待办|已完成).*")) {
             if (!clean(owner).isEmpty() || !clean(unitId).isEmpty()) return guide("资料检索支持项目筛选，请清除其他筛选项。",false);
@@ -222,7 +230,6 @@ public class TeamAnalysis {
                 default -> null;
             });
         }
-        String topic=TeamProjectLookup.normalize(q);
         if (TeamProjectLookup.external(topic) || TeamProjectLookup.localListing(topic))
             return projects.read(scope,q,unitId,projectId,owner,mine);
         if (!scoped && q.matches("(?s).*(今天|今日|接下来|一天).*") &&
@@ -269,7 +276,7 @@ public class TeamAnalysis {
         };
         var summary = new StringBuilder(period).append(intent.label).append(" ").append(page.total()).append(" 项。");
         if (intent.filter.equals("DECISION")) {
-            summary.append(" 此处统计待验收、待分派、逾期、阻塞、拒领或申请延期的任务。方案选择与复核请查看「决策中心」。");
+            summary.append(" 此处统计待验收、待分派、逾期、阻塞、拒领或申请延期的任务。方案选择与复核请从「今日」查看决策记录。");
         }
         if (!period.isEmpty()) {
             var end = page.asOf().atZone(policy.zone());

@@ -62,8 +62,8 @@ def verify(browser, port, passwords, dist):
     print("PASS mobile transfer request, manager approval, access changes and new owner inbox", flush=True)
 
     staff.goto(team)
-    button(staff.get_by_role("navigation", name="团队工作台"), "更多").click()
-    button(staff.get_by_role("navigation", name="团队工作台"), "组织").click()
+    button(staff, "切换组织").click()
+    staff.get_by_role("menuitem", name="组织与成员", exact=True).click()
     button(staff, "我的忙闲与代理").click()
     availability = staff.get_by_role("dialog", name="我的忙闲与代理")
     availability.get_by_role("checkbox", name="委托他人代理验收").check()

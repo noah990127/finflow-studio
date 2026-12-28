@@ -7,6 +7,7 @@ const props = defineProps<{
   title: string
   submitLabel: string
   disabled?: boolean
+  successLabel?: string
   review: () => string
   save: () => Promise<void>
 }>()
@@ -35,7 +36,7 @@ async function submit() {
     if (!active) return
     await props.save()
     if (!active) return
-    ElMessage.success({ message: '已保存', duration: 1400, grouping: true })
+    ElMessage.success({ message: props.successLabel || '已保存', duration: 1400, grouping: true })
     emit('saved')
   } catch (e) {
     error.value = message(e)

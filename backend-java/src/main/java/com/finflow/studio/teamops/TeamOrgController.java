@@ -12,7 +12,10 @@ public class TeamOrgController {
     private final TeamDirectory directory;
     private final TeamOrgService service;
 
-    public TeamOrgController(TeamDirectory directory, TeamOrgService service) {
+    private final EnterprisePolicy policy;
+
+    public TeamOrgController(TeamDirectory directory, TeamOrgService service, EnterprisePolicy policy) {
+        this.policy = policy;
         this.directory = directory;
         this.service = service;
     }
@@ -45,5 +48,8 @@ public class TeamOrgController {
     Member profile(@PathVariable String tenant, @RequestBody EditProfile request) { return service.profile(tenant, request); }
 
     @PostMapping("/{tenant}/projects")
-    Project project(@PathVariable String tenant, @RequestBody EditProject request) { return service.project(tenant, request); }
+    Project project(@PathVariable String tenant, @RequestBody EditProject request) {
+        if (policy.workspace(tenant) || service.managed(tenant,request.id())) throw new IllegalStateException("该组织的项目由 WeTask 管理，请刷新工作台后提交");
+        return service.project(tenant, request);
+    }
 }

@@ -59,7 +59,7 @@ public class TeamTools {
             tool("team.get_overview","按授权范围查看团队进展",List.of(),"unitId","projectId","owner","mine","q"),
             tool("team.get_weekly_report","生成可溯源的七日任务简报",List.of(),"unitId","projectId","owner","mine"),
             tool("task.get","读取可见任务及历史",List.of("id"),"id"),
-            tool("task.search","分页查询可见任务",List.of(),"unitId","projectId","owner","mine","q","filter","page","size"),
+            tool("task.search","分页查询可见任务，filter 为 WETASK 时仅查已关联 WeTask 的工作台任务",List.of(),"unitId","projectId","owner","mine","q","filter","page","size"),
             tool("task.suggest_owners","依据技能和可见负荷推荐负责人",List.of("q"),"unitId","projectId","q"),
             tool("task.create_draft","只保存草稿，须通过团队工作台确认",List.of("title"),"title","description","criteria","unitId","projectId")
     );

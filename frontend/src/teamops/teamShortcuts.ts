@@ -15,10 +15,14 @@ export function canLead(directory: Directory) {
   return directory.tenant.role !== 'MEMBER' || directory.managedProjects.length > 0
 }
 
+export function canAssignTasks(directory: Directory) {
+  return directory.managedUnits.length > 0 || directory.managedProjects.length > 0
+}
+
 export function actionsFor(directory: Directory, platformAdmin: boolean) {
   const admin = directory.tenant.role === 'ADMIN'
   const lead = canLead(directory)
-  const manage = directory.managedUnits.length || directory.managedProjects.length
+  const manage = canAssignTasks(directory)
   const actions: Shortcut[] = []
   const offer = (action: Action, label: string, detail: string, ...terms: string[]) =>
     actions.push({ action, label, detail, terms })

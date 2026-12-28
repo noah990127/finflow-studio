@@ -9,7 +9,7 @@ import MeetingAnswer from './MeetingAnswer.vue'
 import { meetingLookup } from './assistantQuery'
 
 const props = defineProps<{ actor: string; turn: number; question: string; preferred: string }>()
-const emit = defineEmits<{ close: []; answered: [turn: number]; selected: [tenant: string]; updated: [] }>()
+const emit = defineEmits<{ close: []; answered: [turn: number, filter?: string]; selected: [tenant: string]; updated: [] }>()
 const enrollment = shallowRef<Directory>()
 const seed = teamInvite(props.question)
 const info = ref('')
@@ -45,7 +45,7 @@ async function ask() {
       return
     }
     const result = await post<Brief>(tenant.value,'/brief',{q:props.question,mine:true})
-    if (sequence === turn) { answer.value = result; emit('answered',props.turn) }
+    if (sequence === turn) { answer.value = result; emit('answered',props.turn,result.filter) }
   } catch (error) {
     if (sequence === turn) issue.value = (error as Error).message
   } finally {

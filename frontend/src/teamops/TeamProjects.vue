@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { CalendarClock, CheckCircle2, Circle, Flag, Link2, Kanban, List, Pencil, Plus, Target, X } from 'lucide-vue-next'
 import ObjectivePanel from './ObjectivePanel.vue'
 import DirectoryEditor from './DirectoryEditor.vue'
+import { ElMessageBox } from 'element-plus'
+import { useWeTaskWorkspace } from './useWeTaskWorkspace'
 import { write } from './api'
 import { dateTime, namesOf } from './labels'
 import { acceptance, indexUnits, projectChoices } from './directory'
@@ -98,6 +100,36 @@ const suggestedLead = computed(() => {
 const compact = ref(false)
 const connectAfterCreate = ref(false)
 const created = ref('')
+const { board, busy, issue, notice, reload, stage, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
+  = useWeTaskWorkspace(() => props.directory.tenant.id, id => {
+    if (connectAfterCreate.value) created.value = id
+    emit('changed')
+  })
+watch(() => props.directory.projects, () => void refreshSources())
+watch(selected, key => {
+  const project = read.value?.items.find(p => p.key === key)
+  if (project && edit.value) edit.value.name = project.name
+})
+function bringIn(project?: Project) {
+  open(project)
+  compact.value = true
+  void lookup()
+}
+async function remoteAction(project: Project, operation: 'REFRESH' | 'DELETE') {
+  const tenant = props.directory.tenant.id
+  let deleteName = ''
+  if (operation === 'DELETE') {
+    try {
+      const result = await ElMessageBox.prompt('将删除 WeTask 中的项目，团队保留历史记录。请输入完整项目名「' + project.name + '」。',
+        '删除 WeTask 项目', { confirmButtonText: '删除 WeTask 项目', cancelButtonText: '取消',
+          inputValidator: text => text === project.name || '名称不一致', type: 'warning' })
+      deleteName = result.value
+    } catch { return }
+  }
+  if (tenant !== props.directory.tenant.id || busy.value) return
+  try { await stage(operation, { ...project, confirmed: true, plan: null }, deleteName) }
+  catch { /* visible in status area */ }
+}
 defineExpose({
   create(andConnect: boolean) {
     if (!managedUnits.value.size) return
@@ -115,7 +147,9 @@ watch(() => props.directory, directory => {
   created.value = ''
 })
 function open(project?: Project) {
-  compact.value = connectAfterCreate.value = false
+  resetRead()
+  compact.value = !!board.value?.enabled && !project
+  connectAfterCreate.value = false
   created.value = ''
   if (project) {
     edit.value = {
@@ -152,6 +186,13 @@ function changeUnit() {
   if (!choices.value.owners.some(option => option.value === draft.owner)) draft.owner = ''
 }
 function review() {
+  const preview = reviewChanges()
+  if (!board.value?.enabled) return preview
+  if (importing.value && !selected.value) throw new Error('请选择本人 WeTask 项目')
+  return (importing.value ? '将从 WeTask 读取项目名称、目标和状态。'
+    : '将' + (edit.value?.id ? '修改' : '新建') + ' WeTask 项目「' + edit.value!.name + '」。') + preview
+}
+function reviewChanges() {
   const draft = edit.value!
   if (!draft.owner) throw new Error('请选择项目负责人')
   if (draft.startAt && draft.dueAt && draft.startAt > draft.dueAt) throw new Error('计划结束时间应晚于启动时间')
@@ -175,12 +216,18 @@ function review() {
 }
 async function save() {
   const { id, version, startAt, dueAt, milestones, ...fields } = edit.value!
-  const result = await write<{ id: string }>(props.directory.tenant.id, '/projects', {
+  if (!board.value) throw new Error('项目来源未确认，请重试')
+  const body = {
     ...fields, ...(id ? { id, version } : {}), confirmed: true,
     startAt: toInstant(startAt || ''), dueAt: toInstant(dueAt || ''),
     memberIds: [...new Set([...fields.memberIds, fields.owner])],
     milestones: milestones.map(m => ({ ...m, dueAt: toInstant(m.dueAt) })),
-  })
+  }
+  if (board.value.enabled) {
+    await stage(importing.value ? 'CONNECT' : id ? 'UPDATE' : 'CREATE', body)
+    return
+  }
+  const result = await write<{ id: string }>(props.directory.tenant.id, '/projects', body)
   if (!id && connectAfterCreate.value) {
     if (managedProjects.value.has(result.id)) connectionId.value = result.id
     else created.value = result.id
@@ -193,6 +240,7 @@ function saved() {
     mode.value = '列表'
   }
   edit.value = undefined
+  resetRead()
   emit('changed')
 }
 </script>
@@ -213,14 +261,20 @@ function saved() {
           <option v-for="(label, key) in statuses" :key="key" :value="key">{{ label }}</option>
         </select>
       </div>
-      <button v-if="managedUnits.size" class="team-btn primary" @click="open()"><Plus :size="16" />新建项目</button>
+      <template v-if="managedUnits.size && board">
+        <button v-if="board.enabled" class="team-btn primary" :disabled="busy || waiting" @click="bringIn()"><Link2 :size="16" />从 WeTask 接入</button>
+        <button class="team-btn" :class="{ primary: !board.enabled }" :disabled="busy || waiting" @click="open()"><Plus :size="16" />{{ board.enabled ? '新建 WeTask 项目' : '新建项目' }}</button>
+      </template>
     </header>
+    <p v-if="issue" class="ux-caption" role="alert">{{ issue }} <button class="team-link" :disabled="busy" @click="reload()">刷新</button></p>
+    <p v-else-if="notice" role="status" class="ux-caption">{{ notice }}</p>
 
     <div v-if="!matches.length" class="team-box empty">
       <Flag :size="22" />
       <strong>{{ focusId ? '项目已不可见' : directory.projects.length ? '没有符合条件的项目' : '暂无可见项目' }}</strong>
       <span v-if="focusId">你的项目权限可能已变更。</span>
       <span v-else-if="directory.projects.length">试试其他搜索词或状态</span>
+      <span v-else-if="board?.enabled && managedUnits.size">已有 WeTask 项目可直接接入，无需重新创建。</span>
       <span v-else-if="managedUnits.size">新建项目，明确目标、负责人和关键里程碑。</span>
       <span v-else>加入项目后即可在这里跟踪目标和里程碑。</span>
     </div>
@@ -293,10 +347,15 @@ function saved() {
             </details>
             <div class="actions">
               <button class="team-link" @click="emit('drill', { projectId: p.id })">查看任务</button>
-              <template v-if="managedProjects.has(p.id)">
+              <span v-if="board?.sources[p.id] === 'REMOVED'" class="ux-caption">WeTask 已删除 · 历史记录</span>
+              <template v-else-if="managedProjects.has(p.id) && board">
                 <button v-if="!['ARCHIVED','COMPLETED'].includes(p.status)" class="team-link" @click="emit('create', { projectId:p.id, unitId:p.unitId })">安排任务</button>
                 <button class="team-link connection-link" :title="'项目连接 · ' + p.name" @click="connectionId = p.id"><Link2 :size="15"/>项目连接</button>
-                <button class="team-link" :title="'编辑项目 ' + p.name" @click="open(p)"><Pencil :size="14" />编辑</button>
+                <button v-if="!board.enabled || board.sources[p.id] === 'MANAGED'" class="team-link" :disabled="busy" :title="'编辑项目 ' + p.name" @click="open(p)"><Pencil :size="14" />编辑</button>
+                <button v-if="board.enabled && !board.sources[p.id]" class="team-link" :disabled="busy" @click="bringIn(p)">从 WeTask 接入</button>
+                <button v-else-if="board.enabled" class="team-link" :disabled="busy" @click="remoteAction(p, 'REFRESH')">刷新 WeTask</button>
+                <button v-if="board.sources[p.id] === 'MANAGED' && directory.tenant.role === 'ADMIN' && p.status === 'ARCHIVED'"
+                  class="team-link" :disabled="busy" @click="remoteAction(p, 'DELETE')">删除 WeTask 项目</button>
               </template>
             </div>
           </footer>
@@ -310,10 +369,21 @@ function saved() {
     <ProjectConnections v-if="connected" :key="connected.id" :directory="directory" :actor="account" :project="connected"
       :revision="revision ?? 0" @close="connectionId = ''" @meeting="emit('meeting', $event)" @queued="emit('queued')"
       @task="connectionId = ''; emit('task', $event)" @tasks="emit('drill', { projectId: connectionId })" @changed="emit('changed')" />
-    <DirectoryEditor v-if="edit" :title="edit.id ? '编辑项目' : '新建项目'" :submit-label="edit.id ? '保存' : '创建项目'"
-      :review="review" :save="save" @close="edit = undefined" @saved="saved">
-      <p v-if="connectAfterCreate" class="full ux-caption">先创建一个项目。保存后将打开「项目连接」，可绑定会议、群和 WeTask。</p>
-      <label class="full">项目名称<input v-model.trim="edit.name" class="team-input" maxlength="150" required autofocus /></label>
+    <DirectoryEditor v-if="edit" :title="importing ? '从 WeTask 接入' : edit.id ? '编辑项目' : '新建项目'"
+      :submit-label="importing ? '接入项目' : edit.id ? '保存' : '创建项目'" :disabled="!board || busy || (importing && !selected)"
+      :success-label="board?.enabled ? '已提交，等待 WeTask 确认' : ''"
+      :review="review" :save="save" @close="edit = undefined; resetRead()" @saved="saved">
+      <p v-if="board?.enabled" class="full ux-caption">名称、目标和状态以 WeTask 为准。负责人和成员决定工作台内的分工与可见范围。</p>
+      <p v-else-if="connectAfterCreate" class="full ux-caption">先创建一个项目。保存后将打开「项目连接」，可绑定会议、群和 WeTask。</p>
+      <template v-if="importing">
+        <label class="full">我的 WeTask 项目
+          <el-select-v2 v-model="selected" :options="options" aria-label="我的 WeTask 项目" filterable placeholder="搜索项目名称或编号" />
+        </label>
+        <div class="full" role="status">{{ lookupMessage }}
+          <button type="button" class="team-link" @click="resetRead(); lookup()">重新读取</button>
+        </div>
+      </template>
+      <label v-else class="full">项目名称<input v-model.trim="edit.name" class="team-input" maxlength="150" required autofocus /></label>
       <label>归属部门
         <select v-model="edit.unitId" class="team-input" :disabled="!!edit.id" @change="changeUnit">
           <option v-if="managedUnits.has('') || !edit.unitId" value="">{{ directory.tenant.name }}</option>
@@ -338,7 +408,7 @@ function saved() {
           </button>
         </div>
       </div>
-      <label class="full">项目目标<textarea v-model.trim="edit.goal" rows="2" class="team-input" maxlength="2000" placeholder="要解决什么问题，如何衡量结果？" /></label>
+      <label v-if="!importing" class="full">项目目标<textarea v-model.trim="edit.goal" rows="2" class="team-input" maxlength="2000" placeholder="要解决什么问题，如何衡量结果？" /></label>
       <button v-if="compact" type="button" class="team-link full" @click="compact = false">设置计划、里程碑和验收说明（可选）</button>
       <template v-else>
       <details class="full project-plan">
@@ -359,7 +429,7 @@ function saved() {
           <label class="full">风险与应对<textarea v-model.trim="edit.plan.riskNotes" class="team-input" rows="2" maxlength="2000" /></label>
         </div>
       </details>
-      <label>项目状态<select v-model="edit.status" class="team-input">
+      <label v-if="!importing">项目状态<select v-model="edit.status" class="team-input">
         <option v-for="(label,key) in statuses" :key="key" :value="key">{{ label }}</option>
       </select></label>
       <label>计划进度（%）<input v-model.number="edit.plannedProgress" type="number" min="0" max="100" required class="team-input" /></label>

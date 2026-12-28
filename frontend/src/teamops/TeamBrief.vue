@@ -5,7 +5,7 @@ import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportReques
 import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
 import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
-import { followup, meetingLookup, teamInvite } from './assistantQuery'
+import { followup, meetingLookup, teamInvite, workFollowup } from './assistantQuery'
 import TeamPublications from './TeamPublications.vue'
 import { get, post } from './api'
 import AgentConversation from './AgentConversation.vue'
@@ -14,10 +14,12 @@ import { directQuestion } from './teamAgent'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
-const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; admin?: boolean; revision: number }>()
+const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; hasTasks: boolean; admin?: boolean; revision: number }>()
+const examples = computed(() => props.hasTasks ? ['生成日报', '生成周报'] : ['今天有哪些会议', '我的 WeTask 项目'])
 const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
 const prompt = ref('')
+const dismissed = ref(false)
 const mode = ref<BriefMode | 'agent'>('auto')
 const agent = ref<InstanceType<typeof AgentConversation>>()
 const editor = ref<HTMLInputElement>()
@@ -142,9 +144,7 @@ async function submit() {
   prompt.value = ''
 }
 async function run(input: string, query = !draft.value, refresh = false) {
-  const text = query && answer.value?.filter === 'WETASK_PROJECTS' && /^(那|再看)?(未|没有|没|已)?(绑定|关联)(的)?(呢|有哪些)?[?？。]*$/.test(input.trim())
-    ? (/(未|没有|没)/.test(input) ? '哪些项目未绑定 WeTask' : '哪些项目已绑定 WeTask')
-    : followup(input, query && !!answer.value?.meetings)
+  const text = workFollowup(input, query && !!answer.value?.meetings, query && answer.value?.filter === 'WETASK_PROJECTS')
   if (!text || asking.value) return
   if (!query) {
     emit('create', text, inferred.value)
@@ -167,7 +167,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
   if (!refresh && asksForMyDecisions(text)) {
     if (props.scope.unitId || props.scope.projectId || props.scope.owner) {
       clear()
-      issue.value = '决策待办按本人汇总。请清除任务筛选，或从「决策中心」查看。'
+      issue.value = '决策待办按本人汇总。请清除任务筛选，或从「今日」的「决策记录」查看。'
       return
     }
     emit('decisions')
@@ -197,40 +197,41 @@ async function run(input: string, query = !draft.value, refresh = false) {
 
 <template>
   <div class="brief">
-    <form @submit.prevent="submit" :aria-busy="asking || running">
-      <Sparkles :size="19" aria-hidden="true"/>
-      <select v-if="canCreate || available" v-model="mode" aria-label="工作助手模式" @change="resetDialog">
-        <option value="auto">自动识别</option>
-        <option v-if="available" value="agent">Agent</option>
-        <option value="query">直接查询</option>
-        <option v-if="canCreate" value="draft">拟任务</option>
-      </select>
-      <input ref="editor" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
-        :aria-describedby="draft ? 'draft-scope' : undefined"
-        :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '问问题、做分析、写草稿…' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
-      <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
-        <X :size="15"/>
-      </button>
-      <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
-        <ArrowRight :size="17"/>
-      </button>
-      <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || running || !prompt.trim()">
-        <ArrowRight :size="17"/>
-      </button>
-    </form>
-    <div v-if="shortcut" class="suggest" role="status">
-      <button type="button" class="team-link" @click="submit"><strong>{{ shortcut.label }}</strong><ArrowUpRight :size="14"/></button>
-      {{ shortcut.detail }}
-    </div>
-    <div v-else-if="draft" id="draft-scope" class="suggest" role="status">
-      <strong>将生成任务草稿{{ inferred.projectId ? ' · ' + names.project(inferred.projectId) : inferred.unitId ? ' · ' + names.unit(inferred.unitId) : '' }}</strong>
-      可能调用组织配置的模型，核对后才能派发。
-    </div>
-    <div v-else class="suggest">
-      <button v-for="example in ['生成日报','生成周报']" :key="example"
-        type="button" :disabled="asking" @click="run(example, true)">{{ example }}<ArrowUpRight :size="12"/></button>
-      <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
-      <slot />
+    <div class="composer" @keydown.esc="dismissed = true">
+      <form @submit.prevent="submit" :aria-busy="asking || running">
+        <Sparkles :size="19" aria-hidden="true"/>
+        <select v-if="canCreate || available" v-model="mode" aria-label="工作助手模式" @change="resetDialog">
+          <option value="auto">自动识别</option>
+          <option v-if="available" value="agent">Agent</option>
+          <option value="query">直接查询</option>
+          <option v-if="canCreate" value="draft">拟任务</option>
+        </select>
+        <input ref="editor" @focus="dismissed = false" @input="dismissed = false" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
+          :aria-describedby="draft ? 'draft-scope' : undefined"
+          :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '问问题、做分析、写草稿…' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
+        <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
+          <X :size="15"/>
+        </button>
+        <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
+          <ArrowRight :size="17"/>
+        </button>
+        <button v-else type="submit" class="send" :aria-label="draft ? '生成任务草稿' : '查询'" :title="draft ? '生成任务草稿' : '查询'" :disabled="asking || running || !prompt.trim()">
+          <ArrowRight :size="17"/>
+        </button>
+      </form>
+      <div v-if="shortcut" class="suggest" role="status">
+        <button type="button" class="team-link" @click="submit"><strong>{{ shortcut.label }}</strong><ArrowUpRight :size="14"/></button>
+        {{ shortcut.detail }}
+      </div>
+      <div v-else-if="draft" id="draft-scope" class="suggest" role="status">
+        <strong>将生成任务草稿{{ inferred.projectId ? ' · ' + names.project(inferred.projectId) : inferred.unitId ? ' · ' + names.unit(inferred.unitId) : '' }}</strong>
+        可能调用组织配置的模型，核对后才能派发。
+      </div>
+      <div class="suggest examples" :class="{ hidden: dismissed || !!prompt.trim() }" aria-label="常用问题" role="group">
+        <button v-for="example in examples" :key="example"
+          type="button" :disabled="asking || running" @click="run(example, true)">{{ example }}<ArrowUpRight :size="12"/></button>
+        <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
+      </div>
     </div>
     <AgentConversation ref="agent" :directory="directory" :scope="scope" :can-create="canCreate"
       @focus="editor?.focus()" @personal="offerPersonalDraft(actor,$event)" @busy="running = $event" @open="emit('open',$event)"
@@ -291,6 +292,16 @@ input::placeholder { color: #728198; }
 .suggest { flex-wrap: wrap; gap: 4px 18px; padding: 4px 3px 0; color: #556b88; font-size: var(--font-body, 14px); }
 .suggest button { gap: 2px; padding: 1px 0; border: 0; background: transparent; font-size: var(--font-body, 14px); min-height: 36px; color: #526b90; }
 .suggest button:hover { color: #215fc8; }
+/* Suggestions float so leaving the editor cannot move a target between pointerdown and click.
+   Pending or unread reports stay in the normal flow and remain accessible at rest. */
+.composer { position: relative; }
+.examples:not(:has(.shortcut b)) {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; max-width: 100%; box-sizing: border-box;
+  background: white; border: 1px solid #dbe5f1; border-radius: 10px; box-shadow: 0 6px 20px #16396912; padding: 4px 12px;
+}
+.composer:not(:focus-within) .examples:not(:has(.shortcut b)),
+.examples.hidden:not(:has(.shortcut b)) { display: none; }
+.composer:not(:focus-within) .examples > button:not(.shortcut), .examples.hidden > button:not(.shortcut) { display: none; }
 .response { margin-top: 12px; padding: 18px 22px; overflow-wrap: anywhere; }
 header, footer { justify-content: space-between; gap: 12px; }
 .suggest strong { color: #215fc8; overflow-wrap: anywhere; }

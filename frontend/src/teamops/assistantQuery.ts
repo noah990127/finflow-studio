@@ -28,13 +28,19 @@ export function followup(input: string, meetings: boolean) {
   return /^(?:(?:今[天日早晚]|明[天日早晚]|昨天|后天|前天|(?:本|上|下|这)?(?:周|星期)[一二三四五六日天]?)(?:上午|下午|晚上)?|上午|下午|晚上|下一场|接下来|\d{4}-\d\d-\d\d)$/.test(date)
     ? date + '有哪些会议' : text
 }
+// Direct connector reads share a path in both workspaces, outside model and project history.
+export function workFollowup(input: string, meetings: boolean, projects: boolean) {
+  if (projects && /^(那|再看)?(未|没有|没|已)?(绑定|关联)(的)?(呢|有哪些)?[?？。]*$/.test(input.trim()))
+    return /(未|没有|没)/.test(input) ? '哪些项目未绑定 WeTask' : '哪些项目已绑定 WeTask'
+  return followup(input, meetings)
+}
 export function workQuestion(input: string) {
   const q = input.trim()
   if (q.startsWith('@') || q.length > 160) return false
   if (teamInvite(q) || meetingLookup(q)) return true
   const compact = q.normalize('NFKC').replace(/\s+/g, '')
-  if (/we[-_]?tasks?/i.test(compact) && /(项目|参与|加入|空间|projects?)/i.test(compact)
-      && !/(创建|新建|修改|删除|发布|解绑|帮我绑定|开发|设计|代码|实现|不要|不用|无需|别查|不查|别列|导出|生成|分享|总结|发送|create|delete|update|donot|don\x27t)/i.test(compact)) return true
+  if (/we[-_]?tasks?/i.test(compact) && /(项目|参与|加入|空间|projects?|任务|工单|待办|issues?)/i.test(compact)
+      && !/(创建|新建|修改|删除|发布|取消|分配|提交|写入|更新|同步到|解绑|帮我绑定|开发|设计|代码|实现|不要|不用|无需|别查|不查|别列|导出|生成|分享|总结|发送|create|delete|update|donot|don\x27t)/i.test(compact)) return true
   if (/^(?:请)?(?:帮我)?(?:查一下|看看|列出)?我(?:的|(?:参与|加入|负责)(?:的|了哪些)|有哪些|有什么)项目(?:有哪些)?[?。!呢]*$/.test(compact)) return true
   if (/^(?:(?:请)?(?:帮我)?(?:找一下|查一下|搜一下|搜索|查找|检索|搜搜|找找)).{1,80}(?:会议纪要|团队资料|相关资料|决策)[？?。]?$/.test(q)) return true
   if (/^(?:(?:帮我)?(?:看一下|查一下|看看))?(?:我)?(?:今天|今日)(?:有|的)?(?:什么安排|哪些安排|怎么安排|工作安排|有哪些会议和待办|的会议和待办|有哪些待办和会议)[呢吗？?。！!]*$/.test(q)) return true

@@ -6,7 +6,7 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 
 首次使用可按[个人与团队快速上手](docs/workbench-quickstart.md)从一个目标、一份资料或一条待办开始。团队工作台里按 Ctrl/⌘ + K 即可找人、找任务或打开「绑定例会」「我的周报」等操作。
 
-个人助手输入 `@` 选择或自定义 [AI 成员](docs/workbench-quickstart.md#用-ai-成员分工)，勾选「用工具完成」可以核算数据、[交叉核对最多 4 份指定资料](docs/crew-tools.md)、生成 Word。团队任务负责人可在个人待办或团队任务详情点「委派 AI 成员」，在个人「AI 待处理」里核对成果，提交后由验收人在原任务上判断。AI 执行步数仅本人可见。管理员需先[配置并批准模型地址](docs/workbench-quickstart.md#启用-ai-成员)。
+个人助手输入 `@` 选择或自定义 [AI 成员](docs/workbench-quickstart.md#用-ai-成员分工)，勾选「用工具完成」可以核算数据、[交叉核对最多 4 份指定资料](docs/crew-tools.md)、生成 Word。团队任务负责人可在个人待办或团队任务详情点「委派 AI 成员」，在个人「AI 待处理」里核对成果，提交后由验收人在原任务上判断。AI 执行步数仅本人可见。管理员只需[配置站点模型](docs/teamops-model-configuration.md)并核对团队权限。
 
 ## 团队工作台
 
@@ -24,6 +24,7 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 - 成员从个人页「团队待办」认领、反馈、提交，也可让个人 Agent 准备工作。团队只收到本人确认的任务更新和成果副本。验收通过后，任务从个人待办移出。
 - WeLink CLI 仅在用户自己的电脑执行。内网 Agent 可按[本机 CLI 适配任务书](docs/teamops-welink-cli-intranet.md)接入公司客户端。按[桌面助手部署说明](docs/teamops-devices.md)启用「WeLink 助手」。员工[配对自己的电脑](docs/teamops-device-install.md)时可选择登录桌面后自动在后台运行，或仅本次前台运行。服务器不启动 WeLink 或接收其登录凭据。详见[内网 CLI 协议](local-agent/CONNECTOR.md)。
 - 在本机 WeLink 周期绑定项打开[会后自动处理](docs/teamops-device-install.md#周期会议只授权一次)，授权后由员工电脑发现已结束且转写就绪的场次，生成私人纪要和行动项。可另行授权基于企业核验的主持人发言自动派单。
+- [WeTask 企业项目模式](docs/teamops-wetask-workspace.md)支持从本人目录接入、远端建改项目、归档后删除和关联任务的双向进度。内网适配提示和验收步骤见同一文档。
 - 负责人在「项目 → [项目连接](docs/teamops-project-connections.md)」绑定单次或周期会议、WeLink 群和 WeTask 项目，设置会后派单及个人提醒。请阅读[企业接入与隐私边界](docs/teamops-enterprise.md)和[内网 Agent 实施任务](docs/teamops-agent-handoff.md)。外部连接默认关闭。
 - 运维与开发请先读[审计与复用清单](docs/teamops-audit.md)、[协作设计、接口及验收记录](docs/teamops.md)、[会议与录音](docs/teamops-meetings.md)和[通知与督办](docs/teamops-notifications.md)。升级前备份，特别检查历史共享表及 hosted 模式下的数据源凭据。
 
@@ -110,7 +111,7 @@ npm --prefix frontend install
 
 个人与团队对话共用[工作台 Agent](docs/teamops-agent-chat.md)。站点选择 **Codex CLI** 或 **OpenCode CLI**。个人会话默认「跟随工作台」，也可单独指定已部署的 CLI，下次提交生效。正在执行或等待确认时不能切换。团队使用站点默认模型和当前成员获准的工具。个人工序的补充需求直接进入原工作对话，不要求手工绑定 `request` 输入。共享工序继续使用已发布的输入和权限范围。
 
-Worker 的 `AGENT_RUNTIME` 设置两个工作台的默认执行器。工具内部生成内容使用的 `FINFLOW_LLM_PROVIDER` 独立配置。
+Worker 的 `AGENT_RUNTIME` 统一选择[站点模型](docs/teamops-model-configuration.md)。会议纪要、项目规划、进展评估、决策草案、AI 成员、通用文本和新固定工序复用这一配置。模型推理不带外部工具，工作台按当前身份、业务权限与确认状态决定哪些操作可以执行。
 
 ```dotenv
 AGENT_ENABLED=true
@@ -122,7 +123,7 @@ CODEX_CLI_PATH=codex
 # OPENCODE_PROVIDER_CONFIG=/path/to/approved-provider.json
 ```
 
-这里指 Codex CLI 和 OpenCode CLI，必须预先安装并能由服务运行账号调用。WeLink CLI 只安装在员工电脑上。公司环境须提供批准的 CLI、模型配置与依赖镜像；桌面登录态不会自动进入容器。CLI 不可用时排查具体错误，不依赖自动切回旧助手。工具内部生成任务仍需配置对应模型。
+这里指 Codex CLI 和 OpenCode CLI，必须预先安装并能由服务运行账号调用。WeLink CLI 只安装在员工电脑上。公司环境须提供批准的 CLI、模型配置与依赖镜像；桌面登录态不会自动进入容器。CLI 不可用时排查具体错误，不依赖自动切回旧助手。已经发布的固定工序仍验证原模型快照。
 
 自定义模型设置、数据源凭据由后端管理。默认密钥文件包括 `backend-java/data/agent-model.key` 和 `backend-java/data/data-connection.key`；迁移时和数据库一起安全备份，不能推送 GitHub。默认账号和示例密码仅供本地演示。
 

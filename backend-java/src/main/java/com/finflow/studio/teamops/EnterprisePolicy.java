@@ -32,7 +32,7 @@ public class EnterprisePolicy {
 
     private record Tenant(Map<String, byte[]> digests, Map<String, String> usernames,
                           Map<String, String> employees, Map<String, String> emails, Map<String, String> projects,
-                          Map<String, String> wetaskProjects, boolean chatEnabled) {}
+                          Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace) {}
     private final Map<String, Tenant> tenants;
     private final java.util.function.Predicate<String> employeeAllowed;
 
@@ -67,7 +67,7 @@ public class EnterprisePolicy {
 
     private static Tenant readTenant(JsonNode node, Set<String> tokens) {
         checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects",
-                "wetaskProjects", "chatEnabled"));
+                "wetaskProjects", "chatEnabled", "wetaskWorkspace"));
         var digests = new HashMap<String, byte[]>();
         for (String provider : PROVIDERS) {
             var field = node.get(provider + "Token");
@@ -123,8 +123,11 @@ public class EnterprisePolicy {
         if (node.has("chatEnabled") && !node.get("chatEnabled").isBoolean()) throw new IllegalArgumentException();
         boolean chat = node.has("chatEnabled") && node.get("chatEnabled").booleanValue();
         if (chat && !digests.containsKey("welink")) throw new IllegalArgumentException();
+        if (node.has("wetaskWorkspace") && !node.get("wetaskWorkspace").isBoolean()) throw new IllegalArgumentException();
+        boolean workspace = node.has("wetaskWorkspace") && node.get("wetaskWorkspace").booleanValue();
+        if (workspace && !digests.containsKey("wetask")) throw new IllegalArgumentException();
         return new Tenant(Map.copyOf(digests), Map.copyOf(usernames), Map.copyOf(employees),
-                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat);
+                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat, workspace);
     }
 
     private static void checkFields(JsonNode node, Set<String> fields) {
@@ -154,6 +157,14 @@ public class EnterprisePolicy {
 
     public boolean enabled(String tenant, String provider) {
         return expectedDigest(tenant, provider) != DISABLED;
+    }
+
+    public boolean workspace(String tenant) {
+        return enabled(tenant,"wetask") && tenants.get(tenant).wetaskWorkspace();
+    }
+
+    boolean reserved(String tenant, String key) {
+        return requireTenant(tenant).projects.containsValue(key);
     }
 
     public boolean chatEnabled(String tenant) {

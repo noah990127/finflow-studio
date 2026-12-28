@@ -76,7 +76,10 @@ public class EnterpriseProgress {
     }
     private static final String LINKS = """
             select l.*,t.unit_id,t.project_id,t.owner,t.version,t.status,t.progress,t.updated_at,
-                   e.source_version,e.received_at,e.action,e.task_version
+                   nullif(greatest(coalesce(e.source_version,0),coalesce((
+                       select max(w.remote_version) from team_wetask_work w where w.tenant_id=l.tenant_id
+                         and w.target=l.task_id and w.operation='PROGRESS' and w.state='SENT'),0)),0) as source_version,
+                   e.received_at,e.action,e.task_version
               from team_connector_link l join team_task t on t.tenant_id=l.tenant_id and t.id=l.task_id
               left join team_wetask_event e on e.tenant_id=l.tenant_id and e.task_id=l.task_id and e.applied=true
                 and e.source_version=(select max(h.source_version) from team_wetask_event h
@@ -201,25 +204,28 @@ public class EnterpriseProgress {
                 || !matches(tenant,c,access(tenant,c)))
             throw TeamDirectory.denied();
 
+        long known=c.sourceVersion==null ? 0 : c.sourceVersion;
         String hash = digest(change);
         var previous = db.queryForList("""
                 select payload_hash from team_wetask_event where tenant_id=? and event_id=?
                 """,String.class,tenant,change.eventId);
         if (!previous.isEmpty()) {
             if (!previous.getFirst().equals(hash)) throw new IllegalStateException("同一 WeTask 事件编号对应不同内容");
-            return new Receipt("DUPLICATE",c.taskId,c.version,c.status,c.sourceVersion);
+            return new Receipt("DUPLICATE",c.taskId,c.version,c.status,known);
         }
 
         Receipt receipt;
-        if (c.sourceVersion != null && change.sourceVersion <= c.sourceVersion) {
-            receipt = new Receipt("STALE",c.taskId,c.version,c.status,c.sourceVersion);
+        if (change.sourceVersion <= known) {
+            receipt = new Receipt("STALE",c.taskId,c.version,c.status,known);
         } else {
+            if (policy.workspace(tenant) && WeTaskQueue.pending(db,tenant,c.taskId))
+                throw new IllegalStateException("本地进展待 WeTask 核对，请先处理回执");
             if (change.version != c.version) throw new IllegalStateException("任务已更新，请先对账");
             try (var ignored = ActorContext.bind(c.owner)) {
                 var command = new Command(change.action,change.version,"wetask:"+UUID.randomUUID(),true,change.reason,
                         change.progress,change.note,change.nextStep,change.eta,change.evidenceUrl,change.noEvidenceReason,
                         null,null,null,null,null);
-                var task = tasks.act(tenant,c.taskId,command).task();
+                var task = tasks.fromWeTask(tenant,c.taskId,command).task();
                 receipt = new Receipt("APPLIED",task.id,task.version,task.status,change.sourceVersion);
             }
         }

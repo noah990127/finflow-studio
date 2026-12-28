@@ -31,7 +31,7 @@ def verify(browser, port, passwords, dist):
     empty = admin.call("/api/teamops/tenants", approved(name="首次使用"))["id"]
     lead.goto("/#/team?tenant=" + empty)
     expect(lead.locator(".listing")).to_contain_text("先添加一位成员")
-    expect(lead.locator(".cards")).to_have_count(0)
+    expect(lead.locator(".overall")).to_have_count(0)
     button(lead, "添加成员").click()
     dialog = lead.get_by_role("dialog", name="添加成员")
     expect(dialog).to_be_visible()
@@ -41,13 +41,6 @@ def verify(browser, port, passwords, dist):
     member.goto("/#/")
     prompt = lead.get_by_label("查询团队进展", exact=True)
     expect(prompt).to_be_visible()
-    for width in (360, 1280):
-        lead.set_viewport_size({"width": width, "height": 820})
-        expect(lead.locator(".explorer .filters")).not_to_be_visible()
-        button(lead, "搜索与筛选").click()
-        expect(lead.get_by_label("搜索任务")).to_be_visible()
-        fits(lead)
-        button(lead, "收起筛选").click()
     requests = []
     lead.on("request", lambda r: requests.append(r.url) if r.url.endswith("/intake") else None)
     prompt.fill("请陈静明天下午3点前交付报表，验收标准：数据已复核。")
@@ -75,6 +68,13 @@ def verify(browser, port, passwords, dist):
     expect(prompt).to_have_value("")
     print("PASS single intake, preserved review, cancellation did not write, explicit dispatch", flush=True)
 
+    for width in (360, 1280):
+        lead.set_viewport_size({"width": width, "height": 820})
+        expect(lead.locator(".explorer .filters")).not_to_be_visible()
+        button(lead, "搜索与筛选").click()
+        expect(lead.get_by_label("搜索任务")).to_be_visible()
+        fits(lead)
+        button(lead, "收起筛选").click()
     def inbox(page):
         return button(page.locator(".project-manager-toolbar"), "团队待办")
 
@@ -147,8 +147,7 @@ def verify(browser, port, passwords, dist):
         admin.call(base + "/tasks", approved(title=f"月结检查第{i+1}项", owner="alice", criteria="交付记录",
                   reviewer="organizer", projectId=project, dueAt=due))
     member.goto(team)
-    button(member.get_by_role("navigation", name="团队工作台"), "更多").click()
-    button(member.get_by_role("navigation", name="团队工作台"), "决策中心").click()
+    button(member, "决策记录").click()
     button(member, "发起决策").click()
     picker = member.get_by_role("combobox", name="关联任务")
     picker.click()

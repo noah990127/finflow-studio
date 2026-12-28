@@ -27,6 +27,12 @@ class TeamProjectLookup {
                 .replaceAll("[\\s\\p{Z}]+","").replaceAll("we[-_]?tasks?","wetask");
     }
 
+    boolean linkedTasks(String tenant,String q) {
+        return policy.enabled(tenant,"wetask") && external(q)
+                && q.replace("wetask","").matches(".*(任务|工单|待办|tasks?|issues?).*")
+                && !q.matches(".*(他人|别人|同事|工号|他的|她的|发送|提交|修改|删除|取消|创建|新建|分配|编辑|更新|写入|不要|别查|同步|发布|导出|转发|生成|create|delete|update).*");
+    }
+
     static boolean external(String text) { return normalize(text).contains("wetask"); }
 
     static boolean listing(String q) {
@@ -52,6 +58,8 @@ class TeamProjectLookup {
         if (!project.isEmpty() && !scope.inProject(project) || !unit.isEmpty() && !scope.knownUnits().contains(unit))
             throw TeamDirectory.denied();
         if (external && !listing(q)) {
+            if (policy.workspace(tenant) && q.contains("项目"))
+                return guide("打开「项目」可以从 WeTask 接入已有项目或新建。编辑前请确认目标项目，删除前须先归档。");
             if (q.matches(".*(绑定|关联|对接|连接).*"))
                 return guide("要连接 WeTask，请打开「项目」中的「项目连接」。查询现有连接可以问“哪些项目已绑定 WeTask”。");
             return guide("你想查 WeTask 的个人项目，还是当前团队已绑定的项目？我还不能从这里直接查询或修改 WeTask 工单。");
@@ -62,7 +70,7 @@ class TeamProjectLookup {
         var approved=enabled ? policy.wetaskProjects(tenant) : Map.<String,String>of();
         // One query regardless of project count. Never return another project's key, roster or candidate list.
         var items=db.query("""
-                select p.id,p.name,p.unit_id,p.owner,m.username,b.project_key from team_project p
+                select p.id,p.name,p.unit_id,p.owner,m.username,b.project_key,b.remote_version,b.removed from team_project p
                 left join team_project_member m on m.tenant_id=p.tenant_id and m.project_id=p.id and m.username=?
                 left join team_wetask_binding b on b.tenant_id=p.tenant_id and b.project_id=p.id
                 where p.tenant_id=? order by p.name,p.id
@@ -71,7 +79,10 @@ class TeamProjectLookup {
             if (!scope.inProject(id) || !project.isEmpty() && !project.equals(id)
                     || !unit.isEmpty() && !unit.equals(r.getString(3))) return null;
             if ((owned || personal && r.getString(5)==null) && !actor.equals(r.getString(4))) return null;
-            boolean connected=enabled && (policy.fixedProject(tenant,id) || key!=null && approved.containsKey(key));
+            boolean connected=enabled && (r.getObject(7)==null
+                    ? policy.fixedProject(tenant,id) || key!=null && approved.containsKey(key)
+                    : policy.workspace(tenant) && !r.getBoolean(8) && key!=null &&
+                        (policy.fixedProject(tenant,id) ? key.equals(policy.projectKey(tenant,id)) : !policy.reserved(tenant,key)));
             if (external && connected==unlinked) return null;
             return new Item(id,r.getString(2),connected);
         },actor,tenant).stream().filter(Objects::nonNull).toList();

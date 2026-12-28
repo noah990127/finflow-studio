@@ -85,6 +85,9 @@ def services(work, jar):
         tokens = {p: secrets.token_hex(32) for p in FIXTURE["PROVIDERS"]}
         # Preserve the inode of the read-only bind mount when writing the fresh test policy.
         assert FIXTURE["write_policy"](work, tenant, project, tokens) == policy
+        config = json.loads(policy.read_text())
+        config["tenants"][tenant]["wetaskWorkspace"] = True
+        policy.write_text(json.dumps(config))
         compose("restart", "--no-deps", "java-api")
         compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "100")
         assert compose("port", GATEWAY, "9443").decode().strip() == f"{HOST}:{gateway}"
@@ -158,6 +161,10 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     assert wetask.sdk(cert).check_account_once(lambda _: None) is False
     assert wetask.sdk(cert).list_projects_once(lambda _: None) is False
     wetask.call("/projects/claim", expect=404)
+    wetask.call("/workspace/claim", expect=404)
+    wetask.call("/workspace/claim?unexpected=true", {}, expect=404)
+    wetask.call("/workspace/claim", {}, headers={"Cookie": "ignored=yes"}, expect=403)
+    wetask.call("/workspace/receipt", {"leaseId": "absent", "outcome": "FAILED"}, expect=403)
     wetask.call("/projects/receipt", {"state": "UNAVAILABLE", "leaseId": "stale","items":[]}, expect=403)
     wetask.call("/account/receipt", {"state": "UNAVAILABLE", "leaseId": "stale"}, expect=403)
     wetask.call("/ready", method="POST", expect=404)
@@ -179,6 +186,16 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     FIXTURE["dispatch"](admin, member, base, "wetask", wetask, task, "WT-1")
     assert wetask.sdk(cert).links(size=1)["items"][0]["taskId"] == task["id"]
     FIXTURE["progress"](admin, member, base, task, wetask)
+    from teamops_bridge.v1 import Adapter
+    def execute(command):
+        assert command["employeeId"] == "E1" and command["operation"] == "PROGRESS"
+        assert command["fields"]["action"] == "ACCEPT" and command["expectedVersion"] == 3
+        return dict(outcome="SENT", verifiedEmployeeId="E1", projectKey="OPS-1", externalId="WT-1", remoteVersion=4)
+    wetask.sdk(cert)
+    adapter = Adapter(provider="wetask", tenant=tenant)
+    assert adapter.workspace_once(execute, lambda _: None)
+    assert not adapter.workspace_once(execute, lambda _: None)
+    assert admin.call(base + "/wetask-workspace/tasks/" + task["id"])["state"] == "SENT"
     print("PASS HTTPS calendar, meeting, approval, claims, receipts, WeTask progress and human acceptance")
 
 

@@ -105,6 +105,25 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn(self.server.token.encode(), result.stdout + result.stderr)
         return result
 
+    def test_workspace_scopes_execution_and_reconciles_without_resending(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        job = dict(leaseId="l", idempotencyKey="k", employeeId="E1", operation="UPDATE", projectKey="p",
+                   expectedVersion=4, verifyOnly=False, fields=dict(name="标题", goal="目标", status="ACTIVE"))
+        result = dict(outcome="SENT", verifiedEmployeeId="E1", remoteVersion=5, projectKey="p",
+                      project=dict(job["fields"], private="secret"))
+        ran, checked = [], []
+        for verify, answer, state in [(False, result, "SENT"), (False, dict(result, remoteVersion=4), "UNCERTAIN"),
+                                      (False, dict(result, verifiedEmployeeId="E2"), "UNCERTAIN"),
+                                      (True, result, "SENT"), (True, None, "UNCERTAIN")]:
+            self.replies.extend([(200, dict(job, verifyOnly=verify)), (200, {"state": state})])
+            self.assertTrue(adapter.workspace_once(lambda payload: ran.append(payload) or answer,
+                                                   lambda key: checked.append(key) or answer))
+            self.assertEqual(self.calls[-1][2]["outcome"], state)
+            self.assertNotIn("secret", str(self.calls[-1]))
+        self.assertEqual(checked, ["k", "k"])
+        self.assertEqual(len(ran), 3)
+        self.assertNotIn("leaseId", str(ran))
+
     def test_only_personal_projects_cross_the_bridge(self):
         adapter = Adapter(tenant="local", provider="wetask")
         good = {"key": "P", "name": "项目", "url": "private"}

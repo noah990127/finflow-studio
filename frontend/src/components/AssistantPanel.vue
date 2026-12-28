@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PersonalAnswer from '../teamops/PersonalAnswer.vue'
-import { workQuestion, meetingLookup, followup } from '../teamops/assistantQuery'
+import { workQuestion, meetingLookup, workFollowup } from '../teamops/assistantQuery'
 import RunTokenUsage from "./RunTokenUsage.vue"
 import { useDraft } from '../composables/useDraft'
 import { toRef } from 'vue'
@@ -259,7 +259,9 @@ const personal = ref('')
 const preferredTeam = ref('')
 const personalTurn = ref(0)
 let pendingQuestion = ''
-function answered(turn: number) {
+let projectFollowup = false
+function answered(turn: number, filter?: string) {
+  if (turn === personalTurn.value) projectFollowup = filter === 'WETASK_PROJECTS'
   if (turn === personalTurn.value && assistant.input.trim() === pendingQuestion) assistant.input = ''
 }
 watch(() => [props.account, props.project?.id, props.shared, assistant.sessionId, assistant.currentRequest], () => {
@@ -269,8 +271,9 @@ function send() {
   if (!props.project || controlsLocked.value || assistant.stopping) return
   const text = assistant.input.trim()
   if (!text) return
-  const query = followup(text,meetingLookup(personal.value))
+  const query = workFollowup(text,meetingLookup(personal.value), !!personal.value && projectFollowup)
   if (!props.shared && !assistant.selection && !assistant.busy && !waitingConfirmation.value && workQuestion(query)) {
+    projectFollowup = false
     personal.value = query
     personalTurn.value++
     pendingQuestion = text
@@ -372,6 +375,10 @@ onBeforeUnmount(() => {
         <span><Sparkles :size="21"/></span>
         <strong>{{ assistant.input ? '发送前可以继续修改' : '今天想完成什么？' }}</strong>
         <p class="first-work-guide">{{ assistant.input ? '核对目标和引用的资料，点发送后开始处理。' : '说清想要的结果。需要使用资料时，可以先在项目中添加。' }}</p>
+        <div v-if="!assistant.input && !controlsLocked && !assistant.busy && !assistant.selection && !waitingConfirmation" class="workspace-reads" aria-label="仅本人查看">
+          <button v-for="item in [{title:'我的待办', query:'我有哪些待办'}, {title:'今天的会议',query:'今天有哪些会议'}, {title:'WeTask 项目',query:'我有哪些 WeTask 项目'}]"
+            :key="item.title" type="button" @click="assistant.input = item.query; send()">{{ item.title }}</button>
+        </div>
         <details v-if="!assistant.input && assistant.sessionProjectId === project?.id && assistant.sessionId" class="ux-surface more-prompts">
           <summary>更多提问示例</summary>
           <div class="prompt-suggestions">
@@ -466,6 +473,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .assistant-empty > p.first-work-guide { font-size: var(--font-body); line-height: 1.5; }
 .more-prompts { margin-top: 10px; width: 100%; }
+.workspace-reads { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 4px 0; }
+.workspace-reads button { min-height: 36px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); color: #2156a0; background: white; font-size: 14px; cursor: pointer; }
+.workspace-reads button:hover, .workspace-reads button:focus-visible { background: #edf4ff; outline: 2px solid #215fc8; }
 .more-prompts summary { cursor: pointer; min-height: 36px; padding-block: 8px; color: #215fc8; }
 .more-prompts .prompt-suggestions { margin-top: 4px; }
 .more-prompts .prompt-suggestions button { font-size: var(--font-control); line-height: 1.5; }

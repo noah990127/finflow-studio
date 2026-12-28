@@ -58,7 +58,7 @@ export function meetingAction(upcoming: CalendarEvent[], managed: string[], now:
 // Keep the authoritative order within each work queue. Show distinct actions
 // across sources, and never repeat a task just because it also has a signal.
 export function todayActions(digest: Digest, calendar: ReturnType<typeof meetingAction>,
-                             draft: Agenda['imports'][number] | undefined, person: (id: string) => string) {
+                             draft: Agenda['imports'][number] | undefined, person: (id: string) => string, personal = false) {
   const now = Date.parse(digest.asOf)
   const candidates: TodayAction[] = []
   const decision = digest.decisions[0]
@@ -76,7 +76,9 @@ export function todayActions(digest: Digest, calendar: ReturnType<typeof meeting
   if (calendar?.soon) candidates.push(calendar.action)
 
   const own = tasks.find(t => t.reason === 'MY_NEXT' || t.reason === 'MY_RESPONSE')
-  if (own) candidates.push(taskAction(own))
+  // Keep a member's own work visible even when decisions and meetings fill all three places.
+  if (own && personal) candidates.unshift(taskAction(own))
+  else if (own) candidates.push(taskAction(own))
   const risk = digest.objectives.items[0]
   if (risk) candidates.push({
     target: 'project', id: risk.projectId, title: risk.projectName + ' · ' + risk.name, label: states[risk.state],

@@ -23,10 +23,12 @@ public class TaskService {
     private final TeamMeetings meetings;
     private final TaskQuery query;
     private final TeamEvidence evidence;
+    private final WeTaskQueue outbox;
     private final ObjectMapper json;
 
     public TaskService(JdbcTemplate db, TeamDirectory directory, TeamEvents events, TeamMeetings meetings,
-                       TaskQuery query, ObjectMapper json, TeamEvidence evidence) {
+                       TaskQuery query, ObjectMapper json, TeamEvidence evidence, WeTaskQueue outbox) {
+        this.outbox=outbox;
         this.db = db;
         this.directory = directory;
         this.events = events;
@@ -191,6 +193,12 @@ public class TaskService {
         t.unitId = clean(input.unitId());
         t.projectId = clean(input.projectId());
         scope.requireManage(t.unitId,t.projectId);
+        if (!t.projectId.isEmpty() && !db.queryForList("""
+                select 1 from team_wetask_binding b where b.tenant_id=? and b.project_id=? and
+                (b.removed=true or exists(select 1 from team_wetask_work w where w.tenant_id=b.tenant_id
+                    and w.target=b.project_id and w.operation='DELETE' and w.finished_at is null))
+                """,scope.tenant(),t.projectId).isEmpty())
+            throw new IllegalStateException("该 WeTask 项目正在删除或已删除，不能新增任务");
         t.title = required(input.title(),240,"任务名称");
         t.description = text(input.description(),8000,"任务说明");
         t.criteria = text(input.criteria(),2000,"验收标准");
@@ -311,14 +319,19 @@ public class TaskService {
 
     @Transactional
     public Detail act(String tenant, String id, Command c) {
-        return act(tenant,id,c,null);
+        return act(tenant,id,c,null,false);
+    }
+
+    @Transactional
+    Detail fromWeTask(String tenant,String id,Command c) {
+        return act(tenant,id,c,null,true);
     }
 
     @Transactional
     Detail actForMember(String tenant, String id, Command c, String mode) {
         if (!Set.of("REVIEW","SUBMIT").contains(mode)
                 || !Set.of("CLAIM","SUBMIT").contains(c.action())) throw TeamDirectory.denied();
-        return act(tenant,id,c,mode);
+        return act(tenant,id,c,mode,false);
     }
 
     // Neither terminal transitions (dependents / parent) nor ownership, membership or evidence
@@ -330,7 +343,7 @@ public class TaskService {
         return command.output()==null && command.action()!=null && SINGLE_TASK.contains(command.action());
     }
 
-    private Detail act(String tenant, String id, Command c, String mode) {
+    private Detail act(String tenant, String id, Command c, String mode, boolean inbound) {
         // Check the account first. Resolve immutable bytes before acquiring any locks. The full
         // scope is loaded after the lock, including on replay, never cached across transactions.
         if (c.output()==null) directory.actor();
@@ -407,7 +420,9 @@ public class TaskService {
             record(scope,t,previous,c.action(),c);
             if (c.output() != null) evidence.attach(scope,t,snapshot);
         }
-        return save(scope,t,c.requestId(),c.action(),mode);
+        var saved=save(scope,t,c.requestId(),c.action(),mode);
+        if (!inbound) outbox.progress(scope,t,c.action());
+        return saved;
     }
 
     private void record(TeamDirectory.Scope scope, Task t, String previous, String action, Command c) {

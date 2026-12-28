@@ -45,7 +45,10 @@ public class EnterpriseDelivery {
     private final TeamDirectory directory;
     private final TeamEvents events;
 
-    EnterpriseDelivery(JdbcTemplate db, EnterpriseDispatch dispatch, TeamDirectory directory, TeamEvents events) {
+    private final WeTaskQueue workspace;
+
+    EnterpriseDelivery(JdbcTemplate db, EnterpriseDispatch dispatch, TeamDirectory directory, TeamEvents events, WeTaskQueue workspace) {
+        this.workspace=workspace;
         this.db = db;
         this.dispatch = dispatch;
         this.directory = directory;
@@ -195,6 +198,8 @@ public class EnterpriseDelivery {
         db.update("""
                 update team_connector_job set state=?,external_id=?,updated_at=? where tenant_id=? and id=?
                 """,receipt.outcome(),sent ? external : null,Timestamp.from(Instant.now()),tenant,entry.id());
+        if ("wetask".equals(provider) && (sent || "FAILED".equals(receipt.outcome())))
+            workspace.dispatched(tenant,entry.objectId(),entry.project(),sent ? external : null);
         history(tenant,entry.id(),reconcile ? "RECONCILE" : "RECEIPT",receipt.outcome());
         return new Result(receipt.outcome());
     }

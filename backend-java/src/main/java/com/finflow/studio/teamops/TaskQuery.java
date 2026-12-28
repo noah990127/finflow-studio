@@ -319,8 +319,13 @@ class TaskQuery {
         Instant now = Instant.now();
         var f = filters(sel,now);
         if (clean(filter).isEmpty()) filter = "ALL";
+        // Restrict the underlying set as well as its counts and rollups. This is a local association,
+        // not a request to enumerate the employee's private upstream directory.
+        boolean linked = filter.equals("WETASK");
+        if (linked) filter="ALL";
         if (!f.containsKey(filter)) throw new IllegalArgumentException("未知任务筛选条件");
         String where = within(scope,sel,unitId,projectId,owner,mine ? f.get("MINE") : null);
+        if (linked) where+=" and exists(select 1 from team_connector_link wl where wl.tenant_id=t.tenant_id and wl.task_id=t.id)";
         if (!clean(q).isEmpty()) {
             args.put("search",text(q,200,"搜索内容").toLowerCase(Locale.ROOT));
             where += " and (position(:search in lower(t.title))>0 or position(:search in lower(t.description))>0)";

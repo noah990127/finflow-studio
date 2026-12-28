@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, Link2, ListPlus, Mail, RefreshCw } from 'lucide-vue-next'
+import { useWeTaskProgress } from './useWeTaskWorkspace'
 import { get, write } from './api'
 import { actionLabels, message } from './formSupport'
 import { dateTime } from './labels'
@@ -37,7 +38,14 @@ const state = computed(() => progress.value?.linked ? 'LINKED' : delivery.value?
 const sendable = computed(() => delivery.value && !progress.value?.linked && !progress.value?.needsReconciliation
   && canDeliver(delivery.value, props.version))
 const linkable = computed(() => delivery.value && canAssociate(delivery.value, progress.value))
-const origin = computed(() => weTaskOrigin(progress.value, props.version))
+const outbound = useWeTaskProgress(props.tenant, props.id, () => props.version,
+  () => !mail && !!progress.value?.linked && !progress.value.needsReconciliation)
+const origin = computed(() => {
+  const source = weTaskOrigin(progress.value, props.version)
+  if (!outbound.value || progress.value?.taskVersion !== props.version || progress.value?.needsReconciliation) return source
+  return { label: outbound.value, received: outbound.value === '已同步',
+    hint: outbound.value + '。自动写回任务状态和进度，不发送个人文件、对话或进展备注。' }
+})
 const status = computed(() => {
   switch (state.value) {
     case 'READY': return mail ? '可发送' : '可发布'

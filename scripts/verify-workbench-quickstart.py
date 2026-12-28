@@ -62,6 +62,12 @@ def first_personal(page, password, shots):
     expect(button(start, "团队待办")).not_to_be_visible()
     assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
     layout(page, "personal-first", shots)
+    goal.fill("我有哪些 WeTask 项目")
+    button(start, "直接查询").click()
+    expect(start.locator(".personal-answer")).to_contain_text("还没有可用的团队数据")
+    assert not get(page, "projects")
+    button(start.locator(".personal-answer"), "关闭").click()
+    goal.fill("")
     button(start, "写周报").click()
     expect(goal).not_to_have_value("")
     goal.fill("整理我的调研结论 " + MARKER)

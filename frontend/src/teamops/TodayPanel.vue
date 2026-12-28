@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowUpRight, CalendarClock, ChevronDown, CircleCheck, History, SunMedium } from 'lucide-vue-next'
 import { get, write } from './api'
 import { dateTime, namesOf, statusLabels } from './labels'
+import { canLead } from './teamShortcuts'
 import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
@@ -12,7 +13,7 @@ import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ directory: Directory; actor: string; revision: number }>()
 const emit = defineEmits<{ open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
-  meetings: []; meeting: [id: string]; brief: [id: string] }>()
+  decisions: []; meetings: []; meeting: [id: string]; brief: [id: string] }>()
 const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
 const agenda = shallowRef<Agenda>()
@@ -25,7 +26,7 @@ const drafts = computed(() => agenda.value?.imports.filter(m => m.status === 'DR
 const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
-  id => id === props.actor ? '我负责' : names.value.person(id)) : [])
+  id => id === props.actor ? '我负责' : names.value.person(id), !canLead(props.directory)) : [])
 function follow(item: TodayAction) {
   switch (item.target) {
     case 'decision': return emit('decision', item.id)
@@ -115,9 +116,11 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="expanded" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
-      <button class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
+      <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
+      <button v-else class="team-link" @click="emit('decisions')">决策记录</button>
+      <button v-if="expanded || (digest.lastReview && digest.changes.total)" class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
     <div v-if="focus.length" class="priorities">
@@ -128,22 +131,21 @@ async function mark() {
         <ArrowUpRight :size="16" aria-hidden="true"/>
       </button>
     </div>
-    <div class="facts" v-if="agendaIssue || digest.signalCount || digest.signalsTruncated || digest.decisionCount || digest.queue.assigned || digest.objectives.activeCount || drafts.length">
+    <div class="facts" v-if="agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
-      <button v-if="digest.decisionCount" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
-      <button v-if="digest.signalCount || digest.signalsTruncated" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
-      <button v-if="digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
+      <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
+      <button v-if="expanded && digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
       <button v-if="digest.queue.risks" class="warn" @click="emit('drill','DELEGATED_RISK')">交办有风险 {{ digest.queue.risks }}</button>
-      <button v-if="digest.objectives.activeCount" @click="expanded = true">
+      <span v-if="expanded && digest.objectives.activeCount">
         {{ objectiveSummary(digest.objectives.activeCount, digest.objectives.metCount, digest.objectives.unreportedCount) }}
         <template v-if="digest.objectives.behindCount || digest.objectives.overdueCount"> · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</template>
-      </button>
+      </span>
       <button v-if="drafts.length" @click="emit('meetings')">待确认纪要 {{ drafts.length }}</button>
     </div>
     <div v-if="expanded" class="briefing">
       <div>
         <template v-if="digest.signalCount || digest.signalsTruncated">
-          <p v-if="digest.signalsTruncated" class="ux-caption">本次仅核对最早到期的 2,000 项，完整清单请看任务中心。</p>
+          <p v-if="digest.signalsTruncated" class="ux-caption">本次仅核对最早到期的 2,000 项，完整清单请看下方的团队任务。</p>
           <h3 class="ux-section-title">需协调 · {{ digest.signalCount }}</h3>
           <p class="ux-caption">逾期及未来 14 天到期的工作，优先展示 10 条。忙闲和工作量仅用于协调。</p>
           <button v-for="s in digest.signals" :key="s.id" class="row" @click="emit('open',s.id)">
@@ -203,15 +205,15 @@ async function mark() {
       </div>
     </el-drawer>
   </section>
-  <p v-else-if="error" class="team-alert" role="alert">简报暂时不可用。{{ error }} <button class="team-link" @click="retry++">重试</button></p>
+  <p v-else-if="error" class="team-alert" role="alert">简报暂时不可用。{{ error }} <button class="team-link" @click="retry++">重试</button> <button class="team-link" @click="emit('decisions')">决策记录</button></p>
 </template>
 
 <style scoped>
-.today { padding: 10px 16px; margin-bottom: 16px; }
+.today { padding: 10px 16px; }
 .headline, h2, h3, .facts, .quiet { display: flex; align-items: center; gap: 8px; }
 h2, h3 { margin: 0; }
 h2 svg { color: #c47717; }
-.headline { gap: 16px; }
+.headline { gap: 16px; flex-wrap: wrap; }
 .headline h2 { margin-right: auto; }
 .today button, .review button { min-height: 36px; line-height: 1.5; overflow-wrap: anywhere; }
 .quiet { flex: 1; min-width: 0; color: var(--text-muted); }

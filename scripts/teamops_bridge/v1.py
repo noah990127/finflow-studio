@@ -28,7 +28,7 @@ def contract() -> dict:
         else:
             methods.extend(["dispatch_once", "reconcile_page"])
             if provider == "wetask":
-                methods.extend(["links", "check_account_once", "list_projects_once"])
+                methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -75,6 +75,58 @@ class Adapter:
             if deliver is not None:
                 _check_handler(deliver)
         self._deliver, self._lookup = deliver, lookup
+
+    def workspace_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
+        """One scoped operation. A lost lease can only be reconciled by its idempotency key."""
+        self._bridge._allow("wetask")
+        _check_handler(execute)
+        _check_handler(lookup)
+        http = self._bridge._http
+        job = http.request("workspace/claim", {})
+        if not job:
+            return False
+        lease, key, actor = job.get("leaseId"), job.get("idempotencyKey"), job.get("employeeId")
+        _check(_text(lease) and _text(key) and _text(actor))
+        body = {"leaseId": lease, "outcome": "UNCERTAIN"}
+        try:
+            op, target, ver = job["operation"], job["projectKey"], job["expectedVersion"]
+            _check(op in ("CONNECT", "REFRESH", "CREATE", "UPDATE", "DELETE", "PROGRESS"))
+            _check(type(ver) is int and ver >= 0 and (ver or op not in ("UPDATE", "DELETE")))
+            _check(target == "" if op == "CREATE" else _text(target))
+            if job["verifyOnly"] is True:
+                result = lookup(key)
+            else:
+                _check(job["verifyOnly"] is False)
+                fields = job["fields"]
+                allowed = {"CREATE": {"name", "goal", "status"}, "UPDATE": {"name", "goal", "status"},
+                           "PROGRESS": {"externalId", "employeeId", "action", "status", "progress"}}
+                _check(isinstance(fields, dict) and fields.keys() == allowed.get(op, set()))
+                result = execute(dict(idempotencyKey=key, employeeId=actor, operation=op,
+                                      projectKey=target, expectedVersion=ver, fields=dict(fields)))
+            outcome = result["outcome"]
+            if outcome == "SENT":
+                rev, actual = result["remoteVersion"], result["projectKey"]
+                _check(_positive(rev) and (rev > ver or (op == "REFRESH" and rev == ver)))
+                _check(result["verifiedEmployeeId"] == actor and _text(actual) and (op == "CREATE" or actual == target))
+                if op == "PROGRESS":
+                    _check(_text(result["externalId"]))
+                    if not job["verifyOnly"]:
+                        _check(result["externalId"] == fields["externalId"])
+                    body["externalId"] = result["externalId"]
+                elif op != "DELETE":
+                    p = result["project"]
+                    _check(_text(p["name"]) and isinstance(p["goal"], str)
+                           and p["status"] in ("PLANNED", "ACTIVE", "PAUSED", "COMPLETED", "ARCHIVED"))
+                    body["project"] = {k: p[k] for k in ("name", "goal", "status")}
+                body.update(outcome=outcome, verifiedEmployeeId=actor, projectKey=actual, remoteVersion=rev)
+            elif outcome in ("CONFLICT", "FAILED"):
+                body["outcome"] = outcome
+        except Exception:
+            # Uncertain outcome. Never relay vendor errors, credentials, raw response or a guessed success.
+            pass
+        ack = http.request("workspace/receipt", body)
+        _check(ack.get("state") == body["outcome"])
+        return True
 
     def list_projects_once(self, lookup: Callable[[str], tuple[str, list[dict]] | None]) -> bool:
         """Return the authenticated principal and their own WeTask projects."""

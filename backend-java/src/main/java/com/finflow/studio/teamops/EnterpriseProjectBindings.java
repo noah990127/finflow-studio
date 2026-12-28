@@ -45,6 +45,14 @@ public class EnterpriseProjectBindings {
     // Both the approving session and the adapter recheck this mapping under their own access rules.
     String projectKey(String tenant, String projectId) {
         if (!policy.enabled(tenant, "wetask") || projectId == null || projectId.isEmpty()) return "";
+        var managed = db.query("select project_key,removed from team_wetask_binding where tenant_id=? and project_id=? and remote_version is not null",
+                (rs,i)-> rs.getBoolean(2) ? "" : rs.getString(1), tenant, projectId);
+        if (!managed.isEmpty()) {
+            String key = managed.getFirst();
+            if (!policy.workspace(tenant) || key.isEmpty()) return "";
+            if (policy.fixedProject(tenant,projectId)) return policy.projectKey(tenant,projectId).equals(key) ? key : "";
+            return policy.reserved(tenant,key) ? "" : key;
+        }
         if (policy.fixedProject(tenant, projectId)) return policy.projectKey(tenant, projectId);
         var approved = policy.wetaskProjects(tenant);
         if (approved.isEmpty()) return "";
@@ -69,6 +77,11 @@ public class EnterpriseProjectBindings {
         if (!directory.scope(tenant).managedProjects().contains(projectId)) throw denied();
         if (!policy.enabled(tenant, "wetask"))
             return new State(false, false, "NONE", "", "", 0, List.of(), "请管理员为本组织启用 WeTask 连接并授权可选项目。");
+        if (policy.workspace(tenant) || !db.queryForList("select 1 from team_wetask_binding where tenant_id=? and project_id=? and remote_version is not null",tenant,projectId).isEmpty()) {
+            String key=projectKey(tenant,projectId);
+            return new State(true,false,key.isEmpty()?"NONE":"STATIC",key,"",0,List.of(),
+                    key.isEmpty()?"请从项目页核对 WeTask 来源。":"项目由 WeTask 管理，无需另外绑定。");
+        }
         if (policy.fixedProject(tenant, projectId))
             return new State(true, false, "STATIC", policy.projectKey(tenant, projectId), "", 0, List.of(),
                     "管理员已固定此映射，如需调整请联系管理员。");

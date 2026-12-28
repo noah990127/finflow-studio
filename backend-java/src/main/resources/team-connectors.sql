@@ -69,3 +69,17 @@ create table if not exists team_wetask_project_read (
 );
 create index if not exists team_wetask_reads on team_wetask_project_read(tenant_id,state,requested_at);
 create index if not exists team_wetask_reads_expiry on team_wetask_project_read(expires_at);
+
+-- Only an authenticated WeTask receipt can advance a managed project's revision.
+alter table team_wetask_binding add column if not exists remote_version bigint;
+alter table team_wetask_binding add column if not exists removed boolean not null default false;
+create table if not exists team_wetask_work (
+    id varchar(36) primary key, tenant_id varchar(64) not null references team_tenant(id),
+    actor varchar(64) not null, identity_hash varchar(64) not null, operation varchar(16) not null,
+    target varchar(64) not null, project_key varchar(256) not null, local_version bigint not null,
+    payload text not null, state varchar(16) not null, created_at timestamp with time zone not null,
+    lease_id varchar(36) unique, lease_until timestamp with time zone, remote_version bigint,
+    finished_at timestamp with time zone
+);
+create index if not exists team_wetask_work_pending on team_wetask_work(tenant_id,state,created_at);
+create index if not exists team_wetask_work_target on team_wetask_work(tenant_id,target,local_version);

@@ -82,11 +82,13 @@ def verify(browser, url):
     prompt.fill(order + "了吗？")
     expect(button(lead, "查询")).to_be_visible()
     button(lead, "清空输入").click()
-    button(lead, "1 项已阻塞").click()
+    lead.get_by_label("按任务状态筛选").select_option("BLOCKED")
     expect(lead.locator("button.task")).to_have_count(1)
     expect(lead.locator("button.task")).to_contain_text("待主管确认")
+    button(lead, "进展分布").click()
     lead.locator("button.group").filter(has_text="报表部门").click()
     expect(lead.locator("button.task")).to_have_count(3)
+    prompt.focus()
     with lead.expect_request(lambda r: "/brief" in r.url) as question:
         button(lead, "生成周报").click()
     assert question.value.method == "POST" and not urlparse(question.value.url).query
@@ -108,7 +110,7 @@ def verify(browser, url):
     staff.goto(f"/#/team?tenant={tenant}")
     expect(staff.locator("button.task")).to_have_count(3)
     expect(button(staff, "新建任务")).to_have_count(0)
-    expect(button(staff, "管理概览")).to_have_count(0)
+    expect(button(staff, "进展分布")).to_have_count(0)
     for page in [staff, lead]:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     button(staff, "通知").click()

@@ -13,6 +13,7 @@ import './team.css'
 const props = defineProps<{ account: string; admin?: boolean }>()
 defineEmits<{ logout: [] }>()
 const link = new URLSearchParams(location.hash.split('?')[1])
+const space = ref<InstanceType<typeof TeamSpace>>()
 const activeId = ref(link.get('tenant') || '')
 const tenants = ref<Tenant[]>([])
 const current = computed(() => tenants.value.find(t => t.id === activeId.value))
@@ -27,6 +28,12 @@ let mounted = true
 let version = 0
 let checking = false
 let timer: ReturnType<typeof setTimeout>
+
+function selectOrganizationAction(command: string | { action: 'organization' }) {
+  if (typeof command !== 'string') space.value?.openOrganization()
+  else if (command) select(command)
+  else creating.value = true
+}
 
 async function load() {
   const attempt = ++version
@@ -124,8 +131,8 @@ onBeforeUnmount(() => {
         <div class="team-brand"><span><UsersRound :size="17"/></span>团队工作台</div>
       </div>
       <div class="tools">
-        <el-dropdown v-if="tenants.length" trigger="click" @command="(command: string) => command ? select(command) : creating = true">
-          <button class="tenant-picker" type="button" aria-label="切换组织">
+        <el-dropdown v-if="tenants.length" trigger="click" @command="selectOrganizationAction">
+          <button class="tenant-picker" type="button" aria-label="切换组织" title="切换组织或查看成员">
             <Building2 :size="16"/><span>{{ current?.name ?? '切换组织' }}</span><ChevronDown :size="14"/>
           </button>
           <template #dropdown>
@@ -133,7 +140,10 @@ onBeforeUnmount(() => {
               <el-dropdown-item v-for="tenant in tenants" :key="tenant.id" :command="tenant.id" :disabled="tenant.id === activeId">
                 <Check v-if="tenant.id === activeId" :size="14"/><span class="org-name">{{ tenant.name }} · {{ roleLabels[tenant.role] }}</span>
               </el-dropdown-item>
-              <el-dropdown-item v-if="admin" divided command=""><Plus :size="15"/>新建组织</el-dropdown-item>
+              <el-dropdown-item v-if="current && !issue" divided :disabled="!space?.ready" :command="{ action: 'organization' }">
+                <UsersRound :size="15"/>组织与成员
+              </el-dropdown-item>
+              <el-dropdown-item v-if="admin" command=""><Plus :size="15"/>新建组织</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -144,7 +154,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
     <main v-if="loading" class="team-empty" role="status">正在读取组织信息…</main>
-    <TeamSpace v-else-if="current && !issue" :key="current.id" :tenant="current" :account="account" :admin="!!admin"
+    <TeamSpace ref="space" v-else-if="current && !issue" :key="current.id" :tenant="current" :account="account" :admin="!!admin"
       :entry="link.get('entry') || ''" :initial-decision="link.get('decision') || ''" :decision-task="link.get('decisionTask') || ''" :capture-task="link.get('capture') || ''"
       :initial-project="link.get('project') || ''" :initial-objective="link.get('objectiveProject') || ''" :initial-task="link.get('task') || ''" :initial-meeting="link.get('meeting') || ''"
       @accounts="accounts = true" @reload="load"/>
