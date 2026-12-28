@@ -31,6 +31,7 @@ const busy = ref(false)
 const error = ref('')
 const pending = computed(() => ['waiting', 'pairing', 'starting'].includes(phase.value))
 const device = shallowRef<DesktopDevice>()
+const updateNotice = ref<InstanceType<typeof DesktopUpdateNotice>>()
 const tracked = shallowRef<{tenant:string; item:DesktopDevice}>()
 const grants = ref<DesktopGrants>()
 const manual = computed(() => '#/team?' + new URLSearchParams({ tenant: tenant.value, entry: 'device', from: 'setup' }))
@@ -230,7 +231,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <DesktopUpdateNotice v-if="tracked" :key="tracked.tenant + tracked.item.id" :tenant="tracked.tenant"
+  <DesktopUpdateNotice ref="updateNotice" v-if="tracked" :key="tracked.tenant + tracked.item.id" :tenant="tracked.tenant"
     :matched="tracked.item" :visible="phase === 'hidden'" @refreshed="item => { if (phase === 'done') device = item }"/>
   <aside v-if="phase !== 'hidden'" v-show="phase !== 'done' || !quietAccounts" class="welcome ux-surface tf-form" aria-label="连接本机桌面助手">
     <header>
@@ -238,7 +239,8 @@ onBeforeUnmount(() => {
       <h2 class="ux-section-title" aria-live="polite">{{ title[phase] }}</h2>
       <button aria-label="关闭连接提示" title="关闭连接提示" @click="dismiss"><X :size="17"/></button>
     </header>
-    <DesktopUpdateStatus v-if="phase === 'done' && device" :device="device"/>
+    <DesktopUpdateStatus v-if="phase === 'done' && device" :key="device.id" :tenant="tenant" :device="device"
+      @refresh="updateNotice?.refresh()"/>
     <DesktopAccounts v-if="phase === 'done' && device" :key="device.id" :tenant="tenant" :device="device"
       :quiet="quietAccounts" @reveal="quietAccounts = false" @finish="hide"/>
     <template v-else>

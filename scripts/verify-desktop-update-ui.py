@@ -38,6 +38,7 @@ def verify(browser, port, args, passwords, target):
     user = api["Client"](port).login("organizer", passwords[0])
     path = "/api/teamops/" + tenant + "/devices"
     peer = api["desktop"](port, user, path)
+    peer.headers["X-Databuddy-Update-Check"] = "1"
     assert peer.call("/update", dict(target="windows-amd64"))["sha256"] == target
     peer.call("/claim", dict(mode="LOGIN"))
     errors = []
@@ -56,12 +57,29 @@ def verify(browser, port, args, passwords, target):
         expect(status).to_contain_text(text)
         assert target not in status.inner_text()
 
+    def check(label):
+        button = status.get_by_role("button", name=label, exact=True)
+        expect(button).to_be_enabled(timeout=12000)
+        button.click()
+        expect(status).to_contain_text("等待本机响应")
+        expect(status.get_by_role("button")).to_be_disabled()
+        queued = peer.call("/claim", dict(mode="LOGIN"))["updateCheck"]
+        assert queued and peer.call("/claim", dict(mode="LOGIN"))["updateCheck"] == queued
+        report("CHECKING", "正在检查更新")
+        assert not peer.call("/claim", dict(mode="LOGIN")).get("updateCheck")
+        expect(status.get_by_role("button")).to_be_disabled()
+        return queued
+
+    expect(status.get_by_role("button")).to_be_disabled()
+    report("STARTED", "自动更新已开启")
+    first = check("立即检查更新")
     report("DOWNLOADING", "正在下载更新", progress=46)
     expect(status.get_by_role("progressbar")).to_have_attribute("value", "46")
     for width in (1280, 360):
         page.set_viewport_size(dict(width=width, height=820))
         assert status.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
     report("VERIFY_FAILED", "校验失败")
+    assert check("重试更新") != first
     report("PREPARING", "正在准备更新", target=target)
     report("WAITING", "等待任务结束", version="1.1", target=target)
     expect(status).to_contain_text("1.0 → 1.1")
@@ -78,7 +96,7 @@ def verify(browser, port, args, passwords, target):
     report("CURRENT", "已是最新版本", version="1.1", installed=target)
     expect(status).to_contain_text("上次更新成功")
     assert not errors and not user.call(path)["jobs"]
-    print("PASS scoped status, download progress, failure, idle wait, restart receipt, last success and narrow layout")
+    print("PASS immediate check, manual retry, scoped status, download progress, failure, idle wait, restart receipt, last success and narrow layout")
 
 
 def main():

@@ -36,6 +36,10 @@ alter table team_device add column if not exists runtime_mode varchar(8) default
     check (runtime_mode in ('MANUAL','LOGIN'));
 -- Last update phase and last confirmed activation. No credentials, URLs or installer output.
 alter table team_device add column if not exists update_status text;
+-- One short-lived user request per device. The id is a deduplication token, never an installer or a command.
+alter table team_device add column if not exists update_check_supported boolean default false not null;
+alter table team_device add column if not exists update_check_id varchar(36);
+alter table team_device add column if not exists update_check_at timestamp with time zone;
 create index if not exists team_device_owner on team_device(tenant_id,username,state);
 create table if not exists team_device_job (
     id varchar(36) primary key,

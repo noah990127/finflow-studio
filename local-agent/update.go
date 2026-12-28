@@ -79,9 +79,37 @@ func (a *API) downloadTo(ctx context.Context, u updateInfo, path string, written
 
 // Owned by the claim loop only. It is the sole party allowed to yield the
 // device lock. Downloads and the installer never cancel an in-flight command.
+// Explicit retries still fetch the current release and check its signature and version.
+func deferDownload(attempt, digest string, manual bool) bool {
+	if manual {
+		return false
+	}
+	last, err := readLimited(attempt, 64)
+	if err != nil || string(last) != digest {
+		return false
+	}
+	info, err := os.Stat(attempt)
+	return err == nil && time.Since(info.ModTime()) < 4*time.Hour
+}
+
 type updateQueue struct {
-	offers <-chan string
-	dir    string
+	checks    chan struct{}
+	lastCheck string
+	offers    <-chan string
+	dir       string
+}
+
+// A busy updater has no receiver. The server repeats unacknowledged ids on
+// subsequent claims. Never queue a second download or block normal jobs.
+func (q *updateQueue) request(id string) {
+	if q.checks == nil || q.lastCheck == id || !uuid.MatchString(id) {
+		return
+	}
+	select {
+	case q.checks <- struct{}{}:
+		q.lastCheck = id
+	default:
+	}
 }
 
 func (q *updateQueue) handoff(ctx context.Context, b *browserChild) bool {

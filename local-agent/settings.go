@@ -62,6 +62,35 @@ func (s store) status() error {
 	return nil
 }
 
+func (s store) checkUpdate(ctx context.Context) error {
+	d, err := s.load()
+	if err != nil {
+		return err
+	}
+	if !d.Enterprise || !d.Unified || !releasePattern.MatchString(updateStamp) || d.Server != studioOrigin {
+		return errors.New("请使用公司发布的标准版桌面助手")
+	}
+	if !d.Approved || !d.AutoStart || !s.running() {
+		return errors.New("请先在工作台授权本机，开启登录自启并恢复后台运行")
+	}
+	api, err := newAPI(d, false)
+	if err != nil {
+		return err
+	}
+	var reply struct{ Accepted bool }
+	if err = api.post(ctx, "/update/check", map[string]bool{"confirmed": true}, &reply); err != nil {
+		if err == errRefused {
+			return errors.New("请在工作台查看助手连接与更新状态，稍后重试")
+		}
+		return err
+	}
+	if !reply.Accepted {
+		return errProtocol
+	}
+	fmt.Println("已请求后台助手检查更新。请在工作台的桌面助手中查看进度和结果。")
+	return nil
+}
+
 func (s store) settings(ctx context.Context) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("请在终端中打开助手设置")
@@ -71,6 +100,9 @@ func (s store) settings(ctx context.Context) error {
 	}
 	fmt.Println("\n1 恢复后台运行   2 暂停至下次登录")
 	fmt.Println("3 开启登录自启   4 停止并关闭自启   5 清除本机配对")
+	if releasePattern.MatchString(updateStamp) {
+		fmt.Println("6 立即检查更新 / 重试更新")
+	}
 	fmt.Print("输入序号，直接回车退出：")
 	input := bufio.NewReader(os.Stdin)
 	answer, err := readPrompt(ctx, input)
@@ -88,6 +120,8 @@ func (s store) settings(ctx context.Context) error {
 		return s.manage(ctx, "enable")
 	case "4":
 		return s.manage(ctx, "disable")
+	case "6":
+		return s.checkUpdate(ctx)
 	case "5":
 		fmt.Print("停止助手、移除登录项并清除本机凭据。输入 YES 确认：")
 		if err := readApproval(ctx, input); err != nil {

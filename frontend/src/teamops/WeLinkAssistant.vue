@@ -127,7 +127,7 @@ async function load() {
   } finally {
     if (marker === generation) {
       loading.value = false
-      const watching = update.value?.updating || pairing.value || waiting.value.length || state.value?.jobs.some(pending) || device.value?.online === false
+      const watching = update.value?.updating || device.value?.updateControl === 'COOLDOWN' || pairing.value || waiting.value.length || state.value?.jobs.some(pending) || device.value?.online === false
       if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, watching ? 3000 : 12000)
     }
   }
@@ -328,7 +328,7 @@ async function addDevice() {
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
-            <DesktopUpdateStatus v-if="device.grants" :device="device"/>
+            <DesktopUpdateStatus v-if="device.grants" :key="device.id" :tenant="tenant" :device="device" @refresh="load"/>
             <DevicePermissions v-if="device.grants" :key="device.id + device.grants.version" :device="device" :grants="device.grants"
               @save="savePermissions(device, $event)"/>
             <p v-if="device.grants && !device.grants.meetings" class="ux-caption">本机会议读取未开启。</p>

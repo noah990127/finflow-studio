@@ -14,6 +14,7 @@ export type DesktopUpdate = {
 }
 export type DesktopDevice = {
   update?: DesktopUpdate | null
+  updateControl?: 'PENDING' | 'BUSY' | 'COOLDOWN' | 'READY' | 'EXPIRED' | null
   grants?: DesktopGrants | null
   available?: Operation[]
   meetingSource?: MeetingSourceMode | 'UNKNOWN'

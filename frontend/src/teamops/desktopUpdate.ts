@@ -40,15 +40,36 @@ export function updateView(device: DesktopDevice, now = Date.now()) {
   } else if (status && device.online && device.runtimeMode === 'MANUAL' && phase !== 'MANUAL') {
     [label, tone, detail] = phases.MANUAL
   }
-  const progress = tone === 'active' && phase === 'DOWNLOADING' && Number.isInteger(status?.progress)
+  const eligible = !!status && device.online && device.runtimeMode === 'LOGIN' &&
+    phase !== 'MANUAL' && phase !== 'SETUP_REQUIRED'
+  const control = eligible ? device.updateControl : null
+  const pending = control === 'PENDING'
+  const expired = control === 'EXPIRED'
+  if (pending) {
+    label = '已请求检查，等待本机响应'
+    detail = '助手收到请求后会自动检查，无需重复点击。'
+    tone = 'active'
+  } else if (expired) {
+    label = '未收到助手响应'
+    detail = '请确认所选电脑的助手正在后台运行，然后重试。'
+    tone = 'warning'
+  }
+  const retry = expired || ['CHECK_FAILED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
+    'INSTALL_FAILED', 'DEFERRED', 'RETAINED', 'INCOMPATIBLE'].includes(phase)
+  const action = retry ? '重试更新' : '立即检查更新'
+  const enabled = (control === 'READY' || expired) && tone !== 'active'
+  const hint = eligible && !control ? '等待助手连接。旧版需先自动升级一次，或安装新版企业标准版。'
+    : control === 'COOLDOWN' ? '请稍等几秒再试。' : ''
+  const progress = !pending && tone === 'active' && phase === 'DOWNLOADING' && Number.isInteger(status?.progress)
     ? Math.max(0, Math.min(99, status!.progress!)) : null
   const updating = tone === 'active'
   const recentSuccess = status?.updatedAt && status.updatedVersion === status.version &&
     now - Date.parse(status.updatedAt) < 12 * 3600000
-  const notice = updating && phase !== 'CHECKING' ? 'active' :
+  const notice = updating && (pending || phase !== 'CHECKING') ? 'active' :
+    expired ? 'failure' :
     tone === 'warning' && !old ? 'failure' : recentSuccess && !old && device.online &&
       (phase === 'UPDATED' || phase === 'CURRENT' || phase === 'STARTED') ? 'success' : ''
-  return { label, tone, detail, progress, updating, notice, switching }
+  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry }
 }
 
 function labelFor(phase: string) {

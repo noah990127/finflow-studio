@@ -46,3 +46,28 @@ test('offline and stale data must not look like live progress', () => {
     assert.ok(view(phase).detail)
   }
 })
+
+test('immediate checks require a live, eligible desktop and explicit server capability', () => {
+  const ready = { updateControl:'READY' }
+  assert.equal(view('CURRENT',{},ready).action,'立即检查更新')
+  assert.equal(view('STARTED',{},ready).enabled,true)
+  for (const state of [{}, {...ready,online:false}, {...ready,state:'REVOKED'}, {...ready,runtimeMode:'MANUAL'},
+    {updateControl:'BUSY'}, {updateControl:'COOLDOWN'}]) {
+    assert.equal(view('CURRENT',{},state).enabled,false)
+  }
+  for (const phase of ['CHECKING','DOWNLOADING','WAITING','INSTALLING','MANUAL','SETUP_REQUIRED']) {
+    assert.equal(view(phase,{},ready).enabled,false)
+  }
+  const pending = view('DOWNLOAD_FAILED',{}, {updateControl:'PENDING'})
+  assert.equal(pending.enabled,false)
+  assert.equal(pending.updating,true)
+  assert.equal(pending.label,'已请求检查，等待本机响应')
+  const expired = view('CURRENT',{}, {updateControl:'EXPIRED'})
+  assert.equal(expired.enabled,true)
+  assert.equal(expired.action,'重试更新')
+  assert.equal(expired.notice,'failure')
+  for (const phase of ['CHECK_FAILED','DOWNLOAD_FAILED','VERIFY_FAILED','INSTALL_FAILED','RETAINED','INCOMPATIBLE','DEFERRED']) {
+    assert.equal(view(phase,{},ready).action,'重试更新')
+    assert.equal(view(phase,{},ready).enabled,true)
+  }
+})

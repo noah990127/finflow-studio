@@ -213,3 +213,64 @@ func TestUpdateReportsStayOnPairedEndpointAndCannotBlockUpgrade(t *testing.T) {
 		t.Fatal("wrong target")
 	}
 }
+
+func TestManualUpdateWakeAndBackoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	q := updateQueue{checks: make(chan struct{})}
+	id := "529db92c-5485-47ef-ac8d-e069be5f38ee"
+	q.request(id) // busy, no receiver
+	q.request("https://example.invalid")
+	if q.lastCheck != "" {
+		t.Fatal("lost retry or accepted malformed id")
+	}
+	woke := make(chan bool, 1)
+	go func() { woke <- wait(ctx, 6*time.Hour, q.checks) }()
+	for q.lastCheck == "" && ctx.Err() == nil {
+		q.request(id)
+		time.Sleep(time.Millisecond)
+	}
+	if !<-woke {
+		t.Fatal("manual request failed to wake updater")
+	}
+	q.checks = make(chan struct{}, 1)
+	q.request(id)
+	q.request("invalid")
+	if len(q.checks) != 0 || wait(ctx, time.Millisecond, q.checks) {
+		t.Fatal("duplicate or timer triggered manual check")
+	}
+	attempt := filepath.Join(t.TempDir(), "last-update-attempt")
+	digest := strings.Repeat("a", 64)
+	if err := os.WriteFile(attempt, []byte(digest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !deferDownload(attempt, digest, false) || deferDownload(attempt, digest, true) || deferDownload(attempt, strings.Repeat("b", 64), false) {
+		t.Fatal("automatic rollback guard or explicit retry broken")
+	}
+}
+
+func TestUpdateCapabilityOnlyOnEligibleClaims(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Databuddy-Update-Check") == "1" {
+			if r.URL.Path != apiPath+"/claim" {
+				t.Error("capability on non-claim")
+			}
+			fmt.Fprint(w, `{"state":"ACTIVE","updateCheck":"529db92c-5485-47ef-ac8d-e069be5f38ee","job":{"kind":"MINUTES"}}`)
+		} else {
+			fmt.Fprint(w, "{}")
+		}
+	}))
+	defer server.Close()
+	api := API{base: server.URL + apiPath, client: server.Client()}
+	var next claim
+	if api.post(t.Context(), "/claim", nil, &next) != nil || next.UpdateCheck != "" {
+		t.Fatal("unsupported client")
+	}
+	api.updateChecks = true
+	if api.post(t.Context(), "/claim", nil, &next) != nil || !uuid.MatchString(next.UpdateCheck) || next.Job == nil || next.Job.Kind != "MINUTES" {
+		t.Fatal("claim lost update check or normal job")
+	}
+	if api.post(t.Context(), "/update/check", nil, &next) != nil {
+		t.Fatal("request failed")
+	}
+}

@@ -46,6 +46,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
     @Autowired ObjectMapper json;
     @Autowired SessionTokenService tokens;
     @Autowired TeamDevices devices;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate db;
     @Autowired TransactionTemplate transactions;
 
     @DynamicPropertySource
@@ -134,6 +135,78 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         post(path+"/"+id+"/approve", Map.of("confirmed",true,"fingerprint",paired.get("fingerprint"),
                 "grants",new TeamDevices.Grants(true,false,false,0)));
         assertThat(panel(path+"/summary").at("/0/state").asString()).isEqualTo("ACTIVE");
+    }
+
+    private JsonNode updateClaim(String auth) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/claim"))
+                .header("Content-Type","application/json").header("Authorization",auth)
+                .header("X-Databuddy-Update-Check","1")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"mode\":\"LOGIN\"}")).build();
+        var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body());
+    }
+
+    @Test void manualChecksRequireMatchingActiveDesktopAndCoalesceUntilAcknowledged() throws Exception {
+        var tenant=post("/api/teamops/tenants",new TeamOrgService.CreateTenant("手动升级","manual-update",true)).get("id").asString();
+        var path="/api/teamops/"+tenant+"/devices";
+        var code=post(path+"/pairing",Map.of("confirmed",true,"meetingSource","CLI")).get("code").asString();
+        var secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"测试电脑",secret,
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        var id=paired.get("deviceId").asString();
+        var auth="Bearer "+id+"."+secret;
+        var fingerprint=paired.get("fingerprint").asString();
+        String local="{\"confirmed\":true}";
+        devicePost("update/check",auth,local,403);
+        post(path+"/"+id+"/approve",Map.of("confirmed",true,"fingerprint",fingerprint,
+                "grants",new TeamDevices.Grants(true,false,false,0)));
+        var base=path+"/"+id+"/update/check";
+        var confirm=Map.of("fingerprint",fingerprint,"confirmed",true);
+        var report=Map.of("phase","STARTED","version","1.2","installed","a".repeat(64));
+        devicePost("claim",auth,"{\"mode\":\"LOGIN\"}",200);
+        devicePost("update/status",auth,json.writeValueAsString(report),200);
+        devicePost("update/check",auth,local,400);
+        assertThat(updateClaim(auth).hasNonNull("updateCheck")).isFalse();
+        assertThat(panel(path+"/summary").at("/0/updateControl").asString()).isEqualTo("READY");
+        try (var actor=ActorContext.bind("default")) {
+            assertThrows(com.finflow.studio.auth.AccessDeniedException.class,()->devices.requestUpdate(tenant,id,"wrong"));
+            assertThrows(com.finflow.studio.auth.AccessDeniedException.class,()->devices.requestUpdate("other",id,fingerprint));
+        }
+        devicePost("update/check",auth,"{\"confirmed\":true,\"url\":\"other\"}",401);
+        var listener=new Listener();
+        var socket=open(auth,listener);
+        assertThat(post(base,confirm).get("accepted").asBoolean()).isTrue();
+        assertThat(listener.events.poll(5,SECONDS)).isEqualTo("wake");
+        post(base,confirm);
+        var first=updateClaim(auth);
+        assertThat(first.get("job").isNull()).isTrue();
+        String ticket=first.get("updateCheck").asString();
+        assertThat(ticket).matches("[a-f0-9-]{36}");
+        assertThat(updateClaim(auth).get("updateCheck").asString()).isEqualTo(ticket);
+        var summary=panel(path+"/summary");
+        assertThat(summary.at("/0/updateControl").asString()).isEqualTo("PENDING");
+        assertThat(summary.toString()).doesNotContain(ticket);
+        devicePost("update/status",auth,json.writeValueAsString(Map.of("phase","CHECKING","version","1.2",
+                "installed","a".repeat(64))),200);
+        assertThat(updateClaim(auth).hasNonNull("updateCheck")).isFalse();
+        assertThat(panel(path+"/summary").at("/0/updateControl").asString()).isEqualTo("BUSY");
+        devicePost("update/check",auth,local,400);
+        devicePost("update/status",auth,json.writeValueAsString(Map.of("phase","DOWNLOAD_FAILED","version","1.2",
+                "installed","a".repeat(64))),200);
+        db.update("update team_device set update_check_at=? where id=?",new java.sql.Timestamp(0),id);
+        devicePost("update/check",auth,local,200);
+        assertThat(updateClaim(auth).get("updateCheck").asString()).isNotEqualTo(ticket);
+        db.update("update team_device set update_check_at=? where id=?",new java.sql.Timestamp(0),id);
+        assertThat(updateClaim(auth).hasNonNull("updateCheck")).isFalse();
+        assertThat(panel(path+"/summary").at("/0/updateControl").asString()).isEqualTo("EXPIRED");
+        post(base,confirm);
+        devicePost("status",auth,"{\"mode\":\"STOPPED\"}",200);
+        devicePost("update/check",auth,local,400);
+        assertThat(updateClaim(auth).hasNonNull("updateCheck")).isFalse();
+        post(path+"/"+id+"/revoke",Map.of("confirmed",true));
+        devicePost("update/check",auth,local,401);
+        socket.abort();
     }
 
     @Test void updatesArePrivateAndRequireMatchingRestartBeforeReportingSuccess() throws Exception {

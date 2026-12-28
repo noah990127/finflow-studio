@@ -40,7 +40,9 @@ class TeamDeviceQueue {
     record Lease(String id,String kind,String lease,Map<String,String> input) {}
     record Claim(String state,Lease job,
             @JsonInclude(JsonInclude.Include.NON_NULL)
-            Grants grants) {}
+            Grants grants, @JsonInclude(JsonInclude.Include.NON_NULL) String updateCheck) {
+        Claim(String state,Lease job,Grants grants) { this(state,job,grants,null); }
+    }
     record Work(String id,String kind,String state,String lease,Instant leaseUntil,Instant expiresAt,String project,
                 String unit,int projectVersion,String payload,String target,String resultHash,String ruleId,int ruleVersion) {
         boolean automatic() { return ruleId!=null; }
@@ -270,12 +272,22 @@ class TeamDeviceQueue {
 
     @Transactional
     public Claim claim(String authorization,boolean login) {
+        return claim(authorization,login,false);
+    }
+
+    @Transactional
+    public Claim claim(String authorization,boolean login,boolean checkSupported) {
         var d=devices.authenticate(authorization,true);
         var now=Instant.now();
-        db.update("update team_device set last_seen=?,runtime_mode=? where id=?",time(now),login?"LOGIN":"MANUAL",d.id());
+        boolean enabled=login && checkSupported && d.active() && d.grants()!=null;
+        String update=enabled?d.updateCheck().pending(now):null;
+        db.update("""
+                update team_device set last_seen=?,runtime_mode=?,update_check_supported=?,
+                    update_check_id=case when ? then update_check_id else null end where id=?
+                """,time(now),login?"LOGIN":"MANUAL",enabled,enabled,d.id());
         if (!d.active()) return new Claim("PENDING",null,null);
         recover(now,d.id());
-        var idle=new Claim("ACTIVE",null,d.grants());
+        var idle=new Claim("ACTIVE",null,d.grants(),update);
         var rows=db.query("""
                 select * from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
                 order by case when state='RUNNING' then 0 else 1 end,created_at,id limit 12 for update
@@ -303,7 +315,7 @@ class TeamDeviceQueue {
                         update team_device_job set state='RUNNING',attempts=attempts+1,lease=?,lease_until=?,
                           payload=case when kind='SEND' then '{}' else payload end where id=?
                         """,lease,time(now.plusSeconds(180)),w.id());
-                return new Claim("ACTIVE",new Lease(w.id(),w.kind(),lease,input),d.grants());
+                return new Claim("ACTIVE",new Lease(w.id(),w.kind(),lease,input),d.grants(),update);
             }
         }
         return idle;

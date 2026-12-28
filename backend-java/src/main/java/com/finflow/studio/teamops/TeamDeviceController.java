@@ -69,6 +69,14 @@ class TeamDeviceController {
         devices.permissions(tenant,id,body.fingerprint(),body.grants());
         return Map.of("ok",true);
     }
+    @PostMapping(value="/{id}/update/check",consumes="application/json")
+    Map<String,Boolean> checkUpdate(@PathVariable String tenant,@PathVariable String id,@RequestBody Map<String,Object> body) {
+        check(body.keySet().equals(java.util.Set.of("confirmed","fingerprint")) && body.get("fingerprint") instanceof String,
+                "请重新核对设备");
+        confirmed(Boolean.TRUE.equals(body.get("confirmed")));
+        devices.requestUpdate(tenant,id,(String)body.get("fingerprint"));
+        return Map.of("accepted",true);
+    }
     @PostMapping(value="/{id}/revoke",consumes="application/json")
     Map<String,Boolean> revoke(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval body) {
         confirmed(body.confirmed());
@@ -172,6 +180,12 @@ class TeamDeviceTransport {
         var auth=bearer(request);
         return Map.of("state",devices.status(auth,requestedMode(request,"STOPPED")));
     }
+    @PostMapping("/update/check")
+    Map<String,Boolean> localCheck(HttpServletRequest request) {
+        if (!Map.of("confirmed",true).equals(read(request,Map.class,128))) throw invalid();
+        devices.requestLocalUpdate(bearer(request));
+        return Map.of("accepted",true);
+    }
     @PostMapping("/update/status")
     Map<String,Boolean> updateStatus(HttpServletRequest request) {
         devices.reportUpdate(bearer(request),read(request,Map.class,512),packages.publishedDigest());
@@ -189,7 +203,7 @@ class TeamDeviceTransport {
     @PostMapping("/claim")
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {
         var auth=bearer(request);
-        var ordinary=jobs.claim(auth,requestedMode(request,"LOGIN"));
+        var ordinary=jobs.claim(auth,requestedMode(request,"LOGIN"),"1".equals(request.getHeader("X-Databuddy-Update-Check")));
         if (ordinary.job()==null && "ACTIVE".equals(ordinary.state()) &&
                 "1".equals(request.getHeader("X-Databuddy-Minutes"))) return research.minutes(auth,ordinary);
         return ordinary;

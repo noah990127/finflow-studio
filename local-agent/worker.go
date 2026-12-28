@@ -74,6 +74,16 @@ func (w *worker) run(parent context.Context) error {
 		if next.State == "ACTIVE" && !updaterStarted {
 			updates = startUpdater(ctx, w)
 			updaterStarted = true
+			claims.updateChecks = updates.checks != nil
+			if claims.updateChecks {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+		}
+		if next.State == "ACTIVE" {
+			updates.request(next.UpdateCheck)
 		}
 		if w.d.Unified && next.State == "ACTIVE" {
 			if next.Grants == nil {

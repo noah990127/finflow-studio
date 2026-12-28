@@ -38,19 +38,23 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 		return updateQueue{}
 	}
 	offers := make(chan string, 1)
-	go w.api.pollUpdates(ctx, offers, dir, exe, string(sum))
-	return updateQueue{offers: offers}
+	checks := make(chan struct{})
+	go w.api.pollUpdates(ctx, offers, checks, dir, exe, string(sum))
+	return updateQueue{offers: offers, checks: checks}
 }
 
 // Jitter both login and periodic checks to spread downloads across a fleet.
 // A failed poll is independent of the normal queue and device heartbeat.
-func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, installed string) {
+func (a *API) pollUpdates(ctx context.Context, offers chan string, checks <-chan struct{}, dir, exe, installed string) {
 	r := updateReporter{a, installed}
 	r.status(ctx, "STARTED")
 	delay := time.Minute + rand.N(4*time.Minute)
 	ignored := ""
 	for {
-		wait(ctx, delay, nil)
+		manual := wait(ctx, delay, checks)
+		if manual {
+			ignored = ""
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -63,7 +67,7 @@ func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, ins
 			r.status(ctx, phase)
 			continue
 		}
-		if r.stageUpdate(ctx, offers, dir, exe, next) {
+		if r.stageUpdate(ctx, offers, dir, exe, next, manual) {
 			ignored = next.SHA256
 		}
 	}
@@ -93,7 +97,7 @@ func cleanupUpdates(dir string) {
 
 // Return true only for an authenticated but incompatible release. Keep
 // retrying transient failures, including a busy desktop and a failed self-test.
-func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir, exe string, next updateInfo) bool {
+func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir, exe string, next updateInfo, manual bool) bool {
 	outcome := "INSTALL_FAILED"
 	defer func() {
 		if ctx.Err() == nil && outcome != "" {
@@ -110,11 +114,9 @@ func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir
 	// Limit repeated full downloads if an upgrade rolls back and restarts
 	// the previous helper. A different signed release is immediately eligible.
 	attempt := filepath.Join(dir, "last-update-attempt")
-	if last, err := readLimited(attempt, 64); err == nil && string(last) == next.SHA256 {
-		if info, err := os.Stat(attempt); err == nil && time.Since(info.ModTime()) < 4*time.Hour {
-			outcome = "DEFERRED"
-			return false
-		}
+	if deferDownload(attempt, next.SHA256, manual) {
+		outcome = "DEFERRED"
+		return false
 	}
 	if r.download(ctx, next, path) != nil {
 		outcome = "DOWNLOAD_FAILED"

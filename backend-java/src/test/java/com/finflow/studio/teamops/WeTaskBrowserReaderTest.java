@@ -62,7 +62,8 @@ class WeTaskBrowserReaderTest {
 
     private TeamDevices.Device device(String id,int version) {
         return new TeamDevices.Device(id,new TeamDevices.Owner("org","alice",1,1),"ACTIVE","hash",
-                List.of(),List.of(),Instant.now().plusSeconds(300),"EXPORT",new TeamDevices.Grants(false,false,true,version));
+                List.of(),List.of(),Instant.now().plusSeconds(300),"EXPORT",new TeamDevices.Grants(false,false,true,version),
+                new TeamDeviceCheck(false,null,null));
     }
 
     private Map<String,Object> answer(String session) {

@@ -31,7 +31,7 @@
 | Windows ZIP 版 | 双击 **Start.cmd** | 双击 **Settings.cmd** |
 | macOS、Linux | 在解压目录运行 `./Start.sh` | 在解压目录运行 `./local-agent settings` |
 
-**查看更新进度**。在工作台打开「桌面助手」并选择本机，可核对当前版本、下载进度、等待原因和上次升级成功时间。已开启登录自启的企业版会在空闲时自动升级。看到「正在安装并重启」时请等待重新连接。旧版未上报时，可在本机设置核对版本。详见[后台升级说明](teamops-desktop-update.md#在工作台查看升级进度)。
+**检查更新**。在工作台打开「桌面助手」并选择本机，可核对当前版本、下载进度、等待原因和上次升级成功时间。点击「立即检查更新」可提前检查，失败后点击「重试更新」。也可在 Windows 开始菜单的「Databuddy 助手设置」输入 6。旧版需先自动升级一次或覆盖安装新版企业标准版。已开启登录自启的企业版会在空闲时自动升级。看到「正在安装并重启」时请等待重新连接。旧版未上报时，可在本机设置核对版本。详见[后台升级说明](teamops-desktop-update.md#在工作台查看升级进度)。
 
 **手动升级标准版**时先结束在途任务，再运行新版安装程序，无需先卸载。安装自检未通过会保留现有版本。升级后，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
 
@@ -108,7 +108,7 @@ Windows 安装版打开开始菜单「Databuddy 助手设置」。其他版本�
 
 - **Windows x64 标准版**内置 Python、Playwright 和独立 Chromium。企业签名、受管适配器和空闲更新按[企业发行流程](enterprise-desktop-release.md)办理。通用 EXE 使用[标准版构建说明](windows-desktop-release.md)，每次在独立目录生成一个安装包及 `SHA256SUMS`。
 - **仅 ZIP 版**使用 `python3 scripts/package-teamops-device.py --studio "$STUDIO_ORIGIN"` 构建，地址为不带路径的 HTTPS 源。在目标电脑预装受信的 Python 3.12 和受管浏览器，并配置企业 CA 和用户模型。建议 IT 将 `DATABUDDY_DESKTOP_PYTHON` 设为已装好 `desktop-browser-requirements.txt` 的专用 Python 绝对路径。未设置时安装程序通过系统 Python 3.12 创建用户虚拟环境，经 pip 安装二进制依赖。内网需预设受控 wheel 源或离线目录，禁止访问未批准的包源。
-- **先核对发行目录，再升级服务端并分发新版助手**。如仍使用旧双包清单，请先按[历史发行目录处理](enterprise-desktop-release.md#历史发行目录处理)准备新渠道。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready` 和 `series/checked`。保留 `X-Databuddy-Series` 版本头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
+- **先核对发行目录，再升级服务端并分发新版助手**。如仍使用旧双包清单，请先按[历史发行目录处理](enterprise-desktop-release.md#历史发行目录处理)准备新渠道。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready`、`series/checked`、`update`、`update/status` 和 `update/check`。保留 `X-Databuddy-Series` 与 `X-Databuddy-Update-Check` 请求头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
 - **预装本机 CLI**。先按[本机连接器说明](../local-agent/CONNECTOR.md)部署已批准的原生程序。为每个系统用户单独准备 `welink-cli.json`，放在上表默认路径的 `exports` 上一级。Windows 例如 `%APPDATA%\Databuddy\local-agent\welink-cli.json`。限制 Windows 目录及文件的访问控制。Unix 下由该用户持有，目录权限 0700、文件权限 0600。配置 `expectedAccount`、`executable`、`commands.IDENTITY`、`LIST` 和 `IMPORT`，按审批选配 `SEND` 与 `targets`。账号由适配器在配对前和每次调用时核验，启动时显示的是预期值。登录凭据由本机受信程序管理，禁止写入配置、参数和发行包。
 - 首次启动优先校验个人配置目录里的 `welink-cli.json`。文件存在但校验不通过时停止配对。未预装时才建立专用导出目录及 `welink.json`，此模式只能用文件夹配对码。不会从解压目录或当前工作目录自动寻找配置。已经配对的设备固定使用原文件及其摘要。更换数据源必须先在网页撤销旧设备、在电脑上执行 `forget` 后重新配对。
 - 如需自定义目录或证书，可使用独立文件并手动配对。示例命令为 `./local-agent pair --server https://team.example.com --name Office --config /absolute/path/welink.json --ca /absolute/path/root.pem`，系统已信任时省略 `--ca`。先核对组织、账号、设备指纹及权限并在网页确认。手动执行 `./local-agent run` 即表示同意本机连接，只在前台运行，不会开启登录自启。更改配置或配对时指定的证书需撤销后重新配对。

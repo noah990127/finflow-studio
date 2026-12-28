@@ -42,7 +42,7 @@ watch(event, value => {
 
 function schedule() {
   if (document.hidden) return
-  const active = device.value && updateView(device.value).updating
+  const active = device.value && (updateView(device.value).updating || device.value.updateControl === 'COOLDOWN')
   timer = setTimeout(refresh, active ? 3500 : 55000 + Math.random() * 15000)
 }
 async function refresh() {
@@ -62,6 +62,7 @@ async function refresh() {
   }
   schedule()
 }
+defineExpose({ refresh })
 onMounted(() => {
   document.addEventListener('visibilitychange', refresh)
   schedule()
@@ -79,7 +80,7 @@ onBeforeUnmount(() => {
     <header>桌面助手 · {{ device.name }}
       <button type="button" aria-label="关闭更新提示" @click="dismiss"><X :size="16"/></button>
     </header>
-    <DesktopUpdateStatus :device="device" compact/>
+    <DesktopUpdateStatus :tenant="tenant" :device="device" compact @refresh="refresh"/>
   </aside>
 </template>
 

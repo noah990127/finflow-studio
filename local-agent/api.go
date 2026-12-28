@@ -44,9 +44,10 @@ type permissions struct {
 }
 
 type claim struct {
-	Grants *permissions `json:"grants"`
-	State  string       `json:"state"`
-	Job    *job         `json:"job"`
+	UpdateCheck string       `json:"updateCheck"`
+	Grants      *permissions `json:"grants"`
+	State       string       `json:"state"`
+	Job         *job         `json:"job"`
 }
 
 type receipt struct {
@@ -57,10 +58,11 @@ type receipt struct {
 }
 
 type API struct {
-	client  *http.Client
-	base    string
-	auth    string
-	minutes bool
+	client       *http.Client
+	base         string
+	auth         string
+	minutes      bool
+	updateChecks bool
 }
 
 func newAPI(d *device, allowLoopback bool) (*API, error) {
@@ -106,6 +108,9 @@ func (a *API) post(ctx context.Context, path string, payload, response any) erro
 		return errServer
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if path == "/claim" && a.updateChecks {
+		req.Header.Set("X-Databuddy-Update-Check", "1")
+	}
 	if path == "/claim" && a.minutes {
 		req.Header.Set("X-Databuddy-Minutes", "1")
 	}
@@ -152,10 +157,14 @@ func (b *backoff) next() time.Duration {
 	return b.delay/2 + rand.N(b.delay/2)
 }
 
-func wait(ctx context.Context, d time.Duration, wake <-chan struct{}) {
+func wait(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 	case <-wake:
-	case <-time.After(d):
+		return true
+	case <-timer.C:
 	}
+	return false
 }

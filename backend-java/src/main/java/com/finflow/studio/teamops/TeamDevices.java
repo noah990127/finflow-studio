@@ -42,10 +42,10 @@ public class TeamDevices {
     public record Paired(String deviceId, String fingerprint, String actor, String tenantName) {}
     record Summary(String id, String name, String state, String fingerprint, List<String> capabilities,
                    List<String> targets, boolean online, String runtimeMode, Instant lastSeenAt, Instant createdAt, Instant expiresAt,
-                   String meetingSource, Grants grants, List<String> available, TeamDeviceUpdate.View update) {}
+                   String meetingSource, Grants grants, List<String> available, TeamDeviceUpdate.View update, String updateControl) {}
     record Owner(String tenant, String actor, int member, int session) {}
     record Device(String id, Owner owner, String state, String digest, List<String> capabilities,
-                  List<String> targets, Instant expiresAt, String meetingSource, Grants grants) {
+                  List<String> targets, Instant expiresAt, String meetingSource, Grants grants, TeamDeviceCheck updateCheck) {
         List<String> allowed() {
             return grants==null ? capabilities : capabilities.stream()
                     .filter(k -> "SEND".equals(k) ? grants.send() : grants.meetings()).toList();
@@ -97,7 +97,7 @@ public class TeamDevices {
                 List.of(json.readValue(row.getString("targets"),String[].class)),row.getTimestamp("expires_at").toInstant(),
                 row.getString("meeting_source"),row.getString("browser_hash")==null ? null :
                 new Grants(row.getBoolean("meeting_enabled"),row.getBoolean("send_enabled"),
-                        row.getBoolean("browser_enabled"),row.getInt("grant_version")));
+                        row.getBoolean("browser_enabled"),row.getInt("grant_version")),TeamDeviceCheck.read(row));
     }
     private Optional<Owner> identity(String tenant, String actor) {
         if (!accounts.allowsEmployee(actor)) return Optional.empty();
@@ -208,12 +208,15 @@ public class TeamDevices {
             boolean removed="REVOKED".equals(state);
             String mode=r.getString("runtime_mode");
             boolean online=!removed && mode!=null && seen!=null && seen.toInstant().isAfter(Instant.now().minusSeconds(60));
+            var report="ACTIVE".equals(state) && r.getString("update_status")!=null ?
+                    json.readValue(r.getString("update_status"),TeamDeviceUpdate.class).view():null;
+            String control=online && "LOGIN".equals(mode) && d.grants()!=null ?
+                    d.updateCheck().control(report,Instant.now()):null;
             return new Summary(d.id(),r.getString("device_name"),state,removed ? "" : d.fingerprint(),
                     removed ? List.of() : d.allowed(), removed ? List.of() : d.targets(),
                     online,online ? mode : null,
                     seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt(),d.meetingSource(),removed ? null : d.grants(),removed ? List.of() : d.capabilities(),
-                    "ACTIVE".equals(state) && r.getString("update_status")!=null ?
-                            json.readValue(r.getString("update_status"),TeamDeviceUpdate.class).view() : null);
+                    report,control);
         },owner.tenant(),owner.actor(),time(Instant.now()),owner.member(),owner.session());
     }
     Device lookup(String id, boolean lock) {
@@ -235,6 +238,38 @@ public class TeamDevices {
         return d;
     }
     @Transactional
+    public void requestUpdate(String tenant,String id,String fingerprint) {
+        var device=owned(owner(tenant),id);
+        if (!device.fingerprint().equals(fingerprint)) throw TeamDirectory.denied();
+        requestUpdate(device);
+    }
+
+    @Transactional
+    public void requestLocalUpdate(String auth) {
+        requestUpdate(authenticate(auth,true));
+    }
+
+    // The caller holds this device's row lock. Both web and local requests use the
+    // same capability check, single pending slot, short cooldown and wake channel.
+    private void requestUpdate(Device d) {
+        if (!d.active() || d.grants()==null) throw TeamDirectory.denied();
+        var now=Instant.now();
+        var control=db.queryForObject("select runtime_mode,last_seen,update_status from team_device where id=?",(r,n)->{
+            var seen=r.getTimestamp("last_seen");
+            check("LOGIN".equals(r.getString("runtime_mode")) && seen!=null && seen.toInstant().plusSeconds(60).isAfter(now),
+                    "请先让这台电脑上的企业助手在后台联网运行。");
+            String status=r.getString("update_status");
+            return d.updateCheck().control(status==null?null:json.readValue(status,TeamDeviceUpdate.class).view(),now);
+        },d.id());
+        check(control!=null,"此助手暂不支持立即检查，请确认已安装新版企业助手并开启登录自启。");
+        if ("PENDING".equals(control)) return;
+        check(!"BUSY".equals(control),"助手正在检查或安装更新，请等待本轮结束。");
+        if ("COOLDOWN".equals(control)) throw new RateLimitException("刚刚已发起检查，请稍后重试。");
+        db.update("update team_device set update_check_id=?,update_check_at=? where id=?",uuid(),time(now),d.id());
+        signal(d.id(),false);
+    }
+
+    @Transactional
     public void reportUpdate(String auth,Map<?,?> body,String published) {
         var device=authenticate(auth,true);
         if (!device.active() || device.grants()==null) throw invalid();
@@ -244,14 +279,18 @@ public class TeamDevices {
             return TeamDeviceUpdate.accept(previous==null?null:json.readValue(previous,TeamDeviceUpdate.class),
                     body,published,Instant.now(),seen!=null && "LOGIN".equals(r.getString("runtime_mode"))?seen.toInstant():null);
         },device.id());
-        db.update("update team_device set update_status=? where id=?",json.writeValueAsString(next),device.id());
+        // An ordinary startup announcement must not acknowledge a queued check.
+        if (Set.of("STARTED","UPDATED","RETAINED").contains(next.view().phase()))
+            db.update("update team_device set update_status=? where id=?",json.writeValueAsString(next),device.id());
+        else db.update("update team_device set update_status=?,update_check_id=null where id=?",
+                json.writeValueAsString(next),device.id());
     }
 
     /** Checking a grant must never refresh a heartbeat or take work from the queue. */
     @Transactional
     public String status(String authorization,boolean stopped) {
         var d=authenticate(authorization,stopped);
-        if (stopped) db.update("update team_device set runtime_mode=null where id=?",d.id());
+        if (stopped) db.update("update team_device set runtime_mode=null,update_check_supported=false,update_check_id=null where id=?",d.id());
         return d.state();
     }
     public String socketId(String header) { return authenticate(header,false).id(); }

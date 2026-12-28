@@ -443,7 +443,7 @@ public class WeTaskResearch {
         if (!desktop(device)) return original;
         var lease=take(device.owner().tenant(),"MINUTES",device.owner().actor(),device.id()+":"+device.grants().version());
         return lease==null?original:new TeamDeviceQueue.Claim("ACTIVE",
-                new TeamDeviceQueue.Lease(lease.id(),"MINUTES",lease.lease(),Map.of("keyword",lease.keyword())),device.grants());
+                new TeamDeviceQueue.Lease(lease.id(),"MINUTES",lease.lease(),Map.of("keyword",lease.keyword())),device.grants(),original.updateCheck());
     }
 
     @org.springframework.transaction.annotation.Transactional
