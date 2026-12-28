@@ -21,6 +21,8 @@ import java.util.UUID;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /** Exercise the durable lanes directly, including the router's self-contained arithmetic path. */
 @SpringBootTest(properties={
@@ -117,6 +119,58 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
     }
 
     @Autowired WeTaskResearch research;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean WeTaskBrowserReader browser;
+
+    @Test void unattendedDownloadNeedsASpecificTargetAndCannotBeIntroducedByTheRouter() {
+        var ticket=new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,"下载附件",BOTH);
+        snapshot(List.of(ticket));
+        var id=db.queryForObject("select id from team_wetask_auto_job",String.class);
+        var member=members.list().getFirst();
+        db.update("update team_wetask_auto_policy set tools=?,browser_url=?",
+                com.finflow.studio.assistant.CrewPlan.encodeTools(com.finflow.studio.assistant.CrewPlan.TOOLS),
+                "https://reports.example.org/weekly");
+        var item=inbox.requireCurrent(ORG,"B","check",7L);
+        for (var kind:List.of("BROWSER_DOWNLOAD","BROWSER_SUBMIT","BROWSER_FORM")) {
+            assertThatThrownBy(()->research.plan(id,item,new com.finflow.studio.assistant.WeTaskCrewRouter.Decision(
+                    member,"测试","xlsx",List.of(kind)))).isInstanceOf(WeTaskResearch.Incomplete.class);
+        }
+        assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+        verifyNoInteractions(browser);
+    }
+
+    @Test void desktopActionsFitAnUpgradedLegacySchemaAndCannotReplayAnUncertainPost() {
+        var current=new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,
+                "下载 weekly.xlsx，填写并提交表单\n项目：星云",BOTH);
+        snapshot(List.of(current));
+        var id=db.queryForObject("select id from team_wetask_auto_job",String.class);
+        var member=members.list().getFirst();
+        var tools=List.of("BROWSER_DOWNLOAD","BROWSER_SUBMIT");
+        var url="https://reports.example.org/weekly";
+        db.update("update team_wetask_auto_policy set tools=?,browser_url=?",
+                com.finflow.studio.assistant.CrewPlan.encodeTools(com.finflow.studio.assistant.CrewPlan.TOOLS),url);
+        research.plan(id,inbox.requireCurrent(ORG,"B","check",7L),new com.finflow.studio.assistant.WeTaskCrewRouter.Decision(
+                member,"测试","xlsx",tools));
+        db.update("update team_wetask_auto_job set state='GATHERING',planned_tools=?,member_id=?,member_version=?",
+                com.finflow.studio.assistant.CrewPlan.encodeTools(tools),member.id(),member.version());
+        doReturn(new WeTaskBrowserReader.Page("成功下载明细","browser:receipt"))
+                .when(browser).actWithProof(eq(ORG),eq(url),
+                        eq("BROWSER_DOWNLOAD"),eq(id),
+                        anyString(),any());
+        doThrow(new IllegalStateException()).when(browser).actWithProof(
+                eq(ORG),eq(url),
+                eq("BROWSER_SUBMIT"),eq(id),
+                anyString(),any());
+        assertThat(research.gather(id)).isFalse();
+        assertThat(db.queryForObject("select browser_dispatched from team_wetask_auto_job",Boolean.class)).isFalse();
+        var job=dispatcher.jobs(1,false).getFirst();
+        dispatcher.process(job);
+        assertThat(states()).containsExactly("MANUAL");
+        assertThat(db.queryForObject("select browser_dispatched from team_wetask_auto_job",Boolean.class)).isTrue();
+        assertThat(db.queryForObject("select retryable from team_wetask_auto_job",Boolean.class)).isFalse();
+        assertThatThrownBy(()->automation.retry(new WeTaskAutomation.Stop(ORG,"B","check",7L,true)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(mockingDetails(browser).getInvocations()).hasSize(2);
+    }
     private WeTaskAutoDispatcher.Job needsRead(String request,String source) {
         var ticket=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
                 "请核对采购费用 23 元和 28 元的合计，交付 Excel。"+request,BOTH);
@@ -127,7 +181,7 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
         assertThat(db.queryForObject("select reason from team_wetask_auto_job",String.class)).contains("授权");
         automation.settings(new WeTaskAutomation.Settings(ORG,true,true,List.of(source),
-                source.equals("BROWSER")?"https://reports.example.org/confirmed":""));
+                source.equals("BROWSER")?"https://reports.example.org/confirmed":"",revision()));
         var stop=new WeTaskAutomation.Stop(ORG,"B","check",7L,true);
         automation.retry(stop);
         assertThat(states()).containsExactly("ROUTING");
@@ -169,7 +223,7 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         var other=new Todo("ref","A","001","其他项目","星云不应出现","进行中","P2",0,null,3L,"其他项目的账目",List.of());
         snapshot(List.of(current,related,other));
         dispatcher.process(dispatcher.jobs(1,false).getFirst());
-        automation.settings(new WeTaskAutomation.Settings(ORG,true,true,List.of("WETASK"),""));
+        automation.settings(new WeTaskAutomation.Settings(ORG,true,true,List.of("WETASK"),"",revision()));
         automation.retry(new WeTaskAutomation.Stop(ORG,"B","check",7L,true));
         var job=dispatcher.jobs(1,false).getFirst();
         dispatcher.process(job);
@@ -196,6 +250,51 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         assertThat(states()).containsExactly("MANUAL");
         assertThat(db.queryForObject("select reason from team_wetask_auto_job",String.class)).contains("授权页面不同");
         assertThat(db.queryForList("select * from team_wetask_material")).isEmpty();
+    }
+
+    private String revision() {
+        return inbox.inbox(Map.of()).sources().getFirst().grantRevision();
+    }
+
+    private WeTaskAutomation.Settings tools(String revision,String... tools) {
+        return new WeTaskAutomation.Settings(ORG,true,true,List.of(tools),"",revision);
+    }
+
+    @Test void onlyFreshGrantSnapshotsCanAddOrChangeToolsEvenAfterPauseAndReenable() {
+        addMember();
+        String initial=revision();
+        assertThat(initial).matches("[0-9a-f]{64}").isEqualTo(revision());
+        assertThatThrownBy(()->automation.settings(tools(null,"MAIL"))).isInstanceOf(IllegalStateException.class);
+        automation.settings(tools(initial,"MAIL"));
+        String granted=revision();
+        assertThat(granted).isNotEqualTo(initial);
+        assertThatThrownBy(()->automation.settings(tools(initial,"WETASK"))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->automation.settings(ENABLE)).isInstanceOf(IllegalStateException.class);
+        automation.settings(tools(granted,"MAIL"));
+        assertThat(revision()).isEqualTo(granted);
+        automation.settings(new WeTaskAutomation.Settings(ORG,false,true));
+        String paused=revision();
+        assertThat(paused).isNotIn(initial,granted);
+        assertThatThrownBy(()->automation.settings(tools(granted,"MAIL","WETASK"))).isInstanceOf(IllegalStateException.class);
+        assertThat(inbox.inbox(Map.of()).sources().getFirst().automatic()).isFalse();
+        automation.settings(tools(paused,"MAIL"));
+        assertThat(revision()).isNotEqualTo(granted);
+        assertThatThrownBy(()->automation.settings(tools(granted,"MAIL","WETASK"))).isInstanceOf(IllegalStateException.class);
+        automation.settings(tools(revision()));
+        assertThat(inbox.inbox(Map.of()).sources().getFirst().tools()).isEmpty();
+        automation.settings(ENABLE);
+    }
+
+    @Test void evenAnInitialGrantCannotBeAppliedAfterMembershipOrLoginChange() {
+        addMember();
+        String initial=revision();
+        db.update("update team_member set version=version+1 where tenant_id=? and username='host'",ORG);
+        assertThatThrownBy(()->automation.settings(tools(initial,"MAIL"))).isInstanceOf(IllegalStateException.class);
+        String renewed=revision();
+        assertThat(renewed).isNotEqualTo(initial);
+        db.update("update user_account set session_version=session_version+1 where username='host'");
+        assertThatThrownBy(()->automation.settings(tools(renewed,"MAIL"))).isInstanceOf(IllegalStateException.class);
+        assertThat(dispatcher.grants(5)).isEmpty();
     }
 
     @Test void requiresAPersonalMember() {

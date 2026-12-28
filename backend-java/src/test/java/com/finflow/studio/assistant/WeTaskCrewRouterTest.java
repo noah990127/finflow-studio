@@ -191,7 +191,7 @@ class WeTaskCrewRouterTest {
         assertThat(CrewPlan.sources("写一份培训提纲",CrewPlan.TOOLS)).isEmpty();
         assertThat(CrewPlan.sources("结合往来函件和本周例会整理进度，不要查邮箱",CrewPlan.TOOLS)).containsExactly("MINUTES");
         assertThat(CrewPlan.required("起草一封邮件")).isEmpty();
-        assertThat(CrewPlan.required("查《星云》会议纪要、邮件、WeTask 工单，核对网页数据")).containsExactlyElementsOf(CrewPlan.TOOLS);
+        assertThat(CrewPlan.required("查《星云》会议纪要、邮件、WeTask 工单，核对网页数据")).containsExactly("MINUTES","MAIL","WETASK","BROWSER");
         assertThat(CrewPlan.keyword("汇总进展","查《星云》会议纪要")).isEqualTo("星云");
         assertThat(CrewPlan.keyword("查《*》","主题：数据")).isEmpty();
         assertThat(CrewPlan.keyword("查《全量*》","")).isEmpty();

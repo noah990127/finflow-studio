@@ -29,7 +29,7 @@ def contract() -> dict:
             methods.extend(["dispatch_once", "reconcile_page", "evidence_once"])
             if provider == "wetask":
                 methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
-                                "list_todos_once", "todo_action_once"])
+                                "list_todos_once", "todo_action_once", "todo_files_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -154,6 +154,19 @@ class Adapter:
         _check_handler(execute)
         _check_handler(lookup)
         return process_one(self._bridge._http, execute, lookup)
+
+    def todo_files_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
+        """Opt in to atomic submissions of 2–4 reviewed files using one conditional write.
+
+        Both handlers must verify the affected employee, ticket, revision and every persisted
+        attachment. SENT requires attachmentSha256 in submission order. A provider that cannot
+        submit a bundle atomically must not invoke this method. Never split a bundle into writes.
+        """
+        from ._todo_actions import process_one
+        self._bridge._allow("wetask")
+        _check_handler(execute)
+        _check_handler(lookup)
+        return process_one(self._bridge._http, execute, lookup, multiple=True)
 
     def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
         """Read the effective employee from the personal WeTask MCP session."""

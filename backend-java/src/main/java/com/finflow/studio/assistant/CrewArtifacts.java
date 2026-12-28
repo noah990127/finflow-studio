@@ -15,6 +15,14 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.io.IOException;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -279,6 +287,44 @@ public class CrewArtifacts {
     Output save(DeliverableService.Rendered rendered) {
         var result = deliverables.saveRendered(rendered);
         return new Output(result.projectId(),result.id(),result.currentVersion(),result.checksum(),result.name(),result.format());
+    }
+
+    /** Assemble only the pinned, owned versions. Never start an HTTP response with half a bundle. */
+    byte[] archive(List<Output> outputs) {
+        if (outputs.size()<2 || outputs.size()>4) throw new IllegalArgumentException("请选择一组已完成的成果");
+        var bytes=new ByteArrayOutputStream();
+        long remaining=40L*1024*1024;
+        try (var archive=new ZipOutputStream(bytes)) {
+            archive.setLevel(0);
+            byte[] buffer=new byte[32*1024];
+            int index=0;
+            for (var file:outputs) {
+                var resource=deliverables.get(file.resourceId());
+                if (!resource.projectId().equals(file.projectId()) || !resource.format().equals(file.format())
+                        || !file.projectId().equals(outputs.getFirst().projectId()))
+                    throw new AccessDeniedException("请重新核对成果权限");
+                var title=file.name().replaceAll("[^\\p{L}\\p{N} _.-]","_").replace("..","_");
+                archive.putNextEntry(new ZipEntry((++index)+"-"+title+"."+file.format()));
+                var digest=MessageDigest.getInstance("SHA-256");
+                long size=0;
+                try (var input=Files.newInputStream(deliverables.path(file.resourceId(),file.version()))) {
+                    for (int n;(n=input.read(buffer))!=-1;) {
+                        size+=n;
+                        remaining-=n;
+                        if (size>20L*1024*1024 || remaining<0)
+                            throw new IllegalStateException("打包超过大小限制，请逐份下载");
+                        digest.update(buffer,0,n);
+                        archive.write(buffer,0,n);
+                    }
+                }
+                if (size==0 || !file.checksum().equals("sha256:"+HexFormat.of().formatHex(digest.digest())))
+                    throw new IllegalStateException("成果校验失败，请核对文件");
+                archive.closeEntry();
+            }
+        } catch (IOException | NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("暂时无法打包，请重新核对文件");
+        }
+        return bytes.toByteArray();
     }
 
     private static SectionRequest slide(SectionRequest section) {

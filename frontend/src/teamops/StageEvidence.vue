@@ -2,7 +2,7 @@
 import { Download, ExternalLink } from 'lucide-vue-next'
 import { dateTime } from './labels'
 import { evidenceLink } from './formSupport'
-import { attachmentLabel, evidencePath } from './personalEvidence'
+import { attachmentLabel, evidenceFiles } from './personalEvidence'
 import type { Proof } from './stages'
 
 defineProps<{ proof: Proof; tenant: string; author: string }>()
@@ -12,9 +12,9 @@ defineProps<{ proof: Proof; tenant: string; author: string }>()
   <div class="proof">
     <p class="ux-caption">{{ proof.type === 'CHILD' ? '子任务负责人' : '提交人' }} {{ author }} · 任务版本 {{ proof.version }} · {{ dateTime(proof.createdAt) }}</p>
     <p class="tf-pre">{{ proof.type === 'CHILD' ? proof.label : proof.note }}</p>
-    <a v-if="proof.attachment" class="tf-link" :download="proof.attachment.name"
-      :href="evidencePath(tenant, proof.taskId, proof.version)">
-      <Download :size="15" aria-hidden="true" /> <span>{{ attachmentLabel(proof.attachment) }}</span>
+    <a v-for="link in evidenceFiles(tenant, proof.taskId, proof)" :key="link.href" class="tf-link" :download="link.file.name"
+      :href="link.href">
+      <Download :size="15" aria-hidden="true" /> <span>{{ attachmentLabel(link.file) }}</span>
     </a>
     <a v-if="evidenceLink(proof.evidenceUrl)" class="tf-link" target="_blank" rel="noopener noreferrer"
       :href="evidenceLink(proof.evidenceUrl)">

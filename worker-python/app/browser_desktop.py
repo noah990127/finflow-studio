@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
-from .browser_pool.desktop import LIMIT, RUNNER, CREW_READ, allowed
+from .browser_pool.desktop import LIMIT, RUNNER, CREW, CREW_READ, CREW_PREPARE, allowed
 
 
 def endpoint(origin):
@@ -56,10 +56,11 @@ def configure(root):
 # One managed session per process. The idle decision and request admission run
 # on the same event loop, including when the websocket is reconnecting.
 _inflight = set()
+_crew = None
 
 
 def idle_for_update():
-    if _inflight:
+    if _inflight or _crew and _crew.jobs:
         return False
     agent = sys.modules.get("app.browser_agent.service")
     runner = sys.modules.get("app.browser_runner.app")
@@ -75,6 +76,9 @@ def idle_for_update():
 async def session(ws, owner, desktop=None):
     from .browser_agent import service as agent
     from .browser_runner import app as runner
+    global _crew
+    from .browser_runner.crew_actions import CrewActions
+    _crew = CrewActions(desktop,runner.browsers)
     write = asyncio.Lock()
     active = _inflight
 
@@ -84,13 +88,18 @@ async def session(ws, owner, desktop=None):
         try:
             if not allowed(path,body) or (use_runner and body.get("owner",owner)!=owner):
                 raise ValueError
-            if path == CREW_READ:
+            if path in CREW:
                 # Deliberately not an HTTP route on the browser runner service.
                 from .browser_runner.crew_read import read_page
                 if not desktop or not workstation():
                     raise ValueError
-                async with asyncio.timeout(35):
-                    result = await read_page(body, desktop, runner.browsers)
+                async with asyncio.timeout(60 if path==CREW_PREPARE else 35 if path==CREW_READ else 20):
+                    if path==CREW_READ:
+                        result = await read_page(body, desktop, runner.browsers)
+                    elif path==CREW_PREPARE:
+                        result = await _crew.prepare(body)
+                    else:
+                        result = await _crew.complete(body)
                 data = dict(id=msg["id"],status=200,body=result)
             else:
                 key = os.environ["BROWSER_RUNNER_TOKEN" if use_runner else "BROWSER_AGENT_TOKEN"]
@@ -135,6 +144,8 @@ async def session(ws, owner, desktop=None):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+            await _crew.close()
+            _crew = None
 
 
 async def run(origin, home, pair, autostart=False, managed=None):

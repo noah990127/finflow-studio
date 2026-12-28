@@ -51,16 +51,24 @@ public class WeTaskAutomationGuard {
                 && (item.progress()==null || item.progress()<100);
     }
 
-    record Permissions(boolean enabled,String tools,String url) {
-        List<String> names() { return tools.isEmpty()?List.of():List.of(tools.split(",")); }
+    record Permissions(boolean enabled,String tools,String url,String revision) {
+        List<String> names() { return com.finflow.studio.assistant.CrewPlan.decodeTools(tools); }
     }
 
     Permissions permissions(String tenant,String actor,String auth) {
+        // A revision is scoped to this employee, membership and login, including before the first grant.
+        // Keep a paused policy's generation so an older tab cannot restore a revoked permission.
+        String scope=String.join("\n","wetask-grant-v1",tenant,actor,auth);
         return db.query("""
-                select tools,browser_url from team_wetask_auto_policy where tenant_id=? and actor=? and identity_hash=?
-                    and enabled=true
-                """,(r,i)->new Permissions(true,r.getString(1),r.getString(2)),tenant,actor,auth)
-                .stream().findFirst().orElse(new Permissions(false,"",""));
+                select enabled,identity_hash,grant_version,tools,browser_url from team_wetask_auto_policy
+                where tenant_id=? and actor=?
+                """,(r,i)->{
+            boolean active=r.getBoolean("enabled") && auth.equals(r.getString("identity_hash"));
+            String tools=active?r.getString("tools"):"";
+            String url=active?r.getString("browser_url"):"";
+            String revision=hash(String.join("\n",scope,r.getString("grant_version"),Boolean.toString(active),tools,url));
+            return new Permissions(active,tools,url,revision);
+        },tenant,actor).stream().findFirst().orElseGet(()->new Permissions(false,"","",hash(scope+"\ninitial")));
     }
 
     boolean enabled(String tenant,String actor,String identity) {

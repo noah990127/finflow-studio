@@ -3,6 +3,7 @@ package com.finflow.studio.teamops;
 import com.finflow.studio.assistant.AgentCrewCatalog;
 import com.finflow.studio.assistant.AgentCrewRuns;
 import com.finflow.studio.assistant.WeTaskCrewRouter;
+import com.finflow.studio.assistant.CrewPlan;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import org.slf4j.Logger;
@@ -15,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
@@ -206,7 +208,7 @@ public class WeTaskAutoDispatcher {
             tx.executeWithoutResult(s->{
                 if (!lock(job)) return;
                 settings.halt(job.id(),"MANUAL",missing.getMessage());
-                db.update("update team_wetask_auto_job set retryable=true where id=? and run_id is null",job.id());
+                db.update("update team_wetask_auto_job set retryable=true where id=? and run_id is null and browser_dispatched=false",job.id());
             });
         } catch (AccessDeniedException revoked) {
             finish(job,"工单、权限或成员已变化，请人工核对。");
@@ -240,12 +242,13 @@ public class WeTaskAutoDispatcher {
             research.plan(job.id(),item,choice);
             var now=time(Instant.now());
             boolean gather=!choice.sources().isEmpty();
+            var formats=CrewPlan.formats(item.title()+"\n"+Objects.toString(item.description(),""),choice.format());
             db.update("""
                     update team_wetask_auto_job set state=?,member_id=?,member_version=?,member_name=?,
-                      reason=?,planned_tools=?,output_format=?,lease_id=null,attempts=0,due_at=?,updated_at=? where id=?
+                      reason=?,planned_tools=?,output_format=?,output_formats=?,lease_id=null,attempts=0,due_at=?,updated_at=? where id=?
                     """,gather?"GATHERING":"QUEUED",member.id(),member.version(),member.name(),
-                    gather?"正在收集本次授权的资料":choice.reason(),String.join(",",choice.sources()),
-                    choice.format(),now,now,job.id());
+                    gather?"正在收集本次授权的资料":choice.reason(),CrewPlan.encodeTools(choice.sources()),
+                    formats.getFirst(),String.join(",",formats),now,now,job.id());
         });
     }
 

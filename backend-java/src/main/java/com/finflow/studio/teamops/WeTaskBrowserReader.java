@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
 import static com.finflow.studio.teamops.TeamDevices.time;
 import static com.finflow.studio.teamops.TeamDirectory.denied;
 
-/** A single consented read on the employee's unified desktop. No model-supplied browser actions. */
+/** Consented operations on one paired desktop. No model-supplied destinations, selectors or scripts. */
 @Service
 public class WeTaskBrowserReader {
     private static final Pattern HOST=Pattern.compile(
@@ -51,7 +52,7 @@ public class WeTaskBrowserReader {
                     UNSAFE.matcher(path).find()) throw new IllegalArgumentException();
             return "https://"+host+((port<0 || port==443)?"":":"+port)+path;
         } catch (IllegalArgumentException | NullPointerException badAddress) {
-            throw new IllegalArgumentException("请填写固定的 HTTPS 只读页面地址，不含账号、参数或片段");
+            throw new IllegalArgumentException("请填写固定的 HTTPS 页面地址，不含账号、参数或片段");
         }
     }
 
@@ -59,6 +60,17 @@ public class WeTaskBrowserReader {
         return devices.browserDevice(actor,null)
                 .filter(d->d.owner().tenant().equals(tenant) && d.owner().actor().equals(actor) && d.grants().browser())
                 .orElseThrow(()->new IllegalStateException("请在本组织为本人的桌面助手授权浏览器"));
+    }
+
+    private static void match(TeamDevices.Device selected,CrewDesktop.Consent consent) {
+        if (consent==null || !selected.id().equals(consent.deviceId()) || consent.grantVersion()==null
+                || selected.grants().version()!=consent.grantVersion())
+            throw new com.finflow.studio.auth.AccessDeniedException("桌面设备或权限已变化，请刷新并重新确认本次委派");
+    }
+
+    void requireDevice(CrewDesktop.Consent consent) {
+        if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current())) throw denied();
+        match(device(ActorContext.current(),consent.tenantId()),consent);
     }
 
     // A fresh page opens without any credentials. Reuse is narrower: a remembered, live website
@@ -93,29 +105,80 @@ public class WeTaskBrowserReader {
     }
 
     Page readWithProof(String tenant,String approvedUrl,Runnable verifyAccess) {
+        return actWithProof(tenant,approvedUrl,"BROWSER",null,null,verifyAccess);
+    }
+
+    private String verifyReply(String actor,String tenant,String url,TeamDevices.Device device,List<String> eligible,
+                               Map<String,Object> answer) {
+        var current=device(actor,tenant);
+        if (!actor.equals(ActorContext.current()) || !current.id().equals(device.id()) ||
+                current.grants().version()!=device.grants().version() || !url.equals(answer.get("url")) ||
+                !tenant.equals(answer.get("tenant")) || !current.id().equals(answer.get("device")) ||
+                !(answer.get("session") instanceof String sid) ||
+                (!sid.isEmpty() && (!eligible.contains(sid) || !sessions(actor,url).contains(sid)))) throw denied();
+        return sid;
+    }
+
+    private Map<String,Object> send(String operation,Map<String,Object> request) {
+        try {
+            return worker.browser(operation,request);
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("请核对本人电脑、操作授权及页面结果。提交结果不明时请勿重复提交。");
+        }
+    }
+
+    Page actWithProof(CrewDesktop.Consent consent,String tool,String operationId,String task,Runnable verifyAccess) {
+        if (consent==null || !consent.tools().contains(tool)) throw denied();
+        return execute(consent.tenantId(),consent.url(),tool,operationId,task,verifyAccess,consent);
+    }
+
+    // The automatic policy is organization-wide for this employee; it resolves the current device per job.
+    Page actWithProof(String tenant,String approvedUrl,String tool,String operationId,String task,Runnable verifyAccess) {
+        return execute(tenant,approvedUrl,tool,operationId,task,verifyAccess,null);
+    }
+
+    private Page execute(String tenant,String approvedUrl,String tool,String operationId,String task,Runnable verifyAccess,
+                         CrewDesktop.Consent singleRun) {
+        boolean read="BROWSER".equals(tool);
+        if (!read && (!Set.of("BROWSER_FORM","BROWSER_SUBMIT","BROWSER_DOWNLOAD").contains(tool)
+                || operationId==null || !operationId.matches("[a-zA-Z0-9_-]{1,96}")
+                || task==null || task.isBlank() || task.length()>4500)) throw denied();
         if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current())) throw denied();
         String actor=ActorContext.current(),url=validate(approvedUrl);
         if (url.isEmpty()) throw denied();
         verifyAccess.run();
         var device=device(actor,tenant);
+        // Compare the actual object used to build the outgoing command, not just an earlier lookup.
+        if (singleRun!=null) match(device,singleRun);
         var eligible=sessions(actor,url);
-        var request=Map.of("owner",actor,"tenant",tenant,"device",device.id(),"url",url,"sessions",eligible);
+        Map<String,Object> request=new LinkedHashMap<>(Map.of("owner",actor,"tenant",tenant,"device",device.id(),"url",url,"sessions",eligible));
         boolean success=false;
         try {
             verifyAccess.run();
-            Map<String,Object> answer;
-            try {
-                answer=worker.browser("crew/read",request);
-            } catch (RuntimeException failure) {
-                throw new IllegalStateException("无法读取指定页面，请检查桌面助手版本、连接和本人登录状态");
+            String staged=null;
+            if (!read) {
+                request.put("tool",tool);
+                request.put("operationId",operationId);
+                var preparation=new LinkedHashMap<>(request);
+                preparation.put("task",task.replace("\r\n","\n").replace('\r','\n'));
+                var pending=send("crew/prepare",preparation);
+                verifyAccess.run();
+                staged=verifyReply(actor,tenant,url,device,eligible,pending);
+                if (!pending.keySet().equals(Set.of("device","tenant","url","session","tool","operationId","nonce")) ||
+                        !tool.equals(pending.get("tool")) || !operationId.equals(pending.get("operationId")) ||
+                        !(pending.get("nonce") instanceof String nonce) || !nonce.matches("[a-zA-Z0-9_-]{43}")) throw denied();
+                // Only the live desktop can mint this short-lived nonce after reviewing the actual DOM.
+                request.put("nonce",nonce);
+                verifyAccess.run();
             }
+            var answer=send(read?"crew/read":"crew/complete",request);
             verifyAccess.run();
-            var current=device(actor,tenant);
-            if (!current.id().equals(device.id()) || current.grants().version()!=device.grants().version() ||
-                    !answer.keySet().equals(Set.of("device","tenant","url","session","text")) ||
-                    !url.equals(answer.get("url")) || !tenant.equals(answer.get("tenant")) ||
-                    !current.id().equals(answer.get("device")) || !(answer.get("session") instanceof String sid) ||
-                    (!sid.isEmpty() && (!eligible.contains(sid) || !sessions(actor,url).contains(sid)))) throw denied();
+            String sid=verifyReply(actor,tenant,url,device,eligible,answer);
+            if (read) {
+                if (!answer.keySet().equals(Set.of("device","tenant","url","session","text"))) throw denied();
+            } else if (!answer.keySet().equals(Set.of("device","tenant","url","session","text","operationId","tool"))
+                    || !tool.equals(answer.get("tool")) || !operationId.equals(answer.get("operationId"))
+                    || !sid.equals(staged)) throw denied();
             if (!(answer.get("text") instanceof String text) || text.isBlank() || text.length()>4000 ||
                     text.codePoints().anyMatch(c->(Character.isISOControl(c) && c!='\n' && c!='\t')
                             || Character.getType(c)==Character.FORMAT || Character.getType(c)==Character.SURROGATE))
@@ -123,7 +186,8 @@ public class WeTaskBrowserReader {
             success=true;
             return new Page(text,proof(device,url,sid));
         } finally {
-            grants.recordOperation("wetask.page.read",device.id()+"\n"+url,success);
+            grants.recordOperation(read?"wetask.page.read":"wetask."+tool.toLowerCase(Locale.ROOT),
+                    device.id()+"\n"+url+"\n"+operationId,success);
         }
     }
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { actionBody, newAction } from '../src/teamops/formSupport.ts'
-import { attachmentLabel, canAssist, eligibleOutputs, evidencePath, personalTaskPath } from '../src/teamops/personalEvidence.ts'
+import { attachmentLabel, canAssist, eligibleOutputs, evidenceFiles, evidencePath, personalTaskPath } from '../src/teamops/personalEvidence.ts'
 
 const resource = {
   projectId: 'private', id: 'result-1', currentVersion: 3, resourceType: 'DELIVERABLE', group: 'OUTPUT', status: 'READY',
@@ -62,5 +62,12 @@ test('sharing requires fresh consent and sends only the immutable selection for 
 test('download points to the authorized task activity and never a private resource URL', () => {
   assert.equal(evidencePath('org', 'task-1', 12), '/api/teamops/org/tasks/task-1/evidence/12')
   assert.equal(evidencePath('org', 'task-1', -1), '')
+  const base = '/api/teamops/org/tasks/task-1/evidence/12'
+  const attachment = candidate
+  const second = { ...attachment, format: 'xlsx', name: '季度报告.xlsx' }
+  assert.deepEqual(evidenceFiles('org','task-1',{ version: 12, attachment }), [{ file: attachment, href: base }])
+  assert.deepEqual(evidenceFiles('org','task-1',{ version: 12, attachment, attachments: [attachment, second] }),
+    [{ file: attachment, href: base + '?index=0' }, { file: second, href: base + '?index=1' }])
+  assert.deepEqual(evidenceFiles('org','task-1',{ version: 0, attachment }), [])
   assert.equal(attachmentLabel(candidate), '季度报告.pdf · 第 3 版 · 128.0 KiB')
 })

@@ -65,11 +65,22 @@ create table if not exists team_output_evidence (
     primary key (tenant_id, task_id, version),
     foreign key (tenant_id, task_id, version) references team_delivery(tenant_id, task_id, version)
 );
+-- Index zero stays in the existing table. Extra copies share its ACL, delivery version and lifetime.
+create table if not exists team_output_evidence_file (
+    tenant_id varchar(64) not null, task_id varchar(64) not null, version bigint not null,
+    file_index integer not null check (file_index between 1 and 3),
+    file_name varchar(240) not null, file_format varchar(8) not null, output_version integer not null,
+    size_bytes bigint not null check (size_bytes between 1 and 10485760),
+    checksum varchar(72) not null, content bytea not null,
+    primary key (tenant_id, task_id, version, file_index),
+    foreign key (tenant_id,task_id,version) references team_output_evidence(tenant_id,task_id,version) on delete cascade
+);
 create table if not exists team_evidence_access (
     id varchar(64) primary key, tenant_id varchar(64) not null, task_id varchar(64) not null,
     version bigint not null, actor varchar(64) not null, created_at timestamp with time zone not null,
     foreign key (tenant_id, task_id, version) references team_output_evidence(tenant_id, task_id, version)
 );
+alter table team_evidence_access add column if not exists file_index integer not null default 0;
 create index if not exists team_evidence_history on team_evidence_access(tenant_id,task_id,version,created_at);
 
 -- A transfer request does not take work out of circulation or hide its blocker.

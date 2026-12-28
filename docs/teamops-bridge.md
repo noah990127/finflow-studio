@@ -4,7 +4,7 @@
 
 按任务读取纪要、邮件、工单或网页的接入和验证见 [AI 成员资料查询与成果交付](teamops-crew-tools.md)。
 
-项目由 WeTask 管理并自动写回工单进度的站点，另见[项目、个人进展与双向核对](teamops-wetask-workspace.md)。该模式需使用 1.6.0 或兼容版本的 SDK，按[自动建单与本人待办](teamops-wetask-automation.md)在仓外适配层实现派单人校验、本人全量查询与幂等核对。
+项目由 WeTask 管理并自动写回工单进度的站点，另见[项目、个人进展与双向核对](teamops-wetask-workspace.md)。该模式需使用 1.7.0 或兼容版本的 SDK，按[自动建单与本人待办](teamops-wetask-automation.md)在仓外适配层实现派单人校验、本人全量查询与幂等核对。
 
 **交给内网 Agent 的工作**按接入范围选择。仅同步输入时只需第一项，外发需要第二、三项，个人账号核验使用第四项。
 
@@ -58,6 +58,7 @@ def bind_wetask(studio_tenant_id, deliver, lookup):
 | `client.workspace_once(execute, lookup)` | 仅 WeTask。投递一项已经确认的项目变更或任务进度，不确定时只核对原幂等键 |
 | `client.list_projects_once(lookup_projects)` | 仅 WeTask。按已验证的个人委托读取项目编号、名称，空队列返回 `False` |
 | `client.list_todos_once(read_my_todos)` | 仅 WeTask。读取实际员工的所有未结待办，SDK 按页提交并校验归属。见[个人待办接入](teamops-wetask-automation.md) |
+| `client.todo_files_once(execute, lookup)` | 仅 WeTask。独立消费[已确认的多份成果](teamops-wetask-files.md)，上游必须能够整组提交、幂等查回执。 |
 | `client.todo_action_once(execute, lookup)` | 仅 WeTask。处理 [个人工单动作和所选附件](teamops-wetask-personal.md)，结果不明时仅通过幂等键查询 |
 | `client.links(after="", size=100)` | 仅 WeTask。读取授权任务关联，核对项目、工号和版本 |
 | `client.dispatch_once()` | 仅 WeTask、Outlook。配置外发时必须同时提供同步的 `deliver(job)` 和 `lookup(idempotency_key)`。空队列返回 `None`，否则返回工作台确认的状态。回调签名不合规时不领取任务 |

@@ -173,6 +173,34 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void multiFileStorageCannotOfferLegacyReadersAPartialSubmission() throws Exception {
+        String session=open();
+        renderDocument();
+        doReturn(Map.of("content","## 核对项目\n|项目|进展|\n|---|---|\n|回款|待确认|"))
+                .when(worker).fixedWorkModelStreaming(any(),any());
+        var start=new Start(List.of(member),"请交付 Excel 明细和 Word 报告",id(),personal());
+        var result=done(session,runs.submit(session,start.requestId(),start,null).id());
+        assertThat(result.status()).isEqualTo("SUCCEEDED");
+        assertThat(result.work().artifacts()).hasSize(2);
+        assertThat(result.work().output()).isEqualTo(result.work().artifacts().getFirst());
+        var stored=db.queryForObject("select work_json from assistant_crew_run where id=?",String.class,result.id());
+        assertThat(stored).contains("\"artifacts\"").doesNotContain("\"output\":");
+    }
+
+    @Test void failedSecondFileLeavesNoPartialDelivery() {
+        String session=open();
+        var before=db.queryForObject("select count(*) from deliverable_resource",Long.class);
+        doReturn(Map.of("content","## 核对项目\n|项目|进展|\n|---|---|\n|回款|待确认|"))
+                .doThrow(new IllegalStateException("第二份成果失败")).when(worker).fixedWorkModelStreaming(any(),any());
+        var start=new Start(List.of(member),"请交付 Excel 明细和 PPT 汇报",id(),personal());
+        var result=done(session,runs.submit(session,start.requestId(),start,null).id());
+        assertThat(result.status()).isEqualTo("FAILED");
+        assertThat(result.work().output()).isNull();
+        assertThat(result.work().artifacts()).isEmpty();
+        assertThat(db.queryForObject("select count(*) from deliverable_resource",Long.class)).isEqualTo(before);
+        verify(worker,times(2)).fixedWorkModelStreaming(any(),any());
+    }
+
     @Test void automaticJobUsesOnePrivateRunAndAcceptsOnlyItsOwnProgressReceipt() throws Exception {
         String job=queue();
         var entered=new CountDownLatch(1);

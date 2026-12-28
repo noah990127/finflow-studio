@@ -2,6 +2,7 @@ package com.finflow.studio.teamops;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.assistant.WeTaskCrewSessions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -48,16 +49,31 @@ public class WeTaskPersonalBridge {
     public record Receipt(String leaseId,String outcome,String verifiedEmployeeId,String projectKey,
                           String externalId,@JsonDeserialize(using=EnterpriseAgenda.Version.class) Long remoteVersion) {}
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record FilesClaim(String leaseId,boolean verifyOnly,String idempotencyKey,String employeeId,
+                             String projectKey,String externalId,long expectedVersion,String action,String note,
+                             List<Attachment> attachments,List<String> attachmentSha256) {}
+    public record FilesRead(String leaseId,@JsonDeserialize(using=EnterpriseAgenda.HostLine.class) Integer fileIndex,
+                            @JsonDeserialize(using=EnterpriseAgenda.HostLine.class) Integer offset) {}
+    public record FilesPart(int fileIndex,int offset,String content) {}
+    public record FilesReceipt(String leaseId,String outcome,String verifiedEmployeeId,String projectKey,
+                               String externalId,@JsonDeserialize(using=EnterpriseAgenda.Version.class) Long remoteVersion,
+                               List<String> attachmentSha256) {}
+
     private record Job(String id,String tenant,String actor,String identity,String employee,String project,String external,
                        long version,String action,String state,Instant due,Instant created,Integer progress,
-                       String note,Attachment file,Long remote,String automation) {}
+                       String note,Attachment file,Long remote,String automation,List<String> hashes) {
+        boolean multiple() { return hashes!=null; }
+    }
     private static Job job(ResultSet r,int index) throws SQLException {
         var file=r.getString("file_name")==null ? null : new Attachment(r.getString("file_name"),
                 r.getString("media_type"),r.getInt("size_bytes"),r.getString("checksum"));
+        String hashes=r.getString("file_hashes");
         return new Job(r.getString("id"),r.getString("tenant_id"),r.getString("actor"),r.getString("identity_hash"),
                 r.getString("employee_id"),r.getString("project_key"),r.getString("external_id"),r.getLong("source_version"),
-                r.getString("operation"),r.getString("state"),TaskQuery.instant(r,"due_at"),TaskQuery.instant(r,"created_at"),
-                r.getObject("progress",Integer.class),r.getString("note"),file,r.getObject("remote_version",Long.class),r.getString("automation_id"));
+                r.getString("operation"),WeTaskPersonalActions.publicState(r.getString("state")),TaskQuery.instant(r,"due_at"),TaskQuery.instant(r,"created_at"),
+                r.getObject("progress",Integer.class),r.getString("note"),file,r.getObject("remote_version",Long.class),r.getString("automation_id"),
+                hashes==null?null:List.of(hashes.split(",",-1)));
     }
 
     @ModelAttribute
@@ -107,15 +123,31 @@ public class WeTaskPersonalBridge {
     @PostMapping(value="/claim",consumes="application/json")
     @Transactional
     public Object claim(@PathVariable String tenant) {
+        return take(tenant,false);
+    }
+
+    // Never hand a bundle to a consumer that only understands a single attachment.
+    @PostMapping(value="/files-claim",consumes="application/json")
+    @Transactional
+    public Object filesClaim(@PathVariable String tenant,@RequestBody Map<String,Object> request) {
+        if (!request.isEmpty()) throw denied();
+        return take(tenant,true);
+    }
+
+    private Object take(String tenant,boolean multiple) {
+        String prefix=multiple?"FILES_":"";
         Instant now=Instant.now();
         for (int n=0;n<8;n++) {
             var candidates=db.query("""
                 select * from team_wetask_personal_action where tenant_id=?
-                and state in ('QUEUED','LEASED','UNCERTAIN','VERIFYING') and due_at<=?
+                and state in (?,?,?,?) and due_at<=?
                 order by due_at,id limit 1 for update skip locked
-                """,WeTaskPersonalBridge::job,tenant,time(now));
+                """,WeTaskPersonalBridge::job,tenant,prefix+"QUEUED",prefix+"LEASED",
+                    prefix+"UNCERTAIN",prefix+"VERIFYING",time(now));
             if (candidates.isEmpty()) break;
             var row=candidates.getFirst();
+            if (multiple!=row.multiple() || (multiple && (!"SUBMIT".equals(row.action())
+                    || row.hashes().size()<2 || row.hashes().size()>4))) throw denied();
             boolean verify=!"QUEUED".equals(row.state());
             if (!verify) {
                 String failure=row.created().isBefore(now.minusSeconds(900))?"FAILED":blocked(row,now);
@@ -130,18 +162,51 @@ public class WeTaskPersonalBridge {
             String lease=uuid();
             db.update("""
                 update team_wetask_personal_action set state=?,lease_id=?,due_at=?,updated_at=? where id=?
-                """,verify?"VERIFYING":"LEASED",lease,time(now.plusSeconds(120)),time(now),row.id());
+                """,prefix+(verify?"VERIFYING":"LEASED"),lease,time(now.plusSeconds(120)),time(now),row.id());
+            if (multiple)
+                return new FilesClaim(lease,verify,row.id(),row.employee(),row.project(),row.external(),row.version(),
+                        row.action(),verify?null:row.note(),verify?null:manifest(row),row.hashes());
             return new Claim(lease,verify,row.id(),row.employee(),row.project(),row.external(),row.version(),
                     row.action(),verify?null:row.progress(),verify?null:row.note(),verify?null:row.file());
         }
         return Map.of();
     }
 
+    private List<Attachment> manifest(Job row) {
+        var files=db.query("""
+               select file_index,file_name,media_type,size_bytes,checksum from team_wetask_personal_file
+               where job_id=? order by file_index
+               """,(r,i)->{
+            if (i!=r.getInt(1)) throw denied();
+            return new Attachment(r.getString(2),r.getString(3),r.getInt(4),r.getString(5));
+        },row.id());
+        if (!files.stream().map(Attachment::sha256).toList().equals(row.hashes())
+                || files.stream().mapToLong(Attachment::size).sum()>WeTaskCrewSessions.MAX_TOTAL) throw denied();
+        return files;
+    }
+
+    @PostMapping(value="/files-read",consumes="application/json")
+    @Transactional
+    public FilesPart filesRead(@PathVariable String tenant,@RequestBody FilesRead read) {
+        var row=lock(tenant,read.leaseId());
+        if (!row.multiple() || !"LEASED".equals(row.state()) || !row.due().isAfter(Instant.now())
+                || read.fileIndex()==null || read.fileIndex()<0 || read.fileIndex()>=row.hashes().size()
+                || read.offset()==null || read.offset()<0 || read.offset()%WeTaskPersonalActions.CHUNK!=0
+                || blocked(row,Instant.now())!=null) throw denied();
+        int size=manifest(row).get(read.fileIndex()).size();
+        if (read.offset()>=size) throw denied();
+        var bytes=db.queryForObject("""
+                select content from team_wetask_personal_file_part where job_id=? and file_index=? and part_start=?
+                """,byte[].class,row.id(),read.fileIndex(),read.offset());
+        if (bytes==null || bytes.length!=Math.min(WeTaskPersonalActions.CHUNK,size-read.offset())) throw denied();
+        return new FilesPart(read.fileIndex(),read.offset(),Base64.getEncoder().encodeToString(bytes));
+    }
+
     @PostMapping(value="/file",consumes="application/json")
     @Transactional
     public Part file(@PathVariable String tenant,@RequestBody Read read) {
         var row=lock(tenant,read.leaseId());
-        if (!row.state().equals("LEASED") || !row.due().isAfter(Instant.now()) || row.file()==null
+        if (row.multiple() || !row.state().equals("LEASED") || !row.due().isAfter(Instant.now()) || row.file()==null
                 || read.offset()==null || read.offset()<0 || read.offset()>=row.file().size()
                 || read.offset()%WeTaskPersonalActions.CHUNK!=0 || blocked(row,Instant.now())!=null) throw denied();
         var bytes=db.queryForObject("select content from team_wetask_personal_part where job_id=? and part_start=?",
@@ -152,7 +217,20 @@ public class WeTaskPersonalBridge {
     @PostMapping(value="/receipt",consumes="application/json")
     @Transactional
     public Map<String,String> receipt(@PathVariable String tenant,@RequestBody Receipt receipt) {
+        return acknowledge(tenant,receipt,false,null);
+    }
+
+    @PostMapping(value="/files-receipt",consumes="application/json")
+    @Transactional
+    public Map<String,String> filesReceipt(@PathVariable String tenant,@RequestBody FilesReceipt receipt) {
+        return acknowledge(tenant,new Receipt(receipt.leaseId(),receipt.outcome(),receipt.verifiedEmployeeId(),
+                receipt.projectKey(),receipt.externalId(),receipt.remoteVersion()),true,receipt.attachmentSha256());
+    }
+
+    private Map<String,String> acknowledge(String tenant,Receipt receipt,boolean multiple,List<String> hashes) {
         Job row=lock(tenant,receipt.leaseId());
+        if (multiple!=row.multiple() || !Objects.equals("SENT".equals(receipt.outcome())?row.hashes():null,hashes))
+            throw denied();
         Instant now=Instant.now();
         String state=receipt.outcome();
         check(state!=null && Set.of("SENT","FAILED","CONFLICT","REVOKED","UNCERTAIN").contains(state),
@@ -192,6 +270,7 @@ public class WeTaskPersonalBridge {
 
     private void purge(String id) {
         db.update("delete from team_wetask_personal_part where job_id=?",id);
+        db.update("delete from team_wetask_personal_file where job_id=?",id);
         db.update("""
             update team_wetask_personal_action set file_name=null,media_type=null,size_bytes=null,note=null where id=?
             """,id);
@@ -201,13 +280,17 @@ public class WeTaskPersonalBridge {
         purge(row.id());
         if ("SUBMIT".equals(row.action()) && !"UNCERTAIN".equals(state)) {
             boolean sent="SENT".equals(state);
+            // A known non-write can be corrected and reviewed under a fresh request. A lost reply cannot.
+            if (row.multiple() && !sent)
+                db.update("update team_wetask_personal_action set reviewed_run_id=null where id=?",row.id());
             db.update("""
                     update team_wetask_auto_job set state=?,reason=?,updated_at=? where submission_id=? and state='SUBMITTING'
                     """,sent?"SUBMITTED":"REVIEW",sent?"已由本人确认并提交":"提交未完成，请核对最新工单",time(now),row.id());
         }
         db.update("""
                 update team_wetask_personal_action set state=?,remote_version=?,updated_at=?,due_at=? where id=?
-                """,state,remote,time(now),time(now.plusSeconds("UNCERTAIN".equals(state)?20:0)),row.id());
+                """,row.multiple() && "UNCERTAIN".equals(state)?"FILES_UNCERTAIN":state,
+                remote,time(now),time(now.plusSeconds("UNCERTAIN".equals(state)?20:0)),row.id());
     }
 
     @Scheduled(fixedDelay=60000)
@@ -216,7 +299,7 @@ public class WeTaskPersonalBridge {
         Instant now=Instant.now();
         var overdue=db.query("""
                 select * from team_wetask_personal_action where
-                    (state='QUEUED' and due_at<?) or (state='LEASED' and due_at<=?)
+                    (state in ('QUEUED','FILES_QUEUED') and due_at<?) or (state in ('LEASED','FILES_LEASED') and due_at<=?)
                 order by due_at limit 100 for update skip locked
                 """,WeTaskPersonalBridge::job,time(now.minusSeconds(900)),time(now));
         for (var row:overdue) finish(row,row.state().equals("LEASED")?"UNCERTAIN":"FAILED",null,now);

@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
-import { Check, Copy, Download, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
+import { Check, Copy, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
 import { request } from '../api/client'
 import { requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
-  canSubmitArtifact, crewFile, requestsCrewFile, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
+  canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
+import CrewArtifactList from './CrewArtifactList.vue'
+import { browserInputLimit, requestsBrowser, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  wetask?: {title: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
+  wetask?: {tenantId: string; title: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
 const emit = defineEmits<{ append: [text: string]; selectArtifact: [run: CrewRun]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
@@ -32,10 +34,15 @@ const issue = ref('')
 const confirming = ref<'delete' | 'submit' | 'retry'>()
 const tools = ref(false)
 const toolsPicked = ref(false)
-const artifact = computed(() => crewFile(run.value?.work?.output))
+const artifacts = computed(() => crewArtifacts(run.value?.work))
+const artifact = computed(() => artifacts.value[0])
+const formats = computed(() => artifacts.value.map(file => file.label).join('、'))
+const multiple = computed(() => artifacts.value.length > 1)
+const submission = computed(() => crewSubmission(artifacts.value))
 const sources = shallowRef<WorkSource[]>([])
 const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
+const browser = ref<BrowserGrant | null>()
 const draftTarget = shallowRef<WorkTarget>()
 const working = computed(() => !!props.target || !!props.wetask || tools.value)
 const readOnly = computed(() => (!!props.target || !!props.wetask) && props.disabled)
@@ -44,12 +51,13 @@ const current = computed(() => props.wetask
   ? props.wetask.version === run.value?.work?.wetaskVersion
   : sameTaskVersion(props.target, run.value?.work?.target))
 const maySubmit = computed(() => !props.disabled && !props.deliveryBlock && canSubmitArtifact(props.target, run.value))
-const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && current.value
+const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && !run.value.work?.browser && current.value
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
 
 function resetWork() {
   sources.value = []
   report.value = undefined
+  browser.value = undefined
   autoSubmit.value = tools.value = toolsPicked.value = false
   draftTarget.value = props.target ? { ...props.target } : undefined
 }
@@ -57,6 +65,7 @@ watch(tools, enabled => {
   if (!enabled) {
     sources.value = []
     report.value = undefined
+    browser.value = undefined
   }
 })
 watch([() => props.deliveryBlock, readOnly, stale], () => { autoSubmit.value = false })
@@ -74,7 +83,7 @@ const appendBlock = computed(() => appendIssue(props.draft, output.value))
 const prepared = computed(() => {
   if (stale.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
-    wetaskVersion: props.wetask?.version, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+    wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
@@ -86,7 +95,7 @@ const suggestion = computed(() => working.value && !readOnly.value && !stale.val
   ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target || !!props.wetask) : undefined)
 watch(task, () => {
   autoSubmit.value = false
-  if (!props.target && !props.wetask && !toolsPicked.value && requestsCrewFile(task.value)) tools.value = true
+  if (!props.target && !props.wetask && !toolsPicked.value && (requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
 })
 function addBrief() {
   if (!suggestion.value || posting.value || props.disabled) return
@@ -139,7 +148,7 @@ function compose() {
   if (readOnly.value) return
   reset()
   if (!dirty.value) useCurrentDraft()
-  if (!props.target && !props.wetask && !toolsPicked.value && requestsCrewFile(task.value)) tools.value = true
+  if (!props.target && !props.wetask && !toolsPicked.value && (requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
   if (!members.value.length) { editing.value = true; return }
   reveal('draft')
 }
@@ -259,7 +268,7 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
   if (posting.value || loading.value) return
   if (action === 'start' && !canStart.value) return
   if (action === 'retry' && (!mayRetry.value || (active?.work?.target?.mode === 'SUBMIT' && confirming.value !== 'retry'))) return
-  if (action === 'submit' && (!maySubmit.value || confirming.value !== 'submit')) return
+  if (action === 'submit' && (!submission.value || !maySubmit.value || confirming.value !== 'submit')) return
   if (action === 'cancel' && active?.status !== 'RUNNING') return
   if (action === 'delete' && (!active || active.status === 'RUNNING' || confirming.value !== 'delete')) return
   const seq = reset()
@@ -278,9 +287,10 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
       }
       return
     }
-    const data = await request<CrewRun>(action === 'start' ? path : path + '/' + action, {
+    const endpoint = action === 'submit' ? submission.value!.action : action
+    const data = await request<CrewRun>(action === 'start' ? path : path + '/' + endpoint, {
       method: 'POST', body: id ? JSON.stringify({ ...command, requestId: id }) :
-        action === 'submit' ? JSON.stringify({ confirmed: true }) : undefined,
+        action === 'submit' ? JSON.stringify(submission.value!.body) : undefined,
     })
     if (id) pending.acknowledge(id)
     if (seq === ticket) {
@@ -380,13 +390,15 @@ function append() {
             用工具完成
             <span>按任务生成文件</span>
           </label>
-          <p v-if="working">AI 成员会选择 Word、Excel、PPT 或 PDF。需要特定格式时，请写进协作任务。</p>
+          <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewWorkOptions v-if="working" v-model:report="report" v-model:sources="sources" v-model:auto-submit="autoSubmit"
+          <CrewWorkOptions v-if="working" v-model:browser="browser" v-model:report="report"
+            :tenant-id="target?.tenantId ?? wetask?.tenantId" :suggest-browser="requestsBrowser(task)" v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
+          <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将操作说明精简至 {{ browserInputLimit }} 字以内。</p>
           <button v-if="suggestion" type="button" class="flat brief" :disabled="posting || disabled"
             @click="addBrief">补充要求 · {{ suggestion.label }}</button>
-          <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与统计、前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
+          <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，仅接收任务、成员职责、授权资料与工具结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
           <p v-else :id="id + '-scope'">服务器模型只接收本次任务文字、成员职责和前序结果。不会读取对话历史或附件、调用工具、发送消息或提交团队任务。</p>
         </template>
         <template v-else-if="view === 'history'">
@@ -412,21 +424,19 @@ function append() {
             <ol v-if="run.work.log.length" class="work-log" aria-label="工具执行记录">
               <li v-for="(item, index) in run.work.log" :key="index">{{ item }}</li>
             </ol>
-            <a v-if="run.work.output && artifact" class="artifact" :href="root + '/' + encodeURIComponent(run.id) + '/artifact'"
-              :download="artifact.name" :aria-label="'下载 ' + artifact.label">
-              <Download :size="16"/><span>下载 {{ artifact.label }} · {{ artifact.name }} · 第 {{ run.work.output.version }} 版</span>
-            </a>
+            <CrewArtifactList v-if="artifact" :path="root + '/' + encodeURIComponent(run.id)" :files="artifacts" :allow-archive="run.status === 'SUCCEEDED'"/>
             <p v-else-if="run.work.output" role="alert" class="danger">无法核对成果格式，请刷新记录或重新委派。</p>
             <template v-if="run.work.target">
               <p v-if="run.work.submitted" class="complete">已提交验收，验收结果请查看原任务。</p>
-              <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权自动提交，若有数字待核对会先提醒你。' : '完成后先由你核对成果，不会自动提交。' }}</p>
-              <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请核对成果文件，确认后再提交。') }}</p>
+              <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权单文件自动提交。多份附件或数字待核对时，会等你确认。' : '完成后先由你核对成果，不会自动提交。' }}</p>
+              <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请逐份核对文件，确认后再提交。') }}</p>
               <p v-else>本次未提交成果。已认领的任务仍由你负责。</p>
             </template>
           </section>
           <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
           <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查工作台模型服务。' }}</p>
-          <p v-if="run.status === 'FAILED' && run.work?.batch">如资料已更新、不可用或超出限制，请新建协作并重新选择资料。</p>
+          <p v-if="run.status === 'FAILED' && run.work?.browser">本次浏览器授权已结束。请先核对原网站的操作结果，如需继续，请新建协作并重新授权。</p>
+          <p v-else-if="run.status === 'FAILED' && run.work?.batch">如资料已更新、不可用或超出限制，请新建协作并重新选择资料。</p>
           <p v-else-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
           <details>
             <summary>查看原任务</summary>
@@ -474,10 +484,10 @@ function append() {
               <p v-if="review.added.length">结果新增了 {{ figureSummary(review.added) }}，请核对单位或计算依据。</p>
               <p v-if="review.omitted.length">原任务中的 {{ figureSummary(review.omitted) }} 未在结果中列出，请核对是否需要保留。</p>
             </div>
-            <p v-if="artifact" class="ux-caption">以下为生成文件所用的文字。请下载 {{ artifact.label }} 核对原文件的内容和排版。</p>
+            <p v-if="artifact" class="ux-caption">以下为协作结果文字。请预览或下载 {{ formats }} 核对各文件的内容和排版。</p>
             <p ref="resultText" class="crew-final crew-result" tabindex="0">{{ output }}</p>
             <p role="status" v-if="copied">{{ copied }}</p>
-            <p v-if="wetask && artifact">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? '选用后可添加说明，确认后才会提交。' : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
+            <p v-if="wetask && artifact">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? (multiple ? '选用后可添加说明，确认后会一并提交全部 ' + artifacts.length + ' 份附件。' : '选用后可添加说明，确认后才会提交。') : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
             <p v-else-if="!target && !wetask && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
           </template>
         </article>
@@ -496,11 +506,16 @@ function append() {
             <button type="button" class="danger" :disabled="posting || loading" @click="act('cancel')"><Square :size="14"/>停止协作</button>
           </div>
           <template v-else-if="confirming === 'submit' || confirming === 'retry'">
-            <p role="alert">{{ confirming === 'retry' ? '继续执行，完成后自动提交成果文件' : '将「' + artifact?.name + '」第 ' + run.work?.output?.version + ' 版提交验收' }}？「{{ target?.title }}」的任务可见者可下载副本。请确认内容可以共享。</p>
+            <p role="alert">
+              <template v-if="confirming === 'retry'">继续执行后，单份文件可自动提交，多份附件仍需手动确认。</template>
+              <template v-else-if="multiple">确认将 {{ formats }} 共 {{ artifacts.length }} 份附件一并提交验收？</template>
+              <template v-else>确认将「{{ artifact?.name }}」第 {{ artifact?.version }} 版提交验收？</template>
+              「{{ target?.title }}」的任务可见者可下载副本。请确认内容可以共享。
+            </p>
             <div class="actions">
               <button type="button" @click="confirming = undefined">取消</button>
               <button v-if="confirming === 'submit'" type="button" class="primary" :disabled="!maySubmit" @click="act('submit')">确认提交验收</button>
-              <button v-else type="button" class="primary" :disabled="!mayRetry" @click="act('retry')">确认继续并自动提交</button>
+              <button v-else type="button" class="primary" :disabled="!mayRetry" @click="act('retry')">确认继续</button>
             </div>
           </template>
           <template v-else-if="confirming === 'delete'">
@@ -517,7 +532,7 @@ function append() {
               @click="run.work?.target?.mode === 'SUBMIT' ? confirming = 'retry' : act('retry')">从失败处继续</button>
             <button v-if="maySubmit" type="button" class="primary" :disabled="posting || loading" @click="confirming = 'submit'">提交验收</button>
             <button v-if="wetask?.canSubmit && output && run.work?.wetaskVersion && artifact && !run.work.target" type="button" class="primary"
-              :disabled="posting || loading || disabled" @click="selectArtifact"><Check :size="16"/>选用这份成果</button>
+              :disabled="posting || loading || disabled" @click="selectArtifact"><Check :size="16"/>{{ multiple ? '选用全部 ' + artifacts.length + ' 份成果' : '选用这份成果' }}</button>
             <button v-if="output && !target && !wetask && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
               <Check :size="16"/>追加到个人草稿
             </button>
@@ -541,14 +556,11 @@ function append() {
 .work-log { margin-bottom: 0; padding-left: 21px; max-height: 18dvh; overflow-y: auto; }
 .work-log li + li { margin-top: 4px; }
 .complete { color: #07684b; }
-.tools, .artifact { display: flex; align-items: center; min-height: 36px; gap: 8px; cursor: pointer; }
+.tools { display: flex; align-items: center; min-height: 36px; gap: 8px; cursor: pointer; }
 .brief { align-self: flex-start; color: #1857aa; min-height: 36px; }
 .tools { flex-wrap: wrap; }
 .tools input { width: 16px; height: 16px; margin: 0; }
 .tools span { color: #52627a; font-weight: 400; }
-.artifact { color: #1857aa; text-decoration: underline; }
-.artifact svg { flex: none; }
-.artifact span { min-width: 0; }
 .crew-material summary, .crew-compare summary { overflow-wrap: anywhere; }
 .review { overflow-wrap: anywhere; padding: 8px 12px; border-radius: 6px; background: #fff8eb; color: #834509; }
 .crew-desk[open] { display: flex; flex-direction: column; }

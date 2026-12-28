@@ -179,6 +179,12 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     wetask.call("/todos/actions/claim?other=true", {}, expect=404)
     wetask.call("/todos/actions/claim", {}, headers={"Cookie":"bad=1"}, expect=403)
     wetask.call("/todos/actions/file", dict(leaseId="invalid",offset=0), expect=403)
+    wetask.call("/todos/actions/files-claim", expect=404)
+    wetask.call("/todos/actions/files-claim?other=true", {}, expect=404)
+    wetask.call("/todos/actions/files-claim", {}, headers={"Cookie":"bad=1"}, expect=403)
+    assert wetask.call("/todos/actions/files-claim", {}) == {}
+    wetask.call("/todos/actions/files-read", dict(leaseId="invalid", fileIndex=0, offset=0), expect=403)
+    wetask.call("/todos/actions/files-receipt", dict(leaseId="invalid", outcome="SENT"), expect=403)
     wetask.call("/todos/actions/receipt", dict(leaseId="invalid",outcome="SENT"), expect=403)
     wetask.call("/workspace/claim", expect=404)
     wetask.call("/workspace/claim?unexpected=true", {}, expect=404)

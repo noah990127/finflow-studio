@@ -67,13 +67,27 @@ public class AgentCrewRunController {
     }
 
     @GetMapping("/{id}/artifact")
-    public ResponseEntity<Void> artifact(@PathVariable String sessionId,@PathVariable String id) {
+    public ResponseEntity<Void> artifact(@PathVariable String sessionId,@PathVariable String id,
+                                         @RequestParam(defaultValue="0") int index) {
         var work=runs.get(sessionId,id).work();
         if (work==null || work.output()==null) throw new IllegalArgumentException("暂时没有可下载的成果");
-        var file=work.output();
+        if (index<0 || index>=work.artifacts().size()) throw new IllegalArgumentException("请选择清单中的成果");
+        var file=work.artifacts().get(index);
         return ResponseEntity.status(HttpStatus.SEE_OTHER).cacheControl(CacheControl.noStore())
                 .location(java.net.URI.create("/api/deliverables/" + file.resourceId() + "/download?version=" + file.version()))
                 .build();
+    }
+
+    @GetMapping("/{id}/artifacts.zip")
+    public ResponseEntity<byte[]> archive(@PathVariable String sessionId,@PathVariable String id) {
+        var row=runs.get(sessionId,id);
+        if (row.work()==null || !"SUCCEEDED".equals(row.status()))
+            throw new IllegalStateException("请等待全部成果生成");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header("Content-Type","application/zip")
+                .header("X-Content-Type-Options","nosniff")
+                .header("Content-Disposition","attachment; filename=\"crew-results.zip\"")
+                .body(files.archive(row.work().artifacts()));
     }
 
     @PostMapping("/{id}/submit")
@@ -82,6 +96,15 @@ public class AgentCrewRunController {
         if (!Boolean.TRUE.equals(command.get("confirmed")))
             throw new IllegalArgumentException("请确认将此版本成果副本提交到团队验收");
         return privateResponse(runs.deliver(sessionId,id));
+    }
+
+    @PostMapping("/{id}/submit-files")
+    public ResponseEntity<Run> submitFiles(@PathVariable String sessionId,@PathVariable String id,
+                                           @RequestBody java.util.Map<String,Object> command) {
+        if (!Boolean.TRUE.equals(command.get("confirmed")) || !(command.get("reviewedArtifacts") instanceof List<?> reviewed)
+                || reviewed.size()<2 || reviewed.size()>4)
+            throw new IllegalArgumentException("请逐份核对文件并确认提交整组成果");
+        return privateResponse(runs.deliver(sessionId,id,reviewed));
     }
 
     @DeleteMapping("/{id}")

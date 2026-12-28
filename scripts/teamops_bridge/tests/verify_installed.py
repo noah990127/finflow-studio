@@ -128,6 +128,8 @@ def main():
     assert callable(Adapter.list_todos_once)
     assert "todo_action_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.todo_action_once)
+    assert "todo_files_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.todo_files_once)
     assert callable(Adapter.evidence_once)
     assert {p for p, v in contract()["providers"].items() if "evidence_once" in v["methods"]} == {"wetask", "outlook"}
     assert "workspace_once" in contract()["providers"]["wetask"]["methods"]
@@ -163,8 +165,10 @@ def main():
             for provider in ("outlook", "wetask"):
                 client = bound_adapter(work, port, cert, tenant, tokens, provider)
                 assert client.evidence_once(unexpected_read) is False
+                if provider == "wetask":
+                    assert client.todo_files_once(unexpected_read, unexpected_read) is False
         print("PASS installed wheel, Spring HTTPS, meeting replay, approval, uncertain receipt, lookup, "
-              "personal/team progress, Outlook/WeTask evidence polling")
+              "personal/team progress, Outlook/WeTask evidence polling, multi-file queue")
 
 
 if __name__ == "__main__":

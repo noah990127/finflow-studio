@@ -200,6 +200,103 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual({k for k,v in contract()["providers"].items() if "evidence_once" in v["methods"]},
                          {"outlook","wetask"})
 
+    @staticmethod
+    def files_job():
+        prefix = "application/vnd.openxmlformats-officedocument."
+        files = []
+        payloads = []
+        for index, (suffix, mime) in enumerate((("xlsx", prefix+"spreadsheetml.sheet"),
+                                                ("pptx", prefix+"presentationml.presentation"),
+                                                ("pdf", "application/pdf"),
+                                                ("docx", prefix+"wordprocessingml.document"))):
+            data = secrets.token_bytes((384 * 1024 if index == 0 else 0) + 17)
+            files.append(dict(name="核验."+suffix, mediaType=mime, size=len(data), sha256=sha256(data).hexdigest()))
+            payloads.append(data)
+        return dict(ACTION, action="SUBMIT", attachments=files, note="确认全量提交",
+                    attachmentSha256=[meta["sha256"] for meta in files]), payloads
+
+    def enqueue_files(self, job, payloads, outcome="SENT"):
+        self.replies.append((200, job))
+        for index, data in enumerate(payloads):
+            for offset in range(0, len(data), 384*1024):
+                content = b64encode(data[offset:offset+384*1024]).decode()
+                self.replies.append((200, dict(fileIndex=index, offset=offset, content=content)))
+        self.replies.append((200, {"state":outcome}))
+
+    def test_todo_files_only_one_callback_after_all_four_files_are_verified(self):
+        job, payloads = self.files_job()
+        adapter = Adapter(tenant="local", provider="wetask")
+        self.enqueue_files(job, payloads)
+        writes = []
+        receipt = dict(SENT, attachmentSha256=job["attachmentSha256"])
+        self.assertTrue(adapter.todo_files_once(lambda cmd: writes.append(cmd) or receipt, self.fail))
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["idempotencyKey"], job["idempotencyKey"])
+        self.assertEqual(writes[0]["attachments"],
+                         [dict(meta,data=data) for meta,data in zip(job["attachments"], payloads)])
+        self.assertFalse({"leaseId","verifyOnly","attachment","attachmentSha256"}.intersection(writes[0]))
+        self.assertEqual(self.calls[0], ("POST", ACTION_PATH+"files-claim", {}))
+        self.assertEqual(self.calls[1:-1], [
+            ("POST", ACTION_PATH+"files-read", dict(leaseId=job["leaseId"],fileIndex=index,offset=offset))
+            for index, data in enumerate(payloads) for offset in range(0, len(data), 384*1024)])
+        self.assertEqual(self.calls[-1], ("POST", ACTION_PATH+"files-receipt", dict(receipt, leaseId=job["leaseId"])))
+
+    def test_todo_files_refuses_invalid_manifest_and_last_file_corruption_without_writing(self):
+        job, payloads = self.files_job()
+        files = job["attachments"]
+        adapter = Adapter(tenant="local", provider="wetask")
+        writes = []
+        for bad in (dict(job, attachments=files[:-1]),dict(job, attachment=files[0]),
+                    dict(job, action="CLAIM"),dict(job, attachments=files[::-1]),
+                    dict(job, attachments=[dict(meta,size=20*1024*1024) for meta in files]),
+                    dict(job, attachments=[dict(meta,name="x.docx",mediaType=files[-1]["mediaType"]) for meta in files]),
+                    dict(job, attachmentSha256=job["attachmentSha256"]+["f"*64])):
+            self.enqueue_files(bad, [], "FAILED")
+            self.assertTrue(adapter.todo_files_once(writes.append,writes.append))
+            self.assertEqual(self.calls[-1][2], dict(leaseId=job["leaseId"],outcome="FAILED"))
+        self.enqueue_files(job,payloads[:-1]+[b"X"*len(payloads[-1])],"FAILED")
+        self.assertTrue(adapter.todo_files_once(writes.append,writes.append))
+        self.assertEqual(self.calls[-1][2], dict(leaseId=job["leaseId"],outcome="FAILED"))
+        self.assertFalse(writes)
+
+    def test_todo_files_requires_actual_attachment_hashes_on_write_and_lookup(self):
+        job, payloads = self.files_job()
+        hashes = job["attachmentSha256"]
+        adapter = Adapter(tenant="local", provider="wetask")
+        self.enqueue_files(job, payloads, "UNCERTAIN")
+        writes, lookups = [], []
+        adapter.todo_files_once(lambda cmd: writes.append(cmd) or SENT, self.fail)
+        self.assertEqual(self.calls[-1][2], dict(leaseId=job["leaseId"],outcome="UNCERTAIN"))
+        check = dict(ACTION, action="SUBMIT", verifyOnly=True, attachmentSha256=hashes)
+        for found in (hashes[1:],hashes[::-1],hashes):
+            state = "SENT" if found == hashes else "UNCERTAIN"
+            self.enqueue_files(check, [], state)
+            self.assertTrue(adapter.todo_files_once(writes.append,lambda key: lookups.append(key)
+                                                    or dict(SENT, attachmentSha256=found)))
+            self.assertEqual(self.calls[-1][2]["outcome"], state)
+        self.assertEqual(len(writes),1)
+        self.assertEqual(lookups,[job["idempotencyKey"]]*3)
+        self.assertEqual(self.calls[-1][2]["attachmentSha256"],hashes)
+
+    def test_todo_files_validates_provider_handlers_and_never_downgrades_to_single(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        for invalid in (None,lambda:None,lambda x,y:None):
+            with self.assertRaises(BridgeError):
+                adapter.todo_files_once(invalid,self.fail)
+        self.assertFalse(self.calls)
+        self.replies.append((200,{}))
+        self.assertFalse(adapter.todo_files_once(self.fail,self.fail))
+        job, _ = self.files_job()
+        self.enqueue_files(job,[],"UNCERTAIN")
+        calls = []
+        self.assertTrue(adapter.todo_action_once(calls.append,calls.append))
+        self.assertFalse(calls)
+        self.assertEqual(self.calls[-1][2]["outcome"],"UNCERTAIN")
+        self.assertEqual({p for p,v in contract()["providers"].items() if "todo_files_once" in v["methods"]},{"wetask"})
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "welink"
+        with self.assertRaises(BridgeError):
+            Adapter(tenant="local",provider="welink").todo_files_once(self.fail,self.fail)
+
     def test_todo_action_prevalidates_callbacks_provider_and_lease(self):
         async def unsupported(_):
             return SENT

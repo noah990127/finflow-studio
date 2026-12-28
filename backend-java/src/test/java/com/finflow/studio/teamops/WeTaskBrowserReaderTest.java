@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.BrowserAuthorizationService;
+import com.finflow.studio.assistant.CrewJobs;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.worker.WorkerClient;
@@ -55,7 +56,11 @@ class WeTaskBrowserReaderTest {
     }
 
     private TeamDevices.Device device(int version) {
-        return new TeamDevices.Device("desktop",new TeamDevices.Owner("org","alice",1,1),"ACTIVE","hash",
+        return device("desktop",version);
+    }
+
+    private TeamDevices.Device device(String id,int version) {
+        return new TeamDevices.Device(id,new TeamDevices.Owner("org","alice",1,1),"ACTIVE","hash",
                 List.of(),List.of(),Instant.now().plusSeconds(300),"EXPORT",new TeamDevices.Grants(false,false,true,version));
     }
 
@@ -74,8 +79,34 @@ class WeTaskBrowserReaderTest {
         }
         var oldRunner=new WorkerClient("http://127.0.0.1:1");
         ReflectionTestUtils.setField(oldRunner,"browserMode","server");
-        assertThatThrownBy(()->oldRunner.browser("crew/read",Map.of()))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("本人电脑");
+        for (String path:List.of("crew/read","crew/prepare","crew/complete"))
+            assertThatThrownBy(()->oldRunner.browser(path,Map.of()))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("本人电脑");
+    }
+
+    @Test void oneTimeConsentCannotFollowAReplacementDeviceOrChangedGrant() {
+        var desktop=new CrewDesktop(mock(TeamDirectory.class),reader,mock(WeTaskResearch.class));
+        var once=new CrewDesktop.Consent("org",PAGE,List.of("BROWSER"),true,"desktop",1L);
+        try(var ignored=ActorContext.bind("alice")) {
+            when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+            desktop.requireCurrent(once);
+            var work=new CrewJobs.Work(null,null,"准备",List.of(),null,false,"","",null,null,null,null,null,null,null,once);
+            var jobs=new CrewJobs(null,null,null,null,null,null,null,null,desktop);
+            for (var changed:List.of(device("replacement",1),device("desktop",2))) {
+                when(devices.browserDevice("alice",null)).thenReturn(Optional.of(changed));
+                assertThatThrownBy(()->ReflectionTestUtils.invokeMethod(jobs,"prepare","session",work))
+                        .isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(()->desktop.requireCurrent(once)).isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(()->desktop.collect(once,"work","读取网页",()->{},message->{}))
+                        .isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(()->reader.actWithProof(once,"BROWSER","work","读取网页",()->{}))
+                        .isInstanceOf(AccessDeniedException.class);
+            }
+            verifyNoInteractions(worker);
+            // Automatic assignment remains scoped to the employee's current browser at dispatch.
+            when(worker.browser(eq("crew/read"),any())).thenReturn(answer(""));
+            assertThat(reader.readWithProof("org",PAGE,()->{}).text()).contains("January");
+        }
     }
 
     @Test void userOrganizationAndConsentMustMatchBeforeDispatch() {
@@ -128,6 +159,77 @@ class WeTaskBrowserReaderTest {
             assertThatThrownBy(()->reader.requireProof("org",PAGE,plain.proof()))
                     .isInstanceOf(AccessDeniedException.class);
             verify(worker,times(2)).browser(eq("crew/read"),any());
+        }
+    }
+
+    private Map<String,Object> operation(String field,String value) {
+        return Map.of("tenant","org","device","desktop","session","","url",PAGE,"tool","BROWSER_SUBMIT",
+                "operationId","work",field,value);
+    }
+
+    @Test void onlyDesktopApprovalCanMintAChallengeAndCommitHasNoTaskParameters() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        String nonce="N".repeat(43),task="提交表单\n主题：计划";
+        try(var ignored=ActorContext.bind("alice")) {
+            when(worker.browser(eq("crew/prepare"),any())).thenReturn(operation("nonce",nonce));
+            var commit=Map.of("tenant","org","owner","alice","device","desktop","url",PAGE,"sessions",List.of(),
+                    "tool","BROWSER_SUBMIT","operationId","work","nonce",nonce);
+            when(worker.browser("crew/complete",commit)).thenReturn(operation("text","已提交"));
+            var checks=new AtomicInteger();
+            assertThat(reader.actWithProof("org",PAGE,"BROWSER_SUBMIT","work",task,checks::incrementAndGet).text())
+                    .isEqualTo("已提交");
+            verify(worker,times(1)).browser("crew/complete",commit);
+            assertThat(checks.get()).isGreaterThanOrEqualTo(4);
+            assertThat(db.queryForObject("select label from browser_authorization_audit",String.class))
+                    .doesNotContain(task,PAGE,nonce);
+        }
+    }
+
+    @Test void signedFormRequiresTheSameLiveWebsiteGrantAtAllThreeCheckpoints() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        grant("alice","signed",PAGE);
+        grant("bob","another",PAGE);
+        var pending=new java.util.HashMap<>(operation("nonce","N".repeat(43)));
+        pending.put("session","signed");
+        var complete=new java.util.HashMap<>(operation("text","已提交"));
+        complete.put("session","signed");
+        var foreign=new java.util.HashMap<>(pending);
+        foreign.put("session","another");
+        try(var ignored=ActorContext.bind("alice")) {
+            when(worker.browser(eq("crew/prepare"),any())).thenReturn(foreign).thenReturn(pending);
+            when(worker.browser(eq("crew/complete"),any())).thenReturn(complete);
+            assertThatThrownBy(()->reader.actWithProof("org",PAGE,"BROWSER_SUBMIT","work","提交表单",()->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,never()).browser(eq("crew/complete"),any());
+            var page=reader.actWithProof("org",PAGE,"BROWSER_SUBMIT","work","提交表单",()->{});
+            assertThat(page.text()).isEqualTo("已提交");
+            reader.requireProof("org",PAGE,page.proof());
+            when(worker.browser(eq("crew/prepare"),any())).thenAnswer(call->{
+                db.update("update browser_user_grant set status='REVOKED' where id='signed'");
+                pending.put("operationId","work2");
+                return pending;
+            });
+            assertThatThrownBy(()->reader.actWithProof("org",PAGE,"BROWSER_SUBMIT","work2","提交表单",()->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reader.requireProof("org",PAGE,page.proof())).isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(1)).browser(eq("crew/complete"),any());
+        }
+    }
+
+    @Test void changedGrantOrSwappedOperationAfterDesktopPromptDoesNotCommit() {
+        try(var ignored=ActorContext.bind("alice")) {
+            var pending=operation("nonce","N".repeat(43));
+            var wrong=new java.util.HashMap<>(pending);
+            wrong.put("tool","BROWSER_DOWNLOAD");
+            when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)),Optional.of(device(2)),
+                    Optional.of(device(1)),Optional.of(device(1)));
+            when(worker.browser(eq("crew/prepare"),any())).thenReturn(pending,wrong);
+            for (int i=0;i<2;i++) assertThatThrownBy(()->reader.actWithProof(
+                    "org",PAGE,"BROWSER_SUBMIT","work","提交表单",()->{})).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reader.actWithProof("org",PAGE,"script","work","javascript",()->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(2)).browser(eq("crew/prepare"),any());
+            verify(worker,never()).browser(eq("crew/complete"),any());
         }
     }
 

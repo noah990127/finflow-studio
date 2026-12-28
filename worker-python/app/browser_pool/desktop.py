@@ -12,9 +12,12 @@ from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
 CREW_READ = "/runner/crew/read"
+CREW_PREPARE = "/runner/crew/prepare"
+CREW_COMPLETE = "/runner/crew/complete"
+CREW = {CREW_READ,CREW_PREPARE,CREW_COMPLETE}
 RUNNER = {"/runner/"+s for s in ("sites", "run", "inspect", "explore", "session/open", "session/observe",
     "session/act", "session/commit", "session/preview", "session/close", "session/login",
-    "session/restart_login", "session/resume", "session/status")} | {CREW_READ}
+    "session/restart_login", "session/resume", "session/status")} | CREW
 AGENT = {"/", "/procedures/export", "/procedures/validate", "/procedures/repair",
          "/procedures/progress", "/procedures/source-assessment"}
 CAPABILITIES = ["desktop-v1","archived-replay-v1","project-attachments-v1","attachment-evidence-v2",
@@ -155,7 +158,7 @@ class DesktopRouter:
         if path in RUNNER and "owner" in body and body["owner"]!=actor:
             return JSONResponse({"error":"身份不一致"},403)
         try:
-            if path == CREW_READ:
+            if path in CREW:
                 # Never send to a legacy browser credential or an account's different organization.
                 if not self.grant_url or body.get("owner") != actor or not peer.device or not peer.tenant or (
                         body.get("device"), body.get("tenant")) != (peer.device, peer.tenant):

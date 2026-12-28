@@ -5,7 +5,7 @@ import os
 import re
 import socket
 import time
-from contextlib import suppress
+from contextlib import suppress, asynccontextmanager, AsyncExitStack
 from urllib.parse import urlsplit
 
 from .engine import origin, sites
@@ -82,7 +82,54 @@ async def _extract(page, url):
     return text
 
 
-async def _fresh(url, parts):
+@asynccontextmanager
+async def isolated_page(context, url, valid=lambda:True):
+    # No storage state or login data crosses this boundary. Network and script
+    # restrictions apply only to the new tab, before its first website request.
+    page=await context.new_page()
+    try:
+        # Chromium's local pipe pauses *every* request, including redirect hops.
+        # No remote debugging socket, session cookie transfer, replay or secondary fetches.
+        session = await context.new_cdp_session(page)
+        await session.send("Emulation.setScriptExecutionDisabled", {"value":True})
+        admitted = False
+
+        allowed = []
+
+        async def handle(event):
+            nonlocal admitted
+            req = event["request"]
+            allow = (not admitted and valid() and req["url"] == url and req["method"] == "GET"
+                     and event.get("resourceType") == "Document" and not event.get("redirectedRequestId"))
+            admitted |= allow
+            # Desktop-only, one-use permit. No redirect or secondary requests.
+            if allowed and not event.get("redirectedRequestId") and event.get("resourceType") in {"XHR","Fetch","Document"}:
+                operation = (req["url"], req["method"], req.get("postData"))
+                if (operation == allowed[0] and valid() and ((operation[1]=="POST") ==
+                        (event.get("resourceType")=="Document"))):
+                    allowed.clear()
+                    allow = True
+            with suppress(Exception):
+                if allow:
+                    await session.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+                else:
+                    await session.send("Fetch.failRequest", {"requestId": event["requestId"],
+                                                             "errorReason": "BlockedByClient"})
+
+        session.on("Fetch.requestPaused", handle)
+        await session.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        response = await page.goto(url, timeout=12000, wait_until="domcontentloaded")
+        if (not admitted or not response or not response.ok or response.url != url or
+                response.headers.get("content-type", "").split(";")[0].strip().lower() not in ("text/html", "text/plain")):
+            raise ValueError()
+        yield page, allowed
+    finally:
+        with suppress(Exception):
+            await page.close()
+
+
+@asynccontextmanager
+async def fresh_page(url, parts):
     from playwright.async_api import async_playwright
     # Private addresses must be explicitly pinned in the employee-side managed sites file.
     # Resolve an unconfigured public site once and pin Chrome to the checked destination.
@@ -102,37 +149,14 @@ async def _fresh(url, parts):
         try:
             context = await browser.new_context(java_script_enabled=False, service_workers="block",
                                                 accept_downloads=False)
-            page = await context.new_page()
-            # Chromium's local pipe pauses *every* request, including redirect hops.
-            # No remote debugging socket, session cookie transfer, replay or secondary fetches.
-            session = await context.new_cdp_session(page)
-            admitted = False
-
-            async def handle(event):
-                nonlocal admitted
-                req = event["request"]
-                allow = (not admitted and req["url"] == url and req["method"] == "GET"
-                         and event.get("resourceType") == "Document" and not event.get("redirectedRequestId"))
-                admitted |= allow
-                with suppress(Exception):
-                    if allow:
-                        await session.send("Fetch.continueRequest", {"requestId": event["requestId"]})
-                    else:
-                        await session.send("Fetch.failRequest", {"requestId": event["requestId"],
-                                                                 "errorReason": "BlockedByClient"})
-
-            session.on("Fetch.requestPaused", handle)
-            await session.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
-            response = await page.goto(url, timeout=12000, wait_until="domcontentloaded")
-            if (not admitted or not response or not response.ok or response.url != url or
-                    response.headers.get("content-type", "").split(";")[0].strip().lower() not in ("text/html", "text/plain")):
-                raise ValueError()
-            return await _extract(page, url)
+            async with isolated_page(context,url) as opened:
+                yield opened
         finally:
             await browser.close()
 
 
-async def read_page(body, desktop, browsers):
+@asynccontextmanager
+async def approved_page(body, desktop, browsers, preview=None):
     parts = validate(body, desktop)
     if (os.environ.get("BROWSER_DESKTOP_SESSION") != "1" or os.environ.get("BROWSER_INTERACTIVE_HEADED") != "true"
             or _BUSY.locked()):
@@ -153,5 +177,17 @@ async def read_page(body, desktop, browsers):
                 if (session.human_until or session.pending or session.uncertain or session.blocked_navigation
                         or time.monotonic()-session.touched > 1800):
                     raise ValueError()
-                return dict(result, session=key, text=await _extract(session.page, url))
-        return dict(result, session="", text=await _fresh(url, parts))
+                if session.page.url != url:
+                    raise ValueError()
+                yield dict(result, session=key), session.page, None
+                return
+        async with AsyncExitStack() as opened:
+            page, allowed = await opened.enter_async_context(fresh_page(url,parts))
+            if preview is not None:
+                preview.append(opened)
+            yield dict(result, session=""), page, allowed
+
+
+async def read_page(body, desktop, browsers):
+    async with approved_page(body, desktop, browsers) as (result, page, allowed):
+        return dict(result, text=await _extract(page, result["url"]))

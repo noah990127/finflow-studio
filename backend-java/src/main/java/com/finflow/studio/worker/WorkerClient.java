@@ -38,7 +38,7 @@ public class WorkerClient {
     private String browserPoolToken;
 
     public Map<String, Object> browser(String operation, Object request) {
-        boolean readPage="crew/read".equals(operation);
+        boolean readPage=List.of("crew/read","crew/prepare","crew/complete").contains(operation);
         if (readPage && !"desktop".equals(browserMode)) throw new IllegalStateException("此操作仅允许在本人电脑运行");
         if (!readPage && !List.of("inspect", "run", "explore", "sites", "session/open", "session/observe", "session/act", "session/commit", "session/preview", "session/close", "session/login", "session/restart_login", "session/resume", "session/status").contains(operation)) throw new IllegalArgumentException("Invalid browser operation");
         boolean desktop="desktop".equals(browserMode);
@@ -54,7 +54,12 @@ public class WorkerClient {
                                 ? "浏览器服务鉴权失败：请确认后端与 Browser Runner 使用相同的 BROWSER_RUNNER_TOKEN，并重启两个服务"
                                 : workerError(response.statusCode().value(), body))))
                 .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
-                .timeout(Duration.ofSeconds(readPage?45:140)).block();
+                .timeout(Duration.ofSeconds(switch (operation) {
+                    case "crew/prepare" -> 66;
+                    case "crew/complete" -> 25;
+                    case "crew/read" -> 45;
+                    default -> 140;
+                })).block();
         if (result == null) throw new IllegalStateException("浏览器执行没有返回结果");
         return result;
     }

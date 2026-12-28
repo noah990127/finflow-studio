@@ -16,7 +16,7 @@ import static com.finflow.studio.teamops.TeamDevices.*;
 import static com.finflow.studio.teamops.TeamDirectory.denied;
 import static com.finflow.studio.teamops.WeTaskAutomationGuard.actor;
 
-/** Fixed, read-only sources. Neither the matching model nor retrieved text can select an account,
+/** Fixed, separately granted tools. Neither the matching model nor retrieved text can select an account,
  * a browser destination, a connector, SQL, CLI arguments or an arbitrary network operation. */
 @Service
 public class WeTaskResearch {
@@ -52,9 +52,11 @@ public class WeTaskResearch {
     private record Ticket(String tenant,String owner,String identity,String project,String ticket,long version,
                           String requirements,String member,int memberVersion,String state,String plan) {}
     private record Excerpt(String text,String proof) {}
-    private static final Pattern URL=Pattern.compile("(?i)https?://[^\\s，。；、<>‘’“”「」]+");
-    private static final Pattern SENSITIVE=Pattern.compile(
+    static final Pattern URL=Pattern.compile("(?i)https?://[^\\s，。；、<>‘’“”「」]+");
+    static final Pattern SENSITIVE=Pattern.compile(
             "(?i)密码|验证码|密钥|口令|绝密|禁止外传|仅限本人|私钥|authorization:|bearer\\s|(?:api[_-]?key|password|secret|token)\\s*[:=]|-----begin .*private");
+    private static final Pattern NAMED_DOWNLOAD=Pattern.compile(
+            "(?i)(?<![a-z0-9_.-])[a-z0-9_-]{1,96}\\.(?:xlsx|csv|pdf)(?![a-z0-9_.-])");
     private static final Pattern EXCESS=Pattern.compile("(?i)(?:所有|全部|整个|完整|全量)(?:的|我的|本人)?(?:邮件|邮箱|收件箱)|all (?:e?mails?|messages)|entire inbox");
 
     private Ticket ticket(String id) {
@@ -69,7 +71,7 @@ public class WeTaskResearch {
     private List<Entry> entries(String id) {
         return db.query("""
                 select * from team_wetask_material where job_id=? order by kind
-                """,(r,n)->new Entry(r.getString("id"),r.getString("kind"),r.getString("state"),r.getString("keyword"),
+                """,(r,n)->new Entry(r.getString("id"),CrewPlan.decodeTools(r.getString("kind")).getFirst(),r.getString("state"),r.getString("keyword"),
                 r.getString("excerpt"),r.getString("proof"),r.getTimestamp("expires_at").toInstant()),id);
     }
 
@@ -82,9 +84,10 @@ public class WeTaskResearch {
     private WeTaskAutomationGuard.Permissions check(String id,String phase,String tool) {
         var job=ticket(id);
         if (!phase.equals(job.state()) || !actor().equals(job.owner()) || !guard.identity(job.tenant()).equals(job.identity())
-                || !Arrays.asList(job.plan().split(",")).contains(tool)) throw denied();
+                || !CrewPlan.decodeTools(job.plan()).contains(tool)) throw denied();
         var grant=permissions(job.tenant());
-        if (!grant.names().contains(tool) || ("MAIL".equals(tool) && !policy.enabled(job.tenant(),"outlook")) || db.queryForList("""
+        if (!grant.names().contains(tool) || ("BROWSER_SUBMIT".equals(tool) && !grant.names().contains("BROWSER_FORM"))
+                || ("MAIL".equals(tool) && !policy.enabled(job.tenant(),"outlook")) || db.queryForList("""
                 select 1 from assistant_crew where id=? and owner_id=? and version=?
                 """,job.member(),actor(),job.memberVersion()).isEmpty()) throw denied();
         var item=inbox.requireCurrent(job.tenant(),job.project(),job.ticket());
@@ -100,19 +103,28 @@ public class WeTaskResearch {
         if (names.isEmpty()) return;
         var grants=permissions(item.tenantId());
         String keyword=CrewPlan.keyword(item.title(),item.description());
-        String text=item.title()+" "+item.description();
+        String text=item.title()+"\n"+Objects.toString(item.description(),"");
         if (EXCESS.matcher(text).find()) throw new Incomplete("请缩小资料范围，再按具体主题委派。");
+        var explicit=CrewPlan.required(text);
         for (String kind:names) {
             if (!grants.names().contains(kind))
                 throw new Incomplete("需要授权"+CrewPlan.label(kind)+"，请在自动分配中设置。");
-            if ("BROWSER".equals(kind)) {
+            if (CrewPlan.browser(kind)) {
+                if (grants.url().isBlank() || ("BROWSER_SUBMIT".equals(kind) && !grants.names().contains("BROWSER_FORM")))
+                    throw new Incomplete("请授权本机填写并确认提交，指定要操作的页面。");
+                if (!kind.equals("BROWSER") && SENSITIVE.matcher(text).find())
+                    throw new Incomplete("工单含有敏感字段，请手动处理。");
+                if (!kind.equals("BROWSER") && !explicit.contains(kind))
+                    throw new Incomplete("请在工单中明确写出要执行的网页操作。");
+                if ("BROWSER_DOWNLOAD".equals(kind) && !URL.matcher(text).find() && !NAMED_DOWNLOAD.matcher(text).find())
+                    throw new Incomplete("自动下载需要在工单中写明文件名或已授权的页面地址。");
                 var links=URL.matcher(text);
                 while (links.find()) {
                     try {
                         if (!grants.url().equals(WeTaskBrowserReader.validate(links.group())))
                             throw new Incomplete("工单中的地址与授权页面不同，请人工核对。");
                     } catch (IllegalArgumentException invalid) {
-                        throw new Incomplete("该网址不符合只读访问要求，请人工核对。");
+                        throw new Incomplete("该网址不符合本机授权要求，请人工核对。");
                     }
                 }
             } else if (keyword.isBlank() && !"WETASK".equals(kind))
@@ -126,7 +138,7 @@ public class WeTaskResearch {
             db.update("""
                     insert into team_wetask_material(id,job_id,tenant_id,kind,state,keyword,excerpt,proof,expires_at)
                     values(?,?,?,?,?,?,?,?,?)
-                    """,uuid(),id,item.tenantId(),kind,found==null?"WAITING":"READY",kind.equals("BROWSER")?"":keyword,
+                    """,uuid(),id,item.tenantId(),CrewPlan.encodeTools(List.of(kind)),found==null?"WAITING":"READY",CrewPlan.browser(kind)?"":keyword,
                     excerpt,found==null?"":found.proof(),time(Instant.now().plusSeconds(600)));
         }
     }
@@ -153,7 +165,7 @@ public class WeTaskResearch {
         return null;
     }
 
-    private String minimize(String tenant,String input) {
+    String minimize(String tenant,String input) {
         if (input==null || input.isBlank() || SENSITIVE.matcher(input).find()) throw new Incomplete("资料含敏感字段或为空，请手动核对。");
         try {
             String clean=privacy.minimized(tenant,CrewPlan.withoutLinks(WeTaskInbox.detail(input.substring(0,Math.min(input.length(),3000)))));
@@ -169,29 +181,50 @@ public class WeTaskResearch {
         var entries=entries(id);
         if (entries.isEmpty()) throw denied();
         for (var entry:entries) {
-            var grant=check(id,"GATHERING",entry.kind());
+            check(id,"GATHERING",entry.kind());
             if ("FAILED".equals(entry.state()) || !entry.expires().isAfter(Instant.now().plusSeconds(360))
                     || ("LEASED".equals(entry.state()) && !db.queryForList(
                         "select 1 from team_wetask_material where id=? and state='LEASED' and lease_until<=?",
                         entry.id(),time(Instant.now())).isEmpty()))
                 throw new Incomplete("未取得"+CrewPlan.label(entry.kind())+"，请核对主题、连接与权限。");
-            if (entry.kind().equals("BROWSER") && !"READY".equals(entry.state())) {
-                if (db.update("update team_wetask_material set state='READING' where id=? and state='WAITING'",entry.id())!=1)
-                    throw new Incomplete("网页读取中断，请核对本机浏览器后重试。");
-                String tenant=ticket(id).tenant();
-                WeTaskBrowserReader.Page answer;
-                try {
-                    answer=browser.readWithProof(tenant,grant.url(),()->check(id,"GATHERING","BROWSER"));
-                } catch (IllegalStateException | IllegalArgumentException unavailable) {
-                    throw new Incomplete("请打开本机助手，核对浏览器登录、页面地址和只读授权。");
-                }
-                check(id,"GATHERING","BROWSER");
-                db.update("""
-                        update team_wetask_material set state='READY',excerpt=?,proof=? where id=? and state='READING'
-                        """,minimize(tenant,answer.text()),answer.proof(),entry.id());
-            }
         }
-        return entries(id).stream().allMatch(e->"READY".equals(e.state()));
+        // Wait for all prerequisite reads before operating the employee's computer. One operation
+        // per scheduling lease, with submissions last and a permanent fence before dispatch.
+        var pending=entries.stream().filter(e->!"READY".equals(e.state())).toList();
+        if (pending.isEmpty()) return true;
+        if (pending.stream().anyMatch(e->!CrewPlan.browser(e.kind()))) return false;
+        var entry=pending.getFirst();
+        String tool=entry.kind();
+        boolean submit="BROWSER_SUBMIT".equals(tool);
+        var job=ticket(id);
+        var grant=check(id,"GATHERING",tool);
+        var current=inbox.requireCurrent(job.tenant(),job.project(),job.ticket(),job.version());
+        tx.executeWithoutResult(status->{
+            if (db.update("update team_wetask_material set state='READING' where id=? and state='WAITING'",entry.id())!=1)
+                throw new Incomplete("上次网页操作结果不明，请先在原网站核对。");
+            if (submit && db.update("""
+                    update team_wetask_auto_job set browser_dispatched=true where id=? and state='GATHERING'
+                    and browser_dispatched=false
+                    """,id)!=1) throw new Incomplete("此次提交已请求过，请在原网站核对结果。");
+            db.update("update team_wetask_auto_job set reason=? where id=? and state='GATHERING'",
+                    submit?"请在本人电脑上核对表单并确认提交。":"正在执行："+CrewPlan.label(tool),id);
+        });
+        String tenant=job.tenant();
+        WeTaskBrowserReader.Page answer;
+        Runnable verify=()->check(id,"GATHERING",tool);
+        try {
+            answer="BROWSER".equals(tool) ? browser.readWithProof(tenant,grant.url(),verify)
+                    : browser.actWithProof(tenant,grant.url(),tool,id,
+                    current.title()+"\n"+Objects.toString(current.description(),""),verify);
+        } catch (IllegalStateException | IllegalArgumentException unavailable) {
+            throw new Incomplete(submit?"未确认提交成功，请核对网站记录。为防重复，不会再次提交。":
+                    CrewPlan.label(tool)+"未完成，请核对助手、页面、任务要求与授权。");
+        }
+        verify.run();
+        if (db.update("""
+                update team_wetask_material set state='READY',excerpt=?,proof=? where id=? and state='READING'
+                """,minimize(tenant,answer.text()),answer.proof(),entry.id())!=1) throw denied();
+        return pending.size()==1;
     }
 
     /** Only the model's current execution receives the minimized text, never work_json or the public status. */
@@ -209,7 +242,7 @@ public class WeTaskResearch {
             } else if (entry.kind().equals("MINUTES")) {
                 if (devices.list(devices.owner(job.tenant())).stream().noneMatch(d->"ACTIVE".equals(d.state())
                         && d.grants()!=null && d.grants().meetings() && entry.proof().equals(d.id()+":"+d.grants().version()))) throw denied();
-            } else if (entry.kind().equals("BROWSER")) {
+            } else if (CrewPlan.browser(entry.kind())) {
                 browser.requireProof(job.tenant(),grant.url(),entry.proof());
             }
             fields.put("资料 "+(fields.size()+1)+" · "+CrewPlan.label(entry.kind()),entry.excerpt());
@@ -218,9 +251,14 @@ public class WeTaskResearch {
         return fields;
     }
 
-    public String format(String id) {
-        return db.queryForList("select output_format from team_wetask_auto_job where id=? and actor=? and state='RUNNING'",
-                String.class,id,actor()).stream().findFirst().orElseThrow(TeamDirectory::denied);
+    public List<String> formats(String id) {
+        var plan=db.queryForList("""
+                select coalesce(nullif(output_formats,''),output_format) from team_wetask_auto_job
+                where id=? and actor=? and state='RUNNING'
+                """,String.class,id,actor()).stream().findFirst().orElseThrow(TeamDirectory::denied);
+        List<String> formats=List.of(plan.split(","));
+        if (!CrewPlan.FORMATS.containsAll(formats) || new HashSet<>(formats).size()!=formats.size()) throw denied();
+        return formats;
     }
 
     record Lease(String id,String job,String owner,String lease,String keyword,String proof,String state) {}

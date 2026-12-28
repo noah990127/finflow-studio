@@ -141,6 +141,47 @@ class TeamCrewTasksTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void allReviewedFilesBelongToOneDeliveryVersionAndOneReviewerDecision() throws Exception {
+        Target submitted;
+        try (var user=ActorContext.bind(owner)) {
+            var ready=bridge.claim(new Target(tenant,task.id,task.version,"REVIEW"),run,NAME);
+            var project=projects.create("个人工作","").id();
+            var picks=new java.util.ArrayList<TaskModels.OutputSelection>();
+            for (int i=0;i<2;i++) {
+                try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream()) {
+                    doc.createParagraph().createRun().setText("核查记录 "+i);
+                    doc.write(bytes);
+                    var resource=deliverables.importArtifact(project,null,"季度报告 "+i,"docx","{}",
+                            new MockMultipartFile("file","report.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",bytes.toByteArray()));
+                    picks.add(new TaskModels.OutputSelection(project,resource.id(),1,resource.checksum(),true));
+                }
+            }
+            var invalid=new TaskModels.OutputSelection(project,picks.getLast().resourceId(),1,"stale",true);
+            assertThatThrownBy(()->bridge.submitBundle(ready,run,NAME,List.of(picks.getFirst(),invalid)))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(latest().version).isEqualTo(ready.version());
+            assertThatThrownBy(()->bridge.submitBundle(ready,run,NAME,List.of(picks.getFirst(),picks.getFirst())))
+                    .isInstanceOf(AccessDeniedException.class);
+            submitted=bridge.submitBundle(ready,run,NAME,picks);
+            assertThat(bridge.submitBundle(ready,run,NAME,picks)).isEqualTo(submitted);
+            assertThatThrownBy(()->bridge.submitBundle(ready,run,NAME,picks.reversed())).isInstanceOf(IllegalStateException.class);
+            for (var pick:picks) deliverables.delete(pick.resourceId());
+        }
+        try (var admin=ActorContext.bind("default")) {
+            var record=tasks.detail(tenant,task.id).history().getFirst();
+            assertThat(record.attachments()).hasSize(2);
+            assertThat(record.attachment()).isEqualTo(record.attachments().getFirst());
+            for (int i=0;i<2;i++) {
+                var snapshot=evidence.download(tenant,task.id,submitted.version(),i);
+                assertThat(snapshot.attachment()).isEqualTo(record.attachments().get(i));
+                assertThat(snapshot.bytes()).isNotEmpty();
+            }
+            assertThatThrownBy(()->evidence.download(tenant,task.id,submitted.version(),2)).isInstanceOf(AccessDeniedException.class);
+            assertThat(tasks.act(tenant,task.id,new Command("ACCEPT",submitted.version(),key(),true,"",null,
+                    "整组核对通过","",null,"","",null,"",null,null,null)).task().status).isEqualTo("ACCEPTED");
+        }
+    }
+
     @Test void disallowsManagerAndCollaboratorImpersonationAndRejectsStaleAndRevokedAccess() {
         try (var admin = ActorContext.bind("default")) {
             var colleague = member("协作人");

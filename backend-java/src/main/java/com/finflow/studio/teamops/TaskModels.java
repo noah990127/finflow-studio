@@ -56,7 +56,17 @@ public final class TaskModels {
     public record Activity(long version, String action, String actor, Instant createdAt, String fromStatus,
                            String toStatus, String reason, String note, Integer progress, String nextStep,
                            Instant eta, String evidenceUrl, String noEvidenceReason, String owner, Instant dueAt,
-                           Instant requestedDueAt, Attachment attachment, Instant plannedStartAt, String criteria) {}
+                           Instant requestedDueAt, Attachment attachment, Instant plannedStartAt, String criteria,
+                           List<Attachment> attachments) {
+        static List<Attachment> files(Attachment first,List<Attachment> others) {
+            if (first==null) return List.of();
+            if (others==null || others.isEmpty()) return List.of(first);
+            var all=new ArrayList<Attachment>();
+            all.add(first);
+            all.addAll(others);
+            return List.copyOf(all);
+        }
+    }
     public record Related(String id, String title, String status) {}
     public record Detail(Task task, List<Activity> history, Map<String,Object> source, Related parent,
                          List<Related> dependencies, List<Related> children) {}

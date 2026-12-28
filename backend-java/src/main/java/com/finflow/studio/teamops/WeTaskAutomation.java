@@ -33,9 +33,9 @@ public class WeTaskAutomation {
 
     public record Settings(String tenantId,
                            @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean enabled,
-                           @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,List<String> tools,String browserUrl) {
+                           @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,List<String> tools,String browserUrl,String grantRevision) {
         public Settings(String tenantId,Boolean enabled,Boolean confirmed) {
-            this(tenantId,enabled,confirmed,List.of(),"");
+            this(tenantId,enabled,confirmed,List.of(),"",null);
         }
     }
     public record Stop(String tenantId,String projectKey,String externalId,
@@ -68,11 +68,19 @@ public class WeTaskAutomation {
         var allowed=input.tools()==null?List.<String>of():input.tools();
         if (!CrewPlan.TOOLS.containsAll(allowed) || new HashSet<>(allowed).size()!=allowed.size())
             throw new IllegalArgumentException("请核对已授权来源");
-        String tools=String.join(",",CrewPlan.TOOLS.stream().filter(allowed::contains).toList());
-        String url=allowed.contains("BROWSER")?WeTaskBrowserReader.validate(input.browserUrl()):"";
-        if (allowed.contains("BROWSER") && (url.isBlank() || url.length()>1024))
+        if (allowed.contains("BROWSER_SUBMIT") && !allowed.contains("BROWSER_FORM"))
+            throw new IllegalArgumentException("请求提交还需授权本机填写表单");
+        String tools=CrewPlan.encodeTools(CrewPlan.TOOLS.stream().filter(allowed::contains).toList());
+        boolean page=allowed.stream().anyMatch(CrewPlan::browser);
+        String url=page?WeTaskBrowserReader.validate(input.browserUrl()):"";
+        if (page && (url.isBlank() || url.length()>1024))
             throw new IllegalArgumentException("请指定可访问的本人网页");
         var grants=guard.permissions(tenant,actor,auth);
+        // lockOwner serializes the compare and write across tabs and Studio instances. Legacy clients
+        // can still opt into ticket-only work, but cannot change a policy containing any extra tools.
+        boolean legacy=input.grantRevision()==null && allowed.isEmpty() && grants.tools().isEmpty();
+        if (!legacy && !grants.revision().equals(input.grantRevision()))
+            throw new IllegalStateException("资料授权或账号已变化，请刷新待办，核对后再保存。");
         if (grants.enabled() && grants.tools().equals(tools) && url.equals(grants.url())) return Map.of("ok",true);
         // Changing employee, membership or login generation must never adopt unfinished work.
         pause(tenant,actor,null);
@@ -92,7 +100,7 @@ public class WeTaskAutomation {
     // Caller owns the user lock. A delayed revocation must not disable a subsequent grant.
     void pause(String tenant,String actor,String previousIdentity) {
         if (previousIdentity!=null && !guard.enabled(tenant,actor,previousIdentity)) return;
-        db.update("update team_wetask_auto_policy set enabled=false,tools='',browser_url='',updated_at=? where tenant_id=? and actor=?",
+        db.update("update team_wetask_auto_policy set enabled=false,tools='',browser_url='',grant_version=grant_version+1,updated_at=? where tenant_id=? and actor=?",
                 time(Instant.now()),tenant,actor);
         var active=db.queryForList("""
                 select id from team_wetask_auto_job where tenant_id=? and actor=?
@@ -136,7 +144,7 @@ public class WeTaskAutomation {
                     member_id=null,member_version=null,retryable=false,planned_tools='',source_version=?,requirements_hash=?,
                     due_at=?,updated_at=?,lease_id=null where tenant_id=? and actor=? and employee_hash=?
                     and project_key=? and external_id=? and state='MANUAL' and retryable=true
-                    and identity_hash=? and run_id is null
+                    and identity_hash=? and run_id is null and browser_dispatched=false
                 """,item.version(),guard.requirements(item),now,now,tenant,owner,guard.employeeHash(tenant),
                 item.projectKey(),item.externalId(),identity)!=1) throw new IllegalStateException("请刷新工单，核对当前分配状态");
         return Map.of("ok",true);

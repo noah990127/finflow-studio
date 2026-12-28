@@ -10,7 +10,7 @@ import { actionBody, actionLabels, evidenceLink, inScope, message, needsReason, 
 import AssigneeField from './AssigneeField.vue'
 import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
-import { attachmentLabel, canAssist, evidencePath, personalTaskPath, type OutputChoice } from './personalEvidence'
+import { attachmentLabel, canAssist, evidenceFiles, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
 import TaskDelegation from './TaskDelegation.vue'
 import { showSource } from './taskComposer'
@@ -376,9 +376,10 @@ function historyLabel(entry: Activity) {
               <span class="ux-caption">{{ actorName(pending.actor) }} · {{ dateTime(pending.createdAt) }}</span>
             </div>
             <p class="tf-pre">{{ pending.note }}</p>
-            <a v-if="pending.attachment" class="tf-link snapshot" :aria-label="'下载交付物 ' + pending.attachment.name"
-              :download="pending.attachment.name" :href="evidencePath(tenant, task.id, pending.version)">
-              <Download :size="15" />下载交付物 · {{ attachmentLabel(pending.attachment) }}
+            <p v-if="pending.attachments && pending.attachments.length > 1">本次共提交 {{ pending.attachments.length }} 份附件，请逐份核对后验收。</p>
+            <a v-for="link in evidenceFiles(tenant, task.id, pending)" :key="link.href" class="tf-link snapshot" :aria-label="'下载交付物 ' + link.file.name"
+              :download="link.file.name" :href="link.href">
+              <Download :size="15" />下载交付物 · {{ attachmentLabel(link.file) }}
             </a>
             <a v-if="evidenceLink(pending.evidenceUrl)" class="tf-link" target="_blank" rel="noopener noreferrer"
               :href="evidenceLink(pending.evidenceUrl)">查看本次交付物<ArrowUpRight :size="14" /></a>
@@ -554,9 +555,9 @@ function historyLabel(entry: Activity) {
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
                 <p v-if="h.eta" class="tf-meta">预计完成 · {{ dateTime(h.eta) }}</p>
                 <p v-if="h.action === 'EXTEND'" class="tf-meta">申请延期至 {{ dateTime(h.requestedDueAt) }}</p>
-                <a v-if="h.attachment" class="tf-link snapshot" :aria-label="'下载交付物 ' + h.attachment.name"
-                  :download="h.attachment.name" :href="evidencePath(tenant, task.id, h.version)">
-                  <Download :size="14" />下载交付物 · {{ attachmentLabel(h.attachment) }}
+                <a v-for="link in evidenceFiles(tenant, task.id, h)" :key="link.href" class="tf-link snapshot" :aria-label="'下载交付物 ' + link.file.name"
+                  :download="link.file.name" :href="link.href">
+                  <Download :size="14" />下载交付物 · {{ attachmentLabel(link.file) }}
                 </a>
                 <a v-if="evidenceLink(h.evidenceUrl)" class="tf-link" :href="evidenceLink(h.evidenceUrl)"
                   target="_blank" rel="noopener noreferrer">查看成果<ArrowUpRight :size="14" /></a>

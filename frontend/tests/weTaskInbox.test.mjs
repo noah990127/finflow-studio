@@ -4,6 +4,7 @@ import { automaticWeTask, canAssociate, canDeliver } from '../src/teamops/connec
 import { myWeTaskLookup, workQuestion } from '../src/teamops/assistantQuery.ts'
 import { grantedTools, readGrant, validBrowserPage, grantCommand, automationBusy, automationChoice, automationLabel, inboxBadge, sourceIssue, useWeTaskInbox, weTaskHref } from '../src/teamops/weTaskInbox.ts'
 
+const grantRevision = 'a'.repeat(64)
 const team = { counts: { ALL: 3, CLAIM: 2 }, decisions: { total: 1 }, items: [{ title: '私有工作' }] }
 const external = { enabled: true, total: 41, items: [{ tenantName: '内部组织', title: '机密事项' }], sources: [{ state: 'READY' }] }
 
@@ -22,17 +23,50 @@ test('per-organization read grants keep inactive permissions and private metadat
   assert.deepEqual(initial, { tools: [], browserUrl: '' })
   assert.deepEqual(grantCommand(source, initial), { tenantId: 'a', enabled: true, confirmed: true, tools: [] })
   assert.equal(grantCommand({ ...source, tools: undefined }, initial), undefined)
-  const current = { ...source, automatic: true, tools: ['MINUTES', 'BROWSER'], browserUrl: 'https://portal.test/dashboard' }
+  const current = { ...source, grantRevision, automatic: true, tools: ['MINUTES', 'BROWSER'], browserUrl: 'https://portal.test/dashboard' }
   assert.deepEqual(grantCommand(current, readGrant(current)), {
-    tenantId: 'a', enabled: true, confirmed: true, tools: ['MINUTES', 'BROWSER'], browserUrl: current.browserUrl,
+    tenantId: 'a', enabled: true, confirmed: true, grantRevision, tools: ['MINUTES', 'BROWSER'], browserUrl: current.browserUrl,
   })
   assert.deepEqual(grantCommand(current, { tools: ['WETASK', 'MAIL'], browserUrl: current.browserUrl }),
-    { tenantId: 'a', enabled: true, confirmed: true, tools: ['MAIL', 'WETASK'] })
+    { tenantId: 'a', enabled: true, confirmed: true, grantRevision, tools: ['MAIL', 'WETASK'] })
   for (const tools of [['UNKNOWN'], ['WETASK', 'WETASK'], ['BROWSER']])
     assert.equal(grantCommand(source, { tools, browserUrl: '' }), undefined)
   assert.equal(grantCommand({ ...source, state: 'MISMATCH' }, initial), undefined)
   assert.deepEqual(grantedTools(['unexpected', 'MAIL', 'MAIL']).map(t => t.key), ['MAIL'])
   assert.deepEqual(automationChoice(current), { tenantId: 'a', enabled: false, confirmed: true })
+})
+
+test('an old snapshot can only enable ticket-only work or pause, never restore a permission', () => {
+  const source = { tenantId: 'org', state: 'READY', automatic: false, memberCount: 1, tools: [] }
+  const edited = { tools: ['MAIL'], browserUrl: '', grantRevision: 'b'.repeat(64) }
+  for (const stale of [undefined, null, '', 'invalid']) {
+    assert.equal(grantCommand({ ...source, grantRevision: stale }, edited), undefined)
+    assert.equal(grantCommand({ ...source, automatic: true, grantRevision: stale, tools: ['MAIL'] },
+      { tools: [], browserUrl: '' }), undefined)
+  }
+  assert.deepEqual(grantCommand({ ...source, grantRevision }, edited),
+    { tenantId: 'org', enabled: true, confirmed: true, tools: ['MAIL'], grantRevision })
+  assert.deepEqual(grantCommand({ ...source, grantRevision }, { tools: [], browserUrl: '' }),
+    { tenantId: 'org', enabled: true, confirmed: true, tools: [], grantRevision })
+  assert.deepEqual(automationChoice({ ...source, automatic: true, grantRevision, tools: ['MAIL'] }),
+    { tenantId: 'org', enabled: false, confirmed: true })
+})
+
+test('local browser grants require one scoped URL and submission never implies form access', () => {
+  const source = { tenantId: 'org', state: 'READY', automatic: true, memberCount: 2, tools: [], grantRevision }
+  const browserUrl = 'https://portal.test/report'
+  for (const tools of [['BROWSER_DOWNLOAD'], ['BROWSER_FORM'], ['BROWSER_FORM','BROWSER_SUBMIT'],
+    ['BROWSER','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT']]) {
+    assert.deepEqual(readGrant({ ...source, tools, browserUrl }), { tools, browserUrl })
+    assert.deepEqual(grantCommand(source, { tools, browserUrl }),
+      { tenantId: 'org', enabled: true, confirmed: true, grantRevision, tools, browserUrl })
+    assert.equal(grantCommand(source, { tools, browserUrl: '' }), undefined)
+    assert.equal(grantCommand(source, { tools, browserUrl: 'https://portal.test/logout' }), undefined)
+  }
+  for (const tools of [['BROWSER_SUBMIT'], ['BROWSER', 'BROWSER_SUBMIT'], ['BROWSER_DOWNLOAD', 'BROWSER_SUBMIT']])
+    assert.equal(grantCommand(source, { tools, browserUrl }), undefined)
+  assert.equal(automationLabel({ state: 'REVIEW', format: 'xlsx', formats: ['xlsx','pptx','unknown'] }),
+    '成果待审核 · Excel、PPT')
 })
 
 test('only one complete credential-free HTTPS page can be approved for the local browser', () => {

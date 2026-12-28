@@ -106,6 +106,7 @@ export interface Activity {
   plannedStartAt?: string
   criteria?: string
   attachment?: Attachment | null
+  attachments?: Attachment[] | null
   version: number
   requestedDueAt?: string
   action: string

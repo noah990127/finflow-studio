@@ -26,7 +26,7 @@ export function openDraft(id: string, progress: number, drafts: Map<string, Acti
       if (!update.personalEvidence && evidenceLink(update.fields.evidenceUrl)) fields.evidenceUrl = update.fields.evidenceUrl
     } else {
       const last = history.find(h => ['PROGRESS', 'SUBMIT', 'RETURN', 'ASSIGN', 'APPROVE_TRANSFER'].includes(h.action))
-      if (last?.action === 'PROGRESS' && last.actor === actor && !last.attachment) {
+      if (last?.action === 'PROGRESS' && last.actor === actor && !last.attachment && !last.attachments?.length) {
         fields.note = last.note
         if (evidenceLink(last.evidenceUrl)) fields.evidenceUrl = last.evidenceUrl
       }

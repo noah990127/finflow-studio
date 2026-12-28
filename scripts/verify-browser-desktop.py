@@ -33,11 +33,18 @@ class LocalPage(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.send_response(200)
+        if self.path=="/weekly.csv":
+            self.send_header("Content-Type","text/csv")
+            self.end_headers()
+            self.wfile.write(b"month,total\nJan,280\n")
+            return
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"""<!doctype html><title>Desktop attendance</title>
         <button onclick="document.querySelector('h1').textContent='Checked in'">Check in</button>
         <h1>Welcome</h1>""")
+        if self.path=="/weekly":
+            self.wfile.write(b'<nav><a href="/weekly.csv">CSV</a></nav>')
 
 
 @contextmanager

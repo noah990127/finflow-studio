@@ -168,9 +168,12 @@ alter table team_wetask_personal_action add column if not exists automation_id v
 create index if not exists wetask_personal_automatic on team_wetask_personal_action(automation_id,operation,state);
 
 -- Existing automatic assignments never inherit access to an additional data source.
+alter table team_wetask_auto_policy add column if not exists grant_version bigint not null default 0;
 alter table team_wetask_auto_policy add column if not exists tools varchar(64) not null default '';
 alter table team_wetask_auto_policy add column if not exists browser_url varchar(1024) not null default '';
 alter table team_wetask_auto_job add column if not exists output_format varchar(8) not null default 'docx';
+alter table team_wetask_auto_job add column if not exists output_formats varchar(32) not null default '';
+alter table team_wetask_auto_job add column if not exists browser_dispatched boolean not null default false;
 alter table team_wetask_auto_job add column if not exists planned_tools varchar(64) not null default '';
 alter table team_wetask_auto_job add column if not exists retryable boolean not null default false;
 -- Short-lived query and minimized extracts. No browser address, password or full mailbox is copied into this table.
@@ -183,3 +186,21 @@ create table if not exists team_wetask_material (
 );
 create index if not exists wetask_material_take on team_wetask_material(tenant_id,kind,state,expires_at);
 create index if not exists wetask_material_expire on team_wetask_material(expires_at);
+
+-- A multi-file submit uses one personal action and a separate lease protocol. Keep only the
+-- ordered SHA-256 list for reconciliation when transient names and file chunks are purged.
+alter table team_wetask_personal_action add column if not exists file_hashes varchar(259);
+-- A successful or unresolved bundle reserves its immutable crew run across subsequent source revisions.
+alter table team_wetask_personal_action add column if not exists reviewed_run_id varchar(64);
+create unique index if not exists wetask_one_submission_per_crew_run on team_wetask_personal_action(reviewed_run_id);
+create table if not exists team_wetask_personal_file (
+    job_id varchar(36) not null references team_wetask_personal_action(id) on delete cascade,
+    file_index integer not null check(file_index between 0 and 3), file_name varchar(240) not null,
+    media_type varchar(160) not null, size_bytes integer not null check(size_bytes between 1 and 20971520),
+    checksum varchar(64) not null, primary key(job_id,file_index), unique(job_id,media_type)
+);
+create table if not exists team_wetask_personal_file_part (
+    job_id varchar(36) not null, file_index integer not null, part_start integer not null, content bytea not null,
+    primary key(job_id,file_index,part_start),
+    foreign key(job_id,file_index) references team_wetask_personal_file(job_id,file_index) on delete cascade
+);

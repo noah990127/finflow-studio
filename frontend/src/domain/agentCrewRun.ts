@@ -1,5 +1,6 @@
 import { maxSelected, type Crew } from './agentCrew.ts'
 import { deliverableFile } from './deliverableFile.ts'
+import { browserGrant, browserInputLimit, type BrowserGrant } from './crewBrowser.ts'
 export { formatLabel as crewFormat } from './deliverableFile.ts'
 
 export type RunSummary = {
@@ -27,14 +28,21 @@ export type TeamReportProject = {
 export const teamReportTools = ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks'] as const
 export type TeamReportTool = typeof teamReportTools[number]
 export type TeamReport = Omit<TeamReportProject, 'tenantName' | 'projectName'> & { tool: TeamReportTool }
-export type WorkOptions = { wetaskVersion?: number; source?: WorkSource; sources?: WorkSource[]; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
+export type WorkOptions = {
+  wetaskVersion?: number; wetaskTenantId?: string; source?: WorkSource; sources?: WorkSource[]
+  target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport; browser?: BrowserGrant | null
+}
 type WorkRequest = {
   wetaskVersion?: number
+  browser?: BrowserGrant
   source?: SourceRef
   sources?: SourceRef[]
   report?: TeamReport
   target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT' }
 }
+export type CrewOutput = { format?: string; name: string; resourceId: string; projectId: string; version: number; checksum: string }
+export type CrewFile = Omit<CrewOutput, 'format'> & { format: string; label: string }
+export type ReviewedArtifact = Pick<CrewOutput, 'resourceId' | 'version' | 'checksum'>
 export type WorkReport = WorkRequest & {
   context?: string
   sourceText?: string
@@ -42,7 +50,8 @@ export type WorkReport = WorkRequest & {
   receipt?: { projectName: string; label: string; summary: string; traceId: string }
   phase: string
   log: string[]
-  output?: { format?: string; name: string; resourceId: string; projectId: string; version: number; checksum: string }
+  output?: CrewOutput
+  artifacts?: CrewOutput[]
   submitted: boolean
 }
 export type CrewRun = RunSummary & { crew: Crew; input: string; outputs: string[]; error: string; work?: WorkReport }
@@ -60,8 +69,55 @@ export function sameTaskVersion(current?: WorkTarget, bound?: Omit<WorkTarget, '
 
 // Jobs created before native multi-format output had no format field and always generated Word.
 export function crewFile(output?: Pick<NonNullable<WorkReport['output']>, 'name' | 'format'>) {
-  if (!output?.name?.trim()) return
+  if (typeof output?.name !== 'string' || !output.name.trim()) return
   return deliverableFile(output.name, output.format ?? 'docx')
+}
+
+// The order is part of the authorization. Reject the entire batch on a
+// mismatch, so an unseen companion file can never be implicitly submitted.
+export function reviewedManifest(files: CrewFile[]): { reviewedArtifacts?: ReviewedArtifact[] } | undefined {
+  if (!Array.isArray(files) || !files.length || files.length > 4) return
+  if (files.length === 1) return files[0] && crewFile(files[0]) && validVersion(files[0].version) ? {} : undefined
+  const formats = new Set<string>(), ids = new Set<string>()
+  const reviewedArtifacts: ReviewedArtifact[] = []
+  for (const file of files) {
+    if (!file || crewFile(file)?.format !== file.format || !file.format || typeof file.resourceId !== 'string' || !file.resourceId.trim() || file.projectId !== files[0]?.projectId ||
+        !validVersion(file.version) || !/^sha256:[0-9a-f]{64}$/i.test(file.checksum) ||
+        formats.has(file.format) || ids.has(file.resourceId)) return
+    formats.add(file.format)
+    ids.add(file.resourceId)
+    reviewedArtifacts.push({ resourceId: file.resourceId, version: file.version, checksum: file.checksum })
+  }
+  return { reviewedArtifacts }
+}
+
+export function crewArtifacts(work?: Pick<WorkReport, 'output' | 'artifacts'>): CrewFile[] {
+  const first = work?.output
+  if (!first || !work || (work.artifacts != null && !Array.isArray(work.artifacts))) return []
+  const list = work.artifacts?.length ? work.artifacts : [first]
+  const head = list[0]
+  if (!head || list.length > 4 || first.name !== head.name || first.resourceId !== head.resourceId ||
+      first.version !== head.version || first.checksum !== head.checksum || first.projectId !== head.projectId ||
+      crewFile(first)?.format !== crewFile(head)?.format) return []
+  const files: CrewFile[] = []
+  for (const item of list) {
+    const file = crewFile(item)
+    if (!file || !validVersion(item.version)) return []
+    const { version, checksum, resourceId, projectId } = item
+    files.push({ ...file, version, checksum, resourceId, projectId })
+  }
+  return reviewedManifest(files) ? files : []
+}
+
+export function crewSubmission(files: CrewFile[]) {
+  const manifest = reviewedManifest(files)
+  if (!manifest) return
+  return { action: manifest.reviewedArtifacts ? 'submit-files' : 'submit', body: { confirmed: true, ...manifest } }
+}
+
+export function artifactPath(path: string, index: number, count: number) {
+  if (!path || !Number.isInteger(index) || index < 0 || index >= count || !Number.isInteger(count) || count > 4) return ''
+  return path + '/artifact' + (count > 1 ? '?index=' + index : '')
 }
 
 // This hint enables the file option for an explicit request. It does not select the
@@ -80,7 +136,7 @@ export function requestsCrewFile(text: string) {
 }
 
 export function canSubmitArtifact(current?: WorkTarget, run?: CrewRun) {
-  return !!(current && run?.work && crewFile(run.work.output) && !run.work.submitted && finalOutput(run)
+  return !!(current && run?.work && crewArtifacts(run.work).length && !run.work.submitted && finalOutput(run)
     && sameTaskVersion(current, run.work.target))
 }
 
@@ -124,6 +180,12 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
       || !['MEMBER', 'MANAGE'].includes(access) || !teamReportTools.includes(tool)
       || (target && target.tenantId !== tenantId)) return
     work.report = { tenantId, projectId, version, access, tool }
+  }
+  if (options.browser !== undefined) {
+    if (!options.browser || input.length > browserInputLimit || autoSubmit || (options.wetaskVersion !== undefined && !options.wetaskTenantId)) return
+    const checked = browserGrant(options.browser, target?.tenantId ?? report?.tenantId ?? options.wetaskTenantId)
+    if (!checked) return
+    work.browser = checked
   }
   if (source && sources) return
   const files = sources ?? (source ? [source] : [])

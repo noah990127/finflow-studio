@@ -8,11 +8,12 @@ import { dateTime } from './labels'
 import { automationBusy, automationLabel, grantedTools, weTaskHref, type WeTaskItem, type WeTaskSource } from './weTaskInbox'
 import {
   allowedWork, awaitingSource, pendingWork, pendingWorkRequest, workActions, workBody, workCommand,
-  takeOverCommand, retryAutomationCommand, workFeedback, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
+  takeOverCommand, retryAutomationCommand, workFeedback, workActionPath, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
   type WorkEdit, type WorkStatus,
 } from './weTaskWork'
 import WeTaskCrew from './WeTaskCrew.vue'
 import WeTaskReview from './WeTaskReview.vue'
+import CrewArtifactList from '../components/CrewArtifactList.vue'
 import WeTaskScope from './WeTaskScope.vue'
 import './forms.css'
 
@@ -37,6 +38,7 @@ const savingScope = ref(false)
 const editingScope = ref(false)
 const retryEnabled = computed(() => props.source?.tenantId === props.item.tenantId && props.source.automatic === true)
 const scopeLocked = computed(() => savingScope.value || editingScope.value || props.loading || !retryEnabled.value)
+const browserAction = computed(() => auto.value?.sources?.some(key => key.startsWith('BROWSER_')))
 const sources = computed(() => grantedTools(auto.value?.sources).map(t => t.name).join('、'))
 const stopping = ref(false)
 const stopError = ref('')
@@ -48,6 +50,11 @@ const locked = computed(() => busy.value || stopping.value || !!statusError.valu
 const running = computed(() => status.value && pendingWork(status.value.state))
 const feedback = computed(() => status.value && workFeedback(props.item, status.value))
 const command = computed(() => edit.value && workCommand(props.item, edit.value))
+const attached = computed(() => edit.value?.artifact)
+const batch = computed(() => attached.value?.files)
+const batchPath = computed(() => attached.value
+  ? '/api/assistant/sessions/' + encodeURIComponent(attached.value.sessionId) + '/crew-runs/' + encodeURIComponent(attached.value.runId)
+  : '')
 const field = ref<HTMLElement>()
 const fileInput = ref<HTMLInputElement>()
 const pending = pendingWorkRequest(requestId)
@@ -175,9 +182,9 @@ async function send() {
   const file = edit.value.file
   const id = pending.id(command.value, file)
   try {
-    const state = await request<WorkStatus>(root + '/actions', {
+    const state = await request<WorkStatus>(root + workActionPath(command.value), {
       method: 'POST', body: workBody(command.value, id, file), signal,
-    }, file ? 120000 : 30000)
+    }, file || batch.value ? 120000 : 30000)
     if (signal.aborted) return
     pending.clear()
     handleStatus(state)
@@ -235,13 +242,13 @@ async function send() {
             </button>
           </div>
           <p v-if="auto.reason">{{ auto.reason }}</p>
-          <p v-if="sources">本次查询 · {{ sources }}</p>
+          <p v-if="sources">{{ browserAction ? '本次操作' : '本次查询' }} · {{ sources }}</p>
           <p v-if="retry && !retryEnabled">请先在「我的待办 → AI 自动分配」开启本组织的自动分配。</p>
           <WeTaskScope v-else-if="retry && source && Array.isArray(source.tools)" inline :source="source"
             :disabled="locked || savingScope || loading" @saving="savingScope = $event" @editing="editingScope = $event"
             @recheck="emit('recheck')"/>
           <p v-if="stopError" class="tf-error" role="alert">{{ stopError }}</p>
-          <WeTaskReview v-if="review" :key="JSON.stringify([item.version, auto.sessionId, auto.runId, auto.format])"
+          <WeTaskReview v-if="review" :key="JSON.stringify([item.version, auto.sessionId, auto.runId, auto.format, auto.formats])"
             :item="item" :disabled="locked" :can-submit="actions.includes('SUBMIT')"
             @approve="approve" @attach="attach" @recheck="emit('recheck')"/>
         </section>
@@ -271,7 +278,8 @@ async function send() {
           <template v-if="edit.action === 'SUBMIT'">
             <div v-if="edit.artifact || edit.file" class="tf-row">
               <Paperclip :size="16"/>
-              <span v-if="edit.artifact">AI 成果 · {{ edit.artifact.name }} · 第 {{ edit.artifact.version }} 版</span>
+              <span v-if="batch">AI 成果 · 共 {{ batch.length }} 份附件</span>
+              <span v-else-if="edit.artifact">AI 成果 · {{ edit.artifact.name }} · 第 {{ edit.artifact.version }} 版</span>
               <span v-else>{{ edit.file?.name }}</span>
               <button v-if="!review" type="button" class="tf-link" :disabled="locked" @click="edit.file = edit.artifact = undefined">
                 <X :size="14"/>移除附件
@@ -282,12 +290,13 @@ async function send() {
               <button type="button" class="tf-btn" :disabled="locked || stale" @click="fileInput?.click()"><Paperclip :size="15"/>选取本机文件</button>
               <span class="ux-caption">PDF、DOCX、XLSX、PPTX 或 CSV，限 20 MB。表格请使用不含公式、宏和外链的静态文件。</span>
             </div>
-            <p class="tf-hint">提交后，工单可见者可在 WeTask 查看本次说明及所选文件。请先核对内容。</p>
+            <CrewArtifactList v-if="batch" :path="batchPath" :files="batch"/>
+            <p class="tf-hint">提交后，工单可见者可在 WeTask 查看本次说明及{{ batch ? '全部 ' + batch.length + ' 份附件' : '所选文件' }}。请先核对内容。</p>
           </template>
           <p v-if="stale" role="alert" class="tf-alert">工单、委派状态或权限已更新。请复制需要保留的说明，再返回核对最新工单。</p>
           <div class="tf-row">
             <button type="button" class="tf-btn primary" :disabled="locked || !command || stale" @click="send">
-              {{ posting ? '正在提交…' : labels[edit.action] }}
+              {{ posting ? '正在提交…' : batch ? '确认提交 ' + batch.length + ' 份附件到 WeTask' : labels[edit.action] }}
             </button>
             <button type="button" class="tf-btn" :disabled="posting" @click="cancel">{{ stale ? '返回' : '取消' }}</button>
           </div>

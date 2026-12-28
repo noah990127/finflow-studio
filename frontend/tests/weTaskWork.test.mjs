@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { allowedWork, automaticReview, takeOverCommand, retryAutomationCommand, workKey, workCommand, workFeedback, workLocked, selectedArtifact,
+import { allowedWork, automaticReview, takeOverCommand, retryAutomationCommand, workKey, workCommand, workActionPath, workFeedback, workLocked, selectedArtifact,
   pendingWorkRequest, pendingWork, workBody, workFileIssue } from '../src/teamops/weTaskWork.ts'
 import { prepareCrewRun } from '../src/domain/agentCrewRun.ts'
 
@@ -44,13 +44,44 @@ test('a review keeps the server-issued file format, checks it against the job an
   }
 })
 
+test('multi-file approval pins every reviewed version without posting private content', () => {
+  const formats = ['xlsx','pptx']
+  const artifacts = formats.map((format, i) => ({ name: '客户跟进', format, resourceId: 'r' + i, projectId: 'mine',
+    version: i + 1, checksum: 'sha256:' + String(i).repeat(64) }))
+  const automation = { formats, format: 'xlsx', state: 'REVIEW', sessionId: 'personal', runId: 'run' }
+  const current = { ...item, automation }
+  const run = { id: 'run', status: 'SUCCEEDED', completed: 1, total: 1, outputs: ['仅本人可见'], crew: { roles: [{}] },
+    work: { wetaskVersion: 7, output: artifacts[0], artifacts } }
+  const review = automaticReview(current, run)
+  assert.deepEqual(review.files.map(file => file.name), ['客户跟进.xlsx','客户跟进.pptx'])
+  const command = workCommand(current, { ...submit, artifact: review.file })
+  assert.deepEqual(command, { ...identity, version: 8, action: 'SUBMIT', confirmed: true, sessionId: 'personal', runId: 'run',
+    reviewedArtifacts: artifacts.map(({ resourceId, version, checksum }) => ({ resourceId, version, checksum })) })
+  assert.equal(workActionPath(command), '/actions/files')
+  assert.equal(workCommand(current, { ...submit, artifact }), undefined)
+  assert.equal(workCommand(current, { ...submit, artifact: { ...review.file, runId: 'new' } }), undefined)
+  assert.equal(workCommand(current, { ...submit, note: 'skip' }), undefined)
+  assert.equal(workActionPath(workCommand(item, { ...submit, artifact })), '/actions')
+  assert.deepEqual(selectedArtifact('personal', run), review.file)
+  for (const wrong of [['xlsx'], ['pptx', 'xlsx'], ['xlsx','pdf']])
+    assert.equal(automaticReview({ ...current, automation: { ...automation, formats: wrong } }, run), undefined)
+  assert.equal(automaticReview(current, { ...run, work: { ...run.work, artifacts: [] } }), undefined)
+  assert.equal(workCommand(current, { ...submit, artifact: { ...review.file, files: review.files.slice(0, 1) } }), undefined)
+  assert.equal(workCommand(current, { ...submit, artifact: { ...review.file, files: [...review.files].reverse() } }), undefined)
+  assert.equal(workCommand(current, { ...submit, artifact: { ...review.file, files: [
+    review.files[0], { ...review.files[1], checksum: '' },
+  ] } }), undefined)
+})
+
 test('a one-click approval pins the exact auto run and complete Word output, never the latest manual run', () => {
   const automation = { state: 'REVIEW', sessionId: 'personal', runId: 'run', reason: '选择原因' }
   const current = { ...item, automation }
   const run = { id: 'run', status: 'SUCCEEDED', completed: 1, total: 1, outputs: ['敏感正文'], crew: { roles: [{}] },
     work: { wetaskVersion: 7, output: { name: 'result.docx', version: 2 } } }
   const review = automaticReview(current, run)
-  assert.deepEqual(review, { file: artifact, text: '敏感正文' })
+  assert.deepEqual(review.file, artifact)
+  assert.deepEqual(review.files.map(file => file.name), ['result.docx'])
+  assert.equal(review.text, '敏感正文')
   assert.deepEqual(workCommand(current, { ...submit, artifact: review.file }),
     { ...identity, version: 8, action: 'SUBMIT', confirmed: true, sessionId: 'personal', runId: 'run' })
   for (const changed of [{ state: 'SUBMITTING' }, { runId: 'other' }, { sessionId: '' }])

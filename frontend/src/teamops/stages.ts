@@ -9,6 +9,7 @@ export type Proof = {
   id: string; type: 'OUTPUT' | 'LINK' | 'PROGRESS' | 'SUBMIT' | 'CHILD'; label: string
   taskId: string; version: number; actor: string; createdAt: string; note: string
   evidenceUrl: string; attachment?: Attachment | null
+  attachments?: Attachment[] | null
 }
 export type StageChange = {
   version: number; taskVersion: number; position: number | null; action: 'PLAN' | 'SUBMIT' | 'VERIFY' | 'RETURN'

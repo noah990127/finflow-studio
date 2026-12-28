@@ -1,6 +1,6 @@
 import type { WeTaskItem } from './weTaskInbox'
-import type { CrewRun } from '../domain/agentCrewRun'
-import { crewFile, finalOutput } from '../domain/agentCrewRun.ts'
+import type { CrewFile, CrewRun } from '../domain/agentCrewRun'
+import { crewArtifacts, finalOutput, reviewedManifest } from '../domain/agentCrewRun.ts'
 
 export const workActions = {
   CLAIM: '认领', PROGRESS: '更新进度', SUBMIT: '提交成果', BLOCK: '反馈阻塞', RESUME: '恢复处理',
@@ -14,7 +14,7 @@ export type WorkStatus = {
   state: 'NONE' | 'QUEUED' | 'LEASED' | 'UNCERTAIN' | 'VERIFYING' | 'SENT' | 'FAILED' | 'CONFLICT' | 'REVOKED'
   updatedAt: string
 }
-export type WorkArtifact = { sessionId: string; runId: string; version: number; name: string }
+export type WorkArtifact = { sessionId: string; runId: string; version: number; name: string; files?: CrewFile[] }
 export type WorkEdit = {
   version: number
   action: WorkAction
@@ -85,9 +85,10 @@ export function workFileIssue(file: Pick<File, 'name' | 'size'>) {
 export function selectedArtifact(sessionId: string, run: CrewRun): WorkArtifact | undefined {
   const output = run.work?.output
   if (!sessionId || !run.id || run.status !== 'SUCCEEDED' || !output || run.work?.target || !run.work?.wetaskVersion) return
-  const file = crewFile(output)
-  if (!file || !Number.isSafeInteger(output.version) || output.version < 1) return
-  return { sessionId, runId: run.id, name: file.name, version: output.version }
+  const files = crewArtifacts(run.work)
+  const file = files[0]
+  if (!file || run.work.submitted) return
+  return { sessionId, runId: run.id, name: file.name, version: output.version, ...(files.length > 1 && { files }) }
 }
 
 // Pin the exact review supplied by the inbox. A later manual run in the same session
@@ -97,11 +98,14 @@ export function automaticReview(item: WeTaskItem, run: CrewRun) {
   if (auto?.state !== 'REVIEW' || !auto.sessionId || !auto.runId || run.id !== auto.runId ||
       !workVersion(item) || !run.work?.wetaskVersion || run.work.wetaskVersion > item.version ||
       run.work.submitted || run.work.report || run.work.source || run.work.sources?.length) return
-  if (auto.format && auto.format.toLowerCase() !== crewFile(run.work.output)?.format) return
+  const files = crewArtifacts(run.work)
+  if (auto.format && (typeof auto.format !== 'string' || auto.format.toLowerCase() !== files[0]?.format)) return
+  if (auto.formats?.length && (!Array.isArray(auto.formats) || auto.formats.length !== files.length ||
+      auto.formats.some((format, index) => typeof format !== 'string' || format.toLowerCase() !== files[index]?.format))) return
   const file = selectedArtifact(auto.sessionId, run)
   const text = finalOutput(run)
   if (!file || !file.name || !Number.isSafeInteger(file.version) || file.version < 1 || !text) return
-  return { text, file }
+  return { text, file, files }
 }
 
 export function takeOverCommand(item: WeTaskItem) {
@@ -122,17 +126,32 @@ export function workCommand(item: WeTaskItem, edit: WorkEdit) {
   const note = edit.note.trim()
   if (edit.note.length > 4000 || note.includes('\0') || (edit.action === 'BLOCK' && !note)) return
   const { action, progress, artifact, file } = edit
+  const manifest = artifact?.files ? reviewedManifest(artifact.files) : {}
+  if (!manifest || (artifact?.files && (artifact.files.length < 2 || artifact.files[0]?.name !== artifact.name ||
+      artifact.files[0]?.version !== artifact.version))) return
   if (action === 'PROGRESS' && (typeof progress !== 'number' || !Number.isInteger(progress) || progress < 0 || progress > 100)) return
   if (action === 'SUBMIT') {
     if (!note && !artifact && !file || file && (artifact || workFileIssue(file))) return
     if (artifact && (!artifact.sessionId || !artifact.runId)) return
+    const review = item.automation
+    if (review?.state === 'REVIEW') {
+      if (!artifact || artifact.runId !== review.runId || artifact.sessionId !== review.sessionId) return
+      if (review.formats?.length && (review.formats.length !== (artifact.files?.length ?? 1) ||
+          artifact.files?.some((file, i) => file.format !== review.formats?.[i]))) return
+    }
   } else if (artifact || file) return
   return {
     ...workIdentity(item), version: item.version, action, confirmed: true,
     ...(note && { note }),
     ...(action === 'PROGRESS' && { progress }),
-    ...(artifact && { sessionId: artifact.sessionId, runId: artifact.runId }),
+    ...(artifact && { sessionId: artifact.sessionId, runId: artifact.runId, ...manifest }),
   }
+}
+
+// A server that only supports one attachment must reject a batch, never
+// silently accept the first file via the historical endpoint.
+export function workActionPath(command: NonNullable<ReturnType<typeof workCommand>>) {
+  return command.reviewedArtifacts ? '/actions/files' : '/actions'
 }
 
 export function workBody(command: object, requestId: string, file?: File) {

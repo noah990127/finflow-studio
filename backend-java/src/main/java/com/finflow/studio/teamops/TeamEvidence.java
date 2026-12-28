@@ -21,7 +21,7 @@ import static com.finflow.studio.teamops.TaskModels.*;
 import static com.finflow.studio.teamops.TeamDirectory.*;
 import static com.finflow.studio.teamops.TaskRules.*;
 
-/** A task can receive a bounded, independently readable copy of one selected personal output. */
+/** A task can receive a bounded, independently readable copy of each selected personal output. */
 @Service
 public class TeamEvidence {
     // Private picker only. No DTO returned to the task audience includes either source identifier.
@@ -102,7 +102,11 @@ public class TeamEvidence {
         var task = tasks.get(scope,taskId);
         if (command.version() != task.version) throw new IllegalStateException("任务已更新，请刷新后重试");
         apply(task,command); // policy and state validation on an unsaved copy, before touching personal storage
-        var selection = command.output();
+        return snapshot(scope,command.output());
+    }
+
+    Snapshot snapshot(Scope scope,OutputSelection selection) {
+        if (!Boolean.TRUE.equals(selection.consent())) throw denied();
         var row = current(scope, required(selection.projectId(),64,"个人项目"),
                 required(selection.resourceId(),64,"个人输出件"),false);
         if (!Objects.equals(selection.version(),row.version()) || !row.checksum().equals(selection.checksum()))
@@ -118,9 +122,22 @@ public class TeamEvidence {
     }
 
     void attach(Scope scope, Task task, Snapshot snapshot) {
+        attach(scope,task,snapshot,0);
+    }
+
+    void attach(Scope scope, Task task, Snapshot snapshot,int index) {
         if (snapshot == null) throw stale();
         var source = snapshot.source();
         if (!source.equals(current(scope,source.projectId(),source.resourceId(),true))) throw stale();
+        if (index>0) {
+            jdbc.sql("""
+                    insert into team_output_evidence_file(tenant_id,task_id,version,file_index,file_name,file_format,
+                        output_version,size_bytes,checksum,content) values(?,?,?,?,?,?,?,?,?,?)
+                    """).params(scope.tenant(),task.id,task.version,index,
+                    TeamEvidencePolicy.filename(source.name(),source.format()),source.format(),source.version(),
+                    source.sizeBytes(),source.checksum(),snapshot.bytes()).update();
+            return;
+        }
         jdbc.sql("""
                 insert into team_output_evidence(tenant_id,task_id,version,file_name,file_format,
                                                     output_version,size_bytes,checksum,content)
@@ -134,20 +151,40 @@ public class TeamEvidence {
                 rs.getString("file_format"),rs.getInt("output_version"),rs.getLong("size_bytes"),rs.getString("checksum"));
     }
 
+    Map<Long,List<Attachment>> additional(String tenant,String taskId) {
+        var files=new HashMap<Long,List<Attachment>>();
+        jdbc.sql("""
+                select version,file_name,file_format,output_version,size_bytes,checksum from team_output_evidence_file
+                where tenant_id=? and task_id=? order by version,file_index
+                """).params(tenant,taskId).query((org.springframework.jdbc.core.RowCallbackHandler)
+                rs->files.computeIfAbsent(rs.getLong(1),key->new ArrayList<>()).add(attachment(rs)));
+        return files;
+    }
+
     @Transactional
     public Download download(String tenant, String taskId, long version) {
+        return download(tenant,taskId,version,0);
+    }
+
+    @Transactional
+    public Download download(String tenant, String taskId, long version,int index) {
+        if (index<0 || index>3) throw denied();
         var scope = directory.scope(tenant);
         tasks.get(scope,taskId);
-        var file = jdbc.sql("""
+        var requested = index==0 ? jdbc.sql("""
                 select file_name,file_format,output_version,size_bytes,checksum,content from team_output_evidence
                 where tenant_id=? and task_id=? and version=?
-                """).params(tenant,taskId,version)
+                """).params(tenant,taskId,version) : jdbc.sql("""
+                select file_name,file_format,output_version,size_bytes,checksum,content from team_output_evidence_file
+                where tenant_id=? and task_id=? and version=? and file_index=?
+                """).params(tenant,taskId,version,index);
+        var file = requested
                 .query((rs,n) -> new Download(attachment(rs),rs.getBytes("content"))).optional()
                 .orElseThrow(TeamDirectory::denied);
         verify(file.bytes(),file.attachment().sizeBytes(),file.attachment().checksum());
         jdbc.sql("""
-                insert into team_evidence_access(id,tenant_id,task_id,version,actor,created_at) values(?,?,?,?,?,?)
-                """).params(UUID.randomUUID().toString(),tenant,taskId,version,scope.actor(),Timestamp.from(Instant.now())).update();
+                insert into team_evidence_access(id,tenant_id,task_id,version,actor,created_at,file_index) values(?,?,?,?,?,?,?)
+                """).params(UUID.randomUUID().toString(),tenant,taskId,version,scope.actor(),Timestamp.from(Instant.now()),index).update();
         return file;
     }
 

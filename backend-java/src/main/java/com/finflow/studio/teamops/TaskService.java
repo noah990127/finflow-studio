@@ -65,6 +65,7 @@ public class TaskService {
     private Detail detail(TeamDirectory.Scope scope, String id) {
         var tenant = scope.tenant();
         var task = query.get(scope,id);
+        var extra = evidence.additional(tenant,id);
         var activity = db.query("""
                 select a.*,d.evidence_url,d.no_evidence_reason,
                     e.file_name,e.file_format,e.output_version,e.size_bytes,e.checksum from team_activity a
@@ -78,7 +79,8 @@ public class TaskService {
                 rs.getString("next_step"),instant(rs,"eta"),clean(rs.getString("evidence_url")),
                 clean(rs.getString("no_evidence_reason")),rs.getString("owner"),instant(rs,"due_at"),
                 instant(rs,"requested_due_at"),TeamEvidence.attachment(rs),instant(rs,"planned_start_at"),
-                rs.getString("criteria")), tenant,id,scope.manages(task.unitId,task.projectId));
+                rs.getString("criteria"), Activity.files(TeamEvidence.attachment(rs),extra.get(rs.getLong("version")))),
+                tenant,id,scope.manages(task.unitId,task.projectId));
         Map<String,Object> source = null;
         if (!task.meetingId.isEmpty()) {
             var snapshot = db.queryForObject("select source_json from team_task where tenant_id=? and id=?", String.class, tenant,id);
@@ -337,6 +339,21 @@ public class TaskService {
         return act(tenant,id,c,mode,false);
     }
 
+    record Bundle(String id, Command command, String mode, List<OutputSelection> additional) {}
+
+    @Transactional
+    Detail submitBundle(String tenant,String id,Command c,List<OutputSelection> additional) {
+        if (!"SUBMIT".equals(c.action()) || c.output()==null || additional.isEmpty() || additional.size()>3)
+            throw TeamDirectory.denied();
+        var distinct=new HashSet<String>();
+        distinct.add(c.output().resourceId());
+        for (var next:additional) {
+            if (!Objects.equals(c.output().projectId(),next.projectId()) || !distinct.add(next.resourceId())
+                    || !Boolean.TRUE.equals(next.consent())) throw TeamDirectory.denied();
+        }
+        return act(tenant,id,c,"REVIEW",false,List.copyOf(additional));
+    }
+
     // Neither terminal transitions (dependents / parent) nor ownership, membership or evidence
     // changes may overlap. This allowlist is deliberately narrower than TaskRules.actions().
     private static final Set<String> SINGLE_TASK = Set.of("CLAIM","PROGRESS","BLOCK","RESUME","SUBMIT",
@@ -347,11 +364,21 @@ public class TaskService {
     }
 
     private Detail act(String tenant, String id, Command c, String mode, boolean inbound) {
+        return act(tenant,id,c,mode,inbound,List.of());
+    }
+
+    private Detail act(String tenant, String id, Command c, String mode, boolean inbound,List<OutputSelection> additional) {
         // Check the account first. Resolve immutable bytes before acquiring any locks. The full
         // scope is loaded after the lock, including on replay, never cached across transactions.
         if (c.output()==null) directory.actor();
         var snapshot = c.output()==null ? null : evidence.prepare(directory.scope(tenant),id,c);
-        Object operation = mode==null ? new Targeted(id,c) : new Delegated(id,c,mode);
+        var extra=new ArrayList<TeamEvidence.Snapshot>();
+        if (snapshot!=null && !additional.isEmpty()) {
+            var owner=directory.scope(tenant);
+            for (var file:additional) extra.add(evidence.snapshot(owner,file));
+        }
+        Object operation = !additional.isEmpty()?new Bundle(id,c,mode,additional):
+                mode==null ? new Targeted(id,c) : new Delegated(id,c,mode);
         boolean independent = mode==null && independentAction(c)
                 && TransactionAspectSupport.currentTransactionStatus().isNewTransaction();
         String replay = independent ? events.beginTask(tenant,c.requestId(),operation,id)
@@ -422,6 +449,7 @@ public class TaskService {
                     """, Integer.class, tenant,id) > 0) throw new IllegalStateException("该任务仍有下游依赖");
             record(scope,t,previous,c.action(),c);
             if (c.output() != null) evidence.attach(scope,t,snapshot);
+            for (int i=0;i<extra.size();i++) evidence.attach(scope,t,extra.get(i),i+1);
         }
         var saved=save(scope,t,c.requestId(),c.action(),mode);
         if (!inbound) outbox.progress(scope,t,c.action());

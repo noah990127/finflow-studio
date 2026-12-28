@@ -31,7 +31,7 @@ public class TeamStages {
 
     public record Step(String title, int weight) {}
     public record Evidence(String id, String type, String label, String taskId, long version, String actor,
-                           Instant createdAt, String note, String evidenceUrl, Attachment attachment) {}
+                           Instant createdAt, String note, String evidenceUrl, Attachment attachment,List<Attachment> attachments) {}
     public record Stage(int position, String title, int weight, String status, String evidenceId, String reason,
                         boolean canSubmit, boolean canReview, boolean canVerify) {}
     public record History(long version, long taskVersion, Integer position, String action, String actor,
@@ -98,14 +98,15 @@ public class TeamStages {
             var file = activity.attachment();
             String type = file != null ? "OUTPUT" : !activity.evidenceUrl().isBlank() ? "LINK" : activity.action();
             String label = switch (type) {
-                case "OUTPUT" -> "共享成果 · " + file.name() + " · 第 " + file.version() + " 版";
+                case "OUTPUT" -> activity.attachments().size()>1 ? "共享成果 · "+activity.attachments().size()+" 份文件" :
+                        "共享成果 · " + file.name() + " · 第 " + file.version() + " 版";
                 case "LINK" -> "成果链接 · " + activity.note();
                 case "PROGRESS" -> "进展 " + activity.progress() + "% · " + activity.note();
                 default -> "提交记录 · " + activity.note();
             };
             String key = id + "/" + activity.version();
             result.put(key,new Evidence(key,type,clip(label,100),id,activity.version(),activity.actor(),
-                    activity.createdAt(),activity.note(),activity.evidenceUrl(),file));
+                    activity.createdAt(),activity.note(),activity.evidenceUrl(),file,activity.attachments()));
         }
         // Related tasks retain their own ACL. Re-resolve visibility for current and historical references.
         var children = db.query("""
@@ -115,7 +116,7 @@ public class TeamStages {
                 order by a.created_at desc,c.id
                 """,(r,i) -> new Evidence(r.getString(1)+"/"+r.getLong(2),"CHILD",
                 "已验收子任务 · "+r.getString(3),r.getString(1),r.getLong(2),r.getString(4),
-                r.getTimestamp(5).toInstant(),"","",null),tenant,id);
+                r.getTimestamp(5).toInstant(),"","",null,List.of()),tenant,id);
         if (!children.isEmpty()) {
             var visible = tasks.visibleIds(tenant,children.stream().map(Evidence::taskId).toList());
             for (var child : children) if (visible.contains(child.taskId)) result.put(child.id,child);

@@ -24,8 +24,9 @@ public class TeamEvidenceController {
     }
 
     @GetMapping("/evidence/{version}")
-    ResponseEntity<byte[]> download(@PathVariable String tenant, @PathVariable String id, @PathVariable long version) {
-        var file = evidence.download(tenant,id,version);
+    ResponseEntity<byte[]> download(@PathVariable String tenant, @PathVariable String id, @PathVariable long version,
+                                    @RequestParam(defaultValue="0") int index) {
+        var file = evidence.download(tenant,id,version,index);
         var disposition = ContentDisposition.attachment().filename(file.attachment().name(), StandardCharsets.UTF_8).build();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.CONTENT_DISPOSITION,disposition.toString())

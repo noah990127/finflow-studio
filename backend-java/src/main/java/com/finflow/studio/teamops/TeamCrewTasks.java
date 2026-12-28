@@ -203,6 +203,21 @@ public class TeamCrewTasks {
     }
 
     @Transactional
+    public Target submitBundle(Target target,String runId,String names,List<OutputSelection> files) {
+        if (!"REVIEW".equals(target.mode()) || files.size()<2 || files.size()>4)
+            throw TeamDirectory.denied();
+        var task=owned(target);
+        var key=request(runId,"submit");
+        if (!replay(target,task,key)) executionAllowed(task,false);
+        var note=label(names)+"经负责人确认后提交 "+files.size()+" 份成果，请按验收标准核对。";
+        var command=new Command("SUBMIT",target.version(),key,true,"",null,note,"",null,
+                "","",null,"",null,null,null,files.getFirst());
+        var result=tasks.submitBundle(target.tenantId(),target.taskId(),command,files.subList(1,files.size())).task();
+        if (result.version!=target.version()+1) throw stale();
+        return target.at(result.version);
+    }
+
+    @Transactional
     public Target submit(Target target, String runId, String names,
                          String projectId, String resourceId, int version, String checksum) {
         var task = owned(target);

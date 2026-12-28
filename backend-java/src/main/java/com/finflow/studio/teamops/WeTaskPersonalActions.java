@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.assistant.WeTaskCrewSessions;
 import com.finflow.studio.auth.ActorContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -53,7 +54,12 @@ public class WeTaskPersonalActions {
                           @JsonDeserialize(using=EnterpriseAgenda.Version.class) Long version,String action,
                           @JsonDeserialize(using=EnterpriseAgenda.HostLine.class) Integer progress,String note,
                           String requestId,@JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,
-                          String sessionId,String runId) {
+                          String sessionId,String runId,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<WeTaskCrewSessions.Reviewed> reviewedArtifacts) {
+        public Command(String tenantId,String projectKey,String externalId,Long version,String action,Integer progress,
+                       String note,String requestId,Boolean confirmed,String sessionId,String runId) {
+            this(tenantId,projectKey,externalId,version,action,progress,note,requestId,confirmed,sessionId,runId,null);
+        }
         Key key() { return new Key(tenantId,projectKey,externalId); }
     }
     public record Status(String id,String action,String state,long version,long remoteVersion,Instant updatedAt) {}
@@ -77,8 +83,12 @@ public class WeTaskPersonalActions {
         return ActorContext.current();
     }
 
+    static String publicState(String state) {
+        return state.startsWith("FILES_") ? state.substring(6) : state;
+    }
+
     private static Previous row(ResultSet r,int index) throws SQLException {
-        return new Previous(new Status(r.getString("id"),r.getString("operation"),r.getString("state"),
+        return new Previous(new Status(r.getString("id"),r.getString("operation"),publicState(r.getString("state")),
                 r.getLong("source_version"),r.getLong("remote_version"),TaskQuery.instant(r,"updated_at")),
                 r.getString("request_hash"));
     }
@@ -104,6 +114,15 @@ public class WeTaskPersonalActions {
     @PostMapping(value=WeTaskInbox.UI+"/actions",consumes="application/json")
     @Transactional
     public Status stage(@RequestBody Command command) {
+        check(command.reviewedArtifacts()==null || command.reviewedArtifacts().size()<=1,"请一次核对并提交全部成果");
+        return submit(command,null);
+    }
+
+    // A separate endpoint fails closed on an older Studio server that does not parse reviewedArtifacts.
+    @PostMapping(value=WeTaskInbox.UI+"/actions/files",consumes="application/json")
+    @Transactional
+    public Status stageFiles(@RequestBody Command command) {
+        check(command.reviewedArtifacts()!=null && command.reviewedArtifacts().size()>=2,"请选择本次生成的全部成果");
         return submit(command,null);
     }
 
@@ -158,6 +177,11 @@ public class WeTaskPersonalActions {
         boolean artifact=c.runId()!=null || c.sessionId()!=null;
         check(!artifact || ("SUBMIT".equals(c.action()) && upload==null && id(c.runId()) && id(c.sessionId())),
                 "请从当前工单选择已核对的 AI 成果");
+        if (c.reviewedArtifacts()!=null) {
+            check(artifact && !c.reviewedArtifacts().isEmpty() && c.reviewedArtifacts().size()<=4 &&
+                    c.reviewedArtifacts().stream().allMatch(f->f!=null && id(f.resourceId()) && f.version()>0 &&
+                            f.checksum()!=null && f.checksum().matches("sha256:[0-9a-f]{64}")),"请核对成果清单及文件版本");
+        }
         String note=WeTaskInbox.detail(c.note()).strip();
         check(!"BLOCK".equals(c.action()) || !note.isBlank(),"请填写阻塞原因");
         check(!"SUBMIT".equals(c.action()) || !note.isBlank() || artifact || upload!=null,"请填写成果说明或选择成果文件");
@@ -175,6 +199,12 @@ public class WeTaskPersonalActions {
             if (!fingerprint.equals(prior.getFirst().fingerprint())) throw new IllegalStateException("请求编号已用于其他操作");
             return prior.getFirst().status();
         }
+        String reviewedRun=c.reviewedArtifacts()!=null && c.reviewedArtifacts().size()>1 ? c.runId() : null;
+        if (reviewedRun!=null && !db.queryForList("""
+                select 1 from team_wetask_personal_action where reviewed_run_id=? and tenant_id=? and actor=?
+                    and project_key=? and external_id=?
+                """,reviewedRun,tenant,actor,c.projectKey(),c.externalId()).isEmpty())
+            throw new IllegalStateException("本次成果已提交或正在核对，请查看原提交回执");
         var item=inbox.requireCurrent(tenant,c.projectKey(),c.externalId(),c.version());
         if (!item.actions().contains(c.action())) throw denied();
         var auto=item.automation();
@@ -189,10 +219,16 @@ public class WeTaskPersonalActions {
             throw new IllegalStateException("上一条工单操作正在同步或核对，请勿重复提交");
         if (last.remoteVersion()>c.version() || ("CONFLICT".equals(last.state()) && last.version()>=c.version()))
             throw new IllegalStateException("请刷新 WeTask 待办并核对新版本");
+        var bundle=new ArrayList<Copy>();
         if (artifact) {
-            var output=crews.artifact(tenant,c.projectKey(),c.externalId(),c.version(),c.sessionId(),c.runId());
-            upload=copy(output.name(),output.bytes());
-            if (!upload.info().sha256().equals(output.checksum())) throw new IllegalStateException("成果内容已变更");
+            var outputs=crews.artifacts(tenant,c.projectKey(),c.externalId(),c.version(),c.sessionId(),c.runId(),c.reviewedArtifacts());
+            for (var output:outputs) {
+                var verified=copy(output.name(),output.bytes());
+                if (!verified.info().sha256().equals(output.checksum()) || !verified.info().mediaType().equals(output.mediaType()))
+                    throw new IllegalStateException("成果内容已变更");
+                if (outputs.size()==1) upload=verified;
+                else bundle.add(verified);
+            }
         }
         String id=uuid();
         Instant now=Instant.now();
@@ -200,10 +236,13 @@ public class WeTaskPersonalActions {
         db.update("""
             insert into team_wetask_personal_action(id,tenant_id,actor,identity_hash,employee_id,request_id,request_hash,
                 project_key,external_id,source_version,operation,progress,note,file_name,media_type,size_bytes,checksum,
-                state,due_at,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?)
+                state,due_at,created_at,updated_at,file_hashes,reviewed_run_id)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,id,tenant,actor,auth,policy.employeeId(tenant,actor),c.requestId(),fingerprint,c.projectKey(),c.externalId(),
                 c.version(),c.action(),c.progress(),note.isEmpty()?null:note,file==null?null:file.name(),
-                file==null?null:file.mediaType(),file==null?null:file.size(),file==null?null:file.sha256(),time(now),time(now),time(now));
+                file==null?null:file.mediaType(),file==null?null:file.size(),file==null?null:file.sha256(),
+                bundle.isEmpty()?"QUEUED":"FILES_QUEUED",time(now),time(now),time(now),
+                bundle.isEmpty()?null:String.join(",",bundle.stream().map(copied->copied.info().sha256()).toList()),reviewedRun);
         if (automation!=null) {
             db.update("update team_wetask_personal_action set automation_id=? where id=?",automation,id);
         } else if ("SUBMIT".equals(c.action()) && auto!=null && "REVIEW".equals(auto.state())) {
@@ -217,6 +256,18 @@ public class WeTaskPersonalActions {
             for (int start=0;start<file.size();start+=CHUNK)
                 parts.add(new Object[]{id,start,Arrays.copyOfRange(upload.bytes(),start,Math.min(start+CHUNK,file.size()))});
             db.batchUpdate("insert into team_wetask_personal_part(job_id,part_start,content) values(?,?,?)",parts);
+        }
+        for (int index=0;index<bundle.size();index++) {
+            var part=bundle.get(index);
+            var info=part.info();
+            db.update("""
+                    insert into team_wetask_personal_file(job_id,file_index,file_name,media_type,size_bytes,checksum)
+                    values(?,?,?,?,?,?)
+                    """,id,index,info.name(),info.mediaType(),info.size(),info.sha256());
+            var chunks=new ArrayList<Object[]>();
+            for (int start=0;start<info.size();start+=CHUNK)
+                chunks.add(new Object[]{id,index,start,Arrays.copyOfRange(part.bytes(),start,Math.min(start+CHUNK,info.size()))});
+            db.batchUpdate("insert into team_wetask_personal_file_part(job_id,file_index,part_start,content) values(?,?,?,?)",chunks);
         }
         return new Status(id,c.action(),"QUEUED",c.version(),0,now);
     }

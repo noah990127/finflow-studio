@@ -1,5 +1,11 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.assistant.CrewArtifacts;
+import com.finflow.studio.assistant.WeTaskCrewSessions;
+import com.finflow.studio.assistant.WeTaskCrewSessions.Reviewed;
+import com.finflow.studio.deliverable.DeliverableService;
+import com.finflow.studio.project.ProjectService;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import org.junit.jupiter.api.*;
@@ -11,7 +17,9 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
@@ -34,6 +42,11 @@ class WeTaskPersonalActionsTest extends TeamDatabaseTest {
     @Autowired WeTaskInbox inbox;
     @Autowired WeTaskPersonalActions actions;
     @Autowired WeTaskPersonalBridge bridge;
+    @Autowired WeTaskCrewSessions sessions;
+    @Autowired DeliverableService files;
+    @Autowired CrewArtifacts artifacts;
+    @Autowired ProjectService projects;
+    @Autowired tools.jackson.databind.json.JsonMapper json;
     private ActorContext.Scope login;
 
     @DynamicPropertySource
@@ -78,7 +91,142 @@ class WeTaskPersonalActionsTest extends TeamDatabaseTest {
 
     private void purged() {
         assertThat(db.queryForList("select 1 from team_wetask_personal_part")).isEmpty();
+        assertThat(db.queryForList("select 1 from team_wetask_personal_file")).isEmpty();
+        assertThat(db.queryForList("select 1 from team_wetask_personal_file_part")).isEmpty();
         assertThat(db.queryForList("select 1 from team_wetask_personal_action where note is not null or file_name is not null")).isEmpty();
+    }
+
+    private record Review(String session,String run,List<Reviewed> reviewed) {
+        WeTaskPersonalActions.Command submit(List<Reviewed> selection,String requestId) {
+            return new WeTaskPersonalActions.Command(ORG,"A","ticket-1",7L,"SUBMIT",null,"逐份核对完成",
+                    requestId,true,session,run,selection);
+        }
+        WeTaskPersonalActions.Command submit() { return submit(reviewed,id()); }
+    }
+
+    /** Exercise actual OOXML, immutable version storage, an employee-scoped session and the database outbox. */
+    private Review review() throws Exception {
+        String project=projects.create("工作交付","").id();
+        String session=sessions.open(ORG,"A","ticket-1",7,project).sessionId();
+        String run=id();
+        var sheet=artifacts.publish(project,run,"预算","|项目|预算|\n|---|---|\n|项目一|1200|","xlsx");
+        var bytes=new ByteArrayOutputStream();
+        try (var doc=new XWPFDocument()) {
+            doc.createParagraph().createRun().setText("完成本月预算核对");
+            doc.write(bytes);
+        }
+        var file=files.importArtifact(project,null,"说明","docx",null,
+                new MockMultipartFile("file","报告.docx",null,bytes.toByteArray()));
+        var report=new CrewArtifacts.Output(project,file.id(),file.currentVersion(),file.checksum(),file.name(),file.format());
+        var todo=inbox.requireCurrent(ORG,"A","ticket-1",7);
+        String requirements="sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(json.writeValueAsBytes(List.of(todo.title(),todo.description()))));
+        var manifest=List.of(sheet,report);
+        var work=Map.of("phase","已完成","log",List.of(),"output",sheet,"submitted",false,
+                "wetaskVersion",7L,"wetaskRequirements",requirements,"artifacts",manifest);
+        db.update("""
+                insert into assistant_crew_run(id,session_id,owner_id,request_id,request_hash,name,title,
+                    members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json)
+                values(?,?,'host',?,?,'交付','审核','[]','{}','','[]',1,1,'SUCCEEDED',current_timestamp,?)
+                """,run,session,id(),id(),json.writeValueAsString(work));
+        return new Review(session,run,manifest.stream()
+                .map(f->new Reviewed(f.resourceId(),f.version(),f.checksum())).toList());
+    }
+
+    @Test void multiFileReviewMustIdentifyEveryVersionInOrder() throws Exception {
+        var run=review();
+        var selection=run.reviewed();
+        var first=selection.getFirst();
+        var wrongVersion=List.of(new Reviewed(first.resourceId(),2,first.checksum()),selection.getLast());
+        assertThatThrownBy(()->actions.stage(run.submit(null,id()))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->actions.stage(run.submit())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->actions.stageFiles(run.submit(List.of(first),id()))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->actions.stageFiles(run.submit(selection.reversed(),id()))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->actions.stageFiles(run.submit(wrongVersion,id()))).isInstanceOf(IllegalStateException.class);
+        assertThat(actions.status(KEY).state()).isEqualTo("NONE");
+        purged();
+    }
+
+    @Test void reviewedFilesHaveOneLeaseOneReceiptAndNoLegacyFallback() throws Exception {
+        var run=review();
+        var cmd=run.submit();
+        var queued=actions.stageFiles(cmd);
+        assertThat(actions.stageFiles(cmd).id()).isEqualTo(queued.id());
+        assertThatThrownBy(()->actions.stageFiles(run.submit(run.reviewed().reversed(),cmd.requestId())))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(bridge.claim(ORG)).isEqualTo(Map.of());
+        var claim=(FilesClaim)bridge.filesClaim(ORG,Map.of());
+        assertThat(claim.idempotencyKey()).isEqualTo(queued.id());
+        assertThat(claim.attachments()).extracting(Attachment::name).containsExactly("预算.xlsx","说明.docx");
+        assertThat(claim.attachmentSha256()).isEqualTo(run.reviewed().stream().map(f->f.checksum().substring(7)).toList());
+        String lease=claim.leaseId();
+        assertThatThrownBy(()->bridge.file(ORG,new Read(lease,0))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->bridge.filesRead(ORG,new FilesRead(lease,2,0))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->bridge.filesRead(ORG,new FilesRead(lease,0,1))).isInstanceOf(AccessDeniedException.class);
+        for (int index=0;index<2;index++) {
+            var part=bridge.filesRead(ORG,new FilesRead(lease,index,0));
+            assertThat(part.fileIndex()).isEqualTo(index);
+            assertThat(Base64.getDecoder().decode(part.content()))
+                    .isEqualTo(Files.readAllBytes(files.path(run.reviewed().get(index).resourceId(),1)));
+        }
+        assertThatThrownBy(()->bridge.receipt(ORG,new Receipt(lease,"SENT","001","A","ticket-1",8L)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->bridge.filesReceipt(ORG,new FilesReceipt(lease,"SENT","001","A","ticket-1",8L,
+                List.of(claim.attachmentSha256().getFirst())))).isInstanceOf(AccessDeniedException.class);
+        var receipt=new FilesReceipt(lease,"SENT","001","A","ticket-1",8L,claim.attachmentSha256());
+        assertThat(bridge.filesReceipt(ORG,receipt)).containsEntry("state","SENT");
+        assertThat(bridge.filesReceipt(ORG,receipt)).containsEntry("state","SENT");
+        assertThat(actions.status(KEY).remoteVersion()).isEqualTo(8);
+        assertThat(actions.stageFiles(cmd).id()).isEqualTo(queued.id());
+        var refresh=(WeTaskInbox.Claim)inbox.claim(ORG,AUTH);
+        inbox.receipt(ORG,AUTH,new WeTaskInbox.Receipt(refresh.leaseId(),"READY","001",1,List.of(
+                new WeTaskInbox.Todo("ticket-1","A","001","外部项目","核对","进行中","",80,null,8L,
+                        "请核对\n汇报进度",List.of("PROGRESS","SUBMIT")))));
+        var duplicate=new WeTaskPersonalActions.Command(ORG,"A","ticket-1",8L,"SUBMIT",null,"更新后重发",
+                id(),true,run.session(),run.run(),run.reviewed());
+        assertThatThrownBy(()->actions.stageFiles(duplicate)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("原提交回执");
+        assertThat(bridge.filesClaim(ORG,Map.of())).isEqualTo(Map.of());
+        purged();
+    }
+
+    @Test void onlyADefinitiveNonWriteReleasesTheReviewedRunForFreshApproval() throws Exception {
+        var run=review();
+        var original=run.submit();
+        var first=actions.stageFiles(original);
+        var lease=(FilesClaim)bridge.filesClaim(ORG,Map.of());
+        bridge.filesReceipt(ORG,new FilesReceipt(lease.leaseId(),"UNCERTAIN",null,null,null,null,null));
+        assertThatThrownBy(()->actions.stageFiles(run.submit())).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("原提交回执");
+        overdue();
+        var lookup=(FilesClaim)bridge.filesClaim(ORG,Map.of());
+        bridge.filesReceipt(ORG,new FilesReceipt(lookup.leaseId(),"FAILED",null,null,null,null,null));
+        assertThat(actions.stageFiles(original).state()).isEqualTo("FAILED");
+        var retry=actions.stageFiles(run.submit());
+        assertThat(retry.id()).isNotEqualTo(first.id());
+        assertThat(retry.state()).isEqualTo("QUEUED");
+        assertThat(((FilesClaim)bridge.filesClaim(ORG,Map.of())).idempotencyKey()).isEqualTo(retry.id());
+    }
+
+    @Test void expiredMultiFileLeaseAllowsOnlyReconciliationOfTheWholeSet() throws Exception {
+        var cmd=review().submit();
+        actions.stageFiles(cmd);
+        var first=(FilesClaim)bridge.filesClaim(ORG,Map.of());
+        overdue();
+        bridge.expire();
+        purged();
+        assertThat(actions.status(KEY).state()).isEqualTo("UNCERTAIN");
+        overdue();
+        assertThat(bridge.claim(ORG)).isEqualTo(Map.of());
+        var retry=(FilesClaim)bridge.filesClaim(ORG,Map.of());
+        assertThat(retry.verifyOnly()).isTrue();
+        assertThat(retry.idempotencyKey()).isEqualTo(first.idempotencyKey());
+        assertThat(retry.attachments()).isNull();
+        assertThat(retry.note()).isNull();
+        assertThat(retry.attachmentSha256()).isEqualTo(first.attachmentSha256());
+        assertThatThrownBy(()->bridge.filesRead(ORG,new FilesRead(retry.leaseId(),0,0))).isInstanceOf(AccessDeniedException.class);
+        bridge.filesReceipt(ORG,new FilesReceipt(retry.leaseId(),"SENT","001","A","ticket-1",8L,first.attachmentSha256()));
+        assertThat(actions.status(KEY).state()).isEqualTo("SENT");
     }
 
     @Test void unknownIsLookupOnlyAndOriginalKeyIsStable() {

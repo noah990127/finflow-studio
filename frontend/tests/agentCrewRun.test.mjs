@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { workspaceFile } from '../src/domain/deliverableFile.ts'
-import { crewFile, requestsCrewFile, appendIssue, suggestCrewBrief, canSubmitArtifact, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+import { artifactPath, crewArtifacts, crewFile, crewSubmission, requestsCrewFile, appendIssue, suggestCrewBrief, canSubmitArtifact, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
 
 test('a suggested brief preserves text, respects the limit and never creates tool permissions', () => {
   const task = '按原标准核查。\n'
@@ -156,12 +156,43 @@ test('file names and labels follow the artifact metadata, including historical W
     assert.equal(crewFile(output), undefined)
 })
 
+test('a batch downloads by ordered zero-based index and can only be submitted as a whole', () => {
+  const artifacts = ['xlsx', 'pptx', 'pdf', 'docx'].map((format, i) => ({
+    resourceId: 'result-' + i, projectId: 'mine', version: i + 1, checksum: 'sha256:' + String(i).repeat(64), name: '研发费用', format,
+  }))
+  const output = artifacts[0]
+  const files = crewArtifacts({ output, artifacts })
+  assert.deepEqual(files.map(file => file.name), ['研发费用.xlsx','研发费用.pptx','研发费用.pdf','研发费用.docx'])
+  assert.deepEqual(crewSubmission(files), {
+    action: 'submit-files', body: { confirmed: true,
+      reviewedArtifacts: artifacts.map(({ resourceId, version, checksum }) => ({ resourceId, version, checksum })) },
+  })
+  for (const artifacts of [undefined, [], [output]]) {
+    const single = crewArtifacts({ output, artifacts })
+    assert.equal(single.length, 1)
+    assert.deepEqual(crewSubmission(single), { action: 'submit', body: { confirmed: true } })
+  }
+  assert.equal(artifactPath('/run', 0, 1), '/run/artifact')
+  assert.equal(artifactPath('/run', 0, 4), '/run/artifact?index=0')
+  assert.equal(artifactPath('/run', 3, 4), '/run/artifact?index=3')
+  assert.equal(artifactPath('/run', 4, 4), '')
+  assert.equal(artifactPath('/run', -1, 4), '')
+  assert.equal(crewSubmission([]), undefined)
+  for (const malformed of [artifacts.slice(1), [...artifacts, output], [output, null], {}, [output, output],
+    [output, { ...artifacts[1], checksum: 'sha256:wrong' }], [output, { ...artifacts[1], resourceId: output.resourceId }],
+    [output, { ...artifacts[1], format: 'html' }], [output, { ...artifacts[1], version: 0 }],
+    [output, { ...artifacts[1], projectId: 'other' }], [output, { ...artifacts[1], format: output.format }],
+    [{ ...output, version: 2 }, artifacts[1]]]) {
+    assert.deepEqual(crewArtifacts({ output, artifacts: malformed }), [])
+  }
+})
+
 test('a completed artifact can only be submitted from its current team task and not after submission', () => {
-  const work = { output: { name: '成果.docx' }, submitted: false, target: { ...task, mode: 'REVIEW' } }
+  const work = { output: { name: '成果.docx', version: 1 }, submitted: false, target: { ...task, mode: 'REVIEW' } }
   const complete = { ...busy, status: 'SUCCEEDED', completed: 2, outputs: ['初稿', '结论'], work }
   assert.equal(canSubmitArtifact(task, complete), true)
   for (const format of ['docx', 'pptx', 'xlsx', 'pdf'])
-    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', format } } }), true)
+    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', version: 1, format } } }), true)
   assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', format: 'xlsm' } } }), false)
   assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, target: { ...task, mode: 'SUBMIT' } } }), true)
   for (const bound of [undefined, { ...task, tenantId: 'other' }, { ...task, taskId: 'next' }, { ...task, version: 5 }]) {

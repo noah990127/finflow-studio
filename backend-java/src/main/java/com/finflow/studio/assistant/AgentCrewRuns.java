@@ -175,6 +175,8 @@ public class AgentCrewRuns {
                         "select members_json from assistant_crew_run where id=? and owner_id=? and session_id=?",
                         String.class, priorId, actor, session), Member[].class));
                 work = prior.work();
+                if (work!=null && work.browser()!=null)
+                    throw new IllegalStateException("本机操作只授权一次，请先核实网站结果，再重新委派");
                 // A user retry is a new manual run. It needs the original exact ticket revision.
                 if (work!=null && work.automationId()!=null) {
                     if (!db.queryForList("""
@@ -188,7 +190,10 @@ public class AgentCrewRuns {
                 input = start.input() == null ? "" : start.input().strip();
                 if (input.isBlank() || input.length() > 12000 || input.indexOf(0) >= 0)
                     throw new IllegalArgumentException("请输入 1 到 12000 字的协作任务");
-                if (start.work()!=null) work=CrewJobs.Work.requested(start.work());
+                if (start.work()!=null) {
+                    work=CrewJobs.Work.requested(start.work());
+                    if (work.browser()!=null) work.browser().plan(input);
+                }
                 members = start.members();
                 outputs = List.of();
             }
@@ -267,6 +272,8 @@ public class AgentCrewRuns {
                     if (run.work().wetaskVersion()!=null)
                         message = "请刷新 WeTask 待办，核对最新工单、账号和资料授权。版本变化后请重新委派。";
                 }
+                if (run.work()!=null && run.work().browser()!=null)
+                    message="本次本机委派未完成。请核对原网站、本机助手和授权，结果不明时不要重复提交。";
                 if (e instanceof CrewArtifacts.MaterialLimit) message=e.getMessage();
                 if (e instanceof CrewWorkExecutor.MissingToolResult)
                     message = "正文未引用本步工具的准确结果，已停止后续协作。请核对执行记录中的计算结果、符号和单位。";
@@ -359,9 +366,17 @@ public class AgentCrewRuns {
     }
 
     public Run deliver(String session,String id) {
+        return deliver(session,id,null);
+    }
+
+    public Run deliver(String session,String id,List<?> reviewed) {
         var row=get(session,id);
         if (row.work()==null || row.work().output()==null || !"SUCCEEDED".equals(row.status()))
             throw new IllegalStateException("当前协作没有可提交的成果");
+        var outputs=row.work().artifacts();
+        if ((outputs.size()>1 || reviewed!=null) && !outputs.stream().map(f->Map.of("resourceId",f.resourceId(),
+                "version",f.version(),"checksum",f.checksum())).toList().equals(reviewed))
+            throw new IllegalStateException("请按顺序核对本次全部成果及文件版本，再确认提交。");
         executor.submit(session,id,row.name(),false);
         return get(session,id);
     }

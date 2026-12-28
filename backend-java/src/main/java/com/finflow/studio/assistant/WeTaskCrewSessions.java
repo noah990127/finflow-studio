@@ -17,6 +17,8 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -33,8 +35,10 @@ public class WeTaskCrewSessions {
                          boolean hasArtifact,long taskVersion) {}
     public record Session(String sessionId,String projectName,Latest latest) {}
     public record Artifact(byte[] bytes,String name,String mediaType,int version,String checksum) {}
+    public record Reviewed(String resourceId,int version,String checksum) {}
     private record Binding(String tenant,String key,String external,String project) {}
     private static final int MAX_BYTES=20*1024*1024;
+    public static final int MAX_TOTAL=40*1024*1024;
 
     private final JdbcTemplate db;
     private final JsonMapper json;
@@ -217,6 +221,12 @@ public class WeTaskCrewSessions {
 
     /** This method never sends data. The caller must require an explicit, versioned submit action. */
     public Artifact artifact(String tenantId,String projectKey,String externalId,long version,String sessionId,String runId) {
+        return artifacts(tenantId,projectKey,externalId,version,sessionId,runId,null).getFirst();
+    }
+
+    /** Legacy clients can only submit a run with one output. A multi-file review binds the exact ordered list. */
+    public List<Artifact> artifacts(String tenantId,String projectKey,String externalId,long version,
+                                    String sessionId,String runId,List<Reviewed> reviewed) {
         var link=binding(sessionId);
         if (link==null || !link.tenant().equals(tenantId) || !link.key().equals(projectKey)
                 || !link.external().equals(externalId)) throw denied();
@@ -226,15 +236,37 @@ public class WeTaskCrewSessions {
                 and status='SUCCEEDED' and work_json is not null
                 """,(r,n)->json.readValue(r.getString(1),CrewJobs.Work.class),sessionId,actor(),runId)
                 .stream().findFirst().orElseThrow(WeTaskCrewSessions::denied);
-        var file=work.output();
-        if (file==null || work.wetaskVersion()==null || work.wetaskVersion()>version
-                || !file.projectId().equals(link.project()) || work.target()!=null || work.report()!=null) throw denied();
+        var outputs=work.artifacts();
+        if (work.output()==null || outputs.isEmpty() || outputs.size()>4 || !work.output().equals(outputs.getFirst())
+                || work.wetaskVersion()==null || work.wetaskVersion()>version
+                || work.target()!=null || work.report()!=null) throw denied();
+        var formats=new HashSet<String>();
+        var ids=new HashSet<String>();
+        for (var file:outputs) {
+            if (file==null || !link.project().equals(file.projectId()) || !formats.add(file.format())
+                    || !ids.add(file.resourceId()) || file.version()<1) throw denied();
+        }
+        if ((outputs.size()>1 || reviewed!=null) && !outputs.stream()
+                .map(f->new Reviewed(f.resourceId(),f.version(),f.checksum())).toList().equals(reviewed))
+            throw new IllegalStateException("请核对本次生成的全部成果及版本，确认后一起提交");
         if (!requirements(item).equals(work.wetaskRequirements()))
             throw new IllegalStateException("工单要求已改变，请按最新要求重新委派");
+        var result=new ArrayList<Artifact>();
+        int remaining=MAX_TOTAL;
+        for (var file:outputs) {
+            var part=read(link,file,remaining);
+            remaining-=part.bytes().length;
+            result.add(part);
+        }
+        return List.copyOf(result);
+    }
+
+    private Artifact read(Binding link,CrewArtifacts.Output file,int remaining) {
         var resource=files.get(file.resourceId());
         if (!resource.projectId().equals(link.project()) || !file.format().equalsIgnoreCase(resource.format())) throw denied();
         try (var stream=Files.newInputStream(files.path(file.resourceId(),file.version()))) {
-            var bytes=stream.readNBytes(MAX_BYTES+1);
+            var bytes=stream.readNBytes(Math.min(MAX_BYTES,remaining)+1);
+            if (bytes.length>remaining) throw new IllegalStateException("成果合计超过 40 MiB，请精简后重新生成");
             if (bytes.length==0 || bytes.length>MAX_BYTES) throw new IllegalStateException("成果为空或超过 20 MiB");
             var sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
             if (!("sha256:"+sha).equals(file.checksum())) throw new IllegalStateException("成果校验失败，请重新生成");

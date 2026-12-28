@@ -157,7 +157,15 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
             post("runner/crew/read",dict(read,script="untrusted"),status=502)
             answer=post("runner/crew/read",read)
             assert answer==dict(tenant=tenant,device=pending["id"],url=args.crew_url,session="",text="Welcome")
-            print("PASS packaged assistant, unified WSS, cross-org/device refusal and read-only HTTPS report",flush=True)
+            command=dict(read,tool="BROWSER_DOWNLOAD",operationId="weekly")
+            pending=post("runner/crew/prepare",dict(command,task="Download weekly.csv"))
+            assert pending["operationId"]=="weekly" and len(pending["nonce"])==43
+            commit=dict(command,nonce=pending["nonce"])
+            post("runner/crew/complete",dict(commit,device="other"),status=403)
+            reply=post("runner/crew/complete",commit)
+            assert "Jan\t280" in reply["text"] and len(list((desk.home/"Downloads/Databuddy").glob("*.csv")))==1
+            post("runner/crew/complete",commit,status=502)
+            print("PASS packaged assistant, unified WSS, cross-org/device refusal, read and one-shot download",flush=True)
         yield
         actor.call(path+"/revoke",dict(confirmed=True))
         assert not manage()["paired"]

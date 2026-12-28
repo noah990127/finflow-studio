@@ -43,6 +43,14 @@ export function evidencePath(tenant: string, task: string, activityVersion: numb
   return '/api/teamops/' + encodeURIComponent(tenant) + '/tasks/' + encodeURIComponent(task) + '/evidence/' + activityVersion
 }
 
+export function evidenceFiles(tenant: string, task: string,
+    event: { version: number; attachment?: Attachment | null; attachments?: Attachment[] | null }) {
+  const path = evidencePath(tenant, task, event.version)
+  if (!path) return []
+  const files = event.attachments?.length ? event.attachments : event.attachment ? [event.attachment] : []
+  return files.map((file, index) => ({ file, href: path + (files.length > 1 ? '?index=' + index : '') }))
+}
+
 export function attachmentLabel(item: Attachment) {
   const size = item.sizeBytes < 1024 ? item.sizeBytes + ' B' : item.sizeBytes < 1048576
     ? (item.sizeBytes / 1024).toFixed(1) + ' KiB' : (item.sizeBytes / 1048576).toFixed(1) + ' MiB'
