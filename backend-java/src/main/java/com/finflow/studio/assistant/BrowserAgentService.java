@@ -164,7 +164,7 @@ public class BrowserAgentService implements FixedInteractionHandler {
         }
         if (!found) throw new IllegalArgumentException("当前工作未引用该浏览器流程");
         var old = current.implementation();
-        var proposal = new FixedWorkDefinition(old.title(),changed,old.modelSnapshot(),old.businessStages(),old.results(),old.inputGuide(),old.checks());
+        var proposal = new FixedWorkDefinition(old.title(),changed,old.modelSnapshot(),old.businessStages(),old.results(),old.inputGuide(),old.checks(), old.usage());
         return fixedWorks.publishDefinition(project,sessionId,Map.of("implementation",proposal,"expected_version",current.version()));
     }
 

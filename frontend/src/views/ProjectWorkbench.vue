@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import AccountSettings from '../components/AccountSettings.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
-import MeetingWorkflow from '../components/MeetingWorkflow.vue'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
 import LibraryEntryView from '../components/LibraryEntryView.vue'
@@ -25,7 +24,7 @@ import { useAssistantStore } from '../stores/assistant'
 import { ElMessageBox } from 'element-plus'
 import { workSharing, type WorkShareState, type WorkShareLink } from '../api/workSharing'
 
-type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser' | 'meetings'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
+type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
 type UiRoot = 'DATA' | 'KNOWLEDGE' | 'OUTPUT'
 type SourceFilter = 'ALL' | 'FILE' | 'DATABASE' | 'API' | 'WEB' | 'OUTPUT'
 type PasteFormat = 'AUTO' | 'CSV' | 'TSV' | 'MARKDOWN_TABLE' | 'JSON' | 'TEXT'
@@ -159,20 +158,16 @@ async function startAgentWork() {
   finally { startingAgentWork.value = false }
 }
 const assistant = useAssistantStore()
+watch(() => assistant.open, open => { if (open) focusMode.value = false })
 const activeAgentWork = computed(() => activeAgentWorkContext(assistant))
+const guidance = shallowRef<{session:string; state:import('../api/client').FixedWorkState}>()
 const canvasWorkId = computed(() => {
   const active = activeAgentWork.value
   // Never fall back to the previous project's work while the live context is changing.
   if (active && !sharedActive.value) return active.sessionId
   return selectedWorkId.value
 })
-function openMeetings(){
-  if(sharedActive.value)return
-  openTab({id:'meetings',title:'会议跟进',kind:'meetings'})
-  navigationOpen.value=false
-}
 const workflowOptions = computed(() => [
-  ...(!sharedActive.value ? [{key:'meetings',title:'会议跟进',status:'常用工作流'}] : []),
   ...(showPersonalWork.value ? works.value.map(work => ({
     key: 'work:' + work.sessionId, title: work.title || work.stages.at(-1)?.title || '未命名工作',
     status: workStatusLabels[workStatus(work)] ?? work.status,
@@ -180,7 +175,6 @@ const workflowOptions = computed(() => [
   ...sharedFlows.value.map(flow => ({ key: 'share:' + flow.id, title: flow.title + ' · ' + sharedLabel(flow), status: '' })),
 ])
 const workflowKey = computed(() => {
-  if(activeTabId.value==='meetings' && !sharedActive.value)return 'meetings'
   if (sharedSourceId.value || activeTabId.value !== 'home') return ''
   if (sharedActive.value) return 'share:' + sharedSelection.value
   const id = canvasWorkId.value || works.value[0]?.sessionId
@@ -192,7 +186,6 @@ function chooseWorkflow(event: Event) {
   const select = event.currentTarget as HTMLSelectElement
   const key = select.value
   select.value = workflowKey.value
-  if(key==='meetings')return openMeetings()
   if (key.startsWith('share:')) openSharedFlow(key.slice(6))
   else if (key.startsWith('work:')) void selectWork(key.slice(5))
 }
@@ -873,19 +866,18 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         </template>
         <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
         <div v-else-if="error" class="resource-state error">{{ error }}</div>
-        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
+        <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @guidance="(session, state) => guidance = {session, state}" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource" />
         <LibraryEntryView v-else-if="activeTab?.kind === 'library' && activeTab.entry && project" :entry="activeTab.entry" :project-id="project.id" :works="works" @changed="refreshLibrary" @use-as-input="useAsInput" @delete-resource="deleteResource" @open-source="openCitationSource"/>
         <ConnectionWorkspace v-else-if="activeTab?.kind === 'connections' && project" :key="project.id" :project-id="project.id" :connections="(workspace?.resources??[]).filter(r=>['DATABASE_CONNECTION','API_CONNECTION'].includes(r.resourceType))" @open-resource="openResource" @add-data="addConnection" />
         <BrowserLiveView v-else-if="activeTab?.kind === 'browser' && activeTab.taskId" :key="activeTab.taskId" :task-id="activeTab.taskId" @ended="browserViewEnded" />
         <DataView v-else-if="activeTab?.kind === 'data'" :project="project" />
         <ResourceWorkbench v-else-if="activeTab?.resource && activeTab.resource.resourceType !== 'WEB_URL'" :key="`${activeTab.resource.id}-${activeTab.resource.currentVersion}`" :resource="activeTab.resource" :location="resourceLocator(activeTab.resource)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
-        <MeetingWorkflow :resources="(workspace?.resources??[]).filter(f=>!internalFiles.has(f.id))" :session-id="assistant.sessionId" v-if="!sharedActive && project && tabs.some(t=>t.kind==='meetings')" v-show="activeTabId==='meetings'" :key="project.id" :project-id="project.id" @changed="refreshLibrary" />
         <ResourceWorkbench v-for="tab in openWebTabs" v-show="!loading && !loadingWorkspace && !error && activeTabId === tab.id" :key="tab.id" :resource="tab.resource!" :location="resourceLocator(tab.resource!)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
       </section>
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'" />
+    <AssistantPanel :workflow-state="activeTab?.kind === 'home' && guidance && guidance.session === canvasWorkId && guidance.session === assistant.sessionId ? guidance.state : undefined" :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'" />
     <div v-if="addPanelOpen" class="project-form-backdrop" @click.self="addPanelOpen = false"><section class="project-form-panel add-content-panel" :class="{ 'paste-content-panel': addPanelMode === 'paste' }"><header><div><strong>{{ addPanelMode === 'choose' ? '添加来源' : addPanelMode === 'url' ? '添加网站地址' : addPanelMode === 'paste' ? '粘贴外部结果' : connectionForm.sourceType === 'HTTP_API' ? '接入数据服务' : '连接数据库' }}</strong><small v-if="addPanelMode === 'choose'">文件、数据库、API、网页和外部助手结果都可以作为来源</small><small v-else-if="addPanelMode === 'paste'">先识别结构并核对，再加入项目</small></div><button class="icon-button" type="button" title="关闭" @click="addPanelOpen = false"><X :size="17"/></button></header>
       <div v-if="addPanelMode === 'choose'" class="add-source-list"><p>新增资料将保存到项目。需要用于某项工作时，请选择文件并交给该工作的助手。</p>
         <button type="button" @click="chooseAdd('upload-data')"><FileSpreadsheet :size="19"/><span><strong>上传数据文件</strong><small>CSV、Excel、Parquet 等结构化数据</small></span><ChevronRight :size="15"/></button>

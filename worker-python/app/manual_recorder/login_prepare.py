@@ -27,7 +27,7 @@ def business_route(url):
     return urlunsplit(parts)
 
 
-def prepared_entry(program):
+def prepared_entry(program, entry_override=None):
     # Old recordings may start with an authentication redirect followed by
     # a business navigation. Never skip an interaction or a manual checkpoint.
     for index, step in enumerate(program["steps"]):
@@ -37,6 +37,11 @@ def prepared_entry(program):
         if origin(url) != origin(program["entry"]):
             raise ValueError("业务入口超出原网站范围")
         if not login_route(url):
+            if entry_override is not None:
+                if (program.get("submitStep") or origin(entry_override) != origin(program["entry"])
+                        or login_route(entry_override) or any(s["action"] == "goto" for s in program["steps"][index+1:])):
+                    raise ValueError("新链接仅可用于同一网站、单一入口的下载操作，请重新示范")
+                url = entry_override
             return business_route(url), index + 1
     raise ValueError("示范缺少登录后的业务起点。请在登录完成并打开业务页后再开始示范。")
 
@@ -62,8 +67,8 @@ async def ready_business_page(page,entry):
     return url
 
 
-async def confirmed_entry(page, program):
-    expected, count = prepared_entry(program)
+async def confirmed_entry(page, program, entry_override=None):
+    expected, count = prepared_entry(program, entry_override)
     current = await ready_business_page(page, program["entry"])
     if business_route(current) != expected:
         raise ValueError("当前页面与示范起点不同。请在这个窗口打开示范开始时的业务页面，再点继续。")

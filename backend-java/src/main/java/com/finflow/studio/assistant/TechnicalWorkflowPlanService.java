@@ -26,7 +26,9 @@ public class TechnicalWorkflowPlanService {
 
     public record Component(String id,String tool,Map<String,Object> arguments,List<String> dependsOn) {}
     public record Group(String id,String title,String goal,String acceptance,List<String> componentIds) {}
-    public record Contract(String title,List<Component> components,List<Group> businessStages) {}
+    public record Contract(String title,List<Component> components,List<Group> businessStages,WorkflowUsage usage) {
+        public Contract(String title,List<Component> components,List<Group> businessStages){this(title,components,businessStages,null);}
+    }
     public record Receipt(String componentId,String status,String stepId,Map<String,Object> arguments,Map<String,Object> output,String error) {}
     public record Planned(String hash,Contract contract,List<Receipt> receipts) {}
     public record Ready(Component component,Map<String,Object> arguments) {}

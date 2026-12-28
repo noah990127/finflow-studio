@@ -18,17 +18,15 @@ import BrowserExecutionProgress from './BrowserExecutionProgress.vue'
 import ProgressSteps from './ProgressSteps.vue'
 import { businessProgressSteps } from '../domain/progressSteps'
 import ExecutionReceipt from './ExecutionReceipt.vue'
-import WorkApplicationInput from './WorkApplicationInput.vue'
 import { readDraft, saveDraft } from '../domain/localDraft'
 import { workResults } from '../domain/workResults'
 
 const props = defineProps<{ project: Project; resources: WorkspaceResource[]; internal?: Set<string>; workId?: string; shared?: WorkShareState }>()
-const emit = defineEmits<{ works: [works: AgentWork[]]; started: [sessionId: string]; openResource: [id: string]; addInput: []; resourcesChanged: []; openSource: [citation: CitationSource]; manageData: []; useAsInput: [resource: WorkspaceResource]; deleteResource: [resource: WorkspaceResource]; openBrowserView: [taskId: string] }>()
+const emit = defineEmits<{ guidance: [sessionId:string, state:FixedWorkState]; works: [works: AgentWork[]]; started: [sessionId: string]; openResource: [id: string]; addInput: []; resourcesChanged: []; openSource: [citation: CitationSource]; manageData: []; useAsInput: [resource: WorkspaceResource]; deleteResource: [resource: WorkspaceResource]; openBrowserView: [taskId: string] }>()
 const assistant = useAssistantStore()
 const works = ref<AgentWork[]>([]), stageId = ref(''), artifactId = ref('')
 const error = ref(''), loading = ref(true)
 const goalOpen = ref(false)
-const execution = ref<InstanceType<typeof WorkExecution>>()
 const repairing = ref(false)
 async function repairWithAgent(result: WorkRepairResult) {
   if (!['CONTINUE_BUSINESS','RESUME_GENERATION'].includes(result.nextAction || '') || repairing.value || !work.value) return
@@ -46,7 +44,6 @@ async function repairWithAgent(result: WorkRepairResult) {
   } catch(e) { error.value=e instanceof Error ? e.message : 'Agent 排查暂未完成' }
   finally { repairing.value=false }
 }
-function reviewSaved() { execution.value?.reviewSaved(); executionChanged() }
 const sharing = ref(false)
 const resultState = computed(() => props.shared?.fixed ?? (fixedState.value && fixedState.value.sessionId === baseWork.value?.sessionId ? fixedState.value.state : null))
 async function talk() {
@@ -78,7 +75,15 @@ let generation = 0, timer: ReturnType<typeof setTimeout> | undefined
 const baseWork = computed(() => props.shared?.work ?? (props.workId ? works.value.find(w => w.sessionId === props.workId || w.id === props.workId) : works.value[0]))
 const fixedState = ref<{ sessionId: string; state: FixedWorkState } | null>(null)
 const work = computed(() => baseWork.value ? withFixedExecution(baseWork.value, props.shared?.fixed ?? (fixedState.value?.sessionId === baseWork.value.sessionId ? fixedState.value.state : null)) : undefined)
-function fixedUpdated(sessionId: string, state: FixedWorkState) { fixedState.value = { sessionId, state } }
+function fixedUpdated(sessionId: string, state: FixedWorkState) {
+  if (sessionId !== baseWork.value?.sessionId) return
+  fixedState.value = { sessionId, state }
+  emit('guidance', sessionId, state)
+}
+async function requestInput(mode:'LINK'|'TEXT') {
+  if (!await talk()) return
+  if (mode === 'TEXT' && !assistant.input.trim()) assistant.input = '本轮资料：'
+}
 // Show the outcome of the exact delegated run, never that of a later manual execution.
 watch([resultState, () => assistant.run?.result?.fixedRunId, () => assistant.sessionId], ([state, id, session]) => {
   if (props.shared || !state || !id || !session || baseWork.value?.sessionId !== session || typeof id !== 'string') return
@@ -100,7 +105,7 @@ watch([resultState, () => assistant.run?.result?.fixedRunId, () => assistant.ses
   if (status === 'SUCCEEDED') {
     assistant.workflowReceipt = { ...receipt, label:'处理完成', message: unchanged
       ? '已核对，这份记录已处理过。任务表和简报沿用原版本，没有重复记账。'
-      : '任务表和进展简报已保存。打开简报可查看进度变化、待协调事项和每个人的剩余工时。' }
+      : '任务表和进展简报已保存。打开简报可查看进度变化、待协调事项和每个人手上的任务和并行件数。' }
   } else if (status === 'FAILED' || status === 'CANCELED') {
     assistant.workflowReceipt = { ...receipt, label:status === 'FAILED' ? '未完成' : '已停止', message:'请在「我的工作」查看已保存的成果和未完成的步骤。' }
   } else {
@@ -175,13 +180,12 @@ function readable(text: string) {
     <p v-if="error" role="alert" class="work-error">{{ error }}</p>
     <div v-if="loading" class="resource-state">正在读取工作记录</div>
     <template v-else-if="work">
-      <WorkExecution ref="execution" :internal="internal" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @resources-changed="emit('resourcesChanged')" @executed="executionChanged" @state="fixedUpdated" @talk="talk" @repair="repairWithAgent">
+      <WorkExecution :internal="internal" :repairing="repairing" :shared="shared" :work="baseWork || work" :project-id="project.id" :resources="resources" @resources-changed="emit('resourcesChanged')" @executed="executionChanged" @state="fixedUpdated" @request-input="requestInput" @talk="title => title ? requestFeedback('请调整工序「' + title + '」的处理要求：') : talk()" @repair="repairWithAgent">
         <template #heading>
       <header class="agent-work-heading compact-heading"><div class="work-title-line"><h1>{{ workTitle }}</h1><button v-if="!shared" class="text-button compact-icon" title="重命名工作" aria-label="重命名工作" @click="renameWork"><Pencil :size="14"/></button><span class="work-status">{{ status }}</span><button class="text-button compact-icon" title="原始要求" aria-label="原始要求" :aria-expanded="goalOpen" @click="goalOpen = !goalOpen"><Info :size="15"/></button><button v-if="!shared" class="text-button compact-icon" title="分享工作流" aria-label="分享工作流" @click="sharing = true"><Share2 :size="15"/></button></div></header>
         </template>
       </WorkExecution>
       <p v-if="goalOpen" class="stage-summary">{{ work.goal }}</p>
-      <WorkApplicationInput v-if="shared || !resultState?.definition && !assistant.open" :input-guide="resultState?.definition?.implementation.inputGuide" :fixed="!!resultState?.definition" :work="work" :project-id="project.id" :shared="shared" @changed="executionChanged" @attach="emit('addInput')"/>
 
       <div class="work-progress-row">
         <details v-if="stages.length" class="work-progress-disclosure work-disclosure" :key="work.sessionId" open>
@@ -217,7 +221,7 @@ function readable(text: string) {
             <summary><span>技术执行记录 · 浏览器</span><span v-if="browserSummary" class="browser-progress-summary">{{ browserSummary }}</span></summary>
             <BrowserExecutionProgress :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" @summary="browserSummary = $event" @open-viewer="emit('openBrowserView',$event)"/>
       </details>
-      <ExecutionReceipt @saved="reviewSaved" v-if="!shared && browserRun && baseWork" :project-id="project.id" :session-id="baseWork.sessionId" :run="browserRun" :runs="resultState?.runs"/>
+      <ExecutionReceipt v-if="!shared && browserRun" :run="browserRun" :runs="resultState?.runs"/>
     </template>
     <template v-else-if="awaitingActiveWork"><header class="agent-work-heading"><h1>正在执行</h1></header><div class="work-start-empty" role="status"><LoaderCircle class="pending-work-spinner" :size="20"/>正在同步当前工作进展，成果将在这里展示。</div></template>
     <template v-else><header class="agent-work-heading"><h1>开始一项工作</h1></header><div class="work-start-empty"><button class="text-button" @click="talk"><MessageSquare :size="18"/>与 Agent 对话</button><button class="text-button" @click="emit('addInput')"><Paperclip :size="16"/>添加资料</button></div></template>

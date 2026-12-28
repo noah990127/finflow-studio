@@ -41,3 +41,16 @@ def test_never_skip_to_a_later_page_across_a_user_action():
     source=f"def run(playwright):\n    page.goto({url!r})\n    page.locator('#ok').click()\n    page.goto('https://example.test/work')\n"
     with pytest.raises(ValueError,match="起点"):
         prepared_entry(import_codegen(source,url,"synthetic"))
+
+
+def test_new_entry_preserves_meeting_identity_without_modifying_recording():
+    from app.manual_recorder.login_prepare import prepared_entry
+    old="https://meet.example.com/detail?id=one"
+    new="https://meet.example.com/detail?id=two#/transcript"
+    program={"entry":old,"steps":[{"action":"goto","args":[old]},{"action":"click"}]}
+    assert prepared_entry(program,new)==(new,1)
+    assert prepared_entry(program)==(old,1)
+    for bad in ("https://other.example.com/detail","https://meet.example.com/login"):
+        with pytest.raises(ValueError):prepared_entry(program,bad)
+    with pytest.raises(ValueError):prepared_entry(dict(program,submitStep="send"),new)
+    with pytest.raises(ValueError):prepared_entry(dict(program,steps=program["steps"]+program["steps"][:1]),new)

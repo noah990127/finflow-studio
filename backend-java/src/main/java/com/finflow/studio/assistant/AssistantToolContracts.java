@@ -241,10 +241,15 @@ final class AssistantToolContracts {
         if (("work.plan_components".equals(tool) || "work.update".equals(tool)) && "description".equals(name))
             return Map.of("type","string","minLength",1,"maxLength",240,"description","用一两句话概括业务用途和预期产出，省略本次执行细节。");
         if("work.plan_components".equals(tool)){
+            if("usage".equals(name))return Map.of("type","object","properties",Map.of(
+                    "mode",enumeration("同站网页下载换链接 LINK，单份文字输入 TEXT，沿用项目资料 REUSE",List.of("LINK","TEXT","REUSE")),
+                    "instructions",string("每次如何使用，中文一句话"),"placeholder",string("简短的输入框提示"),
+                    "example",Map.of("type","string","description","可模仿的示例，不含真实网址或标识"),"inheritance",Map.of("type","string","description","沿用哪些成果，没有则为空")),
+                    "required",List.of("mode","instructions","placeholder"),"additionalProperties",false);
             if("title".equals(name))return Map.of("type","string","minLength",1,"maxLength",40);
             if("components".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(
                     "id",string("稳定技术组件ID"),"tool",enumeration("组件适配器",java.util.stream.Stream.concat(ComponentCompiler.tools().stream(),TechnicalWorkflowPlanService.ADAPTERS.stream().sorted()).toList()),
-                    "arguments",Map.of("type","object","additionalProperties",true,"description","固定组件声明 inputs:[{alias,resourceId 或 stepId}],outputName,stepTitle,role,checks 及工具参数。prompt/sql 使用 code。旧版生成组合使用 $component 引用"),
+                    "arguments",Map.of("type","object","additionalProperties",true,"description","项目管理优先使用 project.workload（人员任务及并行件数热力图）、project.risk_report（模型分析风险矩阵），两者仅业务参数 data，绑定任务 JSON 或台账快照。固定组件声明 inputs:[{alias,resourceId 或 stepId}],outputName,stepTitle,role,checks 及工具参数。prompt/sql 使用 code。旧版生成组合使用 $component 引用"),
                     "dependsOn",boundedArray(string("前序技术组件ID"),0,20)),
                     "required",List.of("id","tool","arguments","dependsOn"),"additionalProperties",false),1,20);
             if("businessStages".equals(name))return boundedArray(Map.of("type","object","properties",Map.of(

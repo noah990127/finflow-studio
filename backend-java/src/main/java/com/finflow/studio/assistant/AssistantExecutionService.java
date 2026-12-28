@@ -206,6 +206,38 @@ public class AssistantExecutionService {
         if(!capacity.acquire("assistant",actor)) return;
         try { executeAdmitted(runId); } finally { capacity.release("assistant",actor); }
     }
+    private boolean runWithNewInput(RunResponse run,PlanRuntime runtime,Map<String,Object> effects) {
+        if(fixedWorks==null || runtime.goal()==null || runtime.projectId()==null
+                || !runtime.stage().permits("work.execute_implementation"))return false;
+        var input=fixedWorks.conversationInput(runtime.projectId(),run.sessionId(),runtime.goal());
+        if(input==null)return false;
+        String approvalId=null;
+        if(!"AUTO".equalsIgnoreCase(runtime.executionMode())) {
+            var approved=loadSteps(run.planId()).stream().filter(s->"work.execute_implementation".equals(s.tool())
+                    && s.requiresConfirmation() && s.arguments().containsKey("inputDefinition") && "PENDING".equals(s.status()))
+                    .findFirst().orElse(null);
+            if(approved==null) {
+                var label="用本轮资料执行「"+input.title()+"」";
+                var proposed=new PlanStep(UUID.randomUUID().toString(),0,"work.execute_implementation","WRITE",
+                        label,"仅使用本次提供的资料，保留历史成果。",Map.of("inputDefinition",input.definitionId()),
+                        RiskLevel.CREATE_VERSION,true,"PENDING");
+                pauseForConfirmation(run,appendDynamicStep(run.planId(),proposed,"APPROVAL",label));
+                return true;
+            }
+            if(!input.definitionId().equals(approved.arguments().get("inputDefinition")))
+                throw new IllegalStateException("工作流版本已变化，请重新发送本轮资料");
+            approvalId=approved.id();
+        }
+        var rerun=fixedWorks.fromConversation(run.id(),runtime.projectId(),run.sessionId(),input);
+        effects.put("fixedRunId",rerun.id());
+        effects.put("fixedImplementationId",rerun.definitionId());
+        jdbc.sql("update assistant_plan_step set status='SUCCEEDED' where plan_id=:plan and status='PENDING' and (tool_name='agent.execute' or id=:id)")
+                .param("plan",run.planId()).param("id",Objects.toString(approvalId,"")).update();
+        events.publish(run.sessionId(),run.id(),"work.execution_started",Map.of("fixedRunId",rerun.id()));
+        finishRun(run,"已收到本轮资料，正在按已保存的工作流处理。",effects);
+        return true;
+    }
+
     private void executeAdmitted(String runId) {
         var run = get(runId);
         var started = jdbc.sql("""
@@ -220,6 +252,7 @@ public class AssistantExecutionService {
                 "runId", runId, "progress", 25,
                 "message", runtime.dynamic() ? "开始动态执行，Agent 会根据每一步结果继续决策" : "开始执行计划"));
         try {
+            if (runWithNewInput(run,runtime,effects)) return;
             if (isContinuousRun(runId)) {
                 if (completeExistingImplementationOnly(run, runtime.goal(), effects)) return;
                 executeContinuous(run, runtime, effects);
@@ -457,7 +490,6 @@ public class AssistantExecutionService {
             request.put("max_tool_calls", maxDynamicActions);
         }
         request.put("observation", Map.of("previousEffects", readEffects(run.id()),
-                "meetingHistory", MeetingHistory.context(jdbc,objectMapper,runtime.projectId(),runtime.goal()),
                 "browserTasks", browserAgent == null ? List.of() : browserAgent.conversationTasks(run.sessionId()),
                 "browserTaskGuidance", "browserTasks 是当前对话已有任务。继续、核对或固化时先用 browser.task_status 查询原 task_id；项目资源为空不代表浏览器未执行。不得为固化而重发或重新委派。若最新用户明确要求继续、恢复或核对，且原任务已终止、提交状态未知或已派发，调用 browser.verify_source(task_id) 启动真实只读核验，不要只重复查询旧记录；此工具不会再次提交。此前停止提交的要求仍约束提交行为，不应阻止当前用户明确要求的只读核对。原任务的成功状态不能用核验任务完成来替代。若当前用户明确选择补齐缺失业务结果，且原任务已结束、确认没有提交操作，可按正常授权补齐业务并重新形成完整结果；不要将此前仅整理记录的要求误认为本轮限制。执行成功与固化成功分别判断，工作结束后平台自动固化，校验失败会根据原记录自动修复；不得要求用户点击重新固化。NEEDS_REVIEW 表示自动修复仍受阻，应报告缺少的证据或具体问题。FINALIZING 表示后台整理中，不要登记失败，也不要反复重试。仅 savedProcedure.definitionId 证明已发布；校验仍失败时报告具体问题，不得声称数据已变化。",
                 "work", runtime.projectId() == null ? List.of() : agentWorks.list(runtime.projectId()).stream()
@@ -1382,7 +1414,7 @@ public class AssistantExecutionService {
         var safeSummary = summary == null || summary.isBlank() ? "已完成工作台操作。" : summary;
         if(fixedDelegated) {
             safeSummary=effects.containsKey("guidedBrowserRun")
-                    ? "请在「我的工作」按提示完成网页操作并确认结果。"
+                    ? "请在「我的工作」按提示完成网页操作，最后在右侧 Agent 中选择是否通过。"
                     : "已开始办理，进度和成果会显示在「我的工作」。";
             effects.put("workStatus","FIXED_EXECUTING");
             jdbc.sql("update assistant_run set effects_json=:effects where id=:id")

@@ -162,6 +162,10 @@ public record FixedToolCall(String tool, int version, Map<String, Object> argume
     }
     public void validateArguments(Map<String, Object> args) {
         switch (tool) {
+            case ProjectReport.LOAD, ProjectReport.RISK -> {
+                if(!binding(args.get("data")) && !(args.get("data") instanceof Map<?,?>))
+                    throw new IllegalArgumentException("项目报告 data 必须是对象或绑定 JSON 输入");
+            }
             case "document.markdown" -> { if (!binding(args.get("content"))) string(args.get("content"),"content",500000); }
             case "document.model_view" -> {
                 if(!EvidenceModel.VIEWS.contains(Objects.toString(args.get("view"),"")))throw new IllegalArgumentException("结构化成果视图必须固定");

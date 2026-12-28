@@ -28,7 +28,7 @@ public class GuidedBrowserService {
         this.jdbc=jdbc;this.interactions=interactions;this.archive=archive;this.grants=grants;this.tx=tx;this.knowledge=knowledge;
     }
     record Prompt(String taskId,String runId,String sessionId,String stageId,String title,String goal,String url,
-                  List<FixedWorkService.Bound> files, FixedWorkService.Bound body, Map<String,String> formValues, ManualBrowserComponentService.Detail saved) {}
+                  List<FixedWorkService.Bound> files, FixedWorkService.Bound body, Map<String,String> formValues, ManualBrowserComponentService.Detail saved, boolean dynamicEntry) {}
     record Attempt(String id,String programHash,String status,String submission,Boolean attachmentUncertain,
                    Boolean attachmentSelected,Boolean actionStarted,Integer completed,String error) {
         boolean beforeAction(){
@@ -68,7 +68,22 @@ public class GuidedBrowserService {
             for(var key:List.of("recipient","subject"))
                 if(fields.get(key) instanceof String value && !value.isBlank())defaults.put(key,value);
         var task=UUID.randomUUID().toString();
-        var prompt=new Prompt(task,run,session,stage,step.title(),args.get("goal").toString(),args.get("url").toString(),files,body,defaults,saved);
+        var url=args.get("url").toString();
+        boolean dynamic=false;
+        if(args.containsKey("download")) {
+            var replacement=jdbc.sql("""
+                select r.input_text,d.definition_json from fixed_work_run r join fixed_work_definition d on d.id=r.definition_id
+                where r.id=:id and r.session_id=:session and r.input_text<>''
+                """).param("id",run).param("session",session).query((rs,n)->{
+                    var usage=json.readValue(rs.getString(2),FixedWorkDefinition.class).usage();
+                    return usage!=null && "LINK".equals(usage.mode()) ? rs.getString(1) : "";
+                }).optional().orElse("");
+            if(!replacement.isBlank()){
+                url=WorkflowUsage.sameSite(url,replacement);
+                dynamic=true;
+            }
+        }
+        var prompt=new Prompt(task,run,session,stage,step.title(),args.get("goal").toString(),url,files,body,defaults,saved,dynamic);
         var current=new Pending(owner,project,slot,prompt,Objects.toString(args.get("download"),""),step.outputName());
         tx.executeWithoutResult(t->{
             lockRun(run);
@@ -78,7 +93,7 @@ public class GuidedBrowserService {
             jdbc.sql("insert into guided_checkpoint(task_id,run_id,step_id,owner_id,state,pending_json) values(:task,:run,:step,:owner,'WAITING',:data)")
                 .param("task",task).param("run",run).param("step",step.id()).param("owner",owner).param("data",json.writeValueAsString(current)).update();
             interactions.record(run,new FixedInteractionService.Interaction(step.id(),"guided-browser",task,1,"WAITING_INPUT",
-                    saved==null?"请在网页上办理一次，完成后回来确认。":"请核对本次内容并继续办理。",false,"GUIDED_BROWSER"));
+                    saved==null?"请在网页上办理一次，完成后在右侧 Agent 中验收。":"请核对本次内容并继续办理。",false,"GUIDED_BROWSER"));
         });
         throw new Suspended();
     }

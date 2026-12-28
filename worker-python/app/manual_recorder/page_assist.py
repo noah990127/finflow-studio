@@ -23,16 +23,13 @@ PANELS = {
     "manual": ("已暂停记录", "现在的操作不会保存，下次也要手动完成。要记录填写和提交，请先继续示范。",
                [["resume", "已办好，继续示范", PRIMARY]]),
     "incomplete": ("这次示范还不能复用", "", [["back", "继续示范", PRIMARY], ["reject", "保留记录并停止"]]),
-    "confirm": ("核对结果", "先看网站有没有成功提示或本次办理记录。保存示范不会再次提交。",
-                [["accept", "结果正确，保存", PRIMARY], ["back", "继续示范"], ["reject", "结果不对"]]),
     "saving": ("已结束", "正在返回 Studio，请勿重复提交。", []),
     "loginReplay": ("确认执行", "请先登录。继续后将按示范办理一次，可能包含提交操作。",
                     [["run", "已登录，办理一次", PRIMARY], ["cancel", "取消"]]),
     "running": ("正在办理", "正在按示范执行，请勿重复操作。", []),
     "help": ("请协助", "请完成示范时指定的手动步骤，然后继续。",
              [["continue", "已办好，继续", PRIMARY], ["cancel", "停止"]]),
-    "review": ("核对结果", "请查看网站的成功提示或本次办理记录。确认不会再次提交。",
-               [["accept", "结果正确", PRIMARY], ["reject", "结果不对"]]),
+    "handoff": ("网页操作已结束", "请返回 Studio，在右侧 Agent 中决定是否继续。", []),
 }
 
 
@@ -40,7 +37,6 @@ class PageAssist:
     def __init__(self, page, entry, handler, *, download_batch=None):
         self.download_batch = download_batch
         self.download_status = []
-        self.meeting = bool(download_batch and (download_batch.parent.parent/"meeting-demo").exists())
         self.page, self.entry, self.handler = page, entry, handler
         self.world = "nexus-" + secrets.token_hex(16)
         self.frame = None
@@ -48,7 +44,6 @@ class PageAssist:
         self.current = None
         self.lock = asyncio.Lock()
         self.fields = {}
-        self.review_fields = set()
         self.file_count = 0
         self.files_recorded = 0
         self.used = set()
@@ -80,7 +75,7 @@ class PageAssist:
 
     async def watch_downloads(self):
         while not self.page.is_closed():
-            records = [{"name": item["name"], "state": item.get("projectState", "demo" if self.meeting else "pending")}
+            records = [{"name": item["name"], "state": item.get("projectState", "pending")}
                        for item in downloads.items(self.download_batch)]
             if records != self.download_status:
                 self.download_status = records
@@ -128,19 +123,10 @@ class PageAssist:
         message = self.message or message
         if self.mode=="record" and not self.fields and not self.message:
             message = "照常在网页上操作一次。看到网站的办理结果后，再点「结束示范」。"
-        if self.mode in {"confirm","review"} and "recipient" in (self.fields or self.review_fields) and not self.message:
-            message = "到「已发送」找刚才那封邮件，核对时间、收件人、主题、正文" + (
-                "和附件" if self.file_count else "") + "。只有草稿或找不到本次记录，请选「结果不对」。这里不会再次发送。"
         if self.mode=="record" and "recipient" in self.fields and not self.used and not self.message:
             message = "请打开写信页。已经在写信页就直接填写。"
         if self.mode=="record" and self.note:
             message += "\n" + self.note
-        if self.meeting and not self.message:
-            message = {
-                "login": "确认已打开本场会议详情，登录后点「开始示范」。",
-                "record": "导出一份口水稿，下载完成后点「结束示范」。",
-                "confirm": "核对文件名。保存后会归档原稿，按同样的操作处理本批其他会议。",
-            }.get(self.mode, message)
         state = dict(mode=self.mode,title=title,message=message,buttons=buttons,
                      keys=list(self.fields),used=list(self.used),error=self.error,downloads=self.download_status,
                      filesPending=self.files_recorded < self.file_count)

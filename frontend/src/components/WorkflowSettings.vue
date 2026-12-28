@@ -9,7 +9,7 @@ const props = defineProps<{
   project:string; session:string; definition:Definition; resources:WorkspaceResource[]
   selected:Record<string,string>; locked:boolean; resume:boolean
 }>()
-const emit = defineEmits<{close:[]; saved:[]; inputs:[Record<string,string>]}>()
+const emit = defineEmits<{close:[]; talk:[title:string]; saved:[]; inputs:[Record<string,string>]}>()
 const dialog=ref<HTMLDialogElement>()
 const revisions=ref<Awaited<ReturnType<typeof api.workflowVersions>>>([])
 const revision=ref(props.definition)
@@ -18,7 +18,7 @@ const inputs=ref({...props.selected})
 const selectedStep=ref(props.definition.implementation.steps[0]?.id || '')
 const step=computed(()=>revision.value.implementation.steps.find(s=>s.id===selectedStep.value))
 const current=computed(()=>revision.value.id===props.definition.id)
-const draft=ref(''), confirm=ref(false)
+const confirm=ref(false)
 const files=computed(()=>props.resources.filter(r=>['DATA_FILE','OFFICE_FILE','KNOWLEDGE_FILE','DELIVERABLE'].includes(r.resourceType)))
 function label(file:WorkspaceResource) {
   const repeated=files.value.some(f=>f.name===file.name && f.id!==file.id)
@@ -58,7 +58,6 @@ const changes=computed(()=>{
 })
 function pick(s:Step){
   selectedStep.value=s.id
-  draft.value=s.kind==='PROMPT' ? s.code : ''
   confirm.value=false
 }
 async function loadVersion(id:string){
@@ -82,8 +81,7 @@ async function save(){
       if(call?.tool==='browser.guided'){
         call.arguments.slot=crypto.randomUUID()
         target.code=JSON.stringify(call)
-      } else if(target.kind==='PROMPT') target.code=draft.value
-      else return
+      } else return
     }
     await api.reviseWorkflow(props.project,props.session,props.definition.version,impl)
     emit('saved')
@@ -129,18 +127,19 @@ onMounted(async()=>{
       </label>
       <template v-if="step">
         <p v-if="locked">正在执行，仅可查看。</p>
-        <label v-if="step.kind==='PROMPT'">处理要求
-          <textarea v-model="draft" rows="6" :readonly="locked || !current" @input="confirm=false"/>
-        </label>
+        <div v-if="step.kind==='PROMPT'">
+          <p>处理要求</p><pre>{{ step.code }}</pre>
+          <button v-if="current && !locked" class="text-button" @click="emit('talk',step.title)">在 Agent 中修改要求</button>
+        </div>
         <p v-else-if="tool(step)?.tool==='browser.guided'">重新示范会生成新版本。下次执行到这一步时，请在网页上重新操作一次。</p>
         <details v-if="!current && step.kind==='PROMPT'"><summary>对照当前版本的处理要求</summary>
           <pre>{{ definition.implementation.steps.find(s=>s.id===step?.id)?.code || '此步骤已移除' }}</pre>
         </details>
-        <details><summary>查看技术定义</summary><pre>{{ step.code }}</pre></details>
-        <template v-if="!locked && (!current || step.kind==='PROMPT' || tool(step)?.tool==='browser.guided')">
+        <details v-if="step.kind!=='PROMPT'"><summary>查看技术定义</summary><pre>{{ step.code }}</pre></details>
+        <template v-if="!locked && (!current || tool(step)?.tool==='browser.guided')">
           <p v-if="confirm" role="status">将保存为第 {{ definition.version+1 }} 版。历史记录保留，使用当前模型配置，分享和定时任务需重新检查。保存后不会自动执行。</p>
-          <button class="primary" :disabled="busy || (current && step.kind==='PROMPT' && (!draft.trim() || draft===step.code))" @click="save">
-            {{ confirm?'确认保存新版本':!current?'恢复此版本':step.kind==='PROMPT'?'保存修改':'重新示范这一步' }}
+          <button class="primary" :disabled="busy" @click="save">
+            {{ confirm?'确认保存新版本':!current?'恢复此版本':'重新示范这一步' }}
           </button>
         </template>
       </template>
@@ -157,7 +156,7 @@ h2,h3,p {margin:0;overflow-wrap:anywhere}
 h3 {font-size:var(--font-body)}
 section {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:18px 0;border-top:1px solid #dce5ef}
 label {display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
-select,textarea {width:100%;min-width:0;padding:7px;border:1px solid #cad6e4;border-radius:6px;background:white;color:var(--text-strong);box-sizing:border-box}
+select {width:100%;min-width:0;padding:7px;border:1px solid #cad6e4;border-radius:6px;background:white;color:var(--text-strong);box-sizing:border-box}
 button,summary {cursor:pointer}
 button {border:0;border-radius:6px;display:flex;align-items:center;padding:8px;background:var(--surface-subtle)}
 .primary {justify-self:start;padding-inline:14px;background:#2466bd;color:white}

@@ -99,9 +99,16 @@ async def check(root,url):
     assert record['status']=='DRAFT',(record.get('error'),cap.download_signals,cap.download_events,[(a.get('button'),a.get('action'),a.get('time')) for a in cap.actions])
     program=json.loads((root/'recordings'/(record['program']['hash']+'.json')).read_text())
     assert [s['download']['mode'] for s in program['steps'] if 'download' in s]==['event','image']
+    # Change the business entry without modifying the recorded Python or its hash.
+    recorded=json.dumps(program,sort_keys=True)
+    fresh=url.split('#')[0]+'?meeting=2#/mail/list'
+    async def verify_entry(page):
+        assert page.url==fresh,page.url
+        return True
     Files.revision='second'
     target=downloads.new_batch(folder)
-    result=await replay(program,{},{},folder/'replay-profile',lambda _:None,headless=True)
+    result=await replay(program,{},{},folder/'replay-profile',lambda _:None,headless=True,prepare_wait=verify_entry,entry_override=fresh)
+    assert json.dumps(program,sort_keys=True)==recorded
     assert result['status']=='AWAITING_BUSINESS_REVIEW',result.get('error')
     for path,rev in [(batch,'first'),(target,'second')]:
         items=downloads.items(path)

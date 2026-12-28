@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useAssistantStore } from '../stores/assistant'
 import { api, type GuidedPrompt } from '../api/client'
 
 const props=defineProps<{taskId:string;hasSavedFiles?:boolean}>()
-const emit=defineEmits<{finished:[]; resourcesChanged:[]}>()
+const emit=defineEmits<{talk:[]; finished:[]; resourcesChanged:[]}>()
 type Field={kind:'text'|'file';name:string;label:string;workflowField?:string}
 type State={pageAction?:string;pageDecision?:string;id:string;status:string;error?:string;preparationReady:boolean;browserRunning:boolean;
   program?:{hash:string;parameters:Field[]};python?:string;last?:{id:string;status:string;programHash:string;accepted?:boolean;submission?:string;completed?:number;actionStarted?:boolean;attachmentUncertain?:boolean;attachmentSelected?:boolean;error?:string}}
@@ -17,7 +18,7 @@ const expectsDownload=computed(()=>{
 })
 const nonce=crypto.randomUUID()
 const src=origin+'/guided?'+new URLSearchParams({parent:location.origin,nonce})
-const busy=ref(false), error=ref(''), done=ref(false), feedback=ref(''), rejecting=ref(false)
+const busy=ref(false), error=ref(''), done=ref(false)
 const values=ref<Record<string,string>>({}), uploads=new Map<string,File>()
 const defaults=ref<Record<string,string>>({}), copied=ref('')
 const labels:Record<string,string>={recipient:'收件人',subject:'主题',body:'正文'}
@@ -26,7 +27,14 @@ const fileFields=computed(()=>fields.value.filter(f=>f.kind==='file'))
 const code=computed(()=>state.value?.status)
 const site=computed(()=>prompt.value?new URL(prompt.value.url).hostname:'')
 const demo=computed(()=>!prompt.value?.saved)
-const reviewing=computed(()=>demo.value ? code.value==='DRAFT' : ['REVIEW','ACCEPTED','REJECTED'].includes(code.value||''))
+const assistant=useAssistantStore()
+const awaitingApproval=computed(()=>demo.value ? code.value==='DRAFT' : code.value==='REVIEW')
+const preparingReplay=computed(()=>!demo.value && code.value==='CONFIGURED' && state.value?.last?.id!==props.taskId)
+const needsAgent=computed(()=>awaitingApproval.value || preparingReplay.value)
+const sameSession=computed(()=>!!prompt.value && prompt.value.sessionId===assistant.sessionId)
+watch(needsAgent, pending => {
+  if (pending && sameSession.value) assistant.open=true
+})
 let seq=0, closed=false, waiting=false
 let timer:ReturnType<typeof setTimeout>|undefined
 const connection=setTimeout(()=>{if(!prompt.value)error.value='暂时无法连接本机浏览器，请确认网页服务已启动。'},8000)
@@ -100,11 +108,8 @@ async function receive(e:MessageEvent){
     return
   }
   if(demo.value && state.value?.pageAction==='start'  && state.value.preparationReady){await startDemo();return}
-  if(demo.value && ['accept','reject'].includes(state.value?.pageAction||'')){act('stop');return}
+  if(demo.value && ['finish','reject'].includes(state.value?.pageAction||'')){act('stop');return}
   if(demo.value && state.value?.pageDecision==='reject'){await finish(false);return}
-  if(demo.value && code.value==='DRAFT' && state.value?.pageDecision){
-    await finish(state.value.pageDecision==='accept');return
-  }
   if(code.value==='REJECTED'||code.value==='ACCEPTED')await finish(code.value==='ACCEPTED')
   else poll()
 }
@@ -169,7 +174,7 @@ async function finish(accepted:boolean){
   const r=state.value
   busy.value=true;error.value=''
   try{
-    if(!demo.value&&r.status==='REVIEW'){send('review',{accepted,feedback:feedback.value});return}
+    if(!demo.value&&r.status==='REVIEW'){send('review',{accepted});return}
     if(accepted&&!demo.value&&(r.last?.id!==props.taskId||!r.last?.accepted||r.last.programHash!==prompt.value?.saved?.version.programHash))
       throw Error('本轮执行记录与已保存操作不一致，请核对。')
     if(accepted&&demo.value&&(!r.program||!r.python||r.status!=='DRAFT'))throw Error('操作还没有完整保存。')
@@ -179,7 +184,7 @@ async function finish(accepted:boolean){
       actionStarted:a.actionStarted,attachmentSelected:a.attachmentSelected,attachmentUncertain:a.attachmentUncertain,
       completed:a.completed,error:a.error||r.error
     }:undefined
-    await api.guidedDecision(props.taskId,{accepted,feedback:feedback.value,attempt,
+    await api.guidedDecision(props.taskId,{accepted,attempt,
       recording:demo.value&&accepted?{recordId:r.id,program:r.program,script:r.python,verified:false}:null,
       replayHash:demo.value?null:r.last?.programHash})
     done.value=true;emit('finished')
@@ -194,7 +199,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
   <section class="web-assist ux-surface" aria-label="网页办理" aria-live="polite">
     <iframe hidden ref="frame" :src="src" title="网页连接" />
     <p v-if="savingName" role="status">已从网页下载，正在保存到项目资料：{{ savingName }}</p>
-    <p v-else-if="!failedDownload && !hasSavedFiles && !Object.keys(downloaded).length && expectsDownload && (code==='REPLAYING' || reviewing)" role="status">{{ reviewing ? '本次尚无文件保存到项目资料，请核对下载结果。' : '正在等待网页下载文件…' }}</p>
+    <p v-else-if="!failedDownload && !hasSavedFiles && !Object.keys(downloaded).length && expectsDownload && (code==='REPLAYING' || awaitingApproval)" role="status">{{ awaitingApproval ? '本次尚无文件保存到项目资料，请核对下载结果。' : '正在等待网页下载文件…' }}</p>
     <button v-if="failedDownload" :disabled="busy" @click="failedDownload='';act('status')">重新保存文件</button>
     <p v-if="done">已收到确认，正在更新工作进度…</p>
     <template v-else-if="prompt && state">
@@ -209,7 +214,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
           <p>网页内可直接选择内容。需要时也可以手动复制。</p>
           <button v-for="(_,key) in defaults" :key="key" class="secondary" @click="copy(String(key))">{{ copied===key?'已复制':'复制' }}{{ labels[key] }}</button>
           <details><summary>查看本轮内容</summary>
-            <label v-for="(value,key) in defaults" :key="key">{{ labels[key] }}<textarea readonly :value="value"/></label>
+            <div v-for="(value,key) in defaults" :key="key">{{ labels[key] }}<pre>{{ value }}</pre></div>
           </details>
         </template>
       </div>
@@ -225,25 +230,29 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
         <p>在网页右下角查看填写记录。请只提交一次，看到网站结果后再点「结束示范」。</p>
         <button :disabled="busy" @click="act('stop')">结束示范</button>
       </template>
-      <template v-else-if="reviewing">
-        <p>{{ demo?'这次操作已经记录。请确认网页上的实际办理结果。':'请查看网页上的实际结果，确认是否符合要求。' }}</p>
-        <template v-if="rejecting || code==='REJECTED'">
-          <textarea v-model="feedback" placeholder="哪里需要调整？（选填）" />
-          <button :disabled="busy" @click="finish(false)">不通过，停止本次办理</button>
-        </template>
-        <template v-else>
-          <button :disabled="busy || !!failedDownload" @click="finish(true)">结果正确，继续</button>
-          <button class="secondary" :disabled="busy" @click="rejecting=true">结果不对</button>
-        </template>
-      </template>
-      <template v-else-if="!demo && code==='CONFIGURED' && state.last?.id!==taskId">
-        <p>请核对本轮内容。操作会在你确认登录后执行一次。</p>
-        <template v-for="f in fields" :key="f.name">
-          <label v-if="f.kind==='text'">{{ f.label }}<textarea v-if="/正文|说明|备注/.test(f.label)" v-model="values[f.name]"/><input v-else v-model="values[f.name]"/></label>
-          <label v-else-if="!prompt.files.length">{{ f.label }}<input type="file" @change="choose(f.name,$event)"/></label>
-          <p v-else>{{ f.label }} · {{ prompt.files[fileFields.indexOf(f)]?.name }}</p>
-        </template>
-        <button :disabled="busy" @click="replay">打开网页继续</button>
+      <template v-else-if="needsAgent">
+        <button v-if="!sameSession || !assistant.open" @click="emit('talk')">在 Agent 中继续</button>
+        <p v-else>请在右侧 Agent 中继续。</p>
+        <Teleport v-if="sameSession" to="#agent-browser-controls">
+          <section class="web-assist ux-surface" :aria-label="awaitingApproval ? '网页办理验收' : '本轮网页输入'">
+            <strong>{{ prompt.title }}</strong>
+            <template v-if="awaitingApproval">
+              <p>请根据网站上的办理记录决定是否通过。确认不会再次提交，需要调整时可在下方说明。</p>
+              <button :disabled="busy || !!failedDownload" @click="finish(true)">{{ demo ? '通过并保存示范' : '通过并继续' }}</button>
+              <button class="secondary" :disabled="busy" @click="finish(false)">不通过，停止</button>
+            </template>
+            <template v-else>
+              <p>请核对本轮内容。操作会在你确认登录后执行一次。</p>
+              <template v-for="f in fields" :key="f.name">
+                <label v-if="f.kind==='text'">{{ f.label }}<textarea v-if="/正文|说明|备注/.test(f.label)" v-model="values[f.name]"/><input v-else v-model="values[f.name]"/></label>
+                <label v-else-if="!prompt.files.length">{{ f.label }}<input type="file" @change="choose(f.name,$event)"/></label>
+                <p v-else>{{ f.label }} · {{ prompt.files[fileFields.indexOf(f)]?.name }}</p>
+              </template>
+              <button :disabled="busy" @click="replay">打开网页继续</button>
+            </template>
+            <p v-if="error" role="alert">{{ error }}</p>
+          </section>
+        </Teleport>
       </template>
       <template v-else-if="code==='REPLAY_LOGIN'">
         <p>登录后在网页右下角确认办理一次，请勿手动提交。</p>
@@ -257,7 +266,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
       <p v-if="state.error" role="alert">{{ state.error }}</p>
     </template>
     <p v-else-if="!error">正在准备网页操作…</p>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="error && !(needsAgent && sameSession && assistant.open)" role="alert">{{ error }}</p>
   </section>
 </template>
 
@@ -271,6 +280,7 @@ onBeforeUnmount(()=>{closed=true;clearTimeout(connection);clearTimeout(timer);wi
   border-radius: 8px;
   overflow-wrap: anywhere;
 }
+.web-assist pre { white-space:pre-wrap; font:inherit; }
 .web-assist details { margin-top: 8px; }
 .web-assist summary { cursor: pointer; color: var(--blue-700); }
 .web-assist p, .files { margin: 8px 0; }

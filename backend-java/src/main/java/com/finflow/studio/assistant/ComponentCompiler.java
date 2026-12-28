@@ -81,7 +81,14 @@ final class ComponentCompiler {
             }
             groups.add(new FixedWorkDefinition.BusinessStage(group.id(),group.title(),group.goal(),group.acceptance(),group.componentIds(),outcomes));
         }
-        var definition=new FixedWorkDefinition(plan.title(),steps,Map.of(),groups,List.of(),null,checks);
+        var definition=new FixedWorkDefinition(plan.title(),steps,Map.of(),groups,List.of(),null,checks,plan.usage());
+        if(plan.usage()!=null && "TEXT".equals(plan.usage().mode()))WorkflowUsage.textSource(steps);
+        if(plan.usage()!=null && "LINK".equals(plan.usage().mode())) {
+            var browsers=plan.components().stream().filter(n->n.tool().startsWith("browser.")).toList();
+            if(browsers.size()!=1 || !"browser.guided".equals(browsers.getFirst().tool())
+                || Objects.toString(browsers.getFirst().arguments().get("download"),"").isBlank())
+                throw new IllegalArgumentException("LINK 需要一个带 download 的网页下载步骤");
+        }
         definition.validate();
         return definition;
     }

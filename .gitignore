@@ -33,6 +33,7 @@ docs/*
 !docs/browser-remote-view.md
 !docs/fixed-model-execution.md
 !docs/component-workflows.md
+!docs/project-report-tools.md
 !docs/task-cli.md
 /frontend/node_modules
 !docs/browser-human-teaching.md

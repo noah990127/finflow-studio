@@ -24,7 +24,7 @@ import AgentConversation from './AgentConversation.vue'
 import { assistantElapsed } from '../domain/assistantElapsed'
 import { workSharing, type WorkShareState, type WorkConversationTurn } from '../api/workSharing'
 
-const props = defineProps<{ project: Project | null; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
+const props = defineProps<{ workflowState?: import('../api/client').FixedWorkState; project: Project | null; shared?: boolean; sharedTitle?: string; shareState?: WorkShareState }>()
 const emit = defineEmits<{ workCreated: [sessionId: string]; workSelected: [sessionId: string]; sharedUpdated: []; openSharedArtifact: [id: string]; openBrowserView: [taskId: string]; browserViewEnded: [taskId: string] }>()
 const sharedInput = ref(''), sharedError = ref(''), sharedBusy = ref(false)
 const sharedTurns = ref<WorkConversationTurn[]>([])
@@ -50,10 +50,14 @@ watch(() => props.shareState, () => { void loadSharedTurns() }, { immediate: tru
 function sharedArtifact(run: WorkShareState['fixed']['runs'][number]) { return run.businessStages?.at(-1)?.outputs.find(o => o.role === 'PRIMARY') }
 const activeSharedRun = computed(() => props.shareState?.fixed.runs.find(r => ['QUEUED', 'RUNNING', 'WAITING_INPUT', 'CANCEL_REQUESTED'].includes(r.status)))
 const canStopShared = computed(() => !!activeSharedRun.value && (props.shareState?.permission === 'OWNER' || activeSharedRun.value.actor === props.shareState?.viewer))
-watch(() => props.shareState?.id, () => { sharedHistoryGeneration++; sharedInput.value = ''; sharedError.value = ''; sharedRequest = ''; sharedTurns.value = []; sharedBusy.value = false; void loadSharedTurns() })
+watch(() => props.shareState?.id, () => { sharedHistoryGeneration++; sharedError.value = ''; sharedRequest = ''; sharedTurns.value = []; sharedBusy.value = false; void loadSharedTurns() })
+useDraft(() => {
+  const share = props.shareState
+  return share ? 'work:' + share.project.id + ':' + share.work.sessionId + ':' + share.id : ''
+}, sharedInput)
 async function sendShared() {
   const state = props.shareState, text = sharedInput.value.trim()
-  if (!state || !text || sharedBusy.value || sharedTurns.value.some(t => t.status === 'PENDING')) return
+  if (!state || state.outdated || !text || sharedBusy.value || sharedTurns.value.some(t => t.status === 'PENDING')) return
   sharedBusy.value = true; sharedError.value = ''
   if (!sharedRequest || submittedText !== text) { sharedRequest = crypto.randomUUID(); submittedText = text }
   try {
@@ -81,6 +85,24 @@ const meetingLinks = ref<HTMLTextAreaElement>()
 const meetingProject = ref<HTMLInputElement>()
 const meetingButton = ref<HTMLButtonElement>()
 const meetingError = ref('')
+const usage = computed(() => !meetingDraft.value && !props.shared ? props.workflowState?.definition?.implementation.usage : undefined)
+const successfulRuns = computed(() => props.workflowState?.runs.filter(r =>
+  r.definitionId === props.workflowState?.definition?.id && r.status === 'SUCCEEDED') ?? [])
+const firstUse = ref('')
+const lesson = computed(() => {
+  const definition = props.workflowState?.definition
+  if (!assistant.open || !usage.value || !definition || successfulRuns.value.length !== 1) return ''
+  return 'workflow-intro:' + assistant.sessionId + ':' + definition.id
+})
+watch(lesson, key => {
+  firstUse.value = ''
+  if (!key) return
+  try {
+    if (localStorage.getItem(key)) return
+    localStorage.setItem(key, 'seen')
+  } catch { /* Private browsing can disable storage. */ }
+  firstUse.value = key
+}, { immediate: true })
 const composerText = computed({
   get: () => meetingDraft.value?.instructions ?? assistant.input,
   set: (text: string) => {
@@ -162,7 +184,7 @@ function historicalBrowserTasks(turn: HistoryTurn) {
     && task.conversationTraceIds?.some(trace => traces.has(trace)))
 }
 
-const contextLabel = computed(() => assistant.selection?.range.join('、') || assistant.contextTitle || '项目概览')
+const contextLabel = computed(() => assistant.selection?.range.join('、') || props.workflowState?.definition?.implementation.title || assistant.contextTitle || '项目概览')
 const running = computed(() => !assistant.interrupted && (['QUEUED', 'RUNNING'].includes(assistant.run?.status ?? '') || assistant.streaming))
 const waitingConfirmation = computed(() => assistant.needsConfirmation && (!assistant.run || assistant.run.status === 'WAITING_CONFIRMATION'))
 const pendingApprovalSteps = computed(() => assistant.plan?.steps.filter(step => step.requiresConfirmation && step.status === 'PENDING') ?? [])
@@ -355,7 +377,7 @@ onBeforeUnmount(() => {
         <AgentMessage v-if="sharedBusy && !sharedTurns.some(t => t.status === 'PENDING')" role="assistant" active status="正在理解你的要求"/>
       </AgentConversation>
       <p v-if="sharedError || shareState?.outdated" class="assistant-error" role="alert">{{ sharedError || '工序有新版本，请创建者更新分享后继续。' }}</p>
-      <AgentComposer ref="composer" v-model="sharedInput" allow-while-running :disabled="sharedBusy || sharedTurns.some(t => t.status === 'PENDING')" :running="canStopShared" :context-label="sharedTitle" @send="sendShared" @stop="stopShared"/>
+      <AgentComposer ref="composer" v-model="sharedInput" allow-while-running :disabled="shareState?.outdated || sharedBusy || sharedTurns.some(t => t.status === 'PENDING')" :running="canStopShared" :context-label="sharedTitle" @send="sendShared" @stop="stopShared"/>
     </template>
     <template v-else>
     <AgentConversation ref="conversation" :reset-key="assistant.sessionId + assistant.currentRequest" :update-key="[assistant.timeline.at(-1)?.id, assistant.timeline.at(-1)?.detail, workflowReceipt?.message, assistant.assistantMessage, assistant.history.length, assistant.run?.status, browserTasks]">
@@ -438,6 +460,7 @@ onBeforeUnmount(() => {
       </AgentMessage>
     </AgentConversation>
     <div class="agent-interaction-dock">
+      <div id="agent-browser-controls"></div>
       <BrowserTaskHandoff v-if="!hasBrowserAgentTasks" :session-id="assistant.sessionId || ''" :locked="controlsLocked || assistant.stopping" :waiting="taskState.code === 'waiting'" @continue="continueBrowserTask" />
       <div v-if="waitingConfirmation" class="assistant-confirm-inline" role="region" aria-label="待确认操作">
         <ShieldCheck :size="18" /><p><strong>需要你的确认</strong><span>{{ businessText(taskState.detail, '确认后执行待授权操作') }}</span></p>
@@ -451,12 +474,23 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <RunTokenUsage turn v-if="!shared && project && assistant.sessionId && assistant.run" :project="project.id" :session="assistant.sessionId" :run="assistant.run.id" :live="assistant.canInterrupt"/>
-    <AgentComposer :class="{ 'meeting-composer': meetingDraft }" :context-label="meetingDraft ? '处理要求 · 可编辑' : contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="composerText" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+    <div v-if="usage && firstUse" class="next-use" role="status">
+      <strong>下次使用</strong> {{ usage.instructions }}
+      <button type="button" class="text-button" @click="firstUse = ''">知道了</button>
+    </div>
+    <div v-else-if="usage && successfulRuns.length && usage.inheritance && !assistant.canInterrupt" class="last-use">
+      上次成功运行 {{ new Date(successfulRuns[0].createdAt).toLocaleDateString() }} · {{ usage.inheritance }}
+    </div>
+    <AgentComposer :placeholder="usage?.placeholder" :class="{ 'meeting-composer': meetingDraft }" :context-label="meetingDraft ? '处理要求 · 可编辑' : contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="composerText" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
     </template>
   </aside>
 </template>
 
 <style scoped>
+.next-use,.last-use { margin:0 12px 6px; font-size:var(--font-body); line-height:1.55; color:var(--text-muted); overflow-wrap:anywhere }
+.next-use { padding:8px 12px; border-radius:8px; background:var(--surface-muted,#f4f8fe) }
+.next-use strong { color:var(--text) }
+.next-use button { margin-left:6px }
 .assistant-empty .prompt-suggestions button, .assistant-empty .first-work-guide { font-size:var(--font-body); line-height:1.5 }
 .assistant-drawer .meeting-composer :deep(textarea) {
   min-height:min(264px, 32dvh);

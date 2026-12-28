@@ -21,9 +21,9 @@ test('own versioned updates do not falsely invalidate a successful workflow',()=
  const run={...success,stages:[{output:{resourceId:'input',version:1}},{output:{resourceId:'input',version:2}}]}
  assert.equal(workflowReadiness({definition,runs:[run]},[{...resource,currentVersion:2}]).status,'VERIFIED')
 })
-test('failed execution is distinct from cancellation and ambiguous writes have a verification path',()=>{
+test('failed execution is distinct from cancellation and ambiguous writes direct users to Agent',()=>{
  assert.notEqual(executionStatus('FAILED'),executionStatus('CANCELED'))
- assert.match(executionProblem('可能已经写入或提交').next,/核验/)
+ assert.match(executionProblem('可能已经写入或提交').next,/避免重复提交.*右侧 Agent/)
  assert.match(executionProblem('输入资源不存在').next,/添加/)
  assert.match(executionProblem('服务重启中断').next,/先刷新/)
 })

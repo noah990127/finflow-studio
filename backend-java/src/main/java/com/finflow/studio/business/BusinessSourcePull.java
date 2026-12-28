@@ -12,7 +12,7 @@ public class BusinessSourcePull {
  private String cursor(String project,String collection,String connection){return jdbc.sql("select cursor_value from business_source_cursor where project_id=:p and collection_key=:k and connection_key=:c").param("p",project).param("k",collection).param("c",connection).query(String.class).optional().orElse("");}
  public Map<String,Object> pull(String project,String collection,String connection){
   // Validate project/collection before making any network request.
-  if(business.collections(project).stream().noneMatch(c->c.key().equals(collection)))throw new IllegalArgumentException("请先建立资料系列");
+  if(business.collections(project).stream().noneMatch(c->c.key().equals(collection)))throw new IllegalArgumentException("请先建立来源记录");
   var before=cursor(project,collection,connection);var page=connections.sourcePage(project,connection,before);
   var items=(List<?>)page.get("items");var next=(String)page.get("nextCursor");if(next.length()>2000)throw new IllegalArgumentException("来源游标过长");
   return tx.execute(status->{

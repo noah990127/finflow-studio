@@ -818,15 +818,6 @@ alter table fixed_work_run add column if not exists parent_run_id varchar(64) no
 alter table fixed_work_run add column if not exists quality_json text not null default '{"status":"NOT_CONFIGURED","checks":[]}';
 create index if not exists fixed_work_queue on fixed_work_run(status, created_at, id);
 
-create table if not exists execution_review (
- id varchar(64) primary key, run_id varchar(64) not null references fixed_work_run(id) on delete cascade,
- definition_id varchar(64) not null, project_id varchar(64) not null, actor_id varchar(64) not null,
- request_id varchar(64) not null, kind varchar(32) not null, outcome varchar(32) not null,
- note varchar(2000) not null, created_at timestamp with time zone not null,
- unique(run_id, request_id)
-);
-create index if not exists idx_execution_review_run on execution_review(run_id, created_at);
-
 create table if not exists user_account (
  username varchar(64) primary key, password_hash varchar(300) not null,
  role varchar(16) not null, enabled boolean not null default true,
@@ -843,11 +834,6 @@ alter table user_account add column if not exists usage_count integer not null d
 
 -- Execution clock is separate from queue admission time.
 alter table fixed_work_run add column if not exists started_at timestamp with time zone;
-alter table execution_review add column if not exists support_status varchar(24) not null default 'OPEN';
-alter table execution_review add column if not exists resolution text not null default '';
-alter table execution_review add column if not exists revision integer not null default 0;
-alter table execution_review add column if not exists handled_by varchar(128) not null default '';
-alter table execution_review add column if not exists handled_at timestamp with time zone;
 
 create table if not exists assistant_request_receipt (
  session_id varchar(64) not null references assistant_session(id) on delete cascade,
@@ -1044,17 +1030,4 @@ create table if not exists business_projection_file (
     file_id varchar(64) not null,
     file_version integer not null,
     primary key (object_id, view_key)
-);
-
-create table if not exists meeting_input (
- id varchar(36) primary key, project_id varchar(64) not null references project(id) on delete cascade,
- category_id varchar(64) not null, source_key varchar(80) not null, source_url text not null,
- resource_id varchar(64) references file_resource(id) on delete cascade, file_version integer not null default 0,
- updated_at timestamp with time zone not null,
- unique(project_id, source_key)
-);
-create table if not exists meeting_revision (
- meeting_id varchar(36) not null references meeting_input(id) on delete cascade,
- file_version integer not null, meeting_day varchar(10) not null, analysis_json text not null,
- primary key(meeting_id,file_version)
 );

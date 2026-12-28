@@ -97,7 +97,7 @@ public class BusinessCatalog {
                     if(rule.hidden())throw new IllegalArgumentException("业务资料不能隐藏为技术文件");
                 }
                 var identity=rule.category()+"\n"+rule.title();
-                if(groups.putIfAbsent(rule.groupKey(),identity)!=null&&!groups.get(rule.groupKey()).equals(identity))throw new IllegalArgumentException("同一资料系列的名称和分类必须一致");
+                if(groups.putIfAbsent(rule.groupKey(),identity)!=null&&!groups.get(rule.groupKey()).equals(identity))throw new IllegalArgumentException("同一项资料的名称和分类必须一致");
                 boolean resource=rule.resourceId()!=null&&!rule.resourceId().isBlank();
                 String target;
                 if(resource) {
@@ -116,17 +116,6 @@ public class BusinessCatalog {
                 }
                 if(!targets.add(target))throw new IllegalArgumentException("同一资料只能登记一次分类");
             }
-            var assignments=new HashMap<String,String>();
-            for(var rule:body.rules())if(rule.resourceId()!=null)assignments.put(rule.resourceId(),rule.category());
-            jdbc.sql("select id,resource_id,category_id from meeting_input where project_id=:p")
-                .param("p",project).query((rs,i)->{
-                    var resource=rs.getString("resource_id");
-                    var old=rs.getString("category_id");
-                    var next=resource==null&&categoryIds.contains(old)?old:assignments.getOrDefault(resource,UNFILED.id());
-                    if(!old.equals(next))jdbc.sql("update meeting_input set category_id=:c where id=:i")
-                        .param("c",next).param("i",rs.getString("id")).update();
-                    return true;
-                }).list();
             var data=json.writeValueAsString(body.rules());var categoryData=json.writeValueAsString(configured);
             if(current.version()==0)jdbc.sql("insert into business_catalog(project_id,version,rules_json,categories_json) values(:p,1,:r,:c)").param("p",project).param("r",data).param("c",categoryData).update();
             else jdbc.sql("update business_catalog set version=version+1,rules_json=:r,categories_json=:c where project_id=:p").param("p",project).param("r",data).param("c",categoryData).update();

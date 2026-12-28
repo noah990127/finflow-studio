@@ -1,0 +1,49 @@
+*{box-sizing:border-box}
+body{margin:0;padding:0!important;background:#fff}
+main.ux-surface{max-width:1100px;margin:auto;padding:clamp(10px,2vw,26px);color:#203753;font:14px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;--rule:#e3eaf2;--mute:#536b85}
+header,.legend,.priority,.stats{display:flex;align-items:center}
+header,.legend{flex-wrap:wrap;gap:6px 14px}
+header{justify-content:space-between;color:var(--mute);padding:0 0 14px;border-bottom:2px solid #1b597d}
+header b{color:#183e5c;font-size:16px}
+time,small,footer,.legend,.labels{font-size:13px;color:var(--mute)}
+small{display:block}
+.stats{background:#f3f7fb;border-radius:10px;margin:16px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:14px 0;padding:16px 0}
+.stats>div{padding:0 12px;text-align:center;color:var(--mute);border-left:1px solid #d9e4ed}
+.stats>div:first-child{border:0}
+.stats strong{display:block;font-size:clamp(20px,3vw,27px);color:#183e5c;line-height:1.3}
+.stats span{font-size:13px}
+h3{font-size:16px;margin:20px 0 8px}
+aside,footer{margin-top:16px;padding:12px 14px;background:#f6f8fb;border-radius:6px;color:var(--mute)}
+aside{border-left:3px solid #c48721;background:#fff8e9;color:#804717}
+.hot,.stats .hot{color:#bd3c43}.cool{color:#087466}.warm,.stats .warm{color:#9b570c}.muted{color:var(--mute)}
+summary{cursor:pointer;min-height:36px;padding:8px 0;color:#1d6493}
+summary:focus-visible{outline:2px solid #2076c7;outline-offset:2px}
+summary:hover{background:#f6faff}
+.grid{display:grid;grid-template-columns:minmax(92px,1fr) minmax(72px,.7fr) minmax(170px,2.5fr);align-items:center;gap:12px;list-style:none;padding:12px 4px;border-bottom:1px solid var(--rule)}
+summary.grid::-webkit-details-marker{display:none}
+.name{font-weight:600;color:#1c3d57}
+.name:before{content:"▸";color:#68829c;margin-right:6px}
+details[open] .name:before{content:"▾"}
+.name small{padding-left:16px;font-weight:400}
+.total{color:#263e54;text-align:center}.total b{font-size:16px}
+.labels>span:nth-child(2){text-align:center}
+.stats .blue{color:#185fac}.blocked{color:#994808;background:#ffead2}.waiting{background:#e2eaf4;color:#365471}
+.cells{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:4px;text-align:center}
+.cells>div{padding:8px 0;border-radius:4px;font-weight:600}
+.cells>div span{display:none}
+.h0{background:#f2f5f8;color:#58728e}.h1{background:#d9edf5;color:#12556b}.h2{background:#9fd9e0;color:#0f4a60}.h3{background:#277c92;color:white}.h4{background:#145073;color:white}
+.expanded,.action{background:#f3f8fc;padding:10px 12px;border-radius:6px}
+.expanded>div{padding:5px 0}
+.overview{display:grid;grid-template-columns:minmax(162px,1fr) minmax(200px,1.35fr);gap:26px;margin:0 0 12px}
+.matrix{display:grid;grid-template-columns:16px repeat(5,1fr);gap:4px;margin:8px 0;text-align:center;align-items:center;font-size:13px;color:var(--mute)}
+.matrix>div{border-radius:4px;display:grid;place-items:center;height:clamp(25px,4.5vw,36px)}
+.low{background:#daf2ea;color:#0c6455}.mid{background:#ffebc8;color:#874608}.high{background:#fbdadd;color:#a32e37}
+.matrix b{background:#fff;border-radius:50%;width:23px;line-height:23px;font-size:14px;box-shadow:0 1px 3px #233e5022}
+.priority{gap:12px;border-bottom:1px solid var(--rule);padding:11px 0}
+.badge{display:inline-block;white-space:nowrap;text-align:center;min-width:34px;padding:4px 8px;border-radius:6px;margin-right:4px}
+article,.issues{border-top:1px solid var(--rule);padding:14px 0 6px}
+article small{margin-top:5px}
+p{margin:8px 0}
+.action{color:#205782}
+@media(max-width:580px){.grid{grid-template-columns:1fr auto;gap:8px}.labels{display:none}.total:before{content:"手上 ";color:#536b85}.cells{grid-column:1/-1}.cells>div span{font-size:12px;display:block;font-weight:400}.stats{grid-template-columns:repeat(2,1fr)}.stats>div:nth-child(3){border:0}.overview{gap:0;grid-template-columns:1fr}.matrix{max-width:340px}}
+@media print{article,details,.overview,.stats{break-inside:avoid}*{print-color-adjust:exact}}

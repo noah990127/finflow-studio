@@ -29,7 +29,6 @@ class FixedWorkServiceTest {
     @Autowired FixedWorkService fixed;
     @Autowired AssistantExecutionService execution;
     @Autowired AgentWorkService works;
-    @Autowired ExecutionReviewController reviews;
     @MockitoBean BrowserAgentService browserValidation;
     @Autowired ProjectService projects;
     @Autowired KnowledgeService files;
@@ -176,7 +175,9 @@ class FixedWorkServiceTest {
     private void planGraph(Context c,List<Map<String,Object>> components){
         var group=Map.of("id","weekly","title","例会风险分析","goal","生成本周分析","acceptance","核对本轮记录",
                 "componentIds",components.stream().map(n->n.get("id")).toList());
-        var plan=Map.of("title","会议工作流","description","分析例会记录并输出风险清单。","components",components,"businessStages",List.of(group));
+        var plan=new LinkedHashMap<String,Object>(Map.of("title","会议工作流","description","分析例会记录并输出风险清单。","components",components,"businessStages",List.of(group)));
+        if(components.stream().anyMatch(n->"browser.guided".equals(n.get("tool"))))
+            plan.put("usage",Map.of("mode","LINK","instructions","直接发新会议链接","placeholder","会议链接","example","","inheritance",""));
         assertThat(execution.callContinuousTool(c.run(),"token",Map.of("tool","work.plan_components","arguments",plan))).containsEntry("success",true);
     }
     private Map<String,Object> runGraph(Context c){
@@ -184,6 +185,79 @@ class FixedWorkServiceTest {
     }
     @Autowired com.finflow.studio.business.BusinessService registers;
 
+    @Test void assistantRerunReplacesOnlyThisRoundsTextAndCannotReuseOldInput() throws Exception {
+        var c=seed();
+        var usage=new WorkflowUsage("TEXT","发本轮资料","本轮资料：","","");
+        var step=new FixedWorkDefinition.Step("summary","摘要","PROMPT","总结本轮资料","摘要.md",
+                List.of(new FixedWorkDefinition.Input("source",c.input(),null,null)));
+        var plan=new FixedWorkDefinition("每周摘要",List.of(step),Map.of(),List.of(),List.of(),null,List.of(),usage);
+        var def=fixed.publish(c.run(),Map.of("implementation",plan,"expected_version",0));
+        assertThat(fixed.conversationInput(c.project(),c.session(),"上次有什么变化？")).isNull();
+        assertThatThrownBy(()->fixed.startForAgent(c.run())).hasMessageContaining("本轮新资料");
+        var run=fixed.fromConversation(c.run(),c.project(),c.session(),fixed.conversationInput(c.project(),c.session(),"本轮资料：第二次内容"));
+        assertThat(run.inputText()).isEqualTo("第二次内容");
+        assertThat(run.snapshot().get("summary/source").resourceId()).isNotEqualTo(c.input());
+        assertThat(waitRun(c).status()).isEqualTo("SUCCEEDED");
+        assertThat(fixed.state(c.project(),c.session()).definition().implementation().usage()).isEqualTo(usage);
+        completeAgent(c);
+        assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),"third")))
+                .hasMessageContaining("本轮新资料");
+    }
+    @Test void onlyExplicitSameSiteReplacementKeepsMeetingQueryAndFragment() {
+        String url="https://meeting.example.com/meeting?id=2#/transcript";
+        assertThat(WorkflowUsage.link("这是这周的会议："+url)).isEqualTo(url);
+        assertThat(WorkflowUsage.link("这是要删除的链接："+url)).isNull();
+        assertThat(WorkflowUsage.link(url+" 请解释")).isNull();
+        assertThat(WorkflowUsage.sameSite("https://meeting.example.com/1",url)).isEqualTo(url);
+        for(String wrong:List.of("http://meeting.example.com/1","https://meeting.example.com:8080/1",
+                "https://user@meeting.example.com/2","https://other.example.com/2"))
+            assertThatThrownBy(()->WorkflowUsage.sameSite(url,wrong)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void unnumberedTaskRequiresUniqueNameOwnerAndLiteralEvidence() {
+        String quote="小周负责的审批接口已打通";
+        var delta=json.readTree("""
+            {"changes":[{"id":"打通审批接口","values":{"owner":"小周","title":"审批接口","status":"已完成","evidence":"小周负责的审批接口已打通"}}]}
+            """);
+        var known=Map.of("id","打通审批接口","title","打通审批接口","owner","小周");
+        var current=json.valueToTree(Map.of("rows",List.of(known)));
+        ProgressPlan.validateChanges(delta,quote,current);
+        for(var other:List.of(Map.of("title","另一个审批接口"),Map.of("title","审批接口","owner","小周"))) {
+            var ambiguous=json.valueToTree(Map.of("rows",List.of(known,other)));
+            assertThatThrownBy(()->ProgressPlan.validateChanges(delta,quote,ambiguous)).isInstanceOf(ModelJsonOutput.Invalid.class);
+        }
+        assertThatThrownBy(()->ProgressPlan.validateChanges(delta,"没有原话",current)).isInstanceOf(ModelJsonOutput.Invalid.class);
+        var changed=json.readTree(current.toString().replace("小周","小王"));
+        assertThatThrownBy(()->ProgressPlan.validateChanges(delta,quote,changed)).isInstanceOf(ModelJsonOutput.Invalid.class);
+    }
+
+    @Test void projectToolsRunAsRegisteredComponentsOnOneSnapshot() throws Exception {
+        var c=seed();
+        String source=new ProjectReportTest().data;
+        var file=files.importBytes(c.project(),"tasks.json","application/json",source.getBytes());
+        var input=Map.<String,Object>of("inputs",List.of(Map.of("alias","plan","resourceId",file.id())),
+                "data",Map.of("$input","plan","as","json"));
+        var original=worker.generate;
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        try{
+            worker.generate=request->{
+                calls.incrementAndGet();
+                assertThat(request).containsKeys("snapshot","inputs","prompt","jsonOutput");
+                return Map.of("content",new ProjectReportTest().answer);
+            };
+            planGraph(c,List.of(component("load","project.workload",input),component("risk","project.risk_report",input)));
+            assertThat(runGraph(c)).containsEntry("success",true);
+            var result=waitRun(c);
+            assertThat(result.status()).as(result.error()).isEqualTo("SUCCEEDED");
+            assertThat(calls.get()).isEqualTo(1);
+            for(var step:result.stages()) {
+                var output=step.output();
+                assertThat(output.name()).endsWith(".view.json");
+                var doc=json.readTree(java.nio.file.Files.readString(files.filePath(output.resourceId(),output.version())));
+                assertThat(doc.path("content").asString()).contains(step.id().equals("load")?"人员任务热力图":"20 分");
+            }
+        }finally{worker.generate=original;}
+    }
     @Test void progressWorkflowMaintainsIdentityAcrossUpdatesAndDuplicateDocuments() throws Exception {
         var c=seed();
         String key=ProgressPlan.key(c.session());
@@ -226,7 +300,7 @@ class FixedWorkServiceTest {
             assertThat(out.resourceId()).isEqualTo(first.stages().getLast().output().resourceId());
             assertThat(out.version()).isEqualTo(2);
             assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),2))).contains("阻塞 → ","验收","已完成");
-            assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),1))).contains("12 小时");
+            assertThat(java.nio.file.Files.readString(files.filePath(out.resourceId(),1))).contains("手上 1 件 · 并行中 0 件 · 阻塞 1 件");
             fixed.start(c.project(),c.session(),new FixedWorkService.Start(def.id(),"again",Map.of(a.id(),again.id())));
             var duplicate=waitRun(c);
             assertThat(duplicate.status()).as(duplicate.error()).isEqualTo("SUCCEEDED");
@@ -300,9 +374,13 @@ class FixedWorkServiceTest {
             var done=waitRun(c);
             assertThat(done.status()).as(done.error()).isEqualTo("SUCCEEDED");
             assertThat(done.stages().getLast().inputs().getFirst().resourceId()).isEqualTo(imported.id());
-            completeAgent(c);
-            fixed.start(c.project(),c.session(),new FixedWorkService.Start(done.definitionId(),"replay"));
+            String fresh="https://"+domain+"/?week=2#/minutes";
+            assertThatThrownBy(()->fixed.conversationInput(c.project(),c.session(),"https://other.example.com/")).hasMessageContaining("同一网站");
+            fixed.fromConversation(c.run(),c.project(),c.session(),fixed.conversationInput(c.project(),c.session(),"这是这周的会议："+fresh));
             var replay=webPrompt(c);
+            assertThat(replay.url()).isEqualTo(fresh);
+            assertThat(replay.dynamicEntry()).isTrue();
+            completeAgent(c);
             var attempt=new GuidedBrowserService.Attempt(replay.taskId(),"b".repeat(64),"FAILED","NOT_STARTED",false,false,false,1,"未找到目标");
             guided.decide(replay.taskId(),new GuidedBrowserService.Decision(false,"",null,null,attempt));
             var failure=waitRun(c);
@@ -310,11 +388,13 @@ class FixedWorkServiceTest {
             fixed.resume(c.project(),c.session(),failure.id(),new FixedWorkService.Resume("continue"));
             var retry=webPrompt(c);
             assertThat(retry.taskId()).isNotEqualTo(replay.taskId());
+            assertThat(retry.url()).isEqualTo(fresh);
             assertThat(fixed.state(c.project(),c.session()).runs().getFirst().stages().getFirst().output()).isEqualTo(failure.stages().getFirst().output());
             var uncertain=new GuidedBrowserService.Attempt(retry.taskId(),"b".repeat(64),"FAILED","UNKNOWN",false,false,true,2,"提交结果未知");
             guided.decide(retry.taskId(),new GuidedBrowserService.Decision(false,"",null,null,uncertain));
             var stopped=waitRun(c);
-            assertThat(stopped.recoveryAction()).isEqualTo("VERIFY");
+            assertThat(stopped.canResume()).isFalse();
+            assertThat(stopped.recoveryAction()).isEqualTo("NONE");
             assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(done.definitionId(),"duplicate"))).isInstanceOf(IllegalStateException.class);
         } finally {jdbc.sql("delete from browser_user_grant where id=:id").param("id",grant).update();}
     }
@@ -996,22 +1076,7 @@ class FixedWorkServiceTest {
         }
     }
 
-    @Test void reviewsAreIdempotentOwnerScopedAndNeverAlterExecution() throws Exception {
-        var c=seed();files.createTextVersion(c.input(),1,"https://example.org/quote".getBytes());var definition=publish(c,"TOOL","{\"tool\":\"research.fetch\",\"version\":1,\"arguments\":{\"url\":{\"$input\":\"source\"}}}");completeAgent(c);
-        fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()));
-        var run=waitRun(c);var status=run.status();var request=new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","UNKNOWN","已检查目标页面，暂无送达回执");
-        var first=reviews.save(c.project(),c.session(),run.id(),request);
-        assertThat(reviews.save(c.project(),c.session(),run.id(),request).id()).isEqualTo(first.id());
-        assertThat(reviews.list(c.project(),c.session(),run.id())).hasSize(1);
-        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo(status);
-        try(var ignored=ActorContext.bind("another-user")){assertThatThrownBy(()->reviews.list(c.project(),c.session(),run.id())).isInstanceOf(RuntimeException.class);assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),request)).isInstanceOf(RuntimeException.class);}
-        assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","WRONG","无效的核验结果"))).isInstanceOf(IllegalArgumentException.class);
-        jdbc.sql("update fixed_work_run set status='RUNNING' where id=:id").param("id",run.id()).update();
-        assertThatThrownBy(()->reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","CONFIRMED","确认结果已完成"))).isInstanceOf(IllegalStateException.class);
-        jdbc.sql("update fixed_work_run set status=:status where id=:id").param("id",run.id()).param("status",status).update();
-    }
-
-    @Test void unresolvedBrowserSubmissionBlocksNewRunUntilHumanVerification() throws Exception {
+    @Test void unresolvedBrowserSubmissionBlocksNewRunUntilVerifiedReceipt() throws Exception {
         var c=seed();var definition=publish(c,"PROMPT","Return a short summary");completeAgent(c);
         fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()));var run=waitRun(c);
         jdbc.sql("update fixed_work_run set status='FAILED' where id=:id").param("id",run.id()).update();
@@ -1019,10 +1084,13 @@ class FixedWorkServiceTest {
         jdbc.sql("insert into browser_agent_task(task_id,step_id,owner_id,session_id,last_result) values(:id,:step,'default',:session,:result)")
             .param("id",task).param("step",run.id()+":browser").param("session",c.session()).param("result",evidence).update();
         assertThatThrownBy(()->fixed.start(c.project(),c.session(),new FixedWorkService.Start(definition.id(),UUID.randomUUID().toString()))).hasMessageContaining("提交结果尚未核实");
-        reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","UNKNOWN","目前仍没有找到回执"));
-        assertThatThrownBy(()->fixed.assertNoUnverifiedSubmission(c.session())).hasMessageContaining("尚未核实");
-        reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"VERIFICATION","CONFIRMED","已在目标网站核对到对应回执"));
+        assertThat(fixed.state(c.project(),c.session()).submissionBlocked()).isTrue();
+        var verified=json.writeValueAsString(Map.of("status",Map.of("state","completed"),
+                "metadata",Map.of("executionProgress",Map.of("submissionState","DISPATCHED","verificationState","VERIFIED"))));
+        jdbc.sql("update browser_agent_task set last_result=:result where task_id=:id")
+            .param("id",task).param("result",verified).update();
         assertThatCode(()->fixed.assertNoUnverifiedSubmission(c.session())).doesNotThrowAnyException();
+        assertThat(fixed.state(c.project(),c.session()).submissionBlocked()).isFalse();
         assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo("FAILED");
     }
 
@@ -1853,7 +1921,6 @@ class FixedWorkServiceTest {
         } finally {release.countDown();}
     }
 
-    @Autowired SupportFeedbackController support;
     @Autowired ExperienceMetricsController metrics;
     private String originalBrowserTask(Context c, String state, Map<String,Object> metadata) {
         var step=UUID.randomUUID().toString(); var task=UUID.randomUUID().toString();
@@ -1945,7 +2012,7 @@ class FixedWorkServiceTest {
             .param("id",task).param("step",run.id()+":browser").param("session",c.session()).param("result",evidence).update();
         var report=fixed.checkAndRepair(c.project(),c.session(),new FixedWorkService.RepairRequest(d.id()));
         assertThat(report.ready()).isFalse();assertThat(report.message()).contains("可靠回执");
-        assertThat(reviews.list(c.project(),c.session(),run.id())).isEmpty();assertThat(fixed.state(c.project(),c.session()).runs()).hasSize(1);
+        assertThat(fixed.state(c.project(),c.session()).runs()).hasSize(1);
         assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo("FAILED");
         verify(browserValidation).executionProgress(c.session(),run.id());verify(browserValidation,never()).start(anyString(),anyMap());
     }
@@ -1995,15 +2062,7 @@ class FixedWorkServiceTest {
             fixed.stopOverdueRuns();var stopped=waitRun(c);assertThat(stopped.status()).isEqualTo("CANCELED");assertThat(stopped.error()).contains("超时");assertThat(calls).hasValue(1);
         } finally {release.countDown();}
     }
-    @Test void feedbackCanBeResolvedWithoutChangingOriginalEvidenceAndConflictsAreRejected() throws Exception {
-        var c=seed();var d=publish(c,"PROMPT","feedback");completeAgent(c);fixed.start(c.project(),c.session(),new FixedWorkService.Start(d.id(),UUID.randomUUID().toString()));var run=waitRun(c);
-        var item=reviews.save(c.project(),c.session(),run.id(),new ExecutionReviewController.Request(UUID.randomUUID().toString(),"FEEDBACK","RECEIVED","下载按钮没有响应，请排查"));
-        support.update(item.id(),new SupportFeedbackController.Update("IN_PROGRESS","正在检查下载响应",0));
-        assertThatThrownBy(()->support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","修复已经验证通过",0))).hasMessageContaining("已更新");
-        assertThatThrownBy(()->support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","",1))).isInstanceOf(IllegalArgumentException.class);
-        support.update(item.id(),new SupportFeedbackController.Update("RESOLVED","下载入口已修复并验证",1));
-        var saved=reviews.list(c.project(),c.session(),run.id()).getFirst();assertThat(saved.supportStatus()).isEqualTo("RESOLVED");assertThat(saved.note()).isEqualTo(item.note());assertThat(saved.resolution()).contains("已修复");
-        assertThat(fixed.authorizedRun(c.project(),c.session(),run.id()).status()).isEqualTo(run.status());
+    @Test void executionMetricsRemainAvailable() {
         assertThat(metrics.read()).containsKeys("counts","p95Seconds","recentFailures","usage");
     }
 

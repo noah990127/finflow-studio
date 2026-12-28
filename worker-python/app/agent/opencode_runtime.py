@@ -128,13 +128,15 @@ Before any generation, browser dispatch or business stage update, inspect curren
 the relevant Skill. Plan the complete technical graph, then call work.plan_components once. It persists
 an immutable component contract before any business execution. This is a draft execution plan, not an
 unverified published implementation. Use technical IDs independent of business labels:
-components=[{id,tool,arguments,dependsOn}]. Choose ONE of the following formats for the entire graph.
+components=[{id,tool,arguments,dependsOn}]. Always include top-level usage={mode,instructions,placeholder,example,inheritance} in work.plan_components, concise Chinese for business users. No real IDs, URLs with parameters or secrets. REUSE means run on project inputs. TEXT for recurring pasted content: one ordinary resourceId for the current text; instructions say send 本轮资料： followed by text. LINK for changing same-site URLs: exactly one browser.guided with download; next time send the new link alone in this conversation. Never embed this round's values in code. For a continuing ledger, bind a separate input {alias:"prior",resourceId:seedId,previousOutput:"ledger"} on component ledger, referencing its own id; first run uses a seed project document, later runs the previous successful output. Keep unresolved items and distinguish current updates. No carry: inheritance="".
+Choose ONE of the following formats for the entire graph.
 Prefer fixed components for composable workflows. Use prompt, sql, document.markdown, browser.guided,
 and supported business tools in execution order. Repeat any tool. Group adjacent components in businessStages.
 In arguments supply stepTitle, outputName, inputs:[{alias,resourceId} or {alias,stepId}], optional role
 (PRIMARY/SUPPORTING/INTERNAL; last in group defaults PRIMARY), and code for prompt/sql or the original
 fixed tool parameters for other tools. Include every referenced stepId in dependsOn. Tool parameters can
 read outputs with {"$input":"alias","as":"text"} or as json with optional path. Never invent source IDs.
+For staffing heatmaps or project risk reports use project.workload and project.risk_report respectively, with separate business stages. Each takes data: {"$input":"plan","as":"json"} and inputs:[{alias:"plan",resourceId:...}] or stepId. Bind the same JSON for both. Format: {project,period,asOf,people:[{employeeId,name}],tasks:[{id,title,employeeId,status,stream,dueDate,blocker,priority,dependsOn:[id],evidence}]}. Dates YYYY-MM-DD. A register snapshot with rows also works. Show task counts and parallel tasks only; do not require capacity or hours. Use .view.json output names. Risk analysis runs inside the tool.
 For browser.guided give url, goal, allowed_domains, optional form_values and inputs (message_body alias
 for body, other aliases for attachments). For a downloaded file used downstream set download to the exact
 filename or "*" for a single file. Omit download for a receipt. Example: browser.guided download "*"

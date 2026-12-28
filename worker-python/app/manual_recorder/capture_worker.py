@@ -342,12 +342,11 @@ async def install_guide(cap,page,url,stop):
             except (ValueError,SyntaxError) as exc:
                 reason=str(exc) if isinstance(exc,ValueError) else "录制脚本不完整，请核对实际结果。"
                 await ui.show("incomplete",reason,True)
-            else:
-                await ui.show("confirm")
+                return
         elif action=="back":
             cap.paused=False
             await ui.show("record")
-        elif action in {"accept","reject"}:
+        if action in {"finish","reject"}:
             cap.flush()
             await ui.show("saving")
             cap._write(request,json.dumps({"action":action}))

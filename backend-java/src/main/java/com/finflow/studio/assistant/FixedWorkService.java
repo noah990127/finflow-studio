@@ -116,9 +116,9 @@ public class FixedWorkService {
                       List<StageResult> stages, String error, Instant createdAt, List<AgentWorkService.Stage> businessStages,
                       FixedInteractionService.Interaction interaction, String actor, String inputText, String shareId, String parentRunId, int queuePosition, FixedWorkQuality.Report quality, boolean canResume, String resumeBlockedReason, String requestId, String recoveryAction) { }
     public record Preparation(String state, String message, String sourceTaskId, String sourceGoal) { }
-    public record State(Definition definition, List<Run> runs, List<TechnicalArtifactService.Artifact> artifacts, Preparation preparation, WorkflowCaptureService.Capture capture) {
-        public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts) { this(definition,runs,artifacts,null,null); }
-        public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts,Preparation preparation) { this(definition,runs,artifacts,preparation,null); }
+    public record State(Definition definition, List<Run> runs, List<TechnicalArtifactService.Artifact> artifacts, Preparation preparation, WorkflowCaptureService.Capture capture, boolean submissionBlocked) {
+        public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts) { this(definition,runs,artifacts,null,null,false); }
+        public State(Definition definition,List<Run> runs,List<TechnicalArtifactService.Artifact> artifacts,Preparation preparation) { this(definition,runs,artifacts,preparation,null,false); }
     }
     public record Start(String definitionId, String requestId, Map<String,String> inputs) {
         public Start(String definitionId,String requestId){this(definitionId,requestId,Map.of());}
@@ -142,7 +142,7 @@ public class FixedWorkService {
             try {
                 String resource = input.resourceId();
                 if (input.previousOutput() != null && !input.previousOutput().isBlank())
-                    resource = previous.stream().flatMap(run -> run.stages().stream()).filter(stage -> stage.id().equals(input.previousOutput()) && "SUCCEEDED".equals(stage.status()) && stage.output()!=null)
+                    resource = previous.stream().filter(prior -> "SUCCEEDED".equals(prior.status())).flatMap(run -> run.stages().stream()).filter(stage -> stage.id().equals(input.previousOutput()) && "SUCCEEDED".equals(stage.status()) && stage.output()!=null)
                             .map(stage -> stage.output().resourceId()).findFirst().orElse(resource);
                 inspectInput(step, bind(project, resource));
             } catch (Exception e) { issues.add(new PreflightIssue(step.id(), step.title(), Objects.toString(e.getMessage(), "输入资料暂不可用"))); }
@@ -415,8 +415,9 @@ public class FixedWorkService {
         authorize(project, session);
         var definition = latestDefinition(project, session);
         var history = new ArrayList<>(runs(project, session, 130));
-        for (var id : unresolvedSubmissionRuns(session)) if (history.stream().noneMatch(run -> run.id().equals(id))) history.add(getRun(project, session, id));
-        return new State(definition, history, definition == null ? List.of() : artifacts.list("DEFINITION", definition.id()), definition == null ? preparation(session) : generationPreparation(session), workflowCaptures.refresh(project,session));
+        var unresolved = unresolvedSubmissionRuns(session);
+        for (var id : unresolved) if (history.stream().noneMatch(run -> run.id().equals(id))) history.add(getRun(project, session, id));
+        return new State(definition, history, definition == null ? List.of() : artifacts.list("DEFINITION", definition.id()), definition == null ? preparation(session) : generationPreparation(session), workflowCaptures.refresh(project,session), !unresolved.isEmpty());
     }
     List<AgentWorkService.Work> publishedWorks(String project) {
         projects.get(project);
@@ -561,7 +562,7 @@ public class FixedWorkService {
             } else groups.add(new FixedWorkDefinition.BusinessStage(selected.isEmpty()?"browser":selected.getFirst().id(),title,"按已固化操作处理本轮输入",
                     "核对本轮页面实际结果",List.of(stepId),List.of(new FixedWorkDefinition.Outcome(stepId,"PRIMARY"))));
             var implementation = append
-                    ? new FixedWorkDefinition(current.implementation().title(),allSteps,current.implementation().modelSnapshot(),groups,results,current.implementation().inputGuide(),current.implementation().checks())
+                    ? new FixedWorkDefinition(current.implementation().title(),allSteps,current.implementation().modelSnapshot(),groups,results,current.implementation().inputGuide(),current.implementation().checks(), current.implementation().usage())
                     : new FixedWorkDefinition(title,allSteps,Map.of(),groups);
             implementation.validate(); FixedToolCall.parse(json, step);
             validateBrowserReferences(implementation, session);
@@ -740,10 +741,7 @@ public class FixedWorkService {
                 BusinessWorkProjection.project(json.readValue(implementation, FixedWorkDefinition.class), stages), interaction,
                 rs.getString("actor_id"), rs.getString("input_text"), rs.getString("share_id"), rs.getString("parent_run_id"), position,
                 json.readValue(rs.getString("quality_json"), FixedWorkQuality.Report.class), blocked.isEmpty(), blocked, rs.getString("request_id"),
-                blocked.isEmpty()?"RESUME":Set.of("FAILED","CANCELED").contains(status) && stages.stream().anyMatch(stage ->
-                    Set.of("FAILED","CANCELED").contains(stage.status()) && !stage.error().isBlank() &&
-                    definition.steps().stream().anyMatch(step->step.id().equals(stage.id()) && !safeToRepeat(step))) &&
-                    !reviewed(runId)?"VERIFY":"NONE");
+                blocked.isEmpty()?"RESUME":"NONE");
     }
     public void controlInteraction(String project, String session, String runId, String taskId, int promptId, String action) {
         authorize(project, session);
@@ -803,7 +801,7 @@ public class FixedWorkService {
                 throw new IllegalArgumentException("工序「" + step.title() + "」参数校验失败：" + error.getMessage(), error);
             }
         }
-        var model = proposal.steps().stream().anyMatch(s -> Set.of("PROMPT","QUALITY").contains(s.kind()))
+        var model = proposal.steps().stream().anyMatch(this::requiresModel)
                 ? worker.fixedWorkModel("snapshot", modelRequest(session)) : Map.<String, Object>of();
         if(!proposal.modelSnapshot().isEmpty() && sourceRun!=null) {
             var generated=jdbc.sql("select count(*) from document_generation_job where last_run_id=:run and status='SUCCEEDED' and plan_json=:plan")
@@ -811,7 +809,7 @@ public class FixedWorkService {
             if(generated>0 && !proposal.modelSnapshot().equals(model))
                 throw new IllegalStateException("生成时的模型配置已变化；成果保留，不能发布不同的执行快照");
         }
-        var definition = new FixedWorkDefinition(proposal.title(), proposal.steps(), model, proposal.businessStages(), proposal.results(), proposal.inputGuide(), proposal.checks());
+        var definition = new FixedWorkDefinition(proposal.title(), proposal.steps(), model, proposal.businessStages(), proposal.results(), proposal.inputGuide(), proposal.checks(), proposal.usage());
         // Validate project ownership now and again when binding current versions for each run.
         for (var step : definition.steps()) for (var input : step.inputs())
             if (input.resourceId() != null && !input.resourceId().isBlank()) bind(project, input.resourceId());
@@ -895,13 +893,25 @@ public class FixedWorkService {
         var file=sources.get(number.asInt());
         String title=current==null?choice.path("title").asString(""):current.implementation().title();
         if(title.isBlank() || title.length()>40)title="事项跟踪与进展汇报";
-        var plan=ProgressPlan.build(session,title,file.id());
+        var recipe=ProgressPlan.build(session,title,file.id());
+        var hint=choice.path("placeholder").asString("");
+        if(hint.isBlank() || hint.length()>50 || hint.contains("://"))hint="粘贴本轮资料，更新台账与简报";
+        var usage=current==null ? new WorkflowUsage("TEXT","在右侧发送「本轮资料：」加上新内容，即可更新台账和简报。",
+                "本轮资料："+hint,"本轮资料：小周已完成接口联调，测试还剩 4 小时。","沿用已有台账，保留本次未提及的任务。")
+                :current.implementation().usage();
+        var plan=new TechnicalWorkflowPlanService.Contract(title,recipe.components(),recipe.businessStages(),usage);
         // A user-edited implementation must not be silently replaced by the recipe.
         if(current!=null && reusableInputs(current.implementation(),ComponentCompiler.compile(run,plan,json))==null)return null;
         var graph=new LinkedHashMap<String,Object>();
         graph.put("title",title);graph.put("components",plan.components());graph.put("businessStages",plan.businessStages());
-        graph.put("description","按资料更新任务负责人、进度和阻塞原因，保留历史，汇总人员剩余工时与待协调事项。");
+        if(usage!=null)graph.put("usage",usage);
+        graph.put("description","按资料更新任务负责人、进度和阻塞原因，保留历史，汇总每个人手上的任务、并行件数与待协调事项。");
         return graph;
+    }
+
+    private boolean requiresModel(FixedWorkDefinition.Step step) {
+        return Set.of("PROMPT","QUALITY").contains(step.kind()) ||
+            ("TOOL".equals(step.kind()) && ProjectReport.RISK.equals(FixedToolCall.parse(json,step).tool()));
     }
 
     private Map<String, Object> modelRequest(String session) {
@@ -940,6 +950,11 @@ public class FixedWorkService {
                             && (share == null || share.equals(r.shareId()))).findFirst().orElse(null);
             var overrides = new LinkedHashMap<String, String>();
             var definition = latestDefinition(project, session);
+            if(definition!=null && definition.implementation().usage()!=null && definition.implementation().usage().fresh()
+                    && (request.inputs().isEmpty() || "LINK".equals(definition.implementation().usage().mode()))) {
+                assertNoUnverifiedSubmission(session);
+                throw new IllegalArgumentException("请在右侧 Agent 发送本轮新资料，不会沿用上次输入");
+            }
             if(!request.inputs().isEmpty()){
                 if(share!=null || definition==null || !definition.id().equals(request.definitionId()))
                     throw new IllegalArgumentException("当前版本不支持替换输入");
@@ -997,7 +1012,7 @@ public class FixedWorkService {
         var outcomes=new ArrayList<>(group.outcomes());outcomes.add(new FixedWorkDefinition.Outcome(gate.id(),"INTERNAL"));
         var checks=new ArrayList<>(plan.checks());checks.add(new FixedWorkDefinition.QualityCheck(gate.id(),"JSON_EQUALS","/accepted","true"));
         var next=new FixedWorkDefinition(plan.title(),steps,plan.modelSnapshot(),
-                List.of(new FixedWorkDefinition.BusinessStage(group.id(),group.title(),group.goal(),group.acceptance(),ids,outcomes)),plan.results(),plan.inputGuide(),checks);
+                List.of(new FixedWorkDefinition.BusinessStage(group.id(),group.title(),group.goal(),group.acceptance(),ids,outcomes)),plan.results(),plan.inputGuide(),checks,plan.usage());
         next.validate();return next;
     }
 
@@ -1322,6 +1337,8 @@ public class FixedWorkService {
         var instruction = "\n本阶段只返回一个完整 JSON 对象，不要代码围栏、注释或报告正文。";
         if (!required.isEmpty()) instruction += "必填路径（JSON Pointer）：" +
                 json.writeValueAsString(required.stream().map(FixedWorkDefinition.QualityCheck::path).toList()) + "。";
+        if(ProgressPlan.EXTRACT.equals(step.code()))
+            instruction+="历史无编号任务若原文调换了语序，id仍填历史完整id，title填原话中唯一对应的任务名（旧名末尾至少四个字），evidence需包含该名称和相同负责人原话。不要另建一条。";
         boolean renderInput=feedsDocument(json,plan,step.id());
         if(renderInput) instruction+="章节 citations 需要有真实 id 或 url 的引用对象数组，原话写入正文，禁止编造编号。";
         request.put("jsonOutput", true);
@@ -1338,7 +1355,7 @@ public class FixedWorkService {
                 if(renderInput)validateDocument(json,tree,plan.checks(),step.id());
                 if (ProgressPlan.EXTRACT.equals(step.code())) {
                     var inputs=(Map<?,?>)request.get("inputs");
-                    ProgressPlan.validateChanges(tree,Objects.toString(inputs.get("source"),""));
+                    ProgressPlan.validateChanges(tree,Objects.toString(inputs.get("source"),""),json.readTree(Objects.toString(inputs.get("current"),"{}")));
                 }
                 // Never ask the model to change a business value to pass an equality check.
                 if (validateChecks) {
@@ -1564,7 +1581,7 @@ public class FixedWorkService {
             }
         }
         var definition=publish(sourceRun,Map.of("implementation",proposal,"expected_version",base));
-        var fixed=startForAgent(sourceRun);
+        var fixed=startForAgent(sourceRun,true);
         if(!definition.id().equals(fixed.definitionId())) throw new IllegalStateException("执行版本已发生变化");
         return fixed;
     }
@@ -1573,7 +1590,7 @@ public class FixedWorkService {
     Map<String,String> reusableInputs(FixedWorkDefinition prior,FixedWorkDefinition next) {
         if(!prior.title().equals(next.title()) || !prior.businessStages().equals(next.businessStages())
                 || !prior.results().equals(next.results()) || !prior.checks().equals(next.checks())
-                || !Objects.equals(prior.inputGuide(),next.inputGuide()) || prior.steps().size()!=next.steps().size())return null;
+                || !Objects.equals(prior.usage(),next.usage()) || !Objects.equals(prior.inputGuide(),next.inputGuide()) || prior.steps().size()!=next.steps().size())return null;
         var overrides=new LinkedHashMap<String,String>();
         for(int i=0;i<prior.steps().size();i++) {
             var old=prior.steps().get(i);var fresh=next.steps().get(i);
@@ -1596,13 +1613,54 @@ public class FixedWorkService {
         }
         return overrides;
     }
-    Run startForAgent(String sourceRun) {
+    /** Route only an explicitly supplied new value. Other messages remain normal chat. */
+    record RoundInput(String definitionId,String title,String source,String value) {}
+    RoundInput conversationInput(String project,String session,String goal) {
+        var text=goal.strip();
+        var link=WorkflowUsage.link(text);
+        var marked=text.startsWith("本轮资料：") || text.startsWith("本轮资料:");
+        if(!marked && link==null)return null;
+        var definition=latestDefinition(project,session);
+        if(definition==null)return null;
+        var impl=definition.implementation();
+        var usage=impl.usage();
+        if(usage==null || !usage.fresh())return null;
+        if("TEXT".equals(usage.mode()) && !marked || "LINK".equals(usage.mode()) && link==null)return null;
+        // Never infer consent for remote writes or a recorded submission from a pasted value.
+        for(var step:impl.steps()) if("TOOL".equals(step.kind())) {
+            var tool=FixedToolCall.parse(json,step).tool();
+            if(!Set.of("object.define","object.merge_file","object.view","object.progress",ProjectReport.LOAD,ProjectReport.RISK,"object.read",
+                    "document.markdown","document.render","document.model_view","browser.guided").contains(tool)
+                    || tool.equals("browser.guided") && !"LINK".equals(usage.mode()))
+                throw new IllegalArgumentException("该工作流包含需单独授权的操作，不能仅凭新资料启动");
+        }
+        if("LINK".equals(usage.mode())) {
+            var entry=impl.steps().stream().filter(s->"TOOL".equals(s.kind())).map(s->FixedToolCall.parse(json,s))
+                .filter(c->"browser.guided".equals(c.tool()) && c.arguments().containsKey("download"))
+                .findFirst().orElseThrow(()->new IllegalArgumentException("工作流缺少网页下载步骤"));
+            var url=WorkflowUsage.sameSite(entry.arguments().get("url").toString(),link);
+            return new RoundInput(definition.id(),impl.title(),null,url);
+        }
+        var content=text.substring("本轮资料：".length()).strip();
+        if(content.isEmpty())throw new IllegalArgumentException("请在「本轮资料：」后粘贴本次内容");
+        return new RoundInput(definition.id(),impl.title(),WorkflowUsage.textSource(impl.steps()),content);
+    }
+    Run fromConversation(String sourceRun,String project,String session,RoundInput input) {
+        var request=new Start(input.definitionId(),sourceRun);
+        if(input.source()==null)
+            return start(project,session,request,sourceRun,Map.of(),ActorContext.current(),input.value(),"");
+        return submitInput(project,session,request,input.source(),input.value(),ActorContext.current(),"",sourceRun);
+    }
+    Run startForAgent(String sourceRun) {return startForAgent(sourceRun,false);}
+    private Run startForAgent(String sourceRun,boolean first) {
         var session = jdbc.sql("select session_id from assistant_run where id=:id and status='RUNNING'")
                 .param("id", sourceRun).query(String.class).single();
         var project = projectForRun(sourceRun);
         authorize(project, session);
         var definition = latestDefinition(project, session);
         if (definition == null) throw new IllegalStateException("请先发布固定实现");
+        if(!first && definition.implementation().usage()!=null && definition.implementation().usage().fresh())
+            throw new IllegalArgumentException("请在右侧 Agent 提供本轮新资料，不能重用上次输入");
         var requestId = UUID.nameUUIDFromBytes((sourceRun + ":" + definition.id()).getBytes(StandardCharsets.UTF_8)).toString();
         return start(project, session, new Start(definition.id(), requestId), sourceRun);
     }
@@ -1610,6 +1668,9 @@ public class FixedWorkService {
         return start(project,session,request,sourceRun,Map.of(),ActorContext.current(),"","");
     }
     Run submitInput(String project, String session, Start request, String inputResource, String text, String actor, String share) {
+        return submitInput(project,session,request,inputResource,text,actor,share,"");
+    }
+    private Run submitInput(String project,String session,Start request,String inputResource,String text,String actor,String share,String sourceRun) {
         authorize(project,session);
         if (text == null || text.isBlank() || text.length()>60000) throw new IllegalArgumentException("请输入1到60000字");
         return tx.execute(status -> {
@@ -1621,7 +1682,7 @@ public class FixedWorkService {
             var definition=latestDefinition(project,session);
             if(definition==null || !definition.id().equals(request.definitionId()))throw new IllegalStateException("工序版本已变化，请创建者更新分享后继续");
             var file=knowledge.importBytes(project,"本轮输入.md","text/markdown",text.getBytes(StandardCharsets.UTF_8));
-            return start(project,session,request,"",Map.of(inputResource,file.id()),actor,text,share);
+            return start(project,session,request,sourceRun,Map.of(inputResource,file.id()),actor,text,share);
         });
     }
     private Run start(String project, String session, Start request, String sourceRun, Map<String,String> overrides, String initiator, String inputText, String share) {
@@ -1663,7 +1724,7 @@ public class FixedWorkService {
             // Explicit compatibility migration before dispatch; existing archives are never replaced.
             artifacts.archiveDefinition(project, definition.id(), encoded, definition.hash());
             var executable = artifacts.loadDefinition(definition.id(), definition.hash());
-            if(executable.steps().stream().anyMatch(s -> "PROMPT".equals(s.kind()))
+            if(executable.steps().stream().anyMatch(this::requiresModel)
                     && "codex-cli".equals(executable.modelSnapshot().get("provider")))
                 throw new IllegalStateException("旧版固定工序使用Agent CLI，需发布新的独立API推理版本；本轮尚未派发");
             validateBrowserReferences(executable, session);
@@ -1674,9 +1735,9 @@ public class FixedWorkService {
                 if (input.resourceId() == null || input.resourceId().isBlank()) continue;
                 var id = input.resourceId();
                 if (input.previousOutput() != null && !input.previousOutput().isBlank())
-                    id = previous.stream().flatMap(r -> r.stages().stream()).filter(s -> s.id().equals(input.previousOutput()) && s.output() != null)
+                    id = previous.stream().filter(prior -> "SUCCEEDED".equals(prior.status())).flatMap(r -> r.stages().stream()).filter(s -> s.id().equals(input.previousOutput()) && s.output() != null)
                             .map(s -> s.output().resourceId()).findFirst().orElse(id);
-                id = overrides.getOrDefault(id,id);
+                else id = overrides.getOrDefault(id,id);
                 snapshot.put(step.id() + "/" + input.alias(), boundResources.computeIfAbsent(id, key -> bind(project, key)));
             }
             inspectSnapshot(executable, snapshot);
@@ -1792,7 +1853,15 @@ public class FixedWorkService {
                             var call=FixedToolCall.parse(json,step);
                             var fileInputs=FixedToolCall.attachmentBindings(call.arguments()).values();
                             for (var entry : inputs.entrySet()) if(!fileInputs.contains(entry.getKey())) texts.put(entry.getKey(), readText(entry.getValue()));
-                            output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor());
+                            output = tools.execute(project, step, texts, () -> check(id), session, id, inputs, run.actor(), options -> {
+                                check(id);
+                                var request=modelRequest(session);
+                                request.put("snapshot",implementation.modelSnapshot());
+                                request.putAll(options);
+                                var response=worker.fixedWorkModelStreaming(request,observeModel(session,id,step.id(),event->journal.modelProgress(id,step.id(),event)));
+                                check(id);
+                                return Objects.toString(response.get("content"),"");
+                            });
                         } else if("QUALITY".equals(step.kind())) {
                             var key=fixedQualityKey(id,step);
                             try {
@@ -1896,7 +1965,7 @@ public class FixedWorkService {
     private boolean safeToRepeat(FixedWorkDefinition.Step step) {
         if (!"TOOL".equals(step.kind())) return true;
         return Set.of("research.discover","research.fetch","research.collect","document.render","document.markdown","document.model_view","presentation.render",
-                "catalog.read","object.read","object.view","object.progress","object.merge_file","source.pending","external.read","external.verify").contains(FixedToolCall.parse(json,step).tool());
+                "catalog.read","object.read","object.view","object.progress",ProjectReport.LOAD,ProjectReport.RISK,"object.merge_file","source.pending","external.read","external.verify").contains(FixedToolCall.parse(json,step).tool());
     }
     private String resumeBlocked(FixedWorkDefinition definition, List<StageResult> stages, String status,String runId,String session) {
         if (!Set.of("FAILED","CANCELED").contains(status)) return "仅已结束的失败或中止任务可以恢复";
@@ -1904,23 +1973,17 @@ public class FixedWorkService {
         for (int i=0; i<stages.size(); i++) {
             var stage=stages.get(i);
             if (!("CANCELED".equals(stage.status()) && stage.error().isBlank()) && !Set.of("PENDING","SUCCEEDED").contains(stage.status()) && !safeToRepeat(definition.steps().get(i)) && !browserNotSubmitted(definition.steps().get(i),runId,session))
-                return "步骤「"+stage.title()+"」可能已经写入或提交，请先核验结果，不能自动重放";
+                return "步骤「"+stage.title()+"」可能已经写入或提交，不能自动重放。可在右侧 Agent 中说明情况";
         }
         return "";
     }
-    private String verification(String run){
-        return jdbc.sql("select outcome from execution_review where run_id=:id and kind='VERIFICATION' order by created_at desc,id desc limit 1")
-                .param("id",run).query(String.class).optional().orElse("UNKNOWN");
-    }
-    private boolean reviewed(String run){return Set.of("CONFIRMED","NOT_CONFIRMED").contains(verification(run));}
     private boolean browserNotSubmitted(FixedWorkDefinition.Step step,String runId,String session) {
         if (!"TOOL".equals(step.kind())) return false;
         var tool=FixedToolCall.parse(json,step).tool();
         if ("browser.guided".equals(tool)) {
             var outcome=jdbc.sql("select a.outcome from guided_checkpoint c join guided_attempt_observation a on a.task_id=c.task_id where c.run_id=:run and c.step_id=:step")
                     .param("run",runId).param("step",step.id()).query(String.class).optional();
-            return outcome.isEmpty() || "BEFORE_ACTION".equals(outcome.get()) ||
-                    (!"ACCEPTED".equals(outcome.get()) && "NOT_CONFIRMED".equals(verification(runId)));
+            return outcome.isEmpty() || "BEFORE_ACTION".equals(outcome.get());
         }
         if (!"browser.replay".equals(tool)) return false;
         var snapshot=jdbc.sql("select last_result from browser_agent_task where session_id=:session and step_id=:step and owner_id=:owner")
@@ -1992,7 +2055,7 @@ public class FixedWorkService {
     }
     void assertNoUnverifiedSubmission(String session) {
         if (!unresolvedSubmissionRuns(session).isEmpty())
-            throw new IllegalStateException("此前浏览器执行的提交结果尚未核实，请先在对应执行记录中核验结果，再开始新一轮；本次未重新执行");
+            throw new IllegalStateException("此前浏览器执行的提交结果尚未核实，为避免重复提交，已暂停重跑。可在右侧 Agent 中说明情况");
     }
     private Set<String> unresolvedSubmissionRuns(String session) {
         var unresolved = new LinkedHashSet<String>();
@@ -2001,7 +2064,7 @@ public class FixedWorkService {
             join guided_attempt_observation a on a.task_id=c.task_id
             where r.session_id=:session and r.status in ('FAILED','CANCELED')
               and a.outcome not in ('ACCEPTED','BEFORE_ACTION')
-            """).param("session",session).query(String.class).list().stream().filter(id->!reviewed(id)).forEach(unresolved::add);
+            """).param("session",session).query(String.class).list().forEach(unresolved::add);
         var tasks=jdbc.sql("select r.id,b.last_result from fixed_work_run r join browser_agent_task b on b.session_id=r.session_id and b.step_id like concat(r.id,':%') where r.session_id=:session and r.status in ('FAILED','CANCELED')")
             .param("session",session).query((rs,i)->List.of(rs.getString(1),rs.getString(2))).list();
         for(var row:tasks) {
@@ -2011,9 +2074,7 @@ public class FixedWorkService {
             var taskStatus=task.get("status") instanceof Map<?,?> m?m:Map.of();
             if(Set.of("completed","failed","canceled","rejected").contains(Objects.toString(taskStatus.get("state"),""))
                     && ("NOT_STARTED".equals(progress.get("submissionState")) || "VERIFIED".equals(progress.get("verificationState")))) continue;
-            var review=jdbc.sql("select outcome from execution_review where run_id=:id and kind='VERIFICATION' order by created_at desc,id desc limit 1")
-                .param("id",row.get(0)).query(String.class).optional().orElse("UNKNOWN");
-            if(!Set.of("CONFIRMED","NOT_CONFIRMED").contains(review)) unresolved.add(row.get(0));
+            unresolved.add(row.get(0));
         }
         return unresolved;
     }

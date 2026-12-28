@@ -2,7 +2,7 @@ package com.finflow.studio.assistant;
 
 import com.finflow.studio.business.BusinessService.Snapshot;
 import java.util.*;
-import java.math.BigDecimal;
+import com.finflow.studio.assistant.ProjectTasks.State;
 import org.springframework.web.util.HtmlUtils;
 
 final class ProgressReport {
@@ -10,18 +10,17 @@ final class ProgressReport {
     static Map<String,Object> render(Snapshot now, Snapshot before) {
         var prior=new HashMap<String,Object>();
         before.rows().forEach(row -> prior.put(row.get("id").toString(),row.get("status")));
-        var hours=new TreeMap<String,BigDecimal>();
-        var unknown=new HashMap<String,Integer>();
+        var counts=new TreeMap<String,EnumMap<State,Integer>>();
         var changes=new StringBuilder();
         int blocked=0, done=0;
         for(var row:now.rows()) {
             String owner=Objects.toString(row.get("owner"),"待确认");
             var state=row.get("status");
-            hours.putIfAbsent(owner,BigDecimal.ZERO);
+            var group=State.of(Objects.toString(state,""),Objects.toString(row.get("blocker"),""));
+            var tasks=counts.computeIfAbsent(owner,k->new EnumMap<>(State.class));
+            if(group!=State.CLOSED)tasks.merge(group,1,Integer::sum);
             if("已完成".equals(state)) done++;
-            else if(row.get("hours") instanceof Number n) hours.merge(owner,new BigDecimal(n.toString()),BigDecimal::add);
-            else unknown.merge(owner,1,Integer::sum);
-            if("阻塞".equals(state)) blocked++;
+            if(group==State.BLOCKED) blocked++;
             var old=prior.get(row.get("id").toString());
             if(!Objects.equals(old,state) || "阻塞".equals(state)) {
                 changes.append("<li style='margin:10px 0'><b>").append(esc(row.get("title"))).append("</b> · ")
@@ -33,22 +32,17 @@ final class ProgressReport {
                 changes.append("</li>");
             }
         }
-        var max=hours.values().stream().max(BigDecimal::compareTo).orElse(BigDecimal.ONE).max(BigDecimal.ONE);
         var html=new StringBuilder("<div style='font:14px/1.65 system-ui;color:#273b56;overflow-wrap:anywhere'>")
                 .append("<p>台账第 ").append(now.version()).append(" 版　·　共 ").append(now.rows().size())
                 .append(" 项　·　已完成 ").append(done).append(" 项　·　阻塞 ").append(blocked).append(" 项</p>")
                 .append("<h3>进度变化与待协调事项</h3><ul style='padding-left:18px'>")
                 .append(changes.isEmpty()?"<li>本次没有状态变化或阻塞事项</li>":changes.toString())
-                .append("</ul><h3 style='margin-top:24px'>按负责人汇总剩余工时</h3>");
-        hours.forEach((owner,h)-> {
-            int width=h.multiply(BigDecimal.valueOf(100)).divideToIntegralValue(max).intValue();
-            html.append("<div style='margin:12px 0'>").append(esc(owner)).append("　")
-                    .append(h.stripTrailingZeros().toPlainString()).append(" 小时");
-            if(unknown.containsKey(owner)) html.append("，另有 ").append(unknown.get(owner)).append(" 项工时待确认");
-            html.append("<div style='background:#edf2f8;border-radius:4px;margin-top:4px'><div style='background:#326bcb;height:10px;border-radius:4px;width:")
-                    .append(width).append("%'></div></div></div>");
-        });
-        html.append("<p style='color:#566980'>仅统计有工时估算的未完成事项，未计入其他项目和个人可用时间。</p></div>");
+                .append("</ul><h3 style='margin-top:24px'>人员任务与并行度</h3>");
+        counts.forEach((owner,tasks)->html.append("<p><b>").append(esc(owner)).append("</b>　手上 ")
+                .append(tasks.values().stream().mapToInt(Integer::intValue).sum()).append(" 件 · 并行中 ")
+                .append(tasks.getOrDefault(State.DOING,0)).append(" 件 · 阻塞 ")
+                .append(tasks.getOrDefault(State.BLOCKED,0)).append(" 件</p>"));
+        html.append("</div>");
         return Map.of("version",1,"type","html","title","进展与协调简报","content",html.toString());
     }
 }

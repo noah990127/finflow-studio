@@ -22,7 +22,7 @@ export function workflowReadiness(state: FixedWorkState | null, resources: Works
   return { status: 'VERIFIED', label: '执行验证通过', detail: '本版本曾完整运行成功；新一轮仍会检查实际成果。' }
 }
 export function executionProblem(message: string) {
-  if (/核验|可能已经|重复.*提交|未核实/.test(message)) return { title: '提交结果需要核对', next: '请核对目标网站的实际结果，在执行记录中保存核验结论后再继续。' }
+  if (/核验|可能已经|重复.*提交|未核实/.test(message)) return { title: '提交状态未知', next: '为避免重复提交，请在右侧 Agent 中说明情况。' }
   if (/资源不存在|资料不存在|已删除|输入.*不可用|文件不存在/.test(message)) return { title: '需要补齐输入资料', next: '重新添加对应资料，或在对话中指定替代文件后再执行。' }
   if (/登录|连接|验证码|授权/.test(message)) return { title: '需要处理连接或授权', next: '检查网站连接，并按页面提示完成操作后继续。' }
   if (/版本|已变化|台账已被更新/.test(message)) return { title: '资料或流程已有更新', next: '刷新并核对当前版本，再决定重新执行或修改流程。' }

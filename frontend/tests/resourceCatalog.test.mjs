@@ -22,3 +22,20 @@ test('project-specific categories and names apply to native entries without link
  const c=buildCatalog([],[],{}, {rules},new Set(),[{key:'customers',title:'客户',rows:[],schema:{views:[]}}],[{key:'calls',title:'访谈',count:0}]);
  assert.deepEqual(c.entries.map(e=>[e.title,e.category]),[['客户跟进','sales'],['访谈记录','research']]);
 })
+
+test('a category contains separate files and removing it preserves their identities',()=>{
+ const files=[resource('m1','周一.md'),resource('m2','周五.md')]
+ const rules=files.map(f=>({resourceId:f.id,groupKey:'resource:'+f.id,title:f.name,category:'weekly',viewLabel:f.name,hidden:false}))
+ const list=rules=>buildCatalog(files,[],{},{rules},new Set()).entries.map(e=>[e.category,e.members[0].resource.id])
+ assert.deepEqual(list(rules),[['weekly','m1'],['weekly','m2']])
+ assert.deepEqual(list(rules.map(r=>({...r,category:'UNFILED'}))),[['UNFILED','m1'],['UNFILED','m2']])
+})
+
+test('ledger file evidence stays with the ledger, retaining explicit categories and orphan archives',()=>{
+ const object={id:'one',key:'ledger',title:'周会任务',rows:[],schema:{views:[]}}
+ const history={key:'files_one',title:'原始记录',count:2}
+ const list=(objects,rules=[])=>buildCatalog([resource('a','周一.md')],[],{},{rules},new Set(),objects,[history,{...history,key:'files_other'}]).entries.map(e=>e.key)
+ assert.deepEqual(list([object]),['object:ledger','collection:files_other','resource:a'])
+ assert.ok(list([]).includes('collection:files_one'))
+ assert.ok(list([object],[{groupKey:'collection:files_one',category:'weekly',title:'手动归档'}]).includes('collection:files_one'))
+})

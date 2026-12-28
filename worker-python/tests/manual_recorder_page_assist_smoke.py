@@ -134,10 +134,8 @@ async def main(url,folder):
         await click("#send rect")
         await click("#receipt")
         await button(ui,"finish")
-        assert "已发送" in await panel(),(ui.message,cap.sidecar.read_text()[:220])
-        await button(ui,"accept")
         assert stop.is_set()
-        assert json.loads((folder/"page-request.json").read_text())["action"]=="accept"
+        assert json.loads((folder/"page-request.json").read_text())["action"]=="finish"
         await ctx.close()
     raw=cap.raw.read_text()
     print(raw,flush=True)
@@ -163,9 +161,8 @@ async def main(url,folder):
         await ui.show("running")
         await page.reload()
         await asyncio.sleep(.3)
-        await ui.show("review")
-        await button(ui,"accept")
-        assert seen==["run","accept"]
+        await ui.show("handoff")
+        assert seen==["run"]
         return True
     fresh=["fresh@example.test","新主题","新正文\n\n第二段  空格"]
     result=await replay(program,dict(zip([p["name"] for p in program["parameters"]],fresh)),{},

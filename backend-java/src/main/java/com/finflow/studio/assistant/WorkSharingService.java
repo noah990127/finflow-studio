@@ -82,7 +82,7 @@ public class WorkSharingService {
     public State state(String id){var s=load(id);var role=permission(s);var viewer=ActorContext.current();return asOwner(s,()->{
         var current=fixed.state(s.project,s.session);var d=fixed.definition(s.project,s.session,s.definition);
         var runs=current.runs().stream().filter(r->r.definitionId().equals(s.definition)).toList();
-        var fixedState=new FixedWorkService.State(d,runs,current.definition().id().equals(d.id())?current.artifacts():List.of());
+        var fixedState=new FixedWorkService.State(d,runs,current.definition().id().equals(d.id())?current.artifacts():List.of(),null,null,current.submissionBlocked());
         var projectResources=workspace.get(s.project).resources();
         var initial=d.implementation().steps().stream().map(step->new FixedWorkService.StageResult(step.id(),step.title(),"PENDING",step.inputs().stream().flatMap(i->projectResources.stream().filter(r->r.id().equals(i.resourceId())).map(r->new FixedWorkService.Bound(r.id(),r.currentVersion(),r.name(),"FILE"))).toList(),null,"")).toList();
         var stages=runs.isEmpty()?BusinessWorkProjection.project(d.implementation(),initial):runs.getFirst().businessStages();

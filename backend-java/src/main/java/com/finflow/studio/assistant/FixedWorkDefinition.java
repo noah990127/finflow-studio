@@ -4,7 +4,11 @@ import java.util.*;
 
 /** Immutable linear implementation. References to earlier steps form an explicit dataflow. */
 public record FixedWorkDefinition(String title, List<Step> steps, Map<String, Object> modelSnapshot,
-                                  List<BusinessStage> businessStages, List<Result> results, String inputGuide, List<QualityCheck> checks) {
+                                  List<BusinessStage> businessStages, List<Result> results, String inputGuide, List<QualityCheck> checks,
+                                  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) WorkflowUsage usage) {
+    public FixedWorkDefinition(String title,List<Step> steps,Map<String,Object> modelSnapshot,List<BusinessStage> businessStages,List<Result> results,String inputGuide,List<QualityCheck> checks) {
+        this(title, steps, modelSnapshot, businessStages, results, inputGuide, checks, null);
+    }
     public FixedWorkDefinition(String title, List<Step> steps, Map<String,Object> modelSnapshot, List<BusinessStage> businessStages, List<Result> results, String inputGuide) {
         this(title, steps, modelSnapshot, businessStages, results, inputGuide, List.of());
     }

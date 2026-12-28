@@ -1,0 +1,242 @@
+{
+  "project": "采购平台 · 上线准备",
+  "period": "第 3 迭代 · 12/07–12/11",
+  "asOf": "2026-12-08",
+  "people": [
+    {
+      "name": "陈晓",
+      "employeeId": "A018"
+    },
+    {
+      "name": "林睿",
+      "employeeId": "A026"
+    },
+    {
+      "name": "周岚",
+      "employeeId": "A033"
+    },
+    {
+      "name": "方宁",
+      "employeeId": "A047"
+    },
+    {
+      "name": "李扬",
+      "employeeId": "A052"
+    },
+    {
+      "name": "苏禾",
+      "employeeId": "A061"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "采购审批接口联调",
+      "employeeId": "A018",
+      "status": "阻塞",
+      "stream": "系统集成",
+      "dueDate": "2026-12-04",
+      "priority": "P0",
+      "blocker": "联调账号已开通，审批服务尚未授予调用权限"
+    },
+    {
+      "id": "T02",
+      "title": "供应商字段映射",
+      "employeeId": "A018",
+      "status": "进行中",
+      "stream": "数据迁移",
+      "dueDate": "2026-12-09",
+      "priority": "P1"
+    },
+    {
+      "id": "T03",
+      "title": "接口异常重试方案评审",
+      "employeeId": "A018",
+      "status": "进行中",
+      "stream": "系统集成",
+      "dueDate": "2026-12-10",
+      "priority": "P1",
+      "dependsOn": []
+    },
+    {
+      "id": "T04",
+      "title": "支付回归测试",
+      "employeeId": "A026",
+      "status": "待开始",
+      "stream": "测试验证",
+      "dueDate": "2026-12-10",
+      "priority": "P0",
+      "dependsOn": [
+        "T01"
+      ]
+    },
+    {
+      "id": "T05",
+      "title": "权限边界测试",
+      "employeeId": "A026",
+      "status": "阻塞",
+      "stream": "测试验证",
+      "dueDate": "2026-12-09",
+      "priority": "P1",
+      "blocker": "权限角色清单还未确认"
+    },
+    {
+      "id": "T06",
+      "title": "供应商清单补齐",
+      "employeeId": "A033",
+      "status": "已完成",
+      "stream": "数据迁移",
+      "dueDate": "2026-12-08",
+      "priority": "P0",
+      "evidence": "华南区已补齐地址，清单已核准。"
+    },
+    {
+      "id": "T07",
+      "title": "存量合同清洗",
+      "employeeId": "A033",
+      "status": "进行中",
+      "stream": "数据迁移",
+      "dueDate": "2026-12-10",
+      "priority": "P2"
+    },
+    {
+      "id": "T08",
+      "title": "采购员操作培训",
+      "employeeId": "A047",
+      "status": "进行中",
+      "stream": "上线准备",
+      "dueDate": "2026-12-11",
+      "priority": "P2"
+    },
+    {
+      "id": "T09",
+      "title": "业务验收脚本走查",
+      "employeeId": "A047",
+      "status": "进行中",
+      "stream": "测试验证",
+      "dueDate": "2026-12-09",
+      "priority": "P1"
+    },
+    {
+      "id": "T10",
+      "title": "上线切换与回滚演练",
+      "employeeId": "A052",
+      "status": "待开始",
+      "stream": "上线准备",
+      "dueDate": "2026-12-11",
+      "priority": "P0",
+      "dependsOn": [
+        "T04",
+        "T06"
+      ]
+    },
+    {
+      "id": "T11",
+      "title": "合同系统单点登录",
+      "employeeId": "A052",
+      "status": "进行中",
+      "stream": "系统集成",
+      "dueDate": "2026-12-09",
+      "priority": "P1"
+    },
+    {
+      "id": "T12",
+      "title": "产品使用手册定稿",
+      "employeeId": "A061",
+      "status": "进行中",
+      "stream": "上线准备",
+      "dueDate": "2026-12-10",
+      "priority": "P2"
+    },
+    {
+      "id": "T13",
+      "title": "采购团队答疑",
+      "employeeId": "A061",
+      "status": "待开始",
+      "stream": "上线准备",
+      "dueDate": "2026-12-11",
+      "priority": "P2"
+    },
+    {
+      "id": "T14",
+      "title": "测试环境部署",
+      "employeeId": "A052",
+      "status": "已完成",
+      "stream": "系统集成",
+      "dueDate": "2026-12-03",
+      "priority": "P0"
+    },
+    {
+      "id": "T15",
+      "title": "合同同步排查",
+      "employeeId": "A018",
+      "stream": "系统集成",
+      "status": "进行中",
+      "dueDate": "2026-12-09",
+      "priority": "P2"
+    },
+    {
+      "id": "T16",
+      "title": "字段校验规则复核",
+      "employeeId": "A018",
+      "stream": "数据迁移",
+      "status": "进行中",
+      "dueDate": "2026-12-09",
+      "priority": "P2"
+    },
+    {
+      "id": "T17",
+      "title": "供应商导入测试",
+      "employeeId": "A026",
+      "stream": "测试验证",
+      "status": "进行中",
+      "dueDate": "2026-12-10",
+      "priority": "P2"
+    },
+    {
+      "id": "T18",
+      "title": "发票抬头数据校对",
+      "employeeId": "A033",
+      "stream": "数据迁移",
+      "status": "进行中",
+      "dueDate": "2026-12-10",
+      "priority": "P2"
+    },
+    {
+      "id": "T19",
+      "title": "审批操作培训",
+      "employeeId": "A047",
+      "stream": "上线准备",
+      "status": "进行中",
+      "dueDate": "2026-12-11",
+      "priority": "P2"
+    },
+    {
+      "id": "T20",
+      "title": "制作培训回放",
+      "employeeId": "A047",
+      "stream": "上线准备",
+      "status": "待开始",
+      "dueDate": "2026-12-11",
+      "priority": "P2"
+    },
+    {
+      "id": "T21",
+      "title": "客户公告审核",
+      "employeeId": "A061",
+      "stream": "上线准备",
+      "status": "已完成",
+      "dueDate": "2026-12-07",
+      "priority": "P2"
+    },
+    {
+      "id": "T22",
+      "title": "生产环境检查",
+      "employeeId": "A052",
+      "stream": "上线准备",
+      "status": "待开始",
+      "dueDate": "2026-12-10",
+      "priority": "P2"
+    }
+  ]
+}

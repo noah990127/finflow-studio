@@ -18,7 +18,7 @@ function label(r:{id:string;date:string;status?:string;label?:string},i:number){
 </script>
 <template>
  <section class="library-detail">
-  <header><div><h1>{{entry.title}}</h1><p v-if="entry.workTitle">{{entry.workTitle}}</p></div><label v-if="hasNative&&entry.members.length">查看<select v-model="native"><option :value="true">{{entry.object?'已登记台账':'会议历史'}}</option><option :value="false">{{entry.collection?'关联原始资料':'工序历史资料'}}</option></select></label></header>
+  <header><div><h1>{{entry.title}}</h1><p v-if="entry.workTitle">{{entry.workTitle}}</p></div><label v-if="hasNative&&entry.members.length">查看<select v-model="native"><option :value="true">{{entry.object?'已登记台账':'资料历史'}}</option><option :value="false">{{entry.collection?'关联原始资料':'工序历史资料'}}</option></select></label></header>
   <BusinessWorkspace embedded v-if="native&&hasNative" :key="entry.key" :project-id="projectId" :works="works" :initial-section="entry.object?'objects':'sources'" :initial-object-key="entry.object?.key" :initial-collection-key="entry.collection?.key"/>
   <template v-else>
    <div class="entry-controls"><label v-if="records.length>1">历史记录<select v-model="record" aria-label="资料历史记录"><option v-for="(r,i) in records" :key="r.id" :value="r.id">{{label(r,i)}}</option></select></label><label v-if="members.length>1">视图<select v-model="view" aria-label="资料视图"><option v-for="m in members" :key="m.resource.id" :value="m.viewLabel">{{m.viewLabel}}</option></select></label><small v-if="selected&&members.length===1">{{new Date(selected.date).toLocaleString('zh-CN')}} 更新</small></div>

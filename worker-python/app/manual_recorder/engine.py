@@ -116,7 +116,7 @@ def request_allowed(scope,url,method,resource_type,navigation=False,top_level=Tr
     if navigation:return resource_type=="document" and not top_level
     return resource_type in READ_RESOURCES
 
-async def install_resource_guard(context,scope,*,read_only=False):
+async def install_resource_guard(context,scope):
     async def guard(route):
         request=route.request
         navigation=request.is_navigation_request()
@@ -124,9 +124,6 @@ async def install_resource_guard(context,scope,*,read_only=False):
         if navigation:
             try:top_level=request.frame.parent_frame is None
             except Exception:pass  # uncertain frame: fail closed for cross-site document
-        if read_only and request.method.upper() not in {"GET","HEAD"}:
-            await route.abort()
-            return
         if request_allowed(scope,request.url,request.method,request.resource_type,navigation,top_level):
             await route.continue_()
         else:
@@ -248,10 +245,7 @@ class NativeStep:
         self.runner=runner;self.step=step;self.record=record;self.loc=None
         self.final=step["id"]==runner.program.get("submitStep")
     async def prepared_navigation(self):
-        if getattr(self.runner, "meeting_entry", None):
-            await check_meeting_page(self.runner.page, self.runner.meeting_entry)
-        else:
-            await confirmed_entry(self.runner.page, self.runner.program)
+        await confirmed_entry(self.runner.page, self.runner.program, getattr(self.runner, "entry_override", None))
         self.record["navigation"]="REUSED_LOGIN_PAGE"
 
     async def before_navigation(self,url):
@@ -285,11 +279,9 @@ class NativeStep:
         return loc
     async def before_action(self):
         run=self.runner;s=self.step;loc=self.loc
-        if getattr(run,"meeting_entry",None):
-            await check_meeting_page(run.page,run.meeting_entry)
         # A narrow business-write/credential guard, not an alternate
         # Playwright action implementation.
-        info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:(el.getAttribute('aria-label')||el.title||el.innerText||'').trim(),form:!!el.form||!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
+        info=await loc.evaluate("""el=>({type:el.type||'',auto:el.autocomplete||'',name:[el.id,el.name,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).join(' '),label:(el.getAttribute('aria-label')||el.title||el.innerText||'').trim(),form:!!el.closest('form'),editable:el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','email','tel','url','number'].includes(el.type))})""")
         if info["type"]=="password" or SENSITIVE.search(info["auto"]+" "+info["name"]):raise ValueError("拒绝录制或重复执行登录凭据操作")
         action=s["action"]
         if action in {"click","dblclick"}:
@@ -299,7 +291,7 @@ class NativeStep:
                 or (s.get("submitLabelHash") and source_hash(intent.get("action","")) != s["submitLabelHash"])
             ):
                 raise ValueError("网页提交控件与示范不一致，已停止，未点击")
-            if not self.final and (intent.get("submit") or (info["type"]=="submit" and (info["form"] or not getattr(run,"meeting_entry",None))) or re.fullmatch(r"(?i)(发送|投递|提交|付款|删除|send|submit|delete)",info["label"])):
+            if not self.final and (intent.get("submit") or info["type"]=="submit" or re.fullmatch(r"(?i)(发送|投递|提交|付款|删除|send|submit|delete)",info["label"])):
                 raise ValueError("检测到可能的外部提交，请在程序中明确标注最终提交节点")
         if action=="press":
             if editing_shortcut(s["args"][0]) and not info["editable"]:raise ValueError("文本编辑快捷键的目标不是可编辑控件")
@@ -427,13 +419,7 @@ class NativeRun:
             self.receipt.update(status="FAILED",error=f"第 {sid} 步 {s['action']} 未完成："+detail)
             self.report(self.receipt);raise
 
-async def check_meeting_page(page, entry):
-    from .login_prepare import ready_business_page
-    if await ready_business_page(page,entry) != canonical_url(entry):
-        raise ValueError("网页跳转后无法核对会议，请重新示范")
-
-
-async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None,assist=None,meeting_entry=None):
+async def replay(program,params,files,profile,report,*,headless=False,review_wait=None,prepare_wait=None,assist=None,entry_override=None):
     from playwright.async_api import async_playwright
     if hash_program(program)!=program.get("hash"):raise ValueError("脚本哈希校验失败")
     procedure=compile_native(program)
@@ -461,7 +447,7 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                     # The browser is not recording or running business steps
                     # while the user completes login (including SSO redirects).
                     prepared = program.get("version",1)>=3
-                    entry = prepared_entry(program)[0] if prepared else program["entry"]
+                    entry = prepared_entry(program,entry_override)[0] if prepared else program["entry"]
                     try:await page.goto(entry,wait_until="domcontentloaded")
                     except Exception:pass
                     receipt["status"]="AWAITING_LOGIN";report(receipt)
@@ -469,20 +455,15 @@ async def replay(program,params,files,profile,report,*,headless=False,review_wai
                         receipt.update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED");report(receipt)
                         return receipt
                     if prepared:
-                        count = await confirmed_entry(page,program)
+                        count = await confirmed_entry(page,program,entry_override)
                         procedure = compile_native(program,prepared_count=count)
                     receipt["status"]="RUNNING";report(receipt)
                 # Codegen may retain the button click that opened the picker.
                 # Keep the native dialog closed until set_input_files runs.
                 if files:page.on("filechooser",lambda chooser:None)
-                await install_resource_guard(context,scope,read_only=bool(meeting_entry))
+                await install_resource_guard(context,scope)
                 run=NativeRun(program,page,values,receipt,report,assist)
-                if meeting_entry:
-                    from .meeting_export import check_program
-                    check_program(program,meeting_entry)
-                    run.meeting_entry=meeting_entry
-                    await page.goto(meeting_entry,wait_until="domcontentloaded",timeout=20000)
-                    procedure=compile_native(program,prepared_count=1)
+                run.entry_override=entry_override
                 run.download_batch=downloads.current_batch(profile.parent) or downloads.new_batch(profile.parent)
                 try:
                     # This is a single compiled native Playwright function,

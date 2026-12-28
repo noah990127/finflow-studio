@@ -17,10 +17,12 @@ public final class BusinessComponents {
         c("object.define","建立业务对象","WRITE_PROJECT","key,title,schema","key,title,schema","schema={fields:[{key,label,type:text|number|boolean|date,required}],views:[{id,title,type:table|tasks|heatmap,labelField,parentField,groupField,valueField}]}。字段定义固定，视图共用记录。"),
         c("object.read","读取当前业务状态","READ_ONLY","key","key","返回版本、字段、rows和证据；修改必须绑定返回的version。"),
         c("object.merge_file","按文件更新事项","WRITE_PROJECT","key","key","source绑定本轮资料，current绑定当前事项表，delta绑定已校验变更。由系统登记来源和提交版本。"),
+        c("project.workload","人员任务热力图","READ_ONLY","data","","data={project,period,asOf,people:[{employeeId,name}],tasks:[{id,title,employeeId,status,stream}]}。也接受上游台账快照。按人统计未完成和并行推进的任务件数，待开始和阻塞单列。"),
+        c("project.risk_report","项目风险报告","READ_ONLY","data","","data 同 project.workload，任务可补充 dueDate,priority,blocker,dependsOn,evidence。用已配置模型分析，输出风险矩阵、事实及应对措施。"),
         c("object.progress","进展简报","READ_ONLY","key,version","key","从已保存的事项表版本汇总变更、阻塞、人员工时。"),
         c("object.commit","更新业务对象","WRITE_PROJECT","key,expectedVersion,operationKey,consumerKey,changes,sourceRevisions","key,consumerKey","changes=[{id,values}]按ID合并，不删除未提及记录；sourceRevisions为本轮资料版本ID列表；版本冲突或已消费则停止。操作键需稳定且重试不变。"),
         c("object.view","展示业务对象","READ_ONLY","key,viewId,version","key,viewId","绑定指定对象版本生成table/tasks/heatmap视图；version必须来自本轮object.read/commit，切换不调用模型。"),
-        c("source.define","建立资料系列","WRITE_PROJECT","key,title","key,title","按稳定系列标识创建，重复相同定义返回已有系列。"),
+        c("source.define","建立来源记录","WRITE_PROJECT","key,title","key,title","用于持续采集和追溯来源，按稳定标识复用。普通项目文件沿用项目分类。"),
         c("source.append","追加资料修订","WRITE_PROJECT","key,record","key","record={itemKey,revision,title,content,sourceUrl,happenedAt:ISO时间}；同一身份与修订重复时去重，内容变化需要新修订。"),
         c("source.pending","读取未处理资料","READ_ONLY","key,objectKey,consumerKey","key,objectKey,consumerKey","返回items和revisionIds。每对象及消费范围独立去重。无新增时停止业务更新；多份修订需结合历史判断，不静默覆盖后续决定。")
     );

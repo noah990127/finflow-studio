@@ -15,11 +15,10 @@ async function request(path,body) {
   return result
 }
 async function handle(action,data) {
-  if(action==='meeting')return request('/meeting-export',data)
   if(action==='init'){
     if(job&&job!==data.taskId)throw Error('当前工作已切换')
     job=data.taskId
-    current=await request('/guided',{taskId:job,workflowId:data.sessionId,stepId:data.stageId,title:data.title,url:data.url,program:data.saved?.program})
+    current=await request('/guided',{taskId:job,workflowId:data.sessionId,stepId:data.stageId,title:data.title,url:data.url,dynamicEntry:data.dynamicEntry===true,program:data.saved?.program})
   }else{
     if(!current||job!==data.taskId)throw Error('请重新连接网页')
     const id='/'+current.id
@@ -34,7 +33,7 @@ async function handle(action,data) {
       form.append('params',JSON.stringify(data.params));form.append('confirm','yes');form.append('requestId',job)
       current=await request(id+'/run',form)
     }else if(action==='review'){
-      current=await request(id+'/review',{accepted:data.accepted,feedback:data.feedback})
+      current=await request(id+'/review',{accepted:data.accepted})
     }else if(action==='status')current=await request(id)
     else if(['login','record','stop','login-ready','guide-error'].includes(action)){
       current=await request(id+'/'+action,action==='login-ready'?{ready:true}:{})

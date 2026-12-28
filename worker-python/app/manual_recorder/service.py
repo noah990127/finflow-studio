@@ -137,7 +137,7 @@ def status(record):
     request=folder(record)/"page-request.json"
     if record.get("guidedTask") and request.exists():
         action=json.loads(request.read_text()).get("action")
-        if (record["status"]=="LOGIN_OPEN" and action=="start") or (record["status"]=="RECORDING" and action in {"accept","reject"}):
+        if (record["status"]=="LOGIN_OPEN" and action=="start") or (record["status"]=="RECORDING" and action in {"finish","reject"}):
             result["pageAction"]=action
     staged=folder(record)/"codegen-private.py"
     result["stagingRecoverable"]=record["status"]=="ERROR" and staged.exists() and staged.stat().st_size>0
@@ -176,7 +176,7 @@ async def lifespan(app):
             if r["runs"]:r["runs"][-1].update(status="CANCELLED_BEFORE_ACTION",submission="NOT_STARTED")
             r.update(status=previous,error="登录准备已中断，未运行业务步骤");save(r)
         if r["status"]=="REPLAYING":
-            r.update(status="BLOCKED",error="执行服务中断，需人工核对结果；不自动重跑")
+            r.update(status="BLOCKED",error="执行服务中断，提交状态未知，不会自动重跑")
             if r["runs"]:
                 r["runs"][-1].update(status="STOPPED",submission="UNKNOWN")
             save(r)
@@ -292,10 +292,7 @@ async def start_preparation(id):
     b=browsers.setdefault(id,Codegen(folder(r),r["url"]))
     for name in ("page-request.json","guide-error","guided-ui"):
         (folder(r)/name).unlink(missing_ok=True)
-    if r.get("guidedTask"):
-        (folder(r)/"guided-ui").touch(mode=0o600)
-        if r.get("binding",{}).get("workflowId","").startswith("meetings-"):
-            (folder(r)/"meeting-demo").touch(mode=0o600)
+    if r.get("guidedTask"):(folder(r)/"guided-ui").touch(mode=0o600)
     r.pop("pageDecision",None)
     downloads.new_batch(folder(r))
     try:b.start(record=False)
@@ -375,7 +372,7 @@ async def stop(id):
     request=folder(r)/"page-request.json"
     if r.get("guidedTask") and request.exists():
         action=json.loads(request.read_text()).get("action")
-        if action in {"accept","reject"}:r["pageDecision"]=action
+        if action=="reject":r["pageDecision"]=action
         request.unlink(missing_ok=True)
     if r["status"]=="LOGIN_OPEN":r.update(status="READY",error="")
     else:
@@ -477,8 +474,6 @@ async def run(id,request:Request):
     async def page_action(action,data):
         if action in {"run","cancel"} and r["status"]=="REPLAY_LOGIN":
             await login_ready(id,LoginDecision(ready=action=="run"))
-        elif action in {"accept","reject"} and r["status"]=="REVIEW":
-            await review(id,Accept(accepted=action=="accept"))
         elif action in {"continue","cancel"} and guide.mode=="help":
             await guide.show("running")
             resume.put_nowait(action)
@@ -495,7 +490,7 @@ async def run(id,request:Request):
             break
         raise ValueError("人工协助已停止，未继续执行")
     async def wait_review():
-        if guide:await guide.show("review")
+        if guide:await guide.show("handoff")
         try:await asyncio.wait_for(review_events[id].wait(),3600)
         except asyncio.TimeoutError:pass
     review_events[id]=asyncio.Event()
@@ -506,8 +501,6 @@ async def run(id,request:Request):
         if r.get("guidedTask"):
             from .page_assist import PageAssist
             guide=PageAssist(page,program["entry"],page_action,download_batch=downloads.current_batch(folder(r)))
-            guide.review_fields = {p.get("workflowField") for p in program["parameters"]}
-            guide.file_count = sum(p["kind"]=="file" for p in program["parameters"])
             guide.mode="loginReplay"
             await guide.install()
         # This prompt is separate from workflow steps; no business operation
@@ -520,7 +513,7 @@ async def run(id,request:Request):
             decision=slot["decision"];slot["event"].clear()
             if decision=="cancel":return False
             try:
-                if program.get("version",1)>=3:await confirmed_entry(page,program)
+                if program.get("version",1)>=3:await confirmed_entry(page,program,r.get("replayEntry"))
                 else:await ready_business_page(page,program["entry"])
             except ValueError as e:
                 r["error"]=str(e);save(r)
@@ -532,7 +525,9 @@ async def run(id,request:Request):
     async def execute():
         try:
             hidden=os.environ.get("MANUAL_RECORDER_HEADLESS")=="true"
-            result=await replay(program,params,files,folder(r)/"profile",report,**({"assist":assist} if r.get("guidedTask") and not hidden else {}),headless=hidden,review_wait=None if hidden else wait_review,prepare_wait=wait_login if not hidden or os.environ.get("MANUAL_RECORDER_TEST_LOGIN_PROMPT")=="true" else None)
+            replacement=r.get("replayEntry")
+            if replacement and hidden:raise ValueError("新链接需要打开网页确认登录")
+            result=await replay(program,params,files,folder(r)/"profile",report,**({"entry_override":replacement} if replacement else {}),**({"assist":assist} if r.get("guidedTask") and not hidden else {}),headless=hidden,review_wait=None if hidden else wait_review,prepare_wait=wait_login if not hidden or os.environ.get("MANUAL_RECORDER_TEST_LOGIN_PROMPT")=="true" else None)
             if result.get("status")=="CANCELLED_BEFORE_ACTION":
                 r.update(status=previous_status,error="登录准备已取消，未运行业务步骤")
             elif r["status"]=="REPLAYING":
@@ -667,10 +662,8 @@ async def guided_bridge():
     return HTMLResponse(html.replace("__RECORDER_TOKEN__",TOKEN).replace("__STUDIO_ORIGINS__",json.dumps(origins)),
                         headers={"Content-Security-Policy":"frame-ancestors "+" ".join(origins)})
 
-from . import meeting_export
-meeting_export.install(app,ROOT,records,folder)
-
 class GuidedStart(Create):
+    dynamicEntry:bool=False
     taskId:uuid.UUID
     program:dict|None=None
 
@@ -689,6 +682,9 @@ async def guided_start(body:GuidedStart):
         try:
             if p.get("version")!=3 or hash_program(p)!=p.get("hash") or origin(p["entry"])!=origin(body.url):
                 raise ValueError("已保存的网页操作与当前网站不符")
+            if body.dynamicEntry:
+                from .login_prepare import prepared_entry
+                prepared_entry(p,body.url)
             compile_native(p)
         except (ValueError,KeyError,TypeError,SyntaxError) as e:
             raise HTTPException(400,"已保存的网页操作未通过安全检查") from e
@@ -701,5 +697,6 @@ async def guided_start(body:GuidedStart):
     # A reused browser profile must never offer the preceding task's outputs.
     (folder(item)/"download-batch").unlink(missing_ok=True)
     item["guidedTask"]=key
+    item["replayEntry"]=body.url if body.dynamicEntry and body.program else None
     save(item)
     return status(item)

@@ -49,10 +49,28 @@ public class FixedToolExecutor {
     }
     @SuppressWarnings("unchecked")
     public FixedWorkService.Bound execute(String project, FixedWorkDefinition.Step step, Map<String, String> inputs, Runnable check, String session, String run, Map<String,FixedWorkService.Bound> bound, String actor) {
+        return execute(project,step,inputs,check,session,run,bound,actor,null);
+    }
+    @SuppressWarnings("unchecked")
+    FixedWorkService.Bound execute(String project, FixedWorkDefinition.Step step, Map<String,String> inputs,
+            Runnable check,String session,String run,Map<String,FixedWorkService.Bound> bound,String actor,
+            java.util.function.Function<Map<String,Object>,String> inference) {
         var call = FixedToolCall.parse(json, step);
         var args = (Map<String, Object>) FixedToolCall.bind(call.arguments(), inputs, json);
         call.validateArguments(args);
         check.run();
+        if(ProjectReport.supports(call.tool())) {
+            var data=ProjectTasks.read(json.valueToTree(args.get("data")));
+            if(ProjectReport.RISK.equals(call.tool()) && inference==null)throw new IllegalStateException("请通过工作流使用已配置的风险分析模型");
+            var report=ProjectReport.LOAD.equals(call.tool()) ? WorkloadReport.render(data) : ProjectRiskReport.render(data,json,inference);
+            check.run();
+            var name=step.outputName();
+            if(!name.endsWith(".view.json"))name+=".view.json";
+            var bytes=json.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
+            if(bytes.length>2_000_000)throw new IllegalArgumentException("成果过大，请按阶段拆分");
+            var file=knowledge.importBytes(project,name,"application/json",bytes);
+            return new FixedWorkService.Bound(file.id(),file.currentVersion(),file.name(),"FILE");
+        }
         if (com.finflow.studio.business.BusinessComponents.find(call.tool()).isPresent()) {
             var key = Objects.toString(args.get("key"), "");
             if ("object.progress".equals(call.tool()) || "object.view".equals(call.tool()) && key.equals(ProgressPlan.key(session))) {
@@ -71,7 +89,7 @@ public class FixedToolExecutor {
                     var delta=json.readTree(inputs.get("delta"));
                     var changes=new ArrayList<com.finflow.studio.business.BusinessService.Change>();
                     if(!business.processed(project,key,inputs.get("source"))) {
-                        ProgressPlan.validateChanges(delta,inputs.get("source"));
+                        ProgressPlan.validateChanges(delta,inputs.get("source"),current);
                         for(var change:delta.path("changes")) {
                             var values=new LinkedHashMap<String,Object>();
                             for(String field:List.of("title","owner","status","hours","blocker","evidence"))

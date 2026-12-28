@@ -10,6 +10,9 @@ export type CatalogMember = {resource:WorkspaceResource;viewLabel:string;runId:s
 export type CatalogEntry = {key:string;title:string;category:Category;members:CatalogMember[];object?:BusinessObject;collection?:SourceCollection;workTitle?:string;technical?:boolean}
 export function readableName(name:string){return name.replace(/(?:\.view\.json|\.json\.md|\.(?:xlsx?|csv|tsv|json|md|txt|pptx?|docx?|pdf))$/i,'')}
 export function ruleIdentity(rule:Pick<CatalogRule,'resourceId'|'sessionId'|'stepId'> & {groupKey?:string}){return rule.resourceId?`resource:${rule.resourceId}`:rule.sessionId?`step:${rule.sessionId}:${rule.stepId}`:rule.groupKey??''}
+// BusinessService.mergeFile keeps an evidence archive per ledger. Show it from
+// that ledger, keeping independently filed or orphaned archives accessible.
+export function fileHistoryKey(object: BusinessObject) { return `files_${object.id}` }
 export function buildCatalog(resources:WorkspaceResource[],works:AgentWork[],states:Record<string,FixedWorkState>,catalog:Catalog,internal:Set<string>,objects:BusinessObject[]=[],collections:SourceCollection[]=[],outputs?:CatalogOutput[]){
  const rules=new Map(catalog.rules.map(r=>[ruleIdentity(r),r])),byId=new Map(resources.map(r=>[r.id,r]));
  const candidates=new Map<string,CatalogMember>();const hidden=new Set(internal);const defaults=new Map<string,{title:string;category:Category;workTitle:string}>();
@@ -37,7 +40,12 @@ export function buildCatalog(resources:WorkspaceResource[],works:AgentWork[],sta
  const groups=new Map<string,CatalogEntry>(),technical:WorkspaceResource[]=[],connections:WorkspaceResource[]=[];
  const groupRules=new Map(catalog.rules.map(r=>[r.groupKey,r]));
  for(const object of objects){const key=`object:${object.key}`,rule=groupRules.get(key);groups.set(key,{key,title:rule?.title??object.title,category:rule?.category??'UNFILED',members:[],object});}
- for(const collection of collections){const key=`collection:${collection.key}`,rule=groupRules.get(key);groups.set(key,{key,title:rule?.title??collection.title,category:rule?.category??'UNFILED',members:[],collection});}
+ const fileHistories = new Set(objects.filter(o => o.id).map(fileHistoryKey))
+ for (const collection of collections) {
+  const key = `collection:${collection.key}`, rule = groupRules.get(key)
+  if (!rule && fileHistories.has(collection.key)) continue
+  groups.set(key, {key, title: rule?.title ?? collection.title, category: rule?.category ?? 'UNFILED', members: [], collection})
+ }
  for(const resource of resources){
   if(['DATABASE_CONNECTION','API_CONNECTION'].includes(resource.resourceType)){connections.push(resource);continue}
   const member=candidates.get(resource.id)??{resource,viewLabel:readableName(resource.name),runId:'',date:resource.updatedAt,anchor:{resourceId:resource.id}};

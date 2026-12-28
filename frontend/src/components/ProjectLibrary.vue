@@ -8,7 +8,7 @@ const props=defineProps<{projectId:string;resources:WorkspaceResource[];works:Ag
 const emit=defineEmits<{open:[entry:CatalogEntry];updated:[entries:CatalogEntry[]];resource:[resource:WorkspaceResource];add:[];connections:[];manage:[]}>()
 const outputs=ref<CatalogOutput[]>()
 const search=ref(''),closed=ref<string[]>([]),states=ref<Record<string,FixedWorkState>>({}),catalog=ref<Catalog>({version:0,rules:[],categories:[unfiled]}),objects=ref<BusinessObject[]>([]),collections=ref<SourceCollection[]>([]),error=ref(''),loading=ref(false)
-const editing=ref<CatalogEntry>(),draftTitle=ref(''),draftCategory=ref<Category>('UNFILED'),mergeKey=ref(''),saving=ref(false),advanced=ref(false)
+const editing=ref<CatalogEntry>(),draftTitle=ref(''),draftCategory=ref<Category>('UNFILED'),saving=ref(false),advanced=ref(false)
 const draftBase=ref<Catalog>()
 const managing=ref(false),categoryDraft=ref<CatalogCategory[]>([])
 const categories=computed(()=>catalog.value.categories)
@@ -35,12 +35,11 @@ watch(()=>library.value.entries,entries=>emit('updated',entries))
 const filtered=computed(()=>library.value.entries.filter(e=>`${e.title} ${e.workTitle??''} ${e.members.map(m=>m.resource.name).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 function icon(entry:CatalogEntry){return entry.object?Table2:entry.collection?FileStack:entry.members.some(m=>m.resource.name.endsWith('.view.json'))?ChartNoAxesCombined:FileText}
 function toggle(id:string){closed.value=closed.value.includes(id)?closed.value.filter(x=>x!==id):[...closed.value,id]}
-function edit(entry:CatalogEntry){error.value='';draftBase.value=catalog.value;editing.value=entry;draftTitle.value=entry.title;draftCategory.value=entry.category;mergeKey.value='';void nextTick(()=>document.querySelector<HTMLInputElement>('.library-modal input')?.focus())}
+function edit(entry:CatalogEntry){error.value='';draftBase.value=catalog.value;editing.value=entry;draftTitle.value=entry.title;draftCategory.value=entry.category;void nextTick(()=>document.querySelector<HTMLInputElement>('.library-modal input')?.focus())}
 async function save(){const entry=editing.value;if(!entry)return;saving.value=true;error.value='';const project=props.projectId;try{
- const target=library.value.entries.find(e=>e.key===mergeKey.value);
- const title=target?.title??draftTitle.value.trim(),category=target?.category??draftCategory.value,key=target?.key??entry.key;
+ const title=draftTitle.value.trim(),category=draftCategory.value,key=entry.key;
  const anchors=new Map(entry.members.map(m=>[ruleIdentity(m.anchor),m]));
- const rules=draftBase.value!.rules.filter(r=>!anchors.has(ruleIdentity(r))).map(r=>r.groupKey===entry.key&&!target?{...r,title,category}:r);
+ const rules=draftBase.value!.rules.filter(r=>!anchors.has(ruleIdentity(r))).map(r=>r.groupKey===entry.key?{...r,title,category}:r);
  for(const m of anchors.values())rules.push({...m.anchor,groupKey:key,title,category,viewLabel:m.viewLabel,hidden:false});
  if(entry.object||entry.collection){const native=rules.find(r=>ruleIdentity(r)===entry.key);if(!native)rules.push({groupKey:key,title,category,viewLabel:title,hidden:false});}
  const result=await businessRequest<Catalog>(project,'/catalog','PUT',{expectedVersion:draftBase.value!.version,rules});if(project!==props.projectId)return;catalog.value=result;editing.value=undefined;
@@ -50,7 +49,7 @@ const duplicates=computed(()=>{const counts=new Map<string,number>();for(const e
 defineExpose({refresh})
 </script>
 <template>
- <section class="project-library" aria-label="项目资料" :aria-busy="loading">
+ <section class="project-library ux-surface" aria-label="项目资料" :aria-busy="loading">
   <header><FolderOpen :size="16"/><strong>项目资料</strong><small>{{library.entries.length}}</small><button title="管理分类" aria-label="管理分类" :disabled="loading" @click="manageCategories"><Settings2 :size="14"/></button><button title="刷新资料" aria-label="刷新资料" :disabled="loading" @click="refresh"><RefreshCw :size="14"/></button><button title="添加资料" aria-label="添加资料" @click="emit('add')"><Plus :size="16"/></button></header>
   <label class="library-search"><Search :size="14"/><input v-model="search" placeholder="搜索项目资料" aria-label="搜索项目资料"/></label>
   <p v-if="error" class="library-error">{{error}}<button @click="refresh">重试</button></p>
@@ -69,14 +68,14 @@ defineExpose({refresh})
   </div>
   <footer><button title="外部连接配置" @click="emit('connections')"><Settings2 :size="14"/>连接管理</button><button :aria-expanded="advanced" @click="advanced=!advanced">{{advanced?'收起':'技术文件'}}<small v-if="library.technical.length">{{library.technical.length}}</small></button></footer>
   <div v-if="advanced" class="technical-files"><p>执行记录和中间文件，保留供排查。</p><button @click="emit('manage')">批量管理原始文件</button><button v-for="r in library.technical" :key="r.id" @click="emit('resource',r)">{{r.name}}</button><button v-for="r in library.connections" :key="r.id" @click="emit('resource',r)">{{readableName(r.name)}} · 连接设置</button></div>
-  <Teleport to="body"><div v-if="managing" class="library-modal-backdrop" @click.self="!saving&&(managing=false)"><form class="library-modal" role="dialog" aria-modal="true" aria-labelledby="library-category-title" @submit.prevent="saveCategories" @keydown.esc="!saving&&(managing=false)">
+  <Teleport to="body"><div v-if="managing" class="library-modal-backdrop" @click.self="!saving&&(managing=false)"><form class="library-modal ux-surface" role="dialog" aria-modal="true" aria-labelledby="library-category-title" @submit.prevent="saveCategories" @keydown.esc="!saving&&(managing=false)">
    <h2 id="library-category-title">管理分类</h2><p>按当前项目的需要命名和排列分类。</p>
    <div class="category-editors"><div v-for="(c,index) in categoryDraft" :key="c.id" class="category-editor"><input v-model="c.title" :aria-label="`第${index+1}个分类名称`" placeholder="分类名称" required maxlength="40"/><button type="button" :disabled="index===0" aria-label="上移分类" title="上移" @click="moveCategory(index,-1)"><ArrowUp :size="15"/></button><button type="button" :disabled="index===categoryDraft.length-1" aria-label="下移分类" title="下移" @click="moveCategory(index,1)"><ArrowDown :size="15"/></button><button type="button" :aria-label="`移除${c.title||'分类'}`" title="移除分类" @click="categoryDraft.splice(index,1)"><X :size="15"/></button></div></div>
    <button type="button" class="add-category" :disabled="categoryDraft.length>=49" @click="addCategory"><Plus :size="15"/>添加分类</button>
    <p>未归类的资料统一放在“未分类”。移除分类会保留其中的资料。</p><p v-if="removedCount">保存后，{{removedCount}} 项资料将移至“未分类”。</p><p v-if="error" class="library-error" role="alert">{{error}}</p>
    <footer><button type="button" :disabled="saving" @click="managing=false">取消</button><button class="save" :disabled="saving">{{saving?'保存中…':'保存分类'}}</button></footer>
   </form></div></Teleport>
-  <Teleport to="body"><div v-if="editing" class="library-modal-backdrop" @click.self="!saving&&(editing=undefined)"><form class="library-modal" role="dialog" aria-modal="true" aria-labelledby="library-edit-title" @submit.prevent="save" @keydown.esc="!saving&&(editing=undefined)"><h2 id="library-edit-title">整理资料</h2><label>显示名称<input v-model="draftTitle" required maxlength="120" :disabled="!!mergeKey"/></label><label>分类<select aria-label="分类" v-model="draftCategory" :disabled="!!mergeKey"><option v-for="c in categories" :key="c.id" :value="c.id">{{c.title}}</option></select></label><label v-if="!editing.object&&!editing.collection">归入已有资料<select aria-label="归入已有资料" v-model="mergeKey"><option value="">单独保留</option><option v-for="e in library.entries.filter(e=>e.key!==editing?.key&&!e.collection&&!e.object)" :key="e.key" :value="e.key">{{e.title}} · {{e.workTitle||categories.find(c=>c.id===e.category)?.title}}</option></select></label><p>归组后可切换视图和查看各次记录，原文件与内容保留。</p><p v-if="error" class="library-error">{{error}}</p><footer><button type="button" :disabled="saving" @click="editing=undefined">取消</button><button class="save" :disabled="saving">{{saving?'保存中…':'保存整理'}}</button></footer></form></div></Teleport>
+  <Teleport to="body"><div v-if="editing" class="library-modal-backdrop" @click.self="!saving&&(editing=undefined)"><form class="library-modal ux-surface" role="dialog" aria-modal="true" aria-labelledby="library-edit-title" @submit.prevent="save" @keydown.esc="!saving&&(editing=undefined)"><h2 id="library-edit-title">整理资料</h2><label>显示名称<input v-model="draftTitle" required maxlength="120"/></label><label>分类<select aria-label="分类" v-model="draftCategory"><option v-for="c in categories" :key="c.id" :value="c.id">{{c.title}}</option></select></label><p v-if="error" class="library-error">{{error}}</p><footer><button type="button" :disabled="saving" @click="editing=undefined">取消</button><button class="save" :disabled="saving">{{saving?'保存中…':'保存整理'}}</button></footer></form></div></Teleport>
  </section>
 </template>
 <style scoped>

@@ -50,6 +50,11 @@ public class ApiExceptionHandler {
         return response(HttpStatus.PAYLOAD_TOO_LARGE, "UPLOAD_TOO_LARGE", message);
     }
 
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    ResponseEntity<Map<String, Object>> missingResource() {
+        return response(HttpStatus.NOT_FOUND, "NOT_FOUND", "请求的资源不存在");
+    }
+
     @ExceptionHandler(Exception.class)
     ResponseEntity<Map<String, Object>> unexpected(Exception ex) {
         log.error("Unexpected API error", ex);
