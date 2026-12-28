@@ -62,7 +62,8 @@ def main():
                 tests = ("OidcLoginTest,EnterprisePolicyTest,TeamCrewLeaseTest,TeamCrewReportsTest,"
                          "TeamAgentCrewRunTest,TeamCrewTasksTest,TeamInboxTest,TeamDevicesTest,"
                          "TeamSeriesProofTest,TeamSeriesDirectivesTest,EnterpriseAgendaTest,"
-                         "TeamPlaybooksTest,TeamExecutionTest,WeTaskPersonalActionsTest,WeTaskCrewSessionsTest")
+                         "TeamPlaybooksTest,TeamExecutionTest,WeTaskPersonalActionsTest,WeTaskCrewSessionsTest,"
+                         "WeTaskAutoDispatcherTest,WeTaskCrewRouterTest")
             if args.assistant:
                 tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
                          "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"

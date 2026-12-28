@@ -7,7 +7,7 @@ import {
   type Crew, type MemberDraft, type Role,
 } from '../domain/agentCrew'
 
-const props = defineProps<{ selected?: Crew[]; team?: boolean }>()
+const props = defineProps<{ selected?: Crew[]; team?: boolean; manageOnly?: boolean }>()
 const emit = defineEmits<{ choose: [members: Crew[]]; updated: [members: Crew[]]; close: [] }>()
 const url = '/api/assistant/crews'
 const controller = new AbortController()
@@ -159,7 +159,7 @@ function save(template?: Role) {
     const result = await request<Crew>(url, { method: 'POST', body: JSON.stringify(memberInput(value)), signal })
     if (signal.aborted) return
     saved.value = [result, ...saved.value.filter(item => item.id !== result.id)]
-    selected.value = selectMember(selected.value, result)
+    if (!props.manageOnly) selected.value = selectMember(selected.value, result)
     if (props.selected?.some(item => item.id === result.id)) emit('updated', selectMember(props.selected, result))
     back()
   })
@@ -174,7 +174,8 @@ function save(template?: Role) {
     </header>
     <div ref="body" class="body" :aria-busy="busy" :inert="!!confirm || busy">
       <template v-if="!draft">
-        <p>可选 1 到 {{ maxSelected }} 位成员，按顺序接力。选好后核对任务和工具范围，点「开始协作」才执行。</p>
+        <p v-if="manageOnly">写清每位成员擅长的任务和交付要求。已开启自动分配的组织会从你保存的成员中选人。</p>
+        <p v-else>可选 1 到 {{ maxSelected }} 位成员，按顺序接力。选好后核对任务和工具范围，点「开始协作」才执行。</p>
         <p v-if="!loaded && busy" role="status">正在读取成员…</p>
         <template v-if="loaded">
           <div class="heading">
@@ -188,21 +189,23 @@ function save(template?: Role) {
           <p v-if="!saved.length">你的 AI 成员只对你可见。</p>
           <p v-else-if="!visible.length">没有找到匹配的成员，请更换名称重试。</p>
           <section v-for="item in visible" :key="item.id" class="entry" :class="{ selected: order(item.id) }">
-            <button type="button" class="pick" :aria-label="(order(item.id) ? '取消选择 ' : '选择 ') + item.name"
-              :aria-pressed="!!order(item.id)" :disabled="limit && !order(item.id)" @click="toggle(item)">
-              <span class="marker" aria-hidden="true">{{ order(item.id) || '' }}</span>
+            <button type="button" class="pick" :aria-label="(manageOnly ? '编辑 ' : order(item.id) ? '取消选择 ' : '选择 ') + item.name"
+              :aria-pressed="manageOnly ? undefined : !!order(item.id)" :disabled="limit && !order(item.id)"
+              @click="manageOnly ? edit(item) : toggle(item)">
+              <span v-if="!manageOnly" class="marker" aria-hidden="true">{{ order(item.id) || '' }}</span>
               <span class="summary">
                 <strong>{{ item.name }}</strong>
                 <span class="preview">{{ item.roles[0].instructions }}</span>
               </span>
+              <Pencil v-if="manageOnly" :size="16" aria-hidden="true"/>
             </button>
-            <button type="button" class="icon" :aria-label="'编辑 ' + item.name" title="查看职责或编辑成员" @click="edit(item)">
+            <button v-if="!manageOnly" type="button" class="icon" :aria-label="'编辑 ' + item.name" title="查看职责或编辑成员" @click="edit(item)">
               <Pencil :size="16"/>
             </button>
           </section>
           <template v-if="!full && templates.length && !search">
             <h3 class="ux-section-title">添加常用成员</h3>
-            <p>点一下即可保存并选中，之后可编辑职责。</p>
+            <p>点一下即可保存{{ manageOnly ? '' : '并选中' }}，之后可编辑职责。</p>
             <button v-for="template in templates" :key="template.name" class="entry add" type="button" :disabled="limit"
               :title="template.instructions" :aria-label="'添加 ' + template.name" @click="save(template)">
               <span class="summary"><strong>{{ template.name }}</strong><span>{{ template.summary }}</span></span>
@@ -237,7 +240,11 @@ function save(template?: Role) {
         <p v-else-if="invalid" role="status">{{ invalid }}</p>
         <div v-if="draft" class="actions">
           <button type="button" :disabled="busy" @click="exit('back')">返回</button>
-          <button class="primary" type="button" :disabled="busy || !!invalid || !!stale" @click="save()">{{ busy ? '正在处理…' : '保存并选中' }}</button>
+          <button class="primary" type="button" :disabled="busy || !!invalid || !!stale" @click="save()">{{ busy ? '正在处理…' : manageOnly ? '保存成员' : '保存并选中' }}</button>
+        </div>
+        <div v-else-if="manageOnly" class="actions">
+          <button v-if="!loaded && !busy" type="button" @click="perform(load)">重试</button>
+          <button type="button" class="primary" :disabled="busy" @click="exit('close')">完成</button>
         </div>
         <template v-else>
           <p v-if="selected.length" class="order" role="status">已选 {{ selected.length }} 位 · {{ selected.map(item => item.name).join(' → ') }}</p>

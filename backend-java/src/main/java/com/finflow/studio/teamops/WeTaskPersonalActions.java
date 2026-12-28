@@ -38,9 +38,11 @@ public class WeTaskPersonalActions {
     private final WeTaskQueue identity;
     private final WeTaskCrewSessions crews;
     private final ObjectMapper json;
+    private final WeTaskAutomationGuard guard;
 
     WeTaskPersonalActions(JdbcTemplate db,EnterprisePolicy policy,WeTaskInbox inbox,WeTaskQueue identity,
-                          WeTaskCrewSessions crews,ObjectMapper json) {
+                          WeTaskCrewSessions crews,ObjectMapper json,WeTaskAutomationGuard guard) {
+        this.guard=guard;
         this.db=db;
         this.policy=policy;
         this.inbox=inbox;
@@ -136,11 +138,26 @@ public class WeTaskPersonalActions {
     }
 
     private Status submit(Command c,Copy upload) {
+        return submit(c,upload,null,0);
+    }
+
+    /** Only the scheduler can exercise standing consent, and only for the two progress milestones. */
+    @Transactional
+    public Status progress(String job,long original,WeTaskInbox.Item item,boolean ready) {
+        int progress=Math.max(item.progress()==null?0:item.progress(),ready?80:10);
+        var command=new Command(item.tenantId(),item.projectKey(),item.externalId(),item.version(),"PROGRESS",progress,
+                ready?"AI 成员已生成文稿，等待负责人审核。":"AI 成员已开始处理，成果将由负责人审核。",
+                "auto-"+job+(ready?"-ready":"-start"),true,null,null);
+        return submit(command,null,job,original);
+    }
+
+    private Status submit(Command c,Copy upload,String automation,long original) {
         String actor=actor(c.key());
         confirmed(Boolean.TRUE.equals(c.confirmed()));
         check(c.requestId()!=null && c.requestId().matches("[A-Za-z0-9._:-]{1,100}") && c.version()!=null &&
                 c.version()>0 && c.version()<=WeTaskInbox.MAX_VERSION && c.action()!=null &&
                 WeTaskInbox.ACTIONS.contains(c.action()),"请核对工单操作、版本和请求编号");
+        if (automation==null && c.requestId().startsWith("auto-")) throw denied();
         boolean artifact=c.runId()!=null || c.sessionId()!=null;
         check(!artifact || ("SUBMIT".equals(c.action()) && upload==null && id(c.runId()) && id(c.sessionId())),
                 "请从当前工单选择已核对的 AI 成果");
@@ -163,6 +180,13 @@ public class WeTaskPersonalActions {
         }
         var item=inbox.requireCurrent(tenant,c.projectKey(),c.externalId(),c.version());
         if (!item.actions().contains(c.action())) throw denied();
+        var auto=item.automation();
+        if (automation!=null) guard.requireRunning(automation,item,original);
+        else if (auto!=null && Set.of("ROUTING","QUEUED","RUNNING").contains(auto.state()))
+            throw new IllegalStateException("请先改为手动处理，避免与 AI 重复更新");
+        if (automation==null && auto!=null && "REVIEW".equals(auto.state()) && "SUBMIT".equals(c.action()) &&
+                (!Objects.equals(auto.sessionId(),c.sessionId()) || !Objects.equals(auto.runId(),c.runId())))
+            throw new IllegalStateException("请确认本次 AI 成果，或改为手动处理后另行提交");
         Status last=latest(c.key(),actor);
         if (Set.of("QUEUED","LEASED","UNCERTAIN","VERIFYING").contains(last.state()))
             throw new IllegalStateException("上一条工单操作正在同步或核对，请勿重复提交");
@@ -183,6 +207,14 @@ public class WeTaskPersonalActions {
             """,id,tenant,actor,auth,policy.employeeId(tenant,actor),c.requestId(),fingerprint,c.projectKey(),c.externalId(),
                 c.version(),c.action(),c.progress(),note.isEmpty()?null:note,file==null?null:file.name(),
                 file==null?null:file.mediaType(),file==null?null:file.size(),file==null?null:file.sha256(),time(now),time(now),time(now));
+        if (automation!=null) {
+            db.update("update team_wetask_personal_action set automation_id=? where id=?",automation,id);
+        } else if ("SUBMIT".equals(c.action()) && auto!=null && "REVIEW".equals(auto.state())) {
+            db.update("""
+                    update team_wetask_auto_job set state='SUBMITTING',submission_id=?,updated_at=?,reason='正在核对提交回执'
+                    where tenant_id=? and actor=? and employee_hash=? and project_key=? and external_id=? and state='REVIEW'
+                    """,id,time(now),tenant,actor,guard.employeeHash(tenant),c.projectKey(),c.externalId());
+        }
         if (upload!=null) {
             var parts=new ArrayList<Object[]>();
             for (int start=0;start<file.size();start+=CHUNK)

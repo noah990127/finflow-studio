@@ -133,3 +133,36 @@ create table if not exists team_wetask_personal_part (
     job_id varchar(36) not null references team_wetask_personal_action(id) on delete cascade,
     part_start integer not null, content bytea not null, primary key(job_id,part_start)
 );
+
+-- Opt-in is scoped to one employee, organization, membership and login generation.
+create table if not exists team_wetask_auto_policy (
+    tenant_id varchar(64) not null, actor varchar(64) not null, identity_hash varchar(64) not null,
+    enabled boolean not null, due_at timestamp with time zone not null default current_timestamp,
+    updated_at timestamp with time zone not null default current_timestamp,
+    primary key (tenant_id,actor),
+    foreign key (tenant_id,actor) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists wetask_auto_poll on team_wetask_auto_policy(enabled,due_at);
+
+-- One assignment per employee and original ticket. Progress revisions never create new runs.
+create table if not exists team_wetask_auto_job (
+    id varchar(36) primary key, tenant_id varchar(64) not null, actor varchar(64) not null,
+    employee_hash varchar(64) not null, identity_hash varchar(64) not null,
+    project_key varchar(256) not null, external_id varchar(160) not null,
+    source_version bigint not null, requirements_hash varchar(64) not null,
+    state varchar(16) not null, reason varchar(256) not null default '',
+    member_id varchar(64), member_version integer, member_name varchar(64),
+    session_id varchar(64), run_id varchar(64), submission_id varchar(36),
+    lease_id varchar(36), attempts integer not null default 0,
+    due_at timestamp with time zone not null default current_timestamp,
+    created_at timestamp with time zone not null default current_timestamp,
+    updated_at timestamp with time zone not null default current_timestamp,
+    unique(tenant_id,actor,employee_hash,project_key,external_id),
+    foreign key (tenant_id,actor) references team_wetask_auto_policy(tenant_id,actor) on delete cascade
+);
+create index if not exists wetask_auto_due on team_wetask_auto_job(state,due_at);
+create index if not exists wetask_auto_daily on team_wetask_auto_job(tenant_id,actor,created_at);
+create index if not exists wetask_auto_submission on team_wetask_auto_job(submission_id);
+alter table team_wetask_todo_item add column if not exists requirements_hash varchar(64);
+alter table team_wetask_personal_action add column if not exists automation_id varchar(36);
+create index if not exists wetask_personal_automatic on team_wetask_personal_action(automation_id,operation,state);

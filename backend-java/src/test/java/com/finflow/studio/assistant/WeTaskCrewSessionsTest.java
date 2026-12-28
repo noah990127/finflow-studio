@@ -24,7 +24,10 @@ import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -51,12 +54,14 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
     @Autowired WeTaskInbox inbox;
     @Autowired WeTaskCrewSessions sessions;
     @Autowired WeTaskPersonalActions actions;
+    @Autowired WeTaskAutomationGuard guard;
     @Autowired DeliverableService files;
     @Autowired tools.jackson.databind.json.JsonMapper json;
     @MockitoSpyBean WorkerClient worker;
     private String project;
     private ActorContext.Scope account;
     private Member member;
+    private String claimLease;
 
     @DynamicPropertySource
     static void policy(DynamicPropertyRegistry registry) throws IOException {
@@ -94,7 +99,12 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
                 .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
     }
 
-    @AfterEach void logout() { account.close(); }
+    @AfterEach void logout() {
+        account.close();
+        db.update("delete from team_wetask_personal_action where tenant_id=? and automation_id is not null",ORG);
+        db.update("delete from team_wetask_auto_job where tenant_id=?",ORG);
+        db.update("delete from team_wetask_auto_policy where tenant_id=?",ORG);
+    }
 
     private void refresh(long version,String description) {
         db.update("delete from team_wetask_todo_read where tenant_id=?",ORG);
@@ -118,6 +128,208 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
 
     private String open() { return sessions.open(ORG,project,ID,7,null).sessionId(); }
     private CrewJobs.Request personal() { return new CrewJobs.Request(null,null,null,null,7L); }
+
+    private String queue() {
+        String job=id();
+        claimLease=id();
+        var item=inbox.requireCurrent(ORG,project,ID,7);
+        String identity=guard.identity(ORG);
+        db.update("""
+                insert into team_wetask_auto_policy(tenant_id,actor,identity_hash,enabled,due_at)
+                values(?,'alice',?,true,current_timestamp + interval '1' hour)
+                """,ORG,identity);
+        db.update("""
+                insert into team_wetask_auto_job(id,tenant_id,actor,employee_hash,identity_hash,project_key,
+                    external_id,source_version,member_id,member_version,state,requirements_hash,lease_id,due_at)
+                values(?,?,'alice',?,?,?,?,7,?,?,'QUEUED',?,?,current_timestamp + interval '1' hour)
+                """,job,ORG,guard.employeeHash(ORG),identity,project,ID,member.id(),member.version(),guard.requirements(item),claimLease);
+        return job;
+    }
+
+    private AgentCrewRuns.Run startAutomatic(String job) {
+        return runs.submitAutomatic(job,inbox.requireCurrent(ORG,project,ID,7),catalog.require(member.id(),member.version()),claimLease);
+    }
+
+    private void acknowledgeProgress(String job,String description) {
+        db.update("""
+                insert into team_wetask_personal_action(id,tenant_id,actor,identity_hash,employee_id,request_id,request_hash,
+                    project_key,external_id,source_version,operation,progress,state,remote_version,due_at,created_at,updated_at,automation_id)
+                values(?,?,'alice',?,'E2',?,'test',?,?,7,'PROGRESS',35,'SENT',8,current_timestamp,current_timestamp,current_timestamp,?)
+                """,id(),ORG,guard.identity(ORG),id(),project,ID,job);
+        refresh(8,description);
+    }
+
+    private AgentCrewRuns.Run done(String session,String run) {
+        await().pollInSameThread().atMost(20,TimeUnit.SECONDS).until(()->!"RUNNING".equals(runs.get(session,run).status()));
+        return runs.get(session,run);
+    }
+
+    private void renderDocument() throws IOException {
+        try (var document=new XWPFDocument(); var stream=new ByteArrayOutputStream()) {
+            document.createParagraph().createRun().setText("核对清单");
+            document.write(stream);
+            doReturn(new WorkerClient.DeliverableArtifact(stream.toByteArray(),Map.of()))
+                    .when(worker).generateDeliverableArtifact(eq("docx"),any());
+        }
+    }
+
+    @Test void automaticJobUsesOnePrivateRunAndAcceptsOnlyItsOwnProgressReceipt() throws Exception {
+        String job=queue();
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var prompt=new AtomicReference<String>();
+        doAnswer(i->{
+            prompt.set(i.getArgument(0).toString());
+            entered.countDown();
+            release.await(20,TimeUnit.SECONDS);
+            return Map.of("content","清单待确认");
+        }).when(worker).fixedWorkModelStreaming(any(),any());
+        renderDocument();
+        var run=startAutomatic(job);
+        String session=open();
+        try {
+            assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue();
+            assertThat(db.queryForObject("""
+                    select count(*) from team_wetask_auto_job where id=? and session_id=? and run_id=? and state='RUNNING'
+                    """,Long.class,job,session,run.id())).isEqualTo(1);
+            assertThatThrownBy(()->startAutomatic(job)).isInstanceOf(AccessDeniedException.class);
+            assertThat(runs.recent(session)).hasSize(1);
+            assertThat(prompt.get()).contains("核对回款","[邮箱]").doesNotContain("alice@","WT-18","E2");
+            acknowledgeProgress(job,"核对回款 alice@corp.example");
+        } finally { release.countDown(); }
+        var result=done(session,run.id());
+        assertThat(result.status()).as(result.error()).isEqualTo("SUCCEEDED");
+        assertThat(result.work().automationId()).isEqualTo(job);
+        assertThat(result.work().source()).isNull();
+        assertThat(result.work().batch()).isNull();
+        assertThat(result.work().target()).isNull();
+        assertThat(result.work().report()).isNull();
+        assertThat(result.work().submitted()).isFalse();
+        var manual=new CrewJobs.Request(null,null,null,null,8L);
+        for (String state:List.of("RUNNING","REVIEW","SUBMITTING")) {
+            db.update("update team_wetask_auto_job set state=? where id=?",state,job);
+            assertThatThrownBy(()->submit(session,manual)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(()->runs.delete(session,run.id())).isInstanceOf(IllegalStateException.class);
+            assertThat(sessions.artifact(ORG,project,ID,8,session,run.id()).bytes()).isNotEmpty();
+        }
+        assertThat(db.queryForObject("""
+                select count(*) from team_wetask_personal_action where project_key=? and operation='SUBMIT'
+                """,Long.class,project)).isZero();
+    }
+
+    @Test void aProgressReceiptCannotConcealChangedTaskRequirements() throws Exception {
+        String job=queue();
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        doAnswer(i->{
+            entered.countDown();
+            release.await(20,TimeUnit.SECONDS);
+            return Map.of("content","旧结果");
+        }).when(worker).fixedWorkModelStreaming(any(),any());
+        var run=startAutomatic(job);
+        var session=open();
+        try {
+            assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue();
+            acknowledgeProgress(job,"范围已改变");
+        } finally { release.countDown(); }
+        var stopped=done(session,run.id());
+        assertThat(stopped.status()).isEqualTo("FAILED");
+        assertThat(stopped.work().output()).isNull();
+        assertThatThrownBy(()->runs.submit(session,id(),null,run.id())).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void optingOutFencesAnInFlightReplyAndAManualRetryHasNoAutomaticAuthority() throws Exception {
+        String job=queue();
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        doAnswer(i->{
+            entered.countDown();
+            release.await(20,TimeUnit.SECONDS);
+            return Map.of("content","已失效");
+        }).when(worker).fixedWorkModelStreaming(any(),any());
+        var run=startAutomatic(job);
+        var session=open();
+        try {
+            assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue();
+            db.update("update team_wetask_auto_policy set enabled=false where tenant_id=?",ORG);
+        } finally { release.countDown(); }
+        var stopped=done(session,run.id());
+        assertThat(stopped.status()).isEqualTo("FAILED");
+        assertThat(stopped.outputs()).isEmpty();
+        assertThat(stopped.work().output()).isNull();
+        doReturn(Map.of("content","经本人授权重试")).when(worker).fixedWorkModelStreaming(any(),any());
+        renderDocument();
+        assertThatThrownBy(()->runs.submit(session,id(),null,run.id())).isInstanceOf(IllegalStateException.class);
+        db.update("update team_wetask_auto_job set state='STOPPED' where id=?",job);
+        var retry=runs.submit(session,id(),null,run.id());
+        var manual=done(session,retry.id());
+        assertThat(manual.status()).as(manual.error()).isEqualTo("SUCCEEDED");
+        assertThat(manual.work().automationId()).isNull();
+    }
+
+    @Test void expiredOrReassignedLeaseCannotStartEvenWhenJobStillQueued() {
+        var job=queue();
+        db.update("update team_wetask_auto_job set lease_id=? where id=?",id(),job);
+        assertThatThrownBy(()->startAutomatic(job)).isInstanceOf(AccessDeniedException.class);
+        db.update("update team_wetask_auto_job set lease_id=?,due_at=current_timestamp-interval '1' hour where id=?",claimLease,job);
+        assertThatThrownBy(()->startAutomatic(job)).isInstanceOf(AccessDeniedException.class);
+        assertThat(sessions.lookup(ORG,project,ID,7).sessionId()).isEmpty();
+    }
+
+    @Test void queuedAutomationBlocksManualRunsOnlyForTheSameTicket() throws Exception {
+        var selected=open();
+        String job=queue();
+        for (var state:List.of("QUEUED","ROUTING")) {
+            db.update("update team_wetask_auto_job set state=? where id=?",state,job);
+            assertThatThrownBy(()->submit(selected,personal())).isInstanceOf(IllegalStateException.class);
+        }
+        assertThat(runs.recent(selected)).isEmpty();
+        var other=sessions.open(ORG,project+"b",ID,7,null).sessionId();
+        doReturn(Map.of("content","同号不同项目的独立交付")).when(worker).fixedWorkModelStreaming(any(),any());
+        renderDocument();
+        assertThat(done(other,submit(other,personal())).status()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test void racingDispatchersAndAManualTabStillCreateExactlyOneBillableRun() throws Exception {
+        String session=open();
+        String job=queue();
+        doReturn(Map.of("content","核对完成")).when(worker).fixedWorkModelStreaming(any(),any());
+        renderDocument();
+        var gate=new CyclicBarrier(3);
+        Callable<Boolean> start=()->{
+            try (var ignored=ActorContext.bind("alice")) {
+                gate.await(10,TimeUnit.SECONDS);
+                try { startAutomatic(job); return true; }
+                catch (AccessDeniedException duplicate) { return false; }
+            }
+        };
+        try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            var first=pool.submit(start);
+            var second=pool.submit(start);
+            gate.await(10,TimeUnit.SECONDS);
+            assertThatThrownBy(()->submit(session,personal())).isInstanceOf(IllegalStateException.class);
+            assertThat(List.of(first.get(20,TimeUnit.SECONDS),second.get(20,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        var history=runs.recent(session);
+        assertThat(history).hasSize(1);
+        var winner=done(session,history.getFirst().id());
+        assertThat(winner.status()).as(winner.error()).isEqualTo("SUCCEEDED");
+        assertThat(winner.work().automationId()).isEqualTo(job);
+        verify(worker,times(1)).fixedWorkModelStreaming(any(),any());
+    }
+
+    @Test void automaticAssignmentDoesNotSupersedeAnExistingManualRun() throws Exception {
+        doReturn(Map.of("content","本人已委派")).when(worker).fixedWorkModelStreaming(any(),any());
+        renderDocument();
+        var session=open();
+        var manual=done(session,submit(session,personal()));
+        assertThat(manual.status()).as(manual.error()).isEqualTo("SUCCEEDED");
+        var job=queue();
+        assertThatThrownBy(()->startAutomatic(job)).isInstanceOf(AccessDeniedException.class);
+        assertThat(runs.recent(session)).hasSize(1);
+        assertThat(db.queryForObject("select run_id from team_wetask_auto_job where id=?",String.class,job)).isNull();
+    }
 
     @Test void bothCommandsRequireAnUnambiguousIntegerRevision() {
         String open="{\"tenantId\":\"testorg\",\"projectKey\":\"p\",\"externalId\":\"WT-18\",\"version\":7}";

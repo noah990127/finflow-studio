@@ -48,27 +48,33 @@ public class CrewJobs {
     public record Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
                        String sourceText, String context, Grant report, Receipt receipt, Batch batch,
                        @JsonInclude(JsonInclude.Include.NON_NULL) Long wetaskVersion,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) String wetaskRequirements) {
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String wetaskRequirements,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String automationId) {
         public Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
                     String sourceText, String context) {
-            this(source,target,phase,log,output,submitted,sourceText,context,null,null,null,null,null);
+            this(source,target,phase,log,output,submitted,sourceText,context,null,null,null,null,null,null);
+        }
+        // No Request field for this identifier. Only the scheduler can bind a running job.
+        Work withAutomation(String id) {
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
+                    wetaskVersion,wetaskRequirements,id);
         }
         Work withBatch(Batch saved) {
             if (batch==null || !batch.sources().equals(saved.sources())) throw new IllegalStateException("授权资料已改变");
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements,automationId)
                     .step("已核对资料","已读取 " + saved.inputs().size() + " 份授权资料" +
                             (saved.comparison().isBlank() ? "" : "并核对同名数值列"));
         }
         Work withReceipt(Receipt result) {
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements,automationId)
                     .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
         }
         static Work requested(Request request) {
             return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null,
-                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""),request.wetaskVersion(),null);
+                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""),request.wetaskVersion(),null,null);
         }
         Work withWeTask(String text,String digest) {
-            return new Work(source,null,phase,log,null,false,sourceText,text,null,null,batch,wetaskVersion,digest)
+            return new Work(source,null,phase,log,null,false,sourceText,text,null,null,batch,wetaskVersion,digest,automationId)
                     .step("已核对 WeTask 权限","已核对本人工单要求，生成成果后由本人确认提交");
         }
         Work step(String label, String entry) {
@@ -76,13 +82,13 @@ public class CrewJobs {
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId);
         }
         Work artifact(Output saved) {
-            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements);
+            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId);
         }
         Long targetVersion() { return target == null ? null : target.version(); }
         String handoff() {
@@ -93,11 +99,11 @@ public class CrewJobs {
         }
         Work forReview(String warning) {
             var manual = new Target(target.tenantId(),target.taskId(),target.version(),"REVIEW");
-            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements)
+            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId)
                     .step("成果已保存，等待核对数字",warning);
         }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId)
                     .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
         }
     }

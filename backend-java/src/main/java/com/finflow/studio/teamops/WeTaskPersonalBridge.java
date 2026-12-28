@@ -27,9 +27,11 @@ public class WeTaskPersonalBridge {
     private final WeTaskQueue identity;
 
     private final TeamInbox team;
+    private final WeTaskAutomationGuard guard;
     private record Grant(String actions,String linkedTask) {}
 
-    WeTaskPersonalBridge(JdbcTemplate db,EnterprisePolicy policy,WeTaskQueue identity,TeamInbox team) {
+    WeTaskPersonalBridge(JdbcTemplate db,EnterprisePolicy policy,WeTaskQueue identity,TeamInbox team,WeTaskAutomationGuard guard) {
+        this.guard=guard;
         this.team=team;
         this.db=db;
         this.policy=policy;
@@ -48,14 +50,14 @@ public class WeTaskPersonalBridge {
 
     private record Job(String id,String tenant,String actor,String identity,String employee,String project,String external,
                        long version,String action,String state,Instant due,Instant created,Integer progress,
-                       String note,Attachment file,Long remote) {}
+                       String note,Attachment file,Long remote,String automation) {}
     private static Job job(ResultSet r,int index) throws SQLException {
         var file=r.getString("file_name")==null ? null : new Attachment(r.getString("file_name"),
                 r.getString("media_type"),r.getInt("size_bytes"),r.getString("checksum"));
         return new Job(r.getString("id"),r.getString("tenant_id"),r.getString("actor"),r.getString("identity_hash"),
                 r.getString("employee_id"),r.getString("project_key"),r.getString("external_id"),r.getLong("source_version"),
                 r.getString("operation"),r.getString("state"),TaskQuery.instant(r,"due_at"),TaskQuery.instant(r,"created_at"),
-                r.getObject("progress",Integer.class),r.getString("note"),file,r.getObject("remote_version",Long.class));
+                r.getObject("progress",Integer.class),r.getString("note"),file,r.getObject("remote_version",Long.class),r.getString("automation_id"));
     }
 
     @ModelAttribute
@@ -78,6 +80,8 @@ public class WeTaskPersonalBridge {
     // employee snapshot. The adapter must additionally verify the live upstream user, role and revision.
     private String blocked(Job row,Instant now) {
         if (!current(row)) return "REVOKED";
+        if (row.automation()!=null && (!"PROGRESS".equals(row.action()) || !guard.canDeliver(row.automation(),
+                row.identity(),row.actor(),row.tenant(),row.project(),row.external()))) return "REVOKED";
         var allowed=db.query("""
               select i.permitted_actions,l.task_id from team_wetask_todo_read r
               join team_wetask_todo_item i on i.read_id=r.id and i.batch_id=r.visible_id
@@ -195,6 +199,12 @@ public class WeTaskPersonalBridge {
 
     private void finish(Job row,String state,Long remote,Instant now) {
         purge(row.id());
+        if ("SUBMIT".equals(row.action()) && !"UNCERTAIN".equals(state)) {
+            boolean sent="SENT".equals(state);
+            db.update("""
+                    update team_wetask_auto_job set state=?,reason=?,updated_at=? where submission_id=? and state='SUBMITTING'
+                    """,sent?"SUBMITTED":"REVIEW",sent?"已由本人确认并提交":"提交未完成，请核对最新工单",time(now),row.id());
+        }
         db.update("""
                 update team_wetask_personal_action set state=?,remote_version=?,updated_at=?,due_at=? where id=?
                 """,state,remote,time(now),time(now.plusSeconds("UNCERTAIN".equals(state)?20:0)),row.id());

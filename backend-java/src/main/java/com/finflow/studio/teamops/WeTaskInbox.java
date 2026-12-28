@@ -33,8 +33,10 @@ public class WeTaskInbox {
     private final NamedParameterJdbcTemplate pages;
 
     private final TeamInbox team;
+    private final WeTaskAutomationGuard guard;
 
-    WeTaskInbox(EnterprisePolicy policy,JdbcTemplate db,TeamInbox team) {
+    WeTaskInbox(EnterprisePolicy policy,JdbcTemplate db,TeamInbox team,WeTaskAutomationGuard guard) {
+        this.guard=guard;
         this.team=team;
         this.policy=policy;
         this.db=db;
@@ -43,9 +45,10 @@ public class WeTaskInbox {
 
     public record Item(String tenantId,String tenantName,String externalId,String projectKey,String projectName,
                        String title,String status,String priority,Integer progress,Instant dueAt,String url,
-                       long version,String description,List<String> actions) {}
-    public record Source(String tenantId,String tenantName,String state,Instant asOf) {}
-    public record Page(boolean enabled,long total,List<Item> items,List<Source> sources) {}
+                       long version,String description,List<String> actions,Automation automation) {}
+    public record Automation(String state,String memberName,String reason,String sessionId,String runId) {}
+    public record Source(String tenantId,String tenantName,String state,Instant asOf,boolean automatic,int memberCount) {}
+    public record Page(boolean enabled,long total,List<Item> items,List<Source> sources,long reviews,long allTotal) {}
     public record Claim(String leaseId,String employeeId) {}
     public record Todo(String externalId,String projectKey,String employeeId,String projectName,String title,
                        String status,String priority,Integer progress,Instant dueAt,
@@ -91,7 +94,8 @@ public class WeTaskInbox {
     @PostMapping(value=UI, consumes="application/json")
     @Transactional
     public Page inbox(@RequestBody Map<String,Object> body) {
-        require(Set.of("page","size","refresh","tenantId").containsAll(body.keySet()) &&
+        require(Set.of("page","size","refresh","tenantId","reviewOnly").containsAll(body.keySet()) &&
+                body.getOrDefault("reviewOnly",false) instanceof Boolean &&
                 body.getOrDefault("refresh",false) instanceof Boolean);
         String selected=null;
         if (body.containsKey("tenantId")) {
@@ -103,7 +107,7 @@ public class WeTaskInbox {
         boolean refresh=Boolean.TRUE.equals(body.get("refresh"));
         if (!ActorContext.isBound()) throw denied();
         String actor=ActorContext.current();
-        if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of());
+        if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of(),0,0);
         // Serialize only this employee's tabs. Do not queue work for inactive users or lock an entire tenant.
         if (db.queryForList("select username from user_account where username=? and enabled=true for update",actor).isEmpty())
             throw denied();
@@ -121,6 +125,7 @@ public class WeTaskInbox {
         List<String> visible=new ArrayList<>();
         Set<String> activeTenants=new HashSet<>();
         Instant now=Instant.now();
+        int memberCount=db.queryForObject("select count(*) from assistant_crew where owner_id=?",Integer.class,actor);
         for (var member:members) {
             String tenant=member.tenant();
             if (!policy.workspace(tenant)) continue;
@@ -133,7 +138,7 @@ public class WeTaskInbox {
                 previous=null;
             }
             if (employee==null) {
-                sources.add(new Source(tenant,member.name(),"UNMAPPED",null));
+                sources.add(new Source(tenant,member.name(),"UNMAPPED",null,false,memberCount));
                 continue;
             }
             String state="CHECKING";
@@ -165,28 +170,72 @@ public class WeTaskInbox {
                     }
                 }
             }
-            sources.add(new Source(tenant,member.name(),state,synced));
+            String auth=hash(employee+"\n"+member.version()+"\n"+member.session());
+            sources.add(new Source(tenant,member.name(),state,synced,guard.enabled(tenant,actor,auth),memberCount));
         }
-        if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources);
+        if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources,0,0);
         var args=new HashMap<String,Object>(Map.of("actor",actor,"ids",visible,"size",size,"start",(page-1)*size));
         var filter=VISIBLE.formatted(team.visibleTaskKeys(args,activeTenants));
-        Long total=pages.queryForObject("select count(*) "+filter,args,Long.class);
-        var items=pages.query("""
-                select t.name as tenant_name,r.tenant_id,i.*
-                """+filter+"""
-                 order by i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start
+        var counts=pages.queryForObject("select count(*),count(case when "+REVIEW+" then 1 end) "+filter,args,
+                (r,n)->new long[]{r.getLong(1),r.getLong(2)});
+        boolean only=Boolean.TRUE.equals(body.get("reviewOnly"));
+        if (only) filter+=" and "+REVIEW;
+        var items=pages.query(COLUMNS+filter+" order by case when "+REVIEW+" then 0 else 1 end, "+
+                "i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start",args,this::item);
+        return new Page(true,only?counts[1]:counts[0],items,sources,counts[1],counts[0]);
+    }
+
+    private static final String REVIEW="(j.state='REVIEW' and j.requirements_hash=i.requirements_hash "+
+            "and i.permitted_actions like '%SUBMIT%')";
+    private static final String COLUMNS="""
+            select t.name as tenant_name,r.tenant_id,i.*,j.state as auto_state,j.member_name,j.reason,
+                   j.session_id,j.run_id,j.requirements_hash as original_requirements
+            """;
+
+    // Scan the whole verified snapshot, including items several pages below the employee's viewport.
+    List<Item> candidates(String tenant,int limit) {
+        var actor=ActorContext.current();
+        var args=new HashMap<String,Object>();
+        var ids=db.queryForList("""
+                select id from team_wetask_todo_read where tenant_id=? and username=? and employee_hash=?
+                and state='READY' and visible_id is not null and expires_at>? and synced_at>?
+                """,String.class,tenant,actor,guard.employeeHash(tenant),time(Instant.now()),time(Instant.now().minusSeconds(180)));
+        if (ids.isEmpty()) return List.of();
+        args.put("ids",ids);
+        args.put("maxCount",limit);
+        var filter=VISIBLE.formatted(team.visibleTaskKeys(args,Set.of(tenant)));
+        return pages.query(COLUMNS+filter+"""
+                and j.id is null and i.source_version>0 and coalesce(i.progress,0)<100
+                and i.permitted_actions like '%SUBMIT%' and i.permitted_actions like '%PROGRESS%'
+                and not exists (select 1 from assistant_crew_wetask_session s
+                     join assistant_crew_run x on x.session_id=s.session_id and x.owner_id=s.owner_id
+                     where s.owner_id=r.username and s.employee_hash=r.employee_hash and s.tenant_id=r.tenant_id
+                     and s.project_key=i.project_key and s.external_id=i.external_id)
+                and not exists (select 1 from team_wetask_personal_action a where a.tenant_id=r.tenant_id
+                     and a.actor=r.username and a.project_key=i.project_key and a.external_id=i.external_id
+                     and (a.state in ('QUEUED','LEASED','UNCERTAIN','VERIFYING')
+                         or (a.state='SENT' and a.operation='SUBMIT')))
+                order by i.due_at asc nulls last, i.project_key,i.external_id limit :maxCount
                 """,args,this::item);
-        return new Page(true,total,items,sources);
     }
 
     private Item item(ResultSet r,int index) throws SQLException {
         String tenant=r.getString("tenant_id");
         String external=r.getString("external_id");
         String allowed=r.getString("permitted_actions");
+        String state=r.getString("auto_state");
+        String reason=r.getString("reason");
+        if ("REVIEW".equals(state) && (!Objects.equals(r.getString("original_requirements"),r.getString("requirements_hash"))
+                || !allowed.contains("SUBMIT"))) {
+            state="MANUAL";
+            reason="工单要求或提交权限已改变，请人工核对。";
+        }
+        var automation=state==null ? null : new Automation(state,Objects.toString(r.getString("member_name"),""),
+                reason,r.getString("session_id"),r.getString("run_id"));
         return new Item(tenant,r.getString("tenant_name"),external,r.getString("project_key"),r.getString("project_name"),
                 r.getString("title"),r.getString("status"),r.getString("priority"),r.getObject("progress",Integer.class),
                 instant(r,"due_at"),policy.taskUrl(tenant,external),r.getLong("source_version"),r.getString("description"),
-                allowed.isEmpty()?List.of():List.of(allowed.split(",")));
+                allowed.isEmpty()?List.of():List.of(allowed.split(",")),automation);
     }
 
     /** Resolve from a verified complete snapshot, never from the client's title, permissions or owner. */
@@ -209,7 +258,7 @@ public class WeTaskInbox {
         args.put("key",project);
         args.put("external",external);
         var filter=VISIBLE.formatted(team.visibleTaskKeys(args,Set.of(tenant)));
-        return pages.query("select t.name as tenant_name,r.tenant_id,i.* "+filter+
+        return pages.query(COLUMNS+filter+
                 " and i.project_key=:key and i.external_id=:external",args,this::item)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
     }
@@ -229,6 +278,8 @@ public class WeTaskInbox {
              join team_tenant t on r.tenant_id=t.id
              join team_member m on m.tenant_id=r.tenant_id and m.username=r.username and m.version=r.member_version and m.enabled=true
              join user_account u on u.username=r.username and u.session_version=r.session_version and u.enabled=true
+             left join team_wetask_auto_job j on j.tenant_id=r.tenant_id and j.actor=r.username
+               and j.employee_hash=r.employee_hash and j.project_key=i.project_key and j.external_id=i.external_id
              where r.username=:actor and r.id in (:ids)
                and not exists (select 1 from team_connector_link l join (%s) a
                     on a.tenant_id=l.tenant_id and a.id=l.task_id
@@ -343,11 +394,12 @@ public class WeTaskInbox {
             entries.add(new Object[]{job.id(),job.lease(),item.externalId(),item.projectKey(),text(item.projectName(),160,true),
                     text(item.title(),240,false),text(item.status(),64,false),text(item.priority(),32,true),
                     item.progress(),item.dueAt()==null?null:time(item.dueAt()),item.version()==null?0L:item.version(),
-                    detail(item.description()),String.join(",",actions)});
+                    detail(item.description()),String.join(",",actions),
+                    WeTaskAutomationGuard.requirements(item.title(),item.description())});
         }
         if (!entries.isEmpty()) db.batchUpdate("""
                 insert into team_wetask_todo_item(read_id,batch_id,external_id,project_key,project_name,
-                    title,status,priority,progress,due_at,source_version,description,permitted_actions) values(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    title,status,priority,progress,due_at,source_version,description,permitted_actions,requirements_hash) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,entries);
         if ("PAGE".equals(state)) {
             db.update("""
@@ -359,6 +411,17 @@ public class WeTaskInbox {
                     lease_id=null,lease_until=null,next_page=1 where id=?
                     """,job.lease(),time(now),time(now.plusSeconds(180)),job.id());
             db.update("delete from team_wetask_todo_item where read_id=? and batch_id<>?",job.id(),job.lease());
+            db.update("update team_wetask_auto_policy set due_at=? where tenant_id=? and actor=? and enabled=true",
+                    time(now),tenant,job.actor());
+            // A completed, authoritative read can retire a review. A temporary read failure cannot.
+            // Reassigning the item back must not resurrect a withdrawn review automatically.
+            db.update("""
+                    update team_wetask_auto_job set state='MANUAL',updated_at=?,reason='工单归属、要求或权限已变化，请本人核对。'
+                    where tenant_id=? and actor=? and employee_hash=? and state='REVIEW' and not exists (
+                        select 1 from team_wetask_todo_item i where i.read_id=? and i.batch_id=?
+                        and i.project_key=team_wetask_auto_job.project_key and i.external_id=team_wetask_auto_job.external_id
+                        and i.requirements_hash=team_wetask_auto_job.requirements_hash and i.permitted_actions like '%SUBMIT%')
+                    """,time(now),tenant,job.actor(),job.employeeHash(),job.id(),job.lease());
         }
         return ack;
     }

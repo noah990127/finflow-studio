@@ -59,6 +59,9 @@ public class CrewWorkExecutor {
                     """,(r,n)->jobs.decode(r.getString(1)),session,id,ActorContext.current(),expected,leases.node());
             if (state.isEmpty()) throw new CancellationException("协作状态已变化");
             var current=state.getFirst();
+            // Fence late model replies, checkpoint writes and publication after opt-out, even
+            // when the run outlives the connection that initiated automation.
+            if (current.automationId()!=null) jobs.verify(session,current);
             if (current.source()!=null || current.batch()!=null)
                 files.lockInputs(jobs.project(session),current.source(),current.batch());
             var updated=change.apply(current);
@@ -281,7 +284,7 @@ public class CrewWorkExecutor {
                 }
             } else {
                 commit(session,run.id(),"RUNNING",w->w.step(
-                        w.target()==null?"成果已保存到个人项目":"成果已就绪，等待本人核对",null),true,null,"");
+                        w.target()==null && w.wetaskVersion()==null ? "成果已保存到个人项目" : "成果已就绪，等待本人核对",null),true,null,"");
             }
         }
     }

@@ -1,0 +1,193 @@
+"""Run the real scheduler, Worker, Word rendering and review in a disposable Studio with an isolated WeTask peer."""
+import argparse
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import secrets
+import tempfile
+import time
+from zipfile import ZipFile
+
+support = runpy.run_path(str(Path(__file__).with_name("verify-teamops-enterprise.py")))
+Client = support["Client"]
+inbox = "/api/teamops/my-wetask-inbox"
+
+
+def browser(port, password, args, approve):
+    from playwright.sync_api import sync_playwright, expect
+    web = runpy.run_path(str(Path(__file__).with_name("verify-teamops-handoff.py")))
+    button = web["button"]
+    errors = []
+    with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium) as app:
+        page = web["workbench"](app, f"http://127.0.0.1:{port}", args.dist.resolve(), "alice", password, 1280, errors)
+        with page.expect_response(lambda r:r.url.endswith(inbox)) as loaded:
+            page.goto("/#/")
+        assert loaded.value.ok and loaded.value.json()["enabled"]
+        entry = page.locator(".inbox-entry:visible").or_(button(page.locator(".project-manager-toolbar"), "我的待办"))
+        entry.first.click()
+        mine = page.get_by_role("dialog", name="我的待办", exact=True)
+        feed = mine.get_by_role("region", name="WeTask 待办", exact=True)
+        if approve:
+            expect(feed).to_contain_text("成果待审核")
+            button(feed,"成果待审核 · 1").click()
+            expect(feed).to_contain_text("仅显示待审核成果")
+            button(feed, args.title).click()
+            detail = page.get_by_role("dialog", name="WeTask 工单", exact=True)
+            preview = detail.get_by_role("region", name="审核 AI 成果")
+            expect(preview.get_by_role("link",name="下载 Word")).to_be_visible()
+            page.set_viewport_size({"width":360,"height":820})
+            web["fits"](page)
+            with page.expect_response(lambda r:r.url.endswith(inbox+"/actions")) as response:
+                button(preview,"确认提交到 WeTask").click()
+            assert response.value.ok, response.value.status
+            return response.value.request.post_data_json
+        feed.locator("summary").filter(has_text="AI 自动分配").click()
+        with page.expect_response(lambda r:r.url.endswith(inbox+"/automation")) as response:
+            button(feed,"开启自动分配").click()
+        assert response.value.ok and response.value.json()["ok"]
+        assert not errors, errors
+
+
+def verify(port, tenant, tokens, passwords, args):
+    alice = Client(port).login("alice", passwords[1])
+    admin = Client(port).login("organizer", passwords[0])
+    peer = Client(port,"/internal/teamops/"+tenant+"/wetask/todos",tokens["wetask"])
+    key = dict(tenantId=tenant,projectKey="OTHER",externalId="WT-A")
+    control = dict(tenantId=tenant,enabled=True,confirmed=True)
+    path = inbox+"/automation"
+    alice.call(path,dict(control,confirmed=False),expect=403)
+    alice.call(path,control,expect=409)
+    if args.semantic:
+        args.title="起草新人培训大纲"
+        description="面向新入职同事写一份演讲技巧培训大纲。"
+        specialist="培训撰稿人"
+        another=(specialist,"擅长企业培训资料撰写")
+    else:
+        args.title="复核采购费用"
+        description="请核对采购费用 23 元和 28 元的合计，撰写一份 Word 核查报告。"
+        specialist="采购复核员"
+        another=("翻译员","翻译英文采访稿。")
+    for name, duties in (("采购复核员","核对采购费用、计算金额并撰写核查报告"),another):
+        alice.call("/api/assistant/crews", dict(name=name,version=0,roles=[dict(name=name,instructions=duties)]))
+    assert not alice.call(inbox,{})["sources"][0]["automatic"]
+    version, progress = 1, 0
+
+    def refresh(lease, removed=False):
+        assert lease["employeeId"] == "E2"
+        # A different project has the same external ID. Only the last page has an actionable ticket.
+        other = dict(employeeId="E2",projectKey="EXTRA",externalId="WT-A",title="查阅记录",actions=[],
+                     status="只读",version=8)
+        peer.call("/receipt",dict(leaseId=lease["leaseId"],state="PAGE",verifiedEmployeeId="E2",page=1,items=[other]))
+        ticket = dict(employeeId="E2",projectKey="OTHER",externalId="WT-A",title=args.title,
+                      actions=["PROGRESS","SUBMIT"],status="进行中",progress=progress,version=version,
+                      description=description)
+        peer.call("/receipt",dict(leaseId=lease["leaseId"],state="READY",verifiedEmployeeId="E2",page=2,
+                                  items=[] if removed else [ticket]))
+
+    refresh(peer.call("/claim",{}))
+    assert not peer.call("/actions/claim",{})
+    if args.chromium:
+        browser(port,passwords[1],args,False)
+    else:
+        alice.call(path,control)
+    # Close every browser. No personal page, assistant session API or user refresh drives execution.
+    alice.call(path,control)
+    history = []
+    deadline = time.monotonic()+155
+    while time.monotonic()<deadline:
+        lease = peer.call("/claim",{})
+        if lease:
+            refresh(lease)
+        job = peer.call("/actions/claim",{})
+        if job:
+            assert job["action"]=="PROGRESS" and job["employeeId"]=="E2" and job["projectKey"]=="OTHER"
+            assert job["expectedVersion"]==version and not job["verifyOnly"] and job["externalId"]=="WT-A"
+            assert "attachment" not in job and args.title not in job["note"] and description not in job["note"]
+            progress = job["progress"]
+            history.append(progress)
+            assert history == [10,80][:len(history)], history
+            print("PASS automatic progress",progress,flush=True)
+            version += 1
+            for _ in range(2):
+                peer.call("/actions/receipt", dict(leaseId=job["leaseId"],outcome="SENT",
+                          verifiedEmployeeId="E2",projectKey="OTHER",externalId="WT-A",remoteVersion=version))
+        if version==3 and lease and not job:
+            break
+        time.sleep(.35)
+    if history!=[10,80]:
+        print("Last status",[(i.get("automation") or {}).get("state") for i in alice.call(inbox,{})["items"]])
+        raise AssertionError(history)
+    for _ in range(40):
+        snapshot=alice.call(inbox,{"reviewOnly":True})
+        if snapshot["reviews"]==1:
+            break
+        time.sleep(.4)
+    assert snapshot["reviews"]==snapshot["total"]==1 and snapshot["allTotal"]==2
+    review=snapshot["items"][0]["automation"]
+    assert review["memberName"]==specialist and review["state"]=="REVIEW"
+    runs="/api/assistant/sessions/"+review["sessionId"]+"/crew-runs"
+    assert len(alice.call(runs))==1
+    admin.call(runs,expect=403)
+    assert not peer.call("/actions/claim",{})
+    print("PASS closed browser, automatic specialist selection, one private run, human review required",flush=True)
+    alice.call(path,dict(control,enabled=False))
+    assert alice.call(inbox,{})["reviews"]==1
+    if args.chromium:
+        command=browser(port,passwords[1],args,True)
+    else:
+        command=dict(key,version=version,confirmed=True,action="SUBMIT",requestId=secrets.token_hex(14),
+                     runId=review["runId"],sessionId=review["sessionId"])
+        alice.call(inbox+"/actions",command)
+    assert command["runId"]==review["runId"] and command["sessionId"]==review["sessionId"]
+    alice.call(inbox+"/actions",command)
+    job=peer.call("/actions/claim",{})
+    assert job["action"]=="SUBMIT" and job["externalId"]=="WT-A" and job["expectedVersion"]==3
+    data=b""
+    while len(data)<job["attachment"]["size"]:
+        part=peer.call("/actions/file",dict(leaseId=job["leaseId"],offset=len(data)))
+        data+=base64.b64decode(part["content"],validate=True)
+    assert hashlib.sha256(data).hexdigest()==job["attachment"]["sha256"]
+    with ZipFile(io.BytesIO(data)) as file:
+        assert file.read("word/document.xml")
+    peer.call("/actions/receipt",dict(leaseId=job["leaseId"],outcome="SENT",verifiedEmployeeId="E2",
+                                      projectKey="OTHER",externalId="WT-A",remoteVersion=4))
+    refresh(peer.call("/claim",{}),True)
+    assert alice.call(inbox,{})["reviews"]==0 and not peer.call("/actions/claim",{})
+    assert admin.call("/api/teamops/"+tenant+"/tasks")["total"]==0
+    print("PASS pause preserves review, pinned Word delivery, no duplicate or team record")
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--java",default="java")
+    parser.add_argument("--jar",type=Path,default=support["DEFAULT_JAR"])
+    parser.add_argument("--worker-port",type=int,required=True)
+    parser.add_argument("--model-port",type=int,required=True)
+    parser.add_argument("--chromium")
+    parser.add_argument("--semantic",action="store_true",help="Route a writing assignment through the configured model")
+    parser.add_argument("--dist",type=Path,default=Path(__file__).resolve().parents[1]/"frontend/dist")
+    args=parser.parse_args()
+    if not __debug__:
+        parser.error("Do not run with -O")
+    with tempfile.TemporaryDirectory(prefix="wetask-auto-") as directory:
+        folder=Path(directory)
+        (folder/"application.properties").write_text(f"finflow.crew.model-base-url=http://127.0.0.1:{args.model_port}/v1\n"
+                                                      "finflow.teamops.scan-start-ms=500\n")
+        passwords=[secrets.token_urlsafe(28) for _ in range(2)]
+        backend=(args.java,args.jar.resolve(),folder,passwords[0])
+        with support["backend"](*backend) as port:
+            tenant,project=support["bootstrap"](port,*passwords)
+        tokens={p:secrets.token_hex(32) for p in support["PROVIDERS"]}
+        policy=support["write_policy"](folder,tenant,project,tokens)
+        config=json.loads(policy.read_text())
+        config["tenants"][tenant].update(wetaskWorkspace=True)
+        policy.write_text(json.dumps(config))
+        with support["backend"](*backend,policy,worker_port=args.worker_port) as port:
+            verify(port,tenant,tokens,passwords,args)
+
+
+if __name__=="__main__":
+    main()

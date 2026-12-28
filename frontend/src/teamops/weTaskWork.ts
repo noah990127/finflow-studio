@@ -1,5 +1,6 @@
 import type { WeTaskItem } from './weTaskInbox'
 import type { CrewRun } from '../domain/agentCrewRun'
+import { finalOutput } from '../domain/agentCrewRun.ts'
 
 export const workActions = {
   CLAIM: '认领', PROGRESS: '更新进度', SUBMIT: '提交成果', BLOCK: '反馈阻塞', RESUME: '恢复处理',
@@ -85,6 +86,24 @@ export function selectedArtifact(sessionId: string, run: CrewRun): WorkArtifact 
   const output = run.work?.output
   if (!sessionId || !run.id || run.status !== 'SUCCEEDED' || !output || run.work?.target || !run.work?.wetaskVersion) return
   return { sessionId, runId: run.id, name: output.name, version: output.version }
+}
+
+// Pin the exact review supplied by the inbox. A later manual run in the same session
+// must never replace the version currently on screen.
+export function automaticReview(item: WeTaskItem, run: CrewRun) {
+  const auto = item.automation
+  if (auto?.state !== 'REVIEW' || !auto.sessionId || !auto.runId || run.id !== auto.runId ||
+      !workVersion(item) || !run.work?.wetaskVersion || run.work.wetaskVersion > item.version ||
+      run.work.submitted || run.work.report || run.work.source || run.work.sources?.length) return
+  const file = selectedArtifact(auto.sessionId, run)
+  const text = finalOutput(run)
+  if (!file || !file.name || !Number.isSafeInteger(file.version) || file.version < 1 || !text) return
+  return { text, file }
+}
+
+export function takeOverCommand(item: WeTaskItem) {
+  if (!workVersion(item) || !item.automation || !['ROUTING', 'QUEUED', 'RUNNING', 'REVIEW'].includes(item.automation.state)) return
+  return { ...workIdentity(item), version: item.version, confirmed: true }
 }
 
 // Bind the edit to what was shown. Never include the private model context,

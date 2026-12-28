@@ -5,6 +5,7 @@ import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.deliverable.DeliverableService;
 import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.teamops.TeamCrewTasks;
+import com.finflow.studio.teamops.WeTaskAutomationGuard;
 import com.finflow.studio.teamops.WeTaskInbox;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * A private conversation is bound to one employee's external item, never to a team task.
@@ -38,13 +40,16 @@ public class WeTaskCrewSessions {
     private final JdbcTemplate db;
     private final JsonMapper json;
     private final WeTaskInbox inbox;
+    private final WeTaskAutomationGuard guard;
     private final AssistantService assistant;
     private final ProjectService projects;
     private final TeamCrewTasks tasks;
     private final DeliverableService files;
 
     public WeTaskCrewSessions(JdbcTemplate db,JsonMapper json,WeTaskInbox inbox,AssistantService assistant,
-                              ProjectService projects,TeamCrewTasks tasks,DeliverableService files) {
+                              ProjectService projects,TeamCrewTasks tasks,DeliverableService files,
+                              WeTaskAutomationGuard guard) {
+        this.guard=guard;
         this.db=db;
         this.json=json;
         this.inbox=inbox;
@@ -115,6 +120,40 @@ public class WeTaskCrewSessions {
         return new Session(session,project.name(),null);
     }
 
+    // Keep the private result and the pending review stable across every tab. Reads and
+    // cancellation are still available. The caller holds the same employee lock as enrollment.
+    void requireManual(String session) {
+        var link=binding(session);
+        if (link==null) return;
+        var current=inbox.requireCurrent(link.tenant(),link.key(),link.external()).automation();
+        if (current!=null && Set.of("ROUTING","QUEUED","RUNNING","REVIEW","SUBMITTING").contains(current.state()))
+            throw new IllegalStateException("工单正在自动处理或等待审核，请先切换为手动处理");
+    }
+
+    // Called by AgentCrewRuns inside the employee's locked submission transaction. Include
+    // inactive sessions: deleting a private project must not silently authorize a paid rerun.
+    String beginAutomatic(String id,WeTaskInbox.Item item,AgentCrewCatalog.Crew member,String lease) {
+        var current=inbox.requireCurrent(item.tenantId(),item.projectKey(),item.externalId(),item.version());
+        guard.requireStart(id,current,member);
+        // requireStart holds the job row. A timed-out dispatcher must not beat its successor.
+        if (db.queryForList("select 1 from team_wetask_auto_job where id=? and lease_id=? and due_at>?",
+                id,lease,java.sql.Timestamp.from(Instant.now())).isEmpty()) throw denied();
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from assistant_crew_wetask_session c
+                    join assistant_crew_run r on r.session_id=c.session_id and r.owner_id=c.owner_id
+                    where c.owner_id=? and c.employee_hash=? and c.tenant_id=? and c.project_key=? and c.external_id=?)
+                """,Boolean.class,actor(),employeeHash(item.tenantId()),item.tenantId(),item.projectKey(),item.externalId())))
+            throw new AccessDeniedException("这张工单已有 AI 协作记录，请本人决定是否继续");
+        return open(item.tenantId(),item.projectKey(),item.externalId(),item.version(),null).sessionId();
+    }
+
+    void linkAutomatic(String id,String session,String run) {
+        if (db.update("""
+                update team_wetask_auto_job set state='RUNNING',session_id=?,run_id=?,updated_at=current_timestamp
+                where id=? and actor=? and state='QUEUED'
+                """,session,run,id,actor())!=1) throw denied();
+    }
+
     private Binding binding(String session) {
         return db.query("""
                 select c.tenant_id,c.project_key,c.external_id,c.project_id,
@@ -139,7 +178,8 @@ public class WeTaskCrewSessions {
     }
 
     // A later progress-only update should not prevent a human from submitting a reviewed artifact.
-    // If the task itself changed, a fresh run is required. Never carry an unfinished run across revisions.
+    // If the task itself changed, a fresh run is required. Only an automation job's own
+    // acknowledged progress may advance its execution revision.
     private String requirements(WeTaskInbox.Item item) {
         return HashSupport.sha256(json.writeValueAsString(List.of(item.title(),Objects.toString(item.description(),""))));
     }
@@ -147,7 +187,11 @@ public class WeTaskCrewSessions {
     private WeTaskInbox.Item current(Binding link,CrewJobs.Work work) {
         if (link==null || work==null || work.wetaskVersion()==null || work.target()!=null || work.report()!=null)
             throw denied();
-        return inbox.requireCurrent(link.tenant(),link.key(),link.external(),work.wetaskVersion());
+        if (work.automationId()==null)
+            return inbox.requireCurrent(link.tenant(),link.key(),link.external(),work.wetaskVersion());
+        var item=inbox.requireCurrent(link.tenant(),link.key(),link.external());
+        guard.requireRunning(work.automationId(),item,work.wetaskVersion());
+        return item;
     }
 
     CrewJobs.Work prepare(String session,CrewJobs.Work work) {

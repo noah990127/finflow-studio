@@ -47,7 +47,9 @@ def browser_submit(port, password, session, chromium, dist, claim):
     errors = []
     with sync_playwright() as pw, pw.chromium.launch(executable_path=chromium) as browser:
         page = web["workbench"](browser, f"http://127.0.0.1:{port}", dist, "alice", password, 1280, errors)
-        page.goto("/#/")
+        with page.expect_response(lambda r:r.url.endswith(inbox)) as loaded:
+            page.goto("/#/")
+        assert loaded.value.ok and loaded.value.json()["enabled"]
         button(page,"我的待办").first.click()
         mine = page.get_by_role("dialog",name="我的待办",exact=True)
         feed = mine.get_by_role("region",name="WeTask 待办",exact=True)

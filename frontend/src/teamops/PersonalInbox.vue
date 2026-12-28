@@ -40,7 +40,8 @@ const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
 const showDecisions = computed(() => decisionTotal.value > 0 && filter.value !== 'AI_ATTENTION')
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
 const pending = computed(() => taskTotal.value + decisionTotal.value)
-const { data: weTask, failed: weTaskFailed, page: weTaskPage, loading: weTaskLoading, load: loadWeTask } = usePersonalWeTask()
+const { data: weTask, failed: weTaskFailed, page: weTaskPage, reviewOnly, loading: weTaskLoading,
+  load: loadWeTask } = usePersonalWeTask(undefined, () => open.value)
 watch([result, issue, weTask, weTaskFailed], () => {
   if (open.value && !result.value && !issue.value) return
   const badge = inboxBadge(result.value, !!issue.value, weTask.value, weTaskFailed.value)
@@ -130,7 +131,7 @@ function show() {
   filter.value = 'ALL'
   result.value = undefined
   changePage(1)
-  void loadWeTask(1)
+  void loadWeTask(1, false, false)
 }
 function dismiss() {
   ++selection
@@ -210,6 +211,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
     <div class="inbox ux-surface">
       <WeTaskInbox v-if="open && (weTask?.enabled || weTaskFailed || weTaskLoading)" :project-id="projectId" :data="weTask" :page="weTaskPage"
         :loading="weTaskLoading" :failed="weTaskFailed" :compact="!result || !!pending"
+        :review-only="reviewOnly" @filter="loadWeTask(1, false, $event)" @recheck="loadWeTask()"
         @change="loadWeTask($event)" @refresh="loadWeTask(1, true)" @reload="loadWeTask(weTaskPage, true)"/>
       <header>
         <span>{{ issue ? '团队待办同步中断' : result ? (weTask?.enabled ? '团队任务 ' : '任务 ') + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>

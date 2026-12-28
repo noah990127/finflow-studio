@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { allowedWork, workKey, workCommand, workFeedback, workLocked, selectedArtifact,
+import { allowedWork, automaticReview, takeOverCommand, workKey, workCommand, workFeedback, workLocked, selectedArtifact,
   pendingWorkRequest, pendingWork, workBody, workFileIssue } from '../src/teamops/weTaskWork.ts'
 import { prepareCrewRun } from '../src/domain/agentCrewRun.ts'
 
@@ -9,6 +9,33 @@ const item = { ...identity, title: '个人任务', description: '仅本人可见
 const progress = { version: 8, action: 'PROGRESS', progress: 0, note: ' 已核对 ' }
 const submit = { version: 8, action: 'SUBMIT', note: '' }
 const artifact = { sessionId: 'personal', runId: 'run', version: 2, name: 'result.docx' }
+
+test('taking over stops only the displayed automation before submission and sends no AI data', () => {
+  for (const state of ['ROUTING', 'QUEUED', 'RUNNING', 'REVIEW']) {
+    const automation = { state, memberName: '私人助手', runId: 'r' }
+    assert.deepEqual(takeOverCommand({ ...item, automation }), { ...identity, version: 8, confirmed: true })
+    assert.equal(takeOverCommand({ ...item, version: 0, automation }), undefined)
+  }
+  for (const state of ['MANUAL', 'STOPPED', 'SUBMITTING', 'SUBMITTED', 'UNKNOWN'])
+    assert.equal(takeOverCommand({ ...item, automation: { state } }), undefined)
+})
+
+test('a one-click approval pins the exact auto run and complete Word output, never the latest manual run', () => {
+  const automation = { state: 'REVIEW', sessionId: 'personal', runId: 'run', reason: '选择原因' }
+  const current = { ...item, automation }
+  const run = { id: 'run', status: 'SUCCEEDED', completed: 1, total: 1, outputs: ['敏感正文'], crew: { roles: [{}] },
+    work: { wetaskVersion: 7, output: { name: 'result.docx', version: 2 } } }
+  const review = automaticReview(current, run)
+  assert.deepEqual(review, { file: artifact, text: '敏感正文' })
+  assert.deepEqual(workCommand(current, { ...submit, artifact: review.file }),
+    { ...identity, version: 8, action: 'SUBMIT', confirmed: true, sessionId: 'personal', runId: 'run' })
+  for (const changed of [{ state: 'SUBMITTING' }, { runId: 'other' }, { sessionId: '' }])
+    assert.equal(automaticReview({ ...current, automation: { ...automation, ...changed } }, run), undefined)
+  for (const changed of [{ wetaskVersion: 9 }, { target: {} }, { report: {} }, { source: {} }, { submitted: true }, { output: null }])
+    assert.equal(automaticReview(current, { ...run, work: { ...run.work, ...changed } }), undefined)
+  for (const changed of [{ status: 'RUNNING' }, { outputs: [] }, { completed: 0 }, { id: 'manual' }])
+    assert.equal(automaticReview(current, { ...run, ...changed }), undefined)
+})
 
 test('only the active project, stable version and permitted actions can be used', () => {
   assert.notEqual(workKey(item), workKey({ ...item, tenantId: 'B' }))

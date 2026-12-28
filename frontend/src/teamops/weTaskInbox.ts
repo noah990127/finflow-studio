@@ -1,13 +1,22 @@
 import { ref, shallowRef } from 'vue'
 import { inboxHint, type InboxPage } from './personal.ts'
 
-type Source = {
+export type WeTaskSource = {
   tenantId: string
   tenantName: string
   state: 'CHECKING' | 'READY' | 'LOGIN_REQUIRED' | 'MISMATCH' | 'UNAVAILABLE' | 'UNMAPPED'
   asOf: string | null
+  automatic?: boolean
+  memberCount?: number
 }
-export type WeTaskItem = Pick<Source, 'tenantId' | 'tenantName'> & {
+export type WeTaskAutomation = {
+  state: 'ROUTING' | 'QUEUED' | 'RUNNING' | 'REVIEW' | 'MANUAL' | 'STOPPED' | 'SUBMITTING' | 'SUBMITTED'
+  memberName: string
+  reason: string
+  sessionId?: string
+  runId?: string
+}
+export type WeTaskItem = Pick<WeTaskSource, 'tenantId' | 'tenantName'> & {
   externalId: string
   projectKey: string
   projectName: string
@@ -20,9 +29,13 @@ export type WeTaskItem = Pick<Source, 'tenantId' | 'tenantName'> & {
   description?: string
   version: number
   actions?: string[]
+  automation?: WeTaskAutomation
 }
-export type WeTaskInboxPage = { enabled: boolean; total: number; items: WeTaskItem[]; sources: Source[] }
-type Read = (params: { page: number; size: number; refresh: boolean }) => Promise<WeTaskInboxPage>
+export type WeTaskInboxPage = {
+  enabled: boolean; total: number; items: WeTaskItem[]; sources: WeTaskSource[]
+  reviews?: number; allTotal?: number
+}
+type Read = (params: { page: number; size: number; refresh: boolean; reviewOnly?: true }) => Promise<WeTaskInboxPage>
 export const weTaskPageSize = 20
 
 export function weTaskHref(value: string) {
@@ -32,7 +45,7 @@ export function weTaskHref(value: string) {
   } catch { /* A missing or invalid link still allows copying the number. */ }
 }
 
-export function sourceIssue(state: Source['state']) {
+export function sourceIssue(state: WeTaskSource['state']) {
   switch (state) {
     case 'READY': case 'CHECKING': return ''
     case 'LOGIN_REQUIRED': return '请重新登录本人 WeTask 账号后重试。'
@@ -46,10 +59,11 @@ export function sourceIssue(state: Source['state']) {
 // Only expose the combined count and a short category outside the private drawer.
 export function inboxBadge(team: InboxPage | undefined, teamFailed: boolean, remote: WeTaskInboxPage | undefined, remoteFailed: boolean) {
   const enabled = !!remote?.enabled || remoteFailed
-  const extra = remote?.enabled ? remote.total : 0
+  const extra = remote?.enabled ? remote.allTotal ?? remote.total : 0
   const total = (teamFailed ? 0 : (team?.counts.ALL ?? 0) + (team?.decisions?.total ?? 0)) + extra
   const hint = teamFailed ? '团队待办待重试'
     : remoteFailed || remote?.sources.some(s => sourceIssue(s.state)) ? 'WeTask 待重试'
+      : remote?.enabled && remote.reviews ? 'AI 成果待审核 ' + remote.reviews + ' 项'
       : (team && inboxHint(team)) || (extra ? 'WeTask ' + extra + ' 项'
         : remote?.sources.some(s => s.state === 'CHECKING') ? 'WeTask 同步中' : '')
   return { count: teamFailed && !total ? null : total, hint, enabled }
@@ -57,9 +71,10 @@ export function inboxBadge(team: InboxPage | undefined, teamFailed: boolean, rem
 
 // The team revision token does not cover personal WeTask changes. Read independently,
 // suspending the timer and invalidating pending responses on hide or account change.
-export function useWeTaskInbox(read: Read) {
+export function useWeTaskInbox(read: Read, visible: () => boolean = () => true) {
   const data = shallowRef<WeTaskInboxPage>()
   const page = ref(1)
+  const reviewOnly = ref(false)
   const loading = ref(false)
   const failed = ref(false)
   let timer: ReturnType<typeof setTimeout>
@@ -76,19 +91,21 @@ export function useWeTaskInbox(read: Read) {
     data.value = undefined
     failed.value = false
     page.value = 1
+    reviewOnly.value = false
   }
 
-  async function load(next = page.value, refresh = false) {
+  async function load(next = page.value, refresh = false, only = reviewOnly.value) {
     if (data.value?.enabled === false) return
     clearTimeout(timer)
     const token = ++epoch
     loading.value = true
     try {
-      const result = await read({ page: next, size: weTaskPageSize, refresh })
+      const result = await read({ page: next, size: weTaskPageSize, refresh, ...(only && { reviewOnly: true as const }) })
       if (epoch !== token) return
       const last = Math.max(1, Math.ceil(result.total / weTaskPageSize))
-      if (result.enabled && next > last) return load(last)
+      if (result.enabled && next > last) return load(last, false, only)
       page.value = next
+      reviewOnly.value = only
       data.value = result
       failed.value = false
     } catch (error) {
@@ -101,11 +118,34 @@ export function useWeTaskInbox(read: Read) {
         loading.value = false
         if (failed.value || data.value?.enabled) {
           const checking = data.value?.sources.some(s => s.state === 'CHECKING')
-          timer = setTimeout(() => load(), checking ? 2000 : 60_000)
+          // Keep background badge traffic low. Read the in-flight milestones from Studio's
+          // snapshot while the user is looking at the feed, without forcing upstream reads.
+          const busy = visible() && data.value?.items.some(item => automationBusy(item.automation))
+          const enabled = visible() && data.value?.sources.some(s => s.automatic)
+          timer = setTimeout(() => load(), checking ? 2000 : busy ? 5000 : enabled ? 15_000 : 60_000)
         }
       }
     }
   }
 
-  return { data, page, loading, failed, load, pause, reset }
+  return { data, page, reviewOnly, loading, failed, load, pause, reset }
+}
+
+export function automationBusy(auto?: WeTaskAutomation) {
+  return !!auto && ['ROUTING', 'QUEUED', 'RUNNING', 'SUBMITTING'].includes(auto.state)
+}
+
+export function automationLabel(auto: WeTaskAutomation) {
+  const state = {
+    ROUTING: '正在匹配 AI 成员', QUEUED: '等待执行', RUNNING: '正在执行', REVIEW: '成果待审核',
+    MANUAL: '需手动处理', STOPPED: '已转手动', SUBMITTING: '正在提交成果', SUBMITTED: '成果已同步',
+  }[auto.state]
+  return [auto.memberName, state].filter(Boolean).join(' · ')
+}
+
+export function automationChoice(source: WeTaskSource) {
+  if (!source.tenantId || typeof source.automatic !== 'boolean') return
+  // Pausing must remain available after a member is deleted or the provider disconnects.
+  if (!source.automatic && (!source.memberCount || source.memberCount < 1 || sourceIssue(source.state))) return
+  return { tenantId: source.tenantId, enabled: !source.automatic, confirmed: true }
 }

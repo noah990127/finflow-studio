@@ -6,12 +6,15 @@ import com.finflow.studio.assistant.AgentCrewRunController.Member;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.RateLimitException;
+import com.finflow.studio.teamops.WeTaskInbox;
 import com.finflow.studio.worker.WorkerClient;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -31,7 +34,8 @@ public class AgentCrewRuns {
     public record Run(String id, String name, String title, String status, int completed, int total,
                       Instant createdAt, Crew crew, String input, List<String> outputs, String error,
                       CrewJobs.Work work) {}
-    private record Submission(Run run, boolean created) {}
+    private record Submission(String session, Run run, boolean created) {}
+    private record Automatic(String id, WeTaskInbox.Item item, Crew member, String lease) {}
     private final AgentCrewCatalog catalog;
     private final WorkerClient worker;
     private final CrewLeases leases;
@@ -39,6 +43,7 @@ public class AgentCrewRuns {
     private final JsonMapper json;
     private final TransactionTemplate tx;
     private final CrewJobs jobs;
+    private final WeTaskCrewSessions wetask;
     private final CrewWorkExecutor executor;
     private final String endpoint;
     private final WorkspaceAgentRuntime runtime;
@@ -46,7 +51,8 @@ public class AgentCrewRuns {
 
     public AgentCrewRuns(AgentCrewCatalog catalog, WorkerClient worker, CrewLeases leases,
                          JdbcTemplate db, JsonMapper json, TransactionTemplate tx, CrewJobs jobs, CrewWorkExecutor executor, WorkspaceAgentRuntime runtime,
-                         @Value("${finflow.crew.model-base-url:}") String configured) {
+                         WeTaskCrewSessions wetask, @Value("${finflow.crew.model-base-url:}") String configured) {
+        this.wetask = wetask;
         this.runtime = runtime;
         this.jobs = jobs;
         this.executor = executor;
@@ -114,9 +120,28 @@ public class AgentCrewRuns {
     }
 
     public Run submit(String session, String requestId, Start start, String priorId) {
+        return submit(session,requestId,start,priorId,null);
+    }
+
+    /** No outer transaction: the worker must not receive data before the job and run commit together. */
+    @Transactional(propagation=Propagation.NEVER)
+    public Run submitAutomatic(String jobId, WeTaskInbox.Item item, Crew member, String lease) {
+        if (!ActorContext.isBound() || jobId==null || jobId.isBlank() || item==null || member==null || lease==null)
+            throw new AccessDeniedException("请核对自动委派授权");
+        String key="wetask_"+jobId;
+        var work=new CrewJobs.Request(null,null,null,null,item.version());
+        // The live, minimized ticket is read separately in WeTaskCrewSessions.prepare.
+        // Never treat external text as a user prompt, tool request or permission grant.
+        String goal="请完成本人工单要求的文稿，生成供本人审核的 Word 正文。\n"
+                + "仅使用授权工单中提供的事实。标出仍需本人核实的信息，不得虚构操作或声称已提交。";
+        var start=new Start(List.of(new Member(member.id(),member.version())),goal,key,work);
+        return submit(null,key,start,null,new Automatic(jobId,item,member,lease));
+    }
+
+    private Run submit(String selectedSession, String requestId, Start start, String priorId, Automatic automatic) {
         if (requestId == null || !requestId.matches("[A-Za-z0-9_-]{8,64}"))
             throw new IllegalArgumentException("请提供有效的请求编号");
-        var actor = owner(session);
+        var actor = automatic==null ? owner(selectedSession) : ActorContext.current();
         String hash = HashSupport.sha256(start == null ? "retry/" + priorId : json.writeValueAsString(start));
         // Probe before locking a user row. A replay can still return its existing result during an outage.
         boolean modelAvailable = runtime.textAvailable(endpoint);
@@ -124,14 +149,17 @@ public class AgentCrewRuns {
             // Serialize submissions and template edits per account, even for two tabs using the same request id.
             if (db.queryForList("select username from user_account where username=? and enabled=true for update",
                     String.class, actor).isEmpty()) throw new AccessDeniedException("账号不可用");
+            String session=automatic==null ? selectedSession :
+                    wetask.beginAutomatic(automatic.id(),automatic.item(),automatic.member(),automatic.lease());
             var previous = db.queryForList("""
                     select id,request_hash from assistant_crew_run where session_id=? and owner_id=? and request_id=?
                     """,session,actor,requestId);
             if (!previous.isEmpty()) {
                 if (!hash.equals(previous.getFirst().get("request_hash")))
                     throw new IllegalStateException("这次请求的内容已改变，请重新提交");
-                return new Submission(get(session, (String) previous.getFirst().get("id")), false);
+                return new Submission(session,get(session, (String) previous.getFirst().get("id")), false);
             }
+            if (automatic==null) wetask.requireManual(session);
             if (!modelAvailable) throw new IllegalStateException("工作台模型暂不可用，请管理员检查工作服务");
             if (Boolean.TRUE.equals(db.queryForObject("""
                     select exists(select 1 from assistant_crew_run where session_id=? and owner_id=? and status='RUNNING')
@@ -147,6 +175,8 @@ public class AgentCrewRuns {
                         "select members_json from assistant_crew_run where id=? and owner_id=? and session_id=?",
                         String.class, priorId, actor, session), Member[].class));
                 work = prior.work();
+                // A user retry is a new manual run. It needs the original exact ticket revision.
+                if (work!=null && work.automationId()!=null) work=work.withAutomation(null);
                 outputs = prior.outputs();
                 input = prior.input();
             } else {
@@ -158,6 +188,7 @@ public class AgentCrewRuns {
                 outputs = List.of();
             }
             work=jobs.prepare(session,work);
+            if (automatic!=null) work=work.withAutomation(automatic.id());
             if (members == null || members.isEmpty() || members.size() > 5)
                 throw new IllegalArgumentException("请选择 1 至 5 位 AI 成员");
             var ids = new HashSet<String>();
@@ -188,9 +219,10 @@ public class AgentCrewRuns {
                     """ + CrewLeases.DEADLINE + ")", id,session,actor,requestId,hash,crew.name(),title,json.writeValueAsString(members),json.writeValueAsString(crew),input,
                     json.writeValueAsString(outputs),outputs.size(),crew.roles().size(),work==null ? null : json.writeValueAsString(work),
                     work==null ? null : work.targetVersion(),work==null ? null : work.handoff(),leases.node());
-            return new Submission(get(session,id), true);
+            if (automatic!=null) wetask.linkAutomatic(automatic.id(),session,id);
+            return new Submission(session,get(session,id), true);
         }));
-        if (submission.created()) dispatch(session, actor, submission.run());
+        if (submission.created()) dispatch(submission.session(), actor, submission.run());
         return submission.run();
     }
 
@@ -351,8 +383,14 @@ public class AgentCrewRuns {
     }
 
     public void delete(String session, String id) {
-        if (db.update("delete from assistant_crew_run where id=? and session_id=? and owner_id=? and status<>'RUNNING'",
-                id,session,owner(session)) != 1)
-            throw new IllegalStateException("请先停止协作或刷新记录");
+        var actor=owner(session);
+        tx.executeWithoutResult(status -> {
+            if (db.queryForList("select username from user_account where username=? and enabled=true for update",
+                    String.class,actor).isEmpty()) throw new AccessDeniedException("账号不可用");
+            wetask.requireManual(session);
+            if (db.update("delete from assistant_crew_run where id=? and session_id=? and owner_id=? and status<>'RUNNING'",
+                    id,session,actor) != 1)
+                throw new IllegalStateException("请先停止协作或刷新记录");
+        });
     }
 }

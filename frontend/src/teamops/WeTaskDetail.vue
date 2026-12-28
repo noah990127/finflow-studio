@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ExternalLink, Paperclip, RefreshCw, X } from 'lucide-vue-next'
+import { ElMessage } from 'element-plus'
 import { request } from '../api/client'
 import { requestId } from './api'
 import { dateTime } from './labels'
-import { weTaskHref, type WeTaskItem } from './weTaskInbox'
+import { automationBusy, automationLabel, weTaskHref, type WeTaskItem } from './weTaskInbox'
 import {
   allowedWork, awaitingSource, pendingWork, pendingWorkRequest, workActions, workBody, workCommand,
-  workFeedback, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
+  takeOverCommand, workFeedback, workFileIssue, workIdentity, workLocked, workVersion, type WorkAction, type WorkArtifact,
   type WorkEdit, type WorkStatus,
 } from './weTaskWork'
 import WeTaskCrew from './WeTaskCrew.vue'
+import WeTaskReview from './WeTaskReview.vue'
 import './forms.css'
 
 const props = defineProps<{ item: WeTaskItem; projectId?: string; refreshedAt?: string | null }>()
-const emit = defineEmits<{ close: []; refresh: [] }>()
+const emit = defineEmits<{ close: []; refresh: []; recheck: [] }>()
 const root = '/api/teamops/my-wetask-inbox'
 const href = computed(() => weTaskHref(props.item.url))
 const actions = computed(() => allowedWork(props.item))
@@ -25,8 +27,17 @@ const inDesk = ref(false)
 const issue = ref('')
 const statusError = ref('')
 const edit = ref<WorkEdit>()
-const stale = computed(() => edit.value && (props.item.version !== edit.value.version || !actions.value.includes(edit.value.action)))
-const locked = computed(() => !!statusError.value || posting.value || workLocked(props.item, status.value, props.refreshedAt))
+const auto = computed(() => props.item.automation)
+const review = computed(() => auto.value?.state === 'REVIEW')
+const busy = computed(() => automationBusy(auto.value))
+const takeover = computed(() => takeOverCommand(props.item))
+const stopping = ref(false)
+const stopError = ref('')
+const stale = computed(() => edit.value && (props.item.version !== edit.value.version || !actions.value.includes(edit.value.action) ||
+  busy.value || (review.value && (edit.value.artifact?.runId !== auto.value?.runId ||
+    edit.value.artifact?.sessionId !== auto.value?.sessionId))))
+const locked = computed(() => busy.value || stopping.value || !!statusError.value || posting.value ||
+  workLocked(props.item, status.value, props.refreshedAt))
 const running = computed(() => status.value && pendingWork(status.value.state))
 const feedback = computed(() => status.value && workFeedback(props.item, status.value))
 const command = computed(() => edit.value && workCommand(props.item, edit.value))
@@ -55,7 +66,10 @@ function handleStatus(state: WorkStatus) {
     requested = state.id
     emit('refresh')
   }
-  if (state.state === 'SENT' && state.version === edit.value?.version && state.action === edit.value?.action) cancel()
+  if (state.state === 'SENT' && state.version === edit.value?.version && state.action === edit.value?.action) {
+    if (state.action === 'SUBMIT') ElMessage.success('成果已同步到 WeTask。')
+    cancel()
+  }
 }
 function schedule() {
   if (signal.aborted || !running.value || posting.value) return
@@ -83,11 +97,36 @@ async function refresh() {
     if (key === generation) { checking.value = false; schedule() }
   }
 }
-watch(() => props.item.version, () => {
+watch([() => props.item.version, () => auto.value?.state], () => {
   status.value = undefined
+  stopError.value = ''
   void refresh()
 }, { immediate: true })
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh() }, { signal })
+
+async function takeOver() {
+  if (stopping.value || !takeover.value || posting.value || signal.aborted) return
+  stopping.value = true
+  stopError.value = ''
+  try {
+    const result = await request<{ ok: boolean }>(root + '/automation/stop', {
+      method: 'POST', body: JSON.stringify(takeover.value), signal,
+    })
+    if (!result.ok) throw new Error('暂时无法接管，请刷新工单后重试。')
+  } catch (e) {
+    stopError.value = e instanceof Error ? e.message : '暂时无法接管，请刷新工单后重试。'
+  } finally {
+    stopping.value = false
+    if (!signal.aborted) emit('recheck')
+  }
+}
+
+function approve(file: WorkArtifact) {
+  if (locked.value || edit.value || !review.value || file.runId !== auto.value?.runId ||
+      file.sessionId !== auto.value.sessionId || !actions.value.includes('SUBMIT')) return
+  edit.value = { version: props.item.version, action: 'SUBMIT', note: '', artifact: file }
+  void send()
+}
 
 function cancel() {
   edit.value = undefined
@@ -118,7 +157,7 @@ function pick() {
 }
 
 async function send() {
-  if (!edit.value || !command.value || locked.value || signal.aborted) return
+  if (!edit.value || !command.value || locked.value || stale.value || signal.aborted) return
   ++generation
   window.clearTimeout(timer)
   checking.value = false
@@ -176,14 +215,27 @@ async function send() {
           <button v-if="!running || statusError" type="button" class="tf-link" :disabled="posting || checking"
             @click="refresh(); emit('refresh')"><RefreshCw :size="14"/>刷新状态</button>
         </div>
-        <div v-if="actions.length && !edit" class="tf-row">
+        <section v-if="auto && !edit" class="tf-stack automation" aria-label="AI 自动分配状态">
+          <div class="tf-row tf-between">
+            <strong role="status">{{ automationLabel(auto) }}</strong>
+            <button v-if="takeover" type="button" class="tf-link" :disabled="posting || stopping" @click="takeOver">
+              {{ stopping ? '正在接管…' : '改为手动处理' }}
+            </button>
+          </div>
+          <p v-if="auto.reason">{{ auto.reason }}</p>
+          <p v-if="stopError" class="tf-error" role="alert">{{ stopError }}</p>
+          <WeTaskReview v-if="review" :key="JSON.stringify([item.version, auto.sessionId, auto.runId])"
+            :item="item" :disabled="locked" :can-submit="actions.includes('SUBMIT')"
+            @approve="approve" @attach="attach" @recheck="emit('recheck')"/>
+        </section>
+        <div v-if="actions.length && !edit && !busy && !review" class="tf-row">
           <button v-for="(action, index) in actions" :key="action" type="button" class="tf-btn" :class="{ primary: !index }"
             :disabled="locked" @click="begin(action)">{{ workActions[action] }}</button>
         </div>
-        <WeTaskCrew v-if="!edit || edit.action === 'SUBMIT' && !edit.file" :key="item.version"
+        <WeTaskCrew v-if="!busy && !review && (!edit || edit.action === 'SUBMIT' && !edit.file)" :key="item.version"
           :item="item" :project-id="projectId" :disabled="locked || !!stale || !!running" :can-submit="actions.includes('SUBMIT')"
           @dialog="inDesk = $event" @attach="attach" @refresh="emit('refresh')"/>
-        <section v-if="edit && !running" class="tf-card tf-stack" :aria-label="workActions[edit.action]">
+        <section v-if="edit && !running && auto?.state !== 'SUBMITTING'" class="tf-card tf-stack" :aria-label="workActions[edit.action]">
           <h3 class="ux-section-title">{{ workActions[edit.action] }}</h3>
           <div v-if="edit.action === 'PROGRESS'" class="tf-row">
             <label>进度百分比
@@ -204,7 +256,7 @@ async function send() {
               <Paperclip :size="16"/>
               <span v-if="edit.artifact">AI 成果 · {{ edit.artifact.name }} · 第 {{ edit.artifact.version }} 版</span>
               <span v-else>{{ edit.file?.name }}</span>
-              <button type="button" class="tf-link" :disabled="locked" @click="edit.file = edit.artifact = undefined">
+              <button v-if="!review" type="button" class="tf-link" :disabled="locked" @click="edit.file = edit.artifact = undefined">
                 <X :size="14"/>移除附件
               </button>
             </div>
@@ -215,7 +267,7 @@ async function send() {
             </div>
             <p class="tf-hint">提交后，工单可见者可在 WeTask 查看本次说明及所选文件。请先核对内容。</p>
           </template>
-          <p v-if="stale" role="alert" class="tf-alert">工单内容或权限已更新。请复制需要保留的说明，再返回核对最新工单。</p>
+          <p v-if="stale" role="alert" class="tf-alert">工单、委派状态或权限已更新。请复制需要保留的说明，再返回核对最新工单。</p>
           <div class="tf-row">
             <button type="button" class="tf-btn primary" :disabled="locked || !command || stale" @click="send">
               {{ posting ? '正在提交…' : labels[edit.action] }}
@@ -232,6 +284,7 @@ async function send() {
 <style scoped>
 .work-detail header { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
 .work-detail .progress { width: 100px; margin-inline-start: 8px; }
+.work-detail .automation { gap: 8px; }
 .work-detail .description { max-height: 26dvh; overflow: auto; overscroll-behavior: contain; }
 .work-detail :is(button, a, .description):focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .work-detail .tf-row > * { min-width: 0; max-width: 100%; }
