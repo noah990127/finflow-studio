@@ -1,0 +1,203 @@
+package com.finflow.studio.assistant;
+
+import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.deliverable.DeliverableService;
+import com.finflow.studio.project.ProjectService;
+import com.finflow.studio.teamops.TeamCrewTasks;
+import com.finflow.studio.teamops.WeTaskInbox;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * A private conversation is bound to one employee's external item, never to a team task.
+ * The employee chooses any source versions explicitly. Only a submitted run's immutable
+ * Word output may leave this service, never model context, private files or prompts.
+ */
+@Service
+public class WeTaskCrewSessions {
+    public record Latest(String id,String name,String title,String status,int completed,int total,Instant createdAt,
+                         boolean hasArtifact,long taskVersion) {}
+    public record Session(String sessionId,String projectName,Latest latest) {}
+    public record Artifact(byte[] bytes,String name,String mediaType,int version,String checksum) {}
+    private record Binding(String tenant,String key,String external,String project) {}
+    private static final int MAX_BYTES=20*1024*1024;
+    private static final String DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+    private final JdbcTemplate db;
+    private final JsonMapper json;
+    private final WeTaskInbox inbox;
+    private final AssistantService assistant;
+    private final ProjectService projects;
+    private final TeamCrewTasks tasks;
+    private final DeliverableService files;
+
+    public WeTaskCrewSessions(JdbcTemplate db,JsonMapper json,WeTaskInbox inbox,AssistantService assistant,
+                              ProjectService projects,TeamCrewTasks tasks,DeliverableService files) {
+        this.db=db;
+        this.json=json;
+        this.inbox=inbox;
+        this.assistant=assistant;
+        this.projects=projects;
+        this.tasks=tasks;
+        this.files=files;
+    }
+
+    private static AccessDeniedException denied() {
+        return new AccessDeniedException("请从本人的 WeTask 待办重新打开委派");
+    }
+
+    private static String actor() {
+        if (!ActorContext.isBound()) throw denied();
+        return ActorContext.current();
+    }
+
+    private String employeeHash(String tenant) {
+        return db.queryForList("select employee_hash from team_wetask_todo_read where tenant_id=? and username=?",
+                String.class,tenant,actor()).stream().findFirst().orElseThrow(WeTaskCrewSessions::denied);
+    }
+
+    @Transactional(readOnly=true)
+    public Session lookup(String tenant,String projectKey,String external,long version) {
+        inbox.requireCurrent(tenant,projectKey,external,version);
+        return existing(tenant,projectKey,external,employeeHash(tenant));
+    }
+
+    private Session existing(String tenant,String projectKey,String external,String employee) {
+        String session=db.queryForList("""
+                select c.session_id from assistant_crew_wetask_session c
+                join assistant_session s on s.id=c.session_id and s.default_user_id=c.owner_id and s.project_id=c.project_id
+                join project p on p.id=c.project_id and p.owner_id=c.owner_id
+                where c.owner_id=? and c.employee_hash=? and c.tenant_id=? and c.project_key=? and c.external_id=?
+                and s.status='ACTIVE' and not p.deleted
+                """,String.class,actor(),employee,tenant,projectKey,external).stream().findFirst().orElse("");
+        if (session.isEmpty()) return new Session("","",null);
+        Latest latest=db.query("""
+                select id,name,title,status,completed,total,created_at,work_json from assistant_crew_run
+                where session_id=? and owner_id=? and work_json is not null order by created_at desc,id desc limit 1
+                """,(r,n)->{
+            var work=json.readValue(r.getString("work_json"),CrewJobs.Work.class);
+            return new Latest(r.getString("id"),r.getString("name"),r.getString("title"),r.getString("status"),
+                    r.getInt("completed"),r.getInt("total"),r.getTimestamp("created_at").toInstant(),
+                    work.output()!=null && "SUCCEEDED".equals(r.getString("status")),work.wetaskVersion());
+        },session,actor()).stream().findFirst().orElse(null);
+        return new Session(session,projects.get(assistant.getSession(session).projectId()).name(),latest);
+    }
+
+    @Transactional
+    public Session open(String tenant,String projectKey,String external,long version,String projectId) {
+        // Serialize only this employee's tabs. Double clicks and reloads reuse the private history.
+        if (db.queryForList("select username from user_account where username=? and enabled=true for update",
+                String.class,actor()).isEmpty()) throw denied();
+        inbox.requireCurrent(tenant,projectKey,external,version);
+        String employee=employeeHash(tenant);
+        var current=existing(tenant,projectKey,external,employee);
+        if (!current.sessionId().isEmpty()) return current;
+        var project=projectId!=null && !projectId.isBlank() ? projects.get(projectId)
+                : projects.list().stream().filter(p->"我的 WeTask 工作".equals(p.name())).findFirst()
+                        .orElseGet(()->projects.create("我的 WeTask 工作","个人资料与交付物"));
+        String session=assistant.createSession(project.id(),"WeTask 个人委派").id();
+        db.update("""
+                insert into assistant_crew_wetask_session(session_id,project_id,owner_id,tenant_id,employee_hash,project_key,external_id)
+                values(?,?,?,?,?,?,?)
+                """,session,project.id(),actor(),tenant,employee,projectKey,external);
+        return new Session(session,project.name(),null);
+    }
+
+    private Binding binding(String session) {
+        return db.query("""
+                select c.tenant_id,c.project_key,c.external_id,c.project_id,
+                    c.employee_hash=r.employee_hash and c.owner_id=? and c.owner_id=s.default_user_id
+                        and s.project_id=c.project_id and s.status='ACTIVE' and p.owner_id=c.owner_id and not p.deleted as valid
+                from assistant_crew_wetask_session c
+                join assistant_session s on s.id=c.session_id
+                join project p on p.id=c.project_id
+                left join team_wetask_todo_read r on r.username=c.owner_id and r.tenant_id=c.tenant_id
+                where c.session_id=?
+                """,(r,n)->{
+            if (!r.getBoolean("valid")) throw denied();
+            return new Binding(r.getString(1),r.getString(2),r.getString(3),r.getString(4));
+        },actor(),session).stream().findFirst().orElse(null);
+    }
+
+    boolean isBound(String session) { return binding(session)!=null; }
+
+    void access(String session) {
+        var link=binding(session);
+        if (link!=null && inbox.requireCurrent(link.tenant(),link.key(),link.external()).version()<=0) throw denied();
+    }
+
+    // A later progress-only update should not prevent a human from submitting a reviewed artifact.
+    // If the task itself changed, a fresh run is required. Never carry an unfinished run across revisions.
+    private String requirements(WeTaskInbox.Item item) {
+        return HashSupport.sha256(json.writeValueAsString(List.of(item.title(),Objects.toString(item.description(),""))));
+    }
+
+    private WeTaskInbox.Item current(Binding link,CrewJobs.Work work) {
+        if (link==null || work==null || work.wetaskVersion()==null || work.target()!=null || work.report()!=null)
+            throw denied();
+        return inbox.requireCurrent(link.tenant(),link.key(),link.external(),work.wetaskVersion());
+    }
+
+    CrewJobs.Work prepare(String session,CrewJobs.Work work) {
+        var link=binding(session);
+        if (link==null) {
+            if (work!=null && work.wetaskVersion()!=null) throw denied();
+            return work;
+        }
+        var item=current(link,work);
+        if (work.wetaskRequirements()!=null) return work; // retry, verified before execution
+        var text="工单名称　" + item.title() + "\n说明　" + Objects.toString(item.description(),"")
+                + "\n状态　" + item.status() + "\n优先级　" + Objects.toString(item.priority(),"")
+                + "\n进度　" + (item.progress()==null ? "未提供" : item.progress()+"%")
+                + "\n截止时间　" + Objects.toString(item.dueAt(),"未提供");
+        return work.withWeTask(tasks.minimized(link.tenant(),text),requirements(item));
+    }
+
+    String verify(String session,CrewJobs.Work work) {
+        var link=binding(session);
+        var item=current(link,work);
+        if (!requirements(item).equals(work.wetaskRequirements())) throw denied();
+        return link.tenant();
+    }
+
+    /** This method never sends data. The caller must require an explicit, versioned submit action. */
+    public Artifact artifact(String tenantId,String projectKey,String externalId,long version,String sessionId,String runId) {
+        var link=binding(sessionId);
+        if (link==null || !link.tenant().equals(tenantId) || !link.key().equals(projectKey)
+                || !link.external().equals(externalId)) throw denied();
+        var item=inbox.requireCurrent(tenantId,projectKey,externalId,version);
+        var work=db.query("""
+                select work_json from assistant_crew_run where session_id=? and owner_id=? and id=?
+                and status='SUCCEEDED' and work_json is not null
+                """,(r,n)->json.readValue(r.getString(1),CrewJobs.Work.class),sessionId,actor(),runId)
+                .stream().findFirst().orElseThrow(WeTaskCrewSessions::denied);
+        var file=work.output();
+        if (file==null || work.wetaskVersion()==null || work.wetaskVersion()>version
+                || !file.projectId().equals(link.project()) || work.target()!=null || work.report()!=null) throw denied();
+        if (!requirements(item).equals(work.wetaskRequirements()))
+            throw new IllegalStateException("工单要求已改变，请按最新要求重新委派");
+        var resource=files.get(file.resourceId());
+        if (!resource.projectId().equals(link.project()) || !"docx".equalsIgnoreCase(resource.format())) throw denied();
+        try (var stream=Files.newInputStream(files.path(file.resourceId(),file.version()))) {
+            var bytes=stream.readNBytes(MAX_BYTES+1);
+            if (bytes.length==0 || bytes.length>MAX_BYTES) throw new IllegalStateException("Word 成果为空或超过 20 MiB");
+            var sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            if (!("sha256:"+sha).equals(file.checksum())) throw new IllegalStateException("成果校验失败，请重新生成");
+            return new Artifact(bytes,file.name()+".docx",DOCX,file.version(),sha);
+        } catch (IOException | NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("暂时不能读取该版本的成果，请重新打开核对");
+        }
+    }
+}

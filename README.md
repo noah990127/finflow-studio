@@ -21,7 +21,7 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 - [从今日重点开始](docs/teamops-today.md)。查看上次回顾后的变化、交办风险、待决策和项目目标。成员可在个人工作台准备交付物，按证据核验阶段，复用经审核的项目方法。
 - 管理员从「团队工作台」进入 `#/team`，创建组织并添加同事。可按需设立部门、团队和项目，指定分层负责人。个人账号可加入多个组织。
 - 领导写一句安排或上传会议记录，核对行动建议再派发。管理概览优先展示待决策事项和风险，点开可以查任务、责任人和依据。
-- [WeTask 项目中的正式派单会自动建单](docs/teamops-wetask-automation.md)。个人工作台打开时同步本人跨项目待办，已关联的工作只显示一次。
+- [WeTask 项目中的正式派单会自动建单](docs/teamops-wetask-automation.md)。个人工作台打开时同步本人跨项目待办，已关联的工作只显示一次。未接入项目的工单也能[在个人工作台直接办理、委派 AI 成员和提交成果](docs/teamops-wetask-personal.md)。
 - 成员从个人页「我的待办」（未开启时为「团队待办」）认领、反馈、提交，也可让个人 Agent 准备工作。团队只收到本人确认的任务更新和成果副本。验收通过后，任务从个人待办移出。
 - WeLink CLI 仅在用户自己的电脑执行。内网 Agent 可按[本机 CLI 适配任务书](docs/teamops-welink-cli-intranet.md)接入公司客户端。按[桌面助手部署说明](docs/teamops-devices.md)启用「WeLink 助手」。员工[配对自己的电脑](docs/teamops-device-install.md)时可选择登录桌面后自动在后台运行，或仅本次前台运行。服务器不启动 WeLink 或接收其登录凭据。详见[内网 CLI 协议](local-agent/CONNECTOR.md)。
 - 在本机 WeLink 周期绑定项打开[会后自动处理](docs/teamops-device-install.md#周期会议只授权一次)，授权后由员工电脑发现已结束且转写就绪的场次，生成私人纪要和行动项。可另行授权基于企业核验的主持人发言自动派单。

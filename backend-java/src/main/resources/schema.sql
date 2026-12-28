@@ -1096,3 +1096,17 @@ create table if not exists assistant_crew_task_session (
     session_id varchar(64) not null unique references assistant_session(id) on delete cascade,
     primary key (owner_id, tenant_id, task_id)
 );
+
+-- A personal WeTask delegation never creates a team task or grants access to a team project.
+-- Pin both the employee mapping and private project. Archived sessions retain their isolation.
+create table if not exists assistant_crew_wetask_session (
+    session_id varchar(64) primary key references assistant_session(id) on delete cascade,
+    project_id varchar(64) not null references project(id),
+    owner_id varchar(64) not null references user_account(username),
+    tenant_id varchar(64) not null,
+    employee_hash varchar(64) not null,
+    project_key varchar(256) not null,
+    external_id varchar(160) not null
+);
+create index if not exists idx_crew_wetask_owner
+    on assistant_crew_wetask_session(owner_id, tenant_id, project_key, external_id);

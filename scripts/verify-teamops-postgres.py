@@ -52,7 +52,7 @@ def main():
                        FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="",
                        FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="",
                        FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
-            tests = "Team*Test,Enterprise*Test,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
+            tests = "Team*Test,Enterprise*Test,WeTask*Test,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
             if args.cluster:
                 tests = ("TeamFixedRuntimeTest,TeamSchedulingTest,TeamCrewLeaseTest,SpreadsheetLeaseTest,"
                          "TeamTaskConcurrencyTest,TeamTaskTest,TeamStaffingTest,TeamDecisionsTest,TeamStagesTest,"
@@ -62,7 +62,7 @@ def main():
                 tests = ("OidcLoginTest,EnterprisePolicyTest,TeamCrewLeaseTest,TeamCrewReportsTest,"
                          "TeamAgentCrewRunTest,TeamCrewTasksTest,TeamInboxTest,TeamDevicesTest,"
                          "TeamSeriesProofTest,TeamSeriesDirectivesTest,EnterpriseAgendaTest,"
-                         "TeamPlaybooksTest,TeamExecutionTest")
+                         "TeamPlaybooksTest,TeamExecutionTest,WeTaskPersonalActionsTest,WeTaskCrewSessionsTest")
             if args.assistant:
                 tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
                          "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"

@@ -262,7 +262,18 @@ public class TeamInbox {
     // Use the same scope and roles as the all-items tab. A link alone must not hide an external
     // responsibility after a transfer, loss of project access or a change of reviewer.
     String visibleTaskKeys(Map<String,Object> args, Set<String> selected) {
-        var actor = actor();
+        return visibleTaskKeys(args,selected,actor());
+    }
+
+    // Lease requests have connector credentials. Resolve the employee from the persisted command.
+    boolean holdsAssignment(String actor,String tenant,String task) {
+        var args = new HashMap<String,Object>();
+        args.put("linkedTask",task);
+        var visible = visibleTaskKeys(args,Set.of(tenant),actor);
+        return !db.queryForList("select id from ("+visible+") a where a.id=:linkedTask",args,String.class).isEmpty();
+    }
+
+    private String visibleTaskKeys(Map<String,Object> args, Set<String> selected,String actor) {
         var active = memberships(actor,true).stream().filter(m -> selected.contains(m.tenant())).toList();
         if (active.isEmpty()) return "select tenant_id,id from team_task where 1=0";
         args.put("actor",actor);

@@ -2,6 +2,7 @@
 from base64 import b64decode, b64encode
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from importlib.util import find_spec
 from io import StringIO
@@ -26,6 +27,10 @@ SCRIPTS = Path(__file__).resolve().parents[2]
 PREFIX = "/internal/teamops/local/"
 TODO_CLAIM = {"leaseId": "personal-lease", "employeeId": "E001"}
 TODO = {"employeeId": "E001", "projectKey": "p1", "externalId": "WT-1", "title": "核验审批", "status": "待复核"}
+ACTION = dict(TODO_CLAIM, verifyOnly=False, idempotencyKey="unique-key", expectedVersion=5,
+              projectKey="p1", externalId="WT-1", action="CLAIM")
+SENT = dict(outcome="SENT", verifiedEmployeeId="E001", projectKey="p1", externalId="WT-1", remoteVersion=6)
+ACTION_PATH = PREFIX + "wetask/todos/actions/"
 MEETING = {"externalId": "occurrence-5", "hostEmployeeId": "E1", "participantEmployeeIds": ["E2"],
            "title": "本周例会", "transcript": "决定：周五评审", "heldAt": "2026-05-13T08:00:00Z",
            "timeZone": "Asia/Shanghai", "consent": True}
@@ -126,6 +131,148 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(len(ran), 3)
         self.assertNotIn("leaseId", str(ran))
 
+    def test_todo_action_prevalidates_callbacks_provider_and_lease(self):
+        async def unsupported(_):
+            return SENT
+
+        delegated = []
+        adapter = Adapter(tenant="local", provider="wetask")
+        for bad in (None, lambda: None, lambda a, b: None, unsupported):
+            for args in ((bad, delegated.append), (delegated.append, bad)):
+                with self.assertRaises(BridgeError):
+                    adapter.todo_action_once(*args)
+        for service in ("welink", "outlook"):
+            os.environ["TEAMOPS_BRIDGE_PROVIDER"] = service
+            with self.assertRaises(BridgeError):
+                Adapter(tenant="local", provider=service).todo_action_once(delegated.append, delegated.append)
+        self.assertFalse(self.calls)
+        self.replies.extend([(200, {}), (200, dict(ACTION, leaseId=""))])
+        self.assertFalse(adapter.todo_action_once(delegated.append, delegated.append))
+        with self.assertRaises(BridgeError):
+            adapter.todo_action_once(delegated.append, delegated.append)
+        self.assertFalse(delegated)
+        self.assertEqual(self.calls, [("POST", ACTION_PATH + "claim", {})] * 2)
+
+    def test_todo_action_scopes_callback_and_receipt_for_every_action(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        writes, reads = [], []
+        for change in ({}, dict(action="BLOCK", note="请协调\n资源"), dict(action="RESUME"),
+                       dict(action="PROGRESS", progress=0), dict(action="PROGRESS", progress=100, note="待验收"),
+                       dict(action="SUBMIT", note="最终成果\n\t" + "文" * 3994)):
+            job = dict(ACTION, **change)
+            self.replies.extend([(200, job), (200, {"state": "SENT"})])
+            self.assertTrue(adapter.todo_action_once(
+                lambda cmd: writes.append(cmd) or dict(SENT, raw=self.server.token), reads.append))
+            self.assertEqual(writes[-1], {k: v for k, v in job.items() if k not in ("leaseId", "verifyOnly")})
+            self.assertEqual(self.calls[-1], ("POST", ACTION_PATH + "receipt", dict(SENT, leaseId=job["leaseId"])))
+        self.assertFalse(reads)
+        self.assertNotIn(self.server.token, repr(self.calls))
+
+    def test_todo_action_verifies_attachment_chunks_before_dispatch(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        content = secrets.token_bytes(384 * 1024 + 17)
+        attachment = dict(name="核对.docx", size=len(content), sha256=sha256(content).hexdigest(),
+                          mediaType="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        job = dict(ACTION, action="SUBMIT", attachment=attachment)
+        writes = []
+        requests = []
+        self.replies.append((200, job))
+        for offset in (0, 384 * 1024):
+            part = b64encode(content[offset:offset+384*1024]).decode()
+            self.replies.append((200, dict(offset=offset, content=part)))
+            requests.append(("POST", ACTION_PATH + "file", dict(leaseId=job["leaseId"], offset=offset)))
+        self.replies.append((200, {"state": "SENT"}))
+        self.assertTrue(adapter.todo_action_once(lambda cmd: writes.append(cmd) or SENT, self.fail))
+        self.assertEqual(self.calls[1:-1], requests)
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["attachment"], dict(attachment, data=content))
+        self.assertEqual(self.calls[-1][2], dict(SENT, leaseId=job["leaseId"]))
+
+    def test_todo_action_refuses_invalid_attachment_before_executing(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        meta = dict(name="核对.csv", mediaType="text/csv; charset=UTF-8", size=2, sha256=sha256(b"ab").hexdigest())
+        job = dict(ACTION, action="SUBMIT", attachment=meta)
+        ran = []
+        for invalid in (dict(name="../file.csv"), dict(name="path\\file.csv"), dict(name="a.exe"),
+                        dict(name="a\n.csv"), dict(mediaType="text/html"), dict(size=0),
+                        dict(size=20 * 1024 * 1024 + 1), dict(sha256="bad"), dict(url="other-site")):
+            self.replies.extend([(200, dict(job, attachment=dict(meta, **invalid))), (200, {"state": "UNCERTAIN"})])
+            self.assertTrue(adapter.todo_action_once(ran.append, ran.append))
+            self.assertEqual(self.calls[-2][1], ACTION_PATH + "claim")
+        bad_chunk = b64encode(b"x" * (384 * 1024 + 1)).decode()
+        for page in (dict(offset=1, content="YWI="), dict(offset=False, content="YWI="), dict(offset=0, content=""),
+                     dict(offset=0, content="bad!"), dict(offset=0, content="YWJj"), dict(offset=0, content="YWE="),
+                     dict(offset=0, content=bad_chunk), dict(offset=0, content="YWI=", command="untrusted")):
+            self.replies.extend([(200, job), (200, page), (200, {"state": "UNCERTAIN"})])
+            self.assertTrue(adapter.todo_action_once(ran.append, ran.append))
+            self.assertEqual(self.calls[-2][1], ACTION_PATH + "file")
+            self.assertEqual(self.calls[-1][2], dict(leaseId=job["leaseId"], outcome="UNCERTAIN"))
+        self.assertFalse(ran)
+
+    def test_todo_action_reconciliation_never_fetches_private_bytes_or_replays(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        keys, ran = [], []
+        for changes in ({}, dict(attachment={"name": "not-for-lookup"}), dict(action="BLOCK"),
+                        dict(action="PROGRESS")):
+            job = dict(dict(ACTION, verifyOnly=True, action="SUBMIT"), **changes)
+            self.replies.extend([(200, job), (200, {"state": "SENT"})])
+            self.assertTrue(adapter.todo_action_once(ran.append, lambda key: keys.append(key) or SENT))
+            self.assertEqual(self.calls[-1][2], dict(SENT, leaseId=job["leaseId"]))
+        self.assertEqual(keys, [ACTION["idempotencyKey"]] * 4)
+        self.assertEqual(len(self.calls), 8)
+        self.assertFalse(ran)
+
+    def test_todo_action_rejects_invalid_commands_before_dispatch(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        ran = []
+        for fields in (dict(verifyOnly=1), dict(verifyOnly=None), dict(projectKey=""), dict(employeeId="a b"),
+                       dict(externalId="...!"), dict(idempotencyKey=""), dict(expectedVersion=True),
+                       dict(expectedVersion=2**53), dict(expectedVersion=0), dict(action="DELETE"), dict(action="BLOCK"),
+                       dict(action="BLOCK", note=" "), dict(action="SUBMIT"), dict(action="PROGRESS"),
+                       dict(action="PROGRESS", progress=True), dict(action="PROGRESS", progress=101),
+                       dict(progress=0), dict(note="x\0"), dict(note="x"*4001),
+                       dict(attachment={}), dict(token=self.server.token)):
+            self.replies.extend([(200, dict(ACTION, **fields)), (200, {"state": "UNCERTAIN"})])
+            self.assertTrue(adapter.todo_action_once(ran.append, ran.append))
+            self.assertEqual(self.calls[-1][2], dict(leaseId=ACTION["leaseId"], outcome="UNCERTAIN"))
+        self.assertFalse(ran)
+        self.assertNotIn(self.server.token, repr(self.calls))
+
+    def test_todo_action_checks_actual_identity_target_and_strict_revision(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+
+        def send(command):
+            command.update(employeeId="other", expectedVersion=1, projectKey="other", externalId="other")
+            if response is None:
+                raise RuntimeError(self.server.token)
+            return response
+
+        for response in (None, {}, {"outcome": "SENT"}, dict(SENT, outcome="OK"), dict(SENT, remoteVersion=5),
+                         dict(SENT, remoteVersion=True), dict(SENT, remoteVersion=2**53),
+                         dict(SENT, verifiedEmployeeId="other"), dict(SENT, projectKey="other"),
+                         dict(SENT, externalId="other")):
+            for check in (False, True):
+                self.replies.extend([(200, dict(ACTION, verifyOnly=check)), (200, {"state": "UNCERTAIN"})])
+                self.assertTrue(adapter.todo_action_once(send, lambda _: response))
+                self.assertEqual(self.calls[-1][2], dict(leaseId=ACTION["leaseId"], outcome="UNCERTAIN"))
+        for state in ("FAILED", "CONFLICT", "REVOKED", "UNCERTAIN"):
+            response = dict(outcome=state, error=self.server.token)
+            self.replies.extend([(200, ACTION), (200, {"state": state})])
+            self.assertTrue(adapter.todo_action_once(send, self.fail))
+            self.assertEqual(self.calls[-1][2], dict(leaseId=ACTION["leaseId"], outcome=state))
+        self.assertNotIn(self.server.token, repr(self.calls))
+
+    def test_todo_action_lost_receipt_never_reinvokes_write(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        for failure in ((0, {}), (200, {"state": "FAILED"}), (403, {})):
+            self.replies.extend([(200, ACTION), failure])
+            writes = []
+            with self.assertRaises(BridgeError):
+                adapter.todo_action_once(lambda cmd: writes.append(cmd) or SENT, self.fail)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(self.calls[-1][2], dict(SENT, leaseId=ACTION["leaseId"]))
+            self.assertFalse(self.replies)
+
     def test_only_personal_projects_cross_the_bridge(self):
         adapter = Adapter(tenant="local", provider="wetask")
         good = {"key": "P", "name": "项目", "url": "private"}
@@ -193,6 +340,35 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual([item["dueAt"] for item in self.calls[-1][2]["items"]],
                          ["2028-02-29T13:30:00+08:00", "2028-02-29T13:30:00Z", "2028-02-29T13:30:00.123456789Z"])
 
+    def test_todos_allow_bounded_multiline_descriptions_and_split_oversized_utf8_pages(self):
+        bridge = Bridge.from_env()
+        rows = [dict(TODO, externalId=str(i), version=2**53-1, description="甲\r\n\t" + "新" * 3996,
+                     actions=["CLAIM", "PROGRESS", "BLOCK", "RESUME", "SUBMIT"]) for i in range(100)]
+        self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True}), (200, {"accepted": True})])
+        self.assertTrue(bridge.list_todos_once(lambda _: ("E001", iter(rows))))
+        first, last = (call[2] for call in self.calls[1:])
+        self.assertEqual((first["state"], last["state"]), ("PAGE", "READY"))
+        self.assertEqual(first["items"] + last["items"], rows)
+        for body in (first, last):
+            self.assertLess(len(json.dumps(body, ensure_ascii=False).encode()), 1024 * 1024)
+
+    def test_todos_reject_unversioned_grants_and_inconsistent_snapshots(self):
+        bridge = Bridge.from_env()
+        good = dict(TODO, version=2, actions=["PROGRESS"])
+        for changes in (dict(version=None), dict(actions=["PROGRESS", "PROGRESS"]), dict(actions=["DELETE"]),
+                        dict(actions="PROGRESS"), dict(actions=[{}])):
+            self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+            self.assertTrue(bridge.list_todos_once(lambda _: ("E001", [dict(good, **changes)])))
+            self.assertEqual(self.calls[-1][2]["state"], "UNAVAILABLE")
+        for duplicate in (dict(good, version=3), dict(good, actions=[])):
+            self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+            self.assertTrue(bridge.list_todos_once(lambda _: ("E001", [good, duplicate])))
+            self.assertEqual(self.calls[-1][2]["state"], "UNAVAILABLE")
+        rows = [dict(TODO, actions=[]), dict(TODO, externalId="WT-2", version=1)]
+        self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+        self.assertTrue(bridge.list_todos_once(lambda _: ("E001", rows)))
+        self.assertEqual(self.calls[-1][2]["items"], rows)
+
     def test_todos_login_mismatch_and_upstream_errors_do_not_disclose_identity_or_auth(self):
         adapter = Adapter(tenant="local", provider="wetask")
         consumed = []
@@ -241,6 +417,8 @@ class BridgeTest(unittest.TestCase):
             ("projectKey", ["", "a b", "a\u3000b", "a" * 257]), ("projectName", ["a" * 161]),
             ("title", [" ", "a\n", "a\u200b", "🚀" * 121, "\ud800"]), ("status", ["", "a" * 65]),
             ("priority", ["a" * 33]), ("progress", [-1, 101, 2.5, True, "0"]),
+            ("description", ["a" * 4001, "a\0b", "🚀" * 2001, 7]),
+            ("version", [0, -1, 2**53, 1.5, True, "1"]),
             ("dueAt", ["2026-02-29T12:00:00Z", "2026-01-01T01:00:00", "2026-01-01T01:00:00+08:99"]),
         ):
             for value in values:
@@ -330,6 +508,8 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(spec["protocol"], "teamops-bridge/v1")
         self.assertEqual([name for name, service in spec["providers"].items()
                           if "list_todos_once" in service["methods"]], ["wetask"])
+        self.assertEqual([name for name, service in spec["providers"].items()
+                          if "todo_action_once" in service["methods"]], ["wetask"])
         self.assertNotIn("dispatch_once", spec["providers"]["welink"]["methods"])
         self.assertNotIn("lease", spec["jobFields"])
         with tempfile.TemporaryDirectory() as work:

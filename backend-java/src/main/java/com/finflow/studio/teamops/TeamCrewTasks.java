@@ -106,8 +106,12 @@ public class TeamCrewTasks {
                     """, String.class, target.tenantId(), target.taskId());
             if (!feedback.isEmpty()) text += "\n最近一次退回意见　" + feedback.getFirst();
         }
+        return minimized(target.tenantId(),text);
+    }
+
+    public String minimized(String tenant,String text) {
         var segment = new TeamMeetingTranscript.Segment("", "", "", text);
-        return TeamIntake.minimize(List.of(segment), governance.maskingNames(target.tenantId())).get("1");
+        return TeamIntake.minimize(List.of(segment), governance.maskingNames(tenant)).get("1");
     }
 
     /** Reserve one call for each role. TeamGovernance uses an independent transaction, not an inference lock. */
@@ -121,11 +125,20 @@ public class TeamCrewTasks {
         if (target!=null) current(target, true);
         String tenant = target!=null ? target.tenantId() : report.tenantId();
         if (report!=null && !tenant.equals(report.tenantId())) throw TeamDirectory.denied();
+        return authorize(tenant,target,snapshot,target==null ? "crew_report" : "owner_delegation");
+    }
+
+    /** The WeTask inbox verifies the employee grant. Charge the same policy without exposing the item. */
+    public Permit authorizeWeTask(String tenant, Map<String,Object> snapshot) {
+        return authorize(tenant,null,snapshot,"private_wetask");
+    }
+
+    private Permit authorize(String tenant,Target target,Map<String,Object> snapshot,String category) {
         if (!com.finflow.studio.assistant.WorkspaceAgentRuntime.workspaceSnapshot(snapshot)
                 && (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
                 || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()))
             throw new IllegalStateException("AI 成员推理配置无效");
-        var run = governance.start(tenant, TeamGovernance.PROGRESS, target==null ? "crew_report" : "owner_delegation");
+        var run = governance.start(tenant, TeamGovernance.PROGRESS, category);
         try {
             run.model(snapshot);
             if (target!=null) current(target, true);

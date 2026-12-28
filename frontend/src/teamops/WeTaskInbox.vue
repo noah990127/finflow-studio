@@ -1,21 +1,33 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { Copy, ExternalLink, RefreshCw } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { ChevronRight, Copy, RefreshCw } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
 import { dateTime } from './labels'
-import { sourceIssue, weTaskHref, weTaskPageSize, type WeTaskInboxPage } from './weTaskInbox'
+import { sourceIssue, weTaskPageSize, type WeTaskInboxPage } from './weTaskInbox'
 import TeamPager from './TeamPager.vue'
+import { workKey } from './weTaskWork'
+const WeTaskDetail = defineAsyncComponent(() => import('./WeTaskDetail.vue'))
 
 const props = defineProps<{
-  data?: WeTaskInboxPage; loading: boolean; failed: boolean; page: number; compact: boolean
+  projectId?: string; data?: WeTaskInboxPage; loading: boolean; failed: boolean; page: number; compact: boolean
 }>()
-const emit = defineEmits<{ change: [page: number]; refresh: [] }>()
+const emit = defineEmits<{ change: [page: number]; refresh: []; reload: [] }>()
 const heading = ref<HTMLHeadingElement>()
 const all = ref(false)
+const selected = ref('')
+const active = computed(() => props.data?.items.find(row => workKey(row) === selected.value))
+const source = computed(() => props.data?.sources.find(row => row.tenantId === active.value?.tenantId))
+// No detached copy of a previous tenant's snapshot may remain readable on a switch or revocation.
+watch(active, item => {
+  if (!item && selected.value) {
+    selected.value = ''
+    if (!props.failed) ElMessage.info('待办已更新，这张工单已移出当前列表。')
+  }
+})
 const preview = computed(() => props.compact && props.page === 1 && !all.value)
 const items = computed(() => {
   const rows = props.data?.items ?? []
-  return (preview.value ? rows.slice(0, 2) : rows).map(row => ({ ...row, href: weTaskHref(row.url) }))
+  return preview.value ? rows.slice(0, 2) : rows
 })
 const checking = computed(() => props.data?.sources.some(s => s.state === 'CHECKING'))
 const errors = computed(() => props.data?.sources.filter(s => sourceIssue(s.state)) ?? [])
@@ -47,19 +59,18 @@ async function copy(id: string) {
       <p v-if="checking" role="status">正在同步 WeTask 待办…</p>
       <p v-else-if="!data.total && !errors.length" role="status">暂无其他 WeTask 待办。</p>
       <p v-if="data.total" class="ux-caption">已在团队待办中的任务不会重复显示。</p>
-      <article v-for="item in items" :key="JSON.stringify([item.tenantId, item.projectKey, item.externalId])">
+      <article v-for="item in items" :key="workKey(item)">
         <small class="ux-caption">{{ [item.tenantName, item.projectName || item.projectKey].filter(Boolean).join(' / ') }}</small>
         <h3 class="ux-section-title">
-          <a v-if="item.href" :href="item.href" target="_blank" rel="noopener noreferrer">
-            {{ item.title }} <ExternalLink :size="14" aria-label="在新窗口打开 WeTask"/>
-          </a>
-          <template v-else>{{ item.title }}</template>
+          <button class="work-title" type="button" aria-haspopup="dialog" @click="selected = workKey(item)">
+            <span>{{ item.title }}</span><ChevronRight :size="16" aria-hidden="true"/>
+          </button>
         </h3>
         <div class="meta ux-caption">
           <span>{{ [item.status, item.priority, item.progress != null ? item.progress + '%' : ''].filter(Boolean).join(' · ') }}</span>
           <time v-if="item.dueAt" :datetime="item.dueAt">{{ dateTime(item.dueAt) }} 截止</time>
         </div>
-        <div v-if="!item.href" class="meta">
+        <div v-if="!item.url" class="meta">
           <span class="number ux-caption">{{ item.externalId }}</span>
           <button type="button" class="team-link" @click="copy(item.externalId)"><Copy :size="14"/>复制编号</button>
         </div>
@@ -71,6 +82,9 @@ async function copy(id: string) {
     </template>
     <p v-else-if="loading" role="status">正在读取 WeTask 待办…</p>
   </section>
+  <WeTaskDetail v-if="active" :key="selected" :item="active" :project-id="projectId"
+    :refreshed-at="source?.state === 'READY' ? source.asOf : undefined"
+    @close="selected = ''" @refresh="emit('reload')"/>
 </template>
 
 <style scoped>
@@ -79,8 +93,11 @@ header, .meta { display: flex; align-items: center; justify-content: space-betwe
 .team-link { min-height: 36px; }
 article { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding: 12px 0; }
 article + article { border-top: 1px solid var(--line); }
-a { color: var(--el-color-primary); text-decoration: none; }
-a:hover { text-decoration: underline; }
+.work-title { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) 16px; gap: 4px;
+  align-items: center; color: var(--el-color-primary); padding: 0; text-align: left; border: 0;
+  background: transparent; min-height: 36px; cursor: pointer; overflow-wrap: anywhere; white-space: normal; }
+.work-title:hover span { text-decoration: underline; }
+.work-title:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .number { user-select: all; }
 .wetask-inbox p { margin: 6px 0; }
 </style>

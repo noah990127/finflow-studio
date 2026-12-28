@@ -15,17 +15,24 @@ import com.finflow.studio.teamops.TeamCrewReports.Receipt;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /** A delegation is a capability for one account, one conversation and one reviewed task revision. */
 @Service
 public class CrewJobs {
     public record Request(Source source, Target target, @JsonInclude(JsonInclude.Include.NON_NULL) Grant report,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Source> sources) {
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Source> sources,
+                          @JsonInclude(JsonInclude.Include.NON_NULL)
+                          @JsonDeserialize(using=WeTaskCrewSessionController.Version.class) Long wetaskVersion) {
+        public Request(Source source, Target target, Grant report, List<Source> sources) {
+            this(source,target,report,sources,null);
+        }
         public Request(Source source, Target target) { this(source,target,null,null); }
         public Request(Source source, Target target, Grant report) { this(source,target,report,null); }
         public Request {
@@ -39,37 +46,43 @@ public class CrewJobs {
         }
     }
     public record Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
-                       String sourceText, String context, Grant report, Receipt receipt, Batch batch) {
+                       String sourceText, String context, Grant report, Receipt receipt, Batch batch,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Long wetaskVersion,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String wetaskRequirements) {
         public Work(Source source, Target target, String phase, List<String> log, Output output, boolean submitted,
                     String sourceText, String context) {
-            this(source,target,phase,log,output,submitted,sourceText,context,null,null,null);
+            this(source,target,phase,log,output,submitted,sourceText,context,null,null,null,null,null);
         }
         Work withBatch(Batch saved) {
             if (batch==null || !batch.sources().equals(saved.sources())) throw new IllegalStateException("授权资料已改变");
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements)
                     .step("已核对资料","已读取 " + saved.inputs().size() + " 份授权资料" +
                             (saved.comparison().isBlank() ? "" : "并核对同名数值列"));
         }
         Work withReceipt(Receipt result) {
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements)
                     .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
         }
         static Work requested(Request request) {
             return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null,
-                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""));
+                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""),request.wetaskVersion(),null);
+        }
+        Work withWeTask(String text,String digest) {
+            return new Work(source,null,phase,log,null,false,sourceText,text,null,null,batch,wetaskVersion,digest)
+                    .step("已核对 WeTask 权限","已核对本人工单要求，生成成果后由本人确认提交");
         }
         Work step(String label, String entry) {
             var history = new ArrayList<>(log);
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements);
         }
         Work artifact(Output saved) {
-            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt,batch);
+            return new Work(source,target,phase,log,saved,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements);
         }
         Long targetVersion() { return target == null ? null : target.version(); }
         String handoff() {
@@ -80,11 +93,11 @@ public class CrewJobs {
         }
         Work forReview(String warning) {
             var manual = new Target(target.tenantId(),target.taskId(),target.version(),"REVIEW");
-            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch)
+            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements)
                     .step("成果已保存，等待核对数字",warning);
         }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements)
                     .step("已提交，等待人工验收","已提交 Word 副本，等待验收人核对");
         }
     }
@@ -100,9 +113,11 @@ public class CrewJobs {
     private final TeamCrewTasks tasks;
     private final CrewArtifacts files;
     private final TeamCrewReports reports;
+    private final WeTaskCrewSessions wetask;
 
     public CrewJobs(JdbcTemplate db, JsonMapper json, AssistantService assistant, ProjectService projects,
-                    TeamCrewTasks tasks, CrewArtifacts files, TeamCrewReports reports) {
+                    TeamCrewTasks tasks, CrewArtifacts files, TeamCrewReports reports, WeTaskCrewSessions wetask) {
+        this.wetask=wetask;
         this.db=db;
         this.json=json;
         this.assistant=assistant;
@@ -208,7 +223,19 @@ public class CrewJobs {
         return value==null ? null : json.readValue(value,Work.class);
     }
 
+    Work prepare(String session, Work work) {
+        var prepared=wetask.prepare(session,work);
+        if (prepared!=null) verify(session,prepared);
+        return prepared;
+    }
+
+    TeamCrewTasks.Permit authorize(String session, Work work, Map<String,Object> snapshot) {
+        if (work.wetaskVersion()==null) return tasks.authorize(work.target(),work.report(),snapshot);
+        return tasks.authorizeWeTask(wetask.verify(session,work),snapshot);
+    }
+
     void verify(String session, Work work) {
+        if (work.wetaskVersion()!=null) wetask.verify(session,work);
         var target=work.target();
         if (target!=null) {
             if (!Boolean.TRUE.equals(db.queryForObject("""
@@ -231,6 +258,7 @@ public class CrewJobs {
     }
 
     TeamCrewReports.Options projectTools(String session,String actor) {
+        if (wetask.isBound(session)) return new TeamCrewReports.Options(List.of(),List.of());
         var bindings=db.query("select tenant_id,task_id from assistant_crew_task_session where session_id=? and owner_id=?",
                 (r,n)->List.of(r.getString(1),r.getString(2)),session,actor);
         return bindings.isEmpty() ? reports.options(null,null) :
@@ -242,6 +270,7 @@ public class CrewJobs {
     }
 
     void access(String session,String actor) {
+        wetask.access(session);
         var binding=db.query("select tenant_id,task_id from assistant_crew_task_session where session_id=? and owner_id=?",
                 (r,n)->List.of(r.getString(1),r.getString(2)),session,actor);
         if (!binding.isEmpty()) actor(binding.getFirst().getFirst(),binding.getFirst().getLast());

@@ -157,7 +157,7 @@ public class AgentCrewRuns {
                 members = start.members();
                 outputs = List.of();
             }
-            if (work!=null) jobs.verify(session,work);
+            work=jobs.prepare(session,work);
             if (members == null || members.isEmpty() || members.size() > 5)
                 throw new IllegalArgumentException("请选择 1 至 5 位 AI 成员");
             var ids = new HashSet<String>();
@@ -227,6 +227,8 @@ public class AgentCrewRuns {
                     message = "本步未完成。请核对资料版本、执行权限和模型服务。";
                     if (run.work().target()!=null)
                         message = "已停止自动操作。请核对任务最新状态、授权、资料和模型服务，任务有变动时请重新委派。";
+                    if (run.work().wetaskVersion()!=null)
+                        message = "请刷新 WeTask 待办，核对最新工单、账号和资料授权。版本变化后请重新委派。";
                 }
                 if (e instanceof CrewArtifacts.MaterialLimit) message=e.getMessage();
                 if (e instanceof CrewWorkExecutor.MissingToolResult)

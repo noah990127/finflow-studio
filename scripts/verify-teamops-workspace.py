@@ -160,7 +160,7 @@ def verify_inbox(member, admin, base, wt, task):
     assert job["employeeId"] == "E2" and wt.call("/todos/claim", {}) == {}
     def row(project, key, title):
         return dict(projectKey=project, projectName="外部项目", externalId=key, employeeId="E2",
-                    status="处理中", title=title, progress=15, dueAt="2027-01-01T10:00:00+08:00")
+                    status="处理中", title=title, progress=15, version=7, actions=["PROGRESS","SUBMIT"], dueAt="2027-01-01T10:00:00+08:00")
     batch = dict(leaseId=job["leaseId"], verifiedEmployeeId="E2", page=1, state="PAGE",
                  items=[row("OPS-1", "WT-1", task["title"]), row("OTHER", "WT-1", "本人的独立工作")])
     wt.call("/todos/receipt", dict(batch, page=2), expect=400)
@@ -199,9 +199,8 @@ def verify_browser(args, port, tenant, tokens, passwords):
         button(employee.locator(".project-manager-toolbar"), "我的待办").click()
         mine = employee.get_by_role("dialog", name="我的待办", exact=True)
         feed = mine.get_by_role("region", name="WeTask 待办", exact=True)
-        link = feed.get_by_role("link", name="本人的独立工作")
-        expect(link).to_have_attribute("href", "https://tasks.corp.example/issues/WT-1")
-        expect(link).to_have_attribute("rel", "noopener noreferrer")
+        item = button(feed, "本人的独立工作")
+        expect(item).to_be_visible()
         web["fits"](employee)
         employee.set_viewport_size({"width": 360, "height": 840})
         more = button(feed, "查看全部 WeTask 待办")
@@ -209,11 +208,45 @@ def verify_browser(args, port, tenant, tokens, passwords):
             more.click()
         button(feed, "下一页").press("Enter")
         expect(feed).to_contain_text("2 / 3")
-        expect(link).not_to_be_visible()
+        expect(item).not_to_be_visible()
         web["fits"](employee)
+        button(feed, "上一页").click()
+        item.press("Enter")
+        detail = employee.get_by_role("dialog", name="WeTask 工单", exact=True)
+        link = detail.get_by_role("link", name="查看原单")
+        expect(link).to_have_attribute("href", "https://tasks.corp.example/issues/WT-1")
+        expect(link).to_have_attribute("rel", "noopener noreferrer")
+        expect(button(detail, "委派 AI 成员")).to_be_visible()
+        button(detail, "更新进度").click()
+        detail.get_by_label("进度百分比").fill("62")
+        detail.get_by_label("进展说明").fill("完成数据核对")
+        web["fits"](employee)
+        with employee.expect_response(lambda r: r.url.endswith("/my-wetask-inbox/actions")) as wrote:
+            button(detail, "同步进度").click()
+        assert wrote.value.ok, wrote.value.status
+        act = bridge.call("/todos/actions/claim", {})
+        assert act["progress"] == 62 and act["note"] == "完成数据核对"
+        assert act["projectKey"] == "OTHER" and act["externalId"] == "WT-1" and act["employeeId"] == "E2"
+        bridge.call("/todos/actions/receipt", dict(leaseId=act["leaseId"], outcome="SENT", verifiedEmployeeId="E2",
+                                                   projectKey="OTHER", externalId="WT-1", remoteVersion=8))
+        read = bridge.call("/todos/claim", {})
+        assert read["employeeId"] == "E2"
+        current = dict(employeeId="E2", projectKey="OTHER", externalId="WT-1", title="本人的独立工作",
+                       progress=62, version=8, status="处理中", actions=["PROGRESS","SUBMIT"])
+        bridge.call("/todos/receipt", dict(leaseId=read["leaseId"], state="READY", page=1, verifiedEmployeeId="E2",
+                                           items=[current]+[dict(current,externalId=f"WT-{i}",title=f"工作 {i}") for i in range(2,45)]))
+        stamp = datetime.now(UTC)
+        expect(detail).to_contain_text("62%",timeout=12000)
+        expect(detail).to_contain_text("已同步到 WeTask")
+        button(detail, "提交成果").click()
+        detail.get_by_label("成果说明").fill("已核对")
+        web["fits"](employee)
+        employee.keyboard.press("Escape")
+        expect(detail).not_to_be_visible()
+        button(feed, "下一页").click()
+        expect(feed).to_contain_text("2 / 3")
         # Once the short refresh coalescing window passes, a revoked grant must remove the
         # previous snapshot, including after navigating away from page one.
-        stamp = datetime.fromisoformat(loaded.value.json()["sources"][0]["asOf"])
         wait = 5100 - int((datetime.now(UTC) - stamp).total_seconds() * 1000)
         if wait > 0:
             employee.wait_for_timeout(min(wait, 5200))
@@ -227,7 +260,7 @@ def verify_browser(args, port, tenant, tokens, passwords):
         expect(feed).to_contain_text("请重新登录本人 WeTask 账号", timeout=10000)
         expect(feed.locator("article")).to_have_count(0)
         employee.context.close()
-        print("PASS automatic personal WeTask read, secure link, 360px keyboard pagination and grant revocation")
+        print("PASS private WeTask progress and receipt refresh in place, secure link, 360px pagination and revocation")
 
         page = web["workbench"](browser, f"http://127.0.0.1:{port}", args.dist.resolve(),
                                 "organizer", passwords[0], 1280, errors)

@@ -166,6 +166,11 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     wetask.call("/todos/claim?unexpected=true", {}, expect=404)
     wetask.call("/todos/claim", {}, headers={"Origin":"https://example.invalid"}, expect=403)
     wetask.call("/todos/receipt", {"leaseId":"stale"}, expect=403)
+    wetask.call("/todos/actions/claim", expect=404)
+    wetask.call("/todos/actions/claim?other=true", {}, expect=404)
+    wetask.call("/todos/actions/claim", {}, headers={"Cookie":"bad=1"}, expect=403)
+    wetask.call("/todos/actions/file", dict(leaseId="invalid",offset=0), expect=403)
+    wetask.call("/todos/actions/receipt", dict(leaseId="invalid",outcome="SENT"), expect=403)
     wetask.call("/workspace/claim", expect=404)
     wetask.call("/workspace/claim?unexpected=true", {}, expect=404)
     wetask.call("/workspace/claim", {}, headers={"Cookie": "ignored=yes"}, expect=403)
@@ -204,13 +209,31 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
             yield dict(employeeId="E2",externalId="WT-1",projectKey="OPS-1",title="已关联",status="待处理")
             for i in range(211):
                 yield dict(employeeId="E2",externalId="T-"+str(i),projectKey="other",title="本人工作",status="待核对",
-                           progress=i%100,dueAt="2027-01-01T10:00:00+08:00")
+                           progress=i%100,dueAt="2027-01-01T10:00:00+08:00",version=12,actions=["SUBMIT"])
         return employee,records()
     assert adapter.list_todos_once(lookup)
     listing = member.call(path, dict(page=3,size=100))
     assert listing["total"] == 211 and len(listing["items"]) == 11
     assert not adapter.list_todos_once(lookup)
     print("PASS automatic dispatch via SDK, HTTPS private paginated inbox and duplicate exclusion")
+    private = runpy.run_path(str(ROOT / "scripts/verify-personal-wetask.py"))
+    target = dict(tenantId=tenant, projectKey="other", externalId="T-1")
+    cmd = FIXTURE["approved"](**target, version=12, action="SUBMIT", note="已完成核对")
+    data = b"part,total\n" + b"item,18\n"*55100
+    job = private["upload"](member, cmd, data, 200)
+    received = []
+    def submit(item):
+        received.append(item)
+        return dict(outcome="SENT", verifiedEmployeeId="E2", projectKey="other", externalId="T-1", remoteVersion=13)
+    assert adapter.todo_action_once(submit, lambda _: None)
+    assert not adapter.todo_action_once(submit, lambda _: None)
+    item, = received
+    assert item["attachment"]["data"] == data and item["idempotencyKey"] == job["id"]
+    assert item["note"] == cmd["note"] and item["action"] == "SUBMIT" and item["expectedVersion"] == 12
+    assert member.call(path+"/status", target)["state"] == "SENT"
+    assert adapter.list_todos_once(lambda employee: (employee, []))
+    assert member.call(path, {})["total"] == 0
+    print("PASS HTTPS employee submit, SDK file chunks, validated receipt and source refresh")
     assert wetask.sdk(cert).links(size=1)["items"][0]["taskId"] == task["id"]
     FIXTURE["progress"](admin, member, base, task, wetask)
     def execute(command):

@@ -10,6 +10,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -20,7 +22,7 @@ import static com.finflow.studio.teamops.TeamDevices.*;
 import static com.finflow.studio.teamops.TaskQuery.instant;
 
 /** A private, per-account view of the employee's open WeTask work across authorized organizations.
- * External results never change team membership, create local tasks or become model context.
+ * Reading the inbox never creates a team record or grants a model access to the results.
  */
 @RestController
 public class WeTaskInbox {
@@ -40,12 +42,17 @@ public class WeTaskInbox {
     }
 
     public record Item(String tenantId,String tenantName,String externalId,String projectKey,String projectName,
-                       String title,String status,String priority,Integer progress,Instant dueAt,String url) {}
+                       String title,String status,String priority,Integer progress,Instant dueAt,String url,
+                       long version,String description,List<String> actions) {}
     public record Source(String tenantId,String tenantName,String state,Instant asOf) {}
     public record Page(boolean enabled,long total,List<Item> items,List<Source> sources) {}
     public record Claim(String leaseId,String employeeId) {}
     public record Todo(String externalId,String projectKey,String employeeId,String projectName,String title,
-                       String status,String priority,Integer progress,Instant dueAt) {}
+                       String status,String priority,Integer progress,Instant dueAt,
+                       @JsonDeserialize(using=EnterpriseAgenda.Version.class) Long version,
+                       String description,List<String> actions) {}
+    static final long MAX_VERSION=9007199254740991L;
+    static final Set<String> ACTIONS=Set.of("CLAIM","PROGRESS","BLOCK","RESUME","SUBMIT");
     public record Receipt(String leaseId,String state,String verifiedEmployeeId,Integer page,List<Todo> items) {}
     private record Member(String tenant,String name,int version,long session) {}
     private record Job(String id,String actor,int version,long session,String employeeHash,String state,
@@ -168,11 +175,51 @@ public class WeTaskInbox {
                 select t.name as tenant_name,r.tenant_id,i.*
                 """+filter+"""
                  order by i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start
-                """,args,(r,i)->new Item(r.getString("tenant_id"),r.getString("tenant_name"),
-                r.getString("external_id"),r.getString("project_key"),r.getString("project_name"),
-                r.getString("title"),r.getString("status"),r.getString("priority"),r.getObject("progress",Integer.class),
-                instant(r,"due_at"),policy.taskUrl(r.getString("tenant_id"),r.getString("external_id"))));
+                """,args,this::item);
         return new Page(true,total,items,sources);
+    }
+
+    private Item item(ResultSet r,int index) throws SQLException {
+        String tenant=r.getString("tenant_id");
+        String external=r.getString("external_id");
+        String allowed=r.getString("permitted_actions");
+        return new Item(tenant,r.getString("tenant_name"),external,r.getString("project_key"),r.getString("project_name"),
+                r.getString("title"),r.getString("status"),r.getString("priority"),r.getObject("progress",Integer.class),
+                instant(r,"due_at"),policy.taskUrl(tenant,external),r.getLong("source_version"),r.getString("description"),
+                allowed.isEmpty()?List.of():List.of(allowed.split(",")));
+    }
+
+    /** Resolve from a verified complete snapshot, never from the client's title, permissions or owner. */
+    @Transactional(readOnly=true)
+    public Item requireCurrent(String tenant,String project,String external) {
+        if (!ActorContext.isBound() || tenant==null || project==null || external==null) throw denied();
+        String actor=ActorContext.current();
+        String employee=employee(tenant,actor);
+        if (employee==null) throw denied();
+        Instant now=Instant.now();
+        var job=db.query("""
+                select * from team_wetask_todo_read where tenant_id=? and username=?
+                  and state in ('READY','CHECKING') and visible_id is not null and expires_at>? and synced_at>?
+                """,WeTaskInbox::job,tenant,actor,time(now),time(now.minusSeconds(180)))
+                .stream().findFirst().orElseThrow(TeamDirectory::denied);
+        if (!hash(employee).equals(job.employeeHash())) throw denied();
+        var args=new HashMap<String,Object>();
+        args.put("actor",actor);
+        args.put("ids",List.of(job.id()));
+        args.put("key",project);
+        args.put("external",external);
+        var filter=VISIBLE.formatted(team.visibleTaskKeys(args,Set.of(tenant)));
+        return pages.query("select t.name as tenant_name,r.tenant_id,i.* "+filter+
+                " and i.project_key=:key and i.external_id=:external",args,this::item)
+                .stream().findFirst().orElseThrow(TeamDirectory::denied);
+    }
+
+    @Transactional(readOnly=true)
+    public Item requireCurrent(String tenant,String project,String external,long version) {
+        var item=requireCurrent(tenant,project,external);
+        if (item.version()!=version || version<=0)
+            throw new IllegalStateException("工单已变更或缺少可核对的版本，请刷新 WeTask 待办");
+        return item;
     }
 
     // Keep an external item unless the exact same, still-open assignment is already in TeamInbox.
@@ -244,6 +291,14 @@ public class WeTaskInbox {
         return value;
     }
 
+    static String detail(String value) {
+        if (value==null) return "";
+        require(value.length()<=4000 && value.codePoints().noneMatch(c ->
+                (Character.isISOControl(c) && c!='\n' && c!='\t' && c!='\r')
+                        || Character.getType(c)==Character.FORMAT || Character.getType(c)==Character.SURROGATE));
+        return value;
+    }
+
     @PostMapping(API+"/receipt")
     @Transactional
     public Map<String,Boolean> receipt(@PathVariable String tenant,
@@ -280,13 +335,19 @@ public class WeTaskInbox {
             require(item.externalId()!=null && item.externalId().matches("[A-Za-z0-9_:.@/-]{1,160}"));
             require(text(item.projectKey(),256,false).codePoints().noneMatch(c->Character.isWhitespace(c)||Character.isSpaceChar(c)));
             require(item.progress()==null || item.progress()>=0 && item.progress()<=100);
+            var actions=item.actions()==null ? List.<String>of() : item.actions();
+            require(actions.size()<=ACTIONS.size() && actions.stream().allMatch(a->a!=null && ACTIONS.contains(a))
+                    && new HashSet<>(actions).size()==actions.size());
+            require(item.version()==null ? actions.isEmpty() : item.version()>0 && item.version()<=MAX_VERSION
+                    && (item.version()<MAX_VERSION || actions.isEmpty()));
             entries.add(new Object[]{job.id(),job.lease(),item.externalId(),item.projectKey(),text(item.projectName(),160,true),
                     text(item.title(),240,false),text(item.status(),64,false),text(item.priority(),32,true),
-                    item.progress(),item.dueAt()==null?null:time(item.dueAt())});
+                    item.progress(),item.dueAt()==null?null:time(item.dueAt()),item.version()==null?0L:item.version(),
+                    detail(item.description()),String.join(",",actions)});
         }
         if (!entries.isEmpty()) db.batchUpdate("""
                 insert into team_wetask_todo_item(read_id,batch_id,external_id,project_key,project_name,
-                    title,status,priority,progress,due_at) values(?,?,?,?,?,?,?,?,?,?)
+                    title,status,priority,progress,due_at,source_version,description,permitted_actions) values(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,entries);
         if ("PAGE".equals(state)) {
             db.update("""

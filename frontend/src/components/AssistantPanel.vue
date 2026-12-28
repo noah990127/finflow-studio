@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
           </div>
       <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="updateBrowserTasks" @open-viewer="emit('openBrowserView', $event)" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
       </AgentMessage>
-      <PersonalAnswer v-if="personal" :key="personalTurn" :turn="personalTurn" @answered="answered" :question="personal" :actor="account" :preferred="preferredTeam"
+      <PersonalAnswer v-if="personal" :key="personalTurn" :project-id="project?.id" :turn="personalTurn" @answered="answered" :question="personal" :actor="account" :preferred="preferredTeam"
         @close="personal = ''" @selected="preferredTeam = $event" @updated="nextTick(() => conversation?.latest(true))"/>
     </AgentConversation>
     <div class="agent-interaction-dock">

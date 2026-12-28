@@ -22,7 +22,7 @@
 | 2 · WeLink 会议 | 从获准的会后事件取得转写和真实发言人工号。核验授权、主持人、参会人和日程实例对应关系。按发言人拆段，使用 transcript_fields 同时生成原文和行号。无法核验发言人时只生成草稿。非日历临时会议传核准的项目与所属部门。不确定归属时进入人工分流，禁止猜测项目 | [import_meeting](teamops-bridge.md) |
 | 3 · 项目群 | 机器人提供私密的群配对与显式分享入口。校验签名、重放时间窗、实际工号、群 ID、管理员身份与分享意图。只处理用户选中的内容，不监听整群，不读聊天数据库，不让模型接触未确认原文。聊天合规未通过就保持关闭 | [pair_group 和 share_chat](teamops-chat.md) |
 | 4 · Outlook 外发 | 仅在身份拥有批准的代发或发信权限时，用已确认的 sender、recipients、subject 和纯文本 body 发送。建立可查证的作业键到邮件 ID 的映射，保留收件回执。若仅获受理且无法查证是否发送，则进入待核对 | [dispatch_once 和 reconcile](teamops-bridge.md) |
-| 5 · WeTask | 先执行 [MCP 工具清单检查](teamops-enterprise.md#获取-wetask-工具清单)，按真实 schema 固定允许的工具、参数和项目。先读后写。企业项目以正式指派为建单授权，核实派单人身份后建单，并以员工本人委托列出全部待办。按任务顺序处理经核验的负责人动作。缺少可信操作人或顺序时停止自动回传 | [自动建单、个人待办](teamops-wetask-automation.md)与[进度、冲突](teamops-progress.md) |
+| 5 · WeTask | 先执行 [MCP 工具清单检查](teamops-enterprise.md#获取-wetask-工具清单)，按真实 schema 固定允许的工具、参数和项目。先读后写。企业项目以正式指派为建单授权，核实派单人身份后建单，并以员工本人委托列出全部待办。按任务顺序处理经核验的负责人动作。缺少可信操作人或顺序时停止自动回传 | [自动建单、个人待办](teamops-wetask-automation.md)、[个人工单办理及 AI 成果提交](teamops-wetask-personal.md)与[进度、冲突](teamops-progress.md) |
 
 **每个外部任务只设一条自动写入路径。** 个人项目的 [任务 CLI](task-cli.md) 和团队项目使用不同的 ID 与授权。保留个人界面读取工作的能力，同一目标不要再配置个人项目自动写入。团队里本地更新的数值、状态和版本可从 WeTask links 获取。只对经批准的字段制定映射，按来源、上游版本和本地版本消除回声。不得把个人聊天、草稿、附件、内部意见或会议原文作为进度同步。外部完成至多进入待验收。
 

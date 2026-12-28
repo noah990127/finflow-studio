@@ -95,6 +95,7 @@ public class AssistantService {
                         select s.* from assistant_session s
                         where s.default_user_id = :actor
                           and not exists (select 1 from assistant_crew_task_session c where c.session_id=s.id)
+                          and not exists (select 1 from assistant_crew_wetask_session w where w.session_id=s.id)
                         order by s.updated_at desc
                         """)
                 .param("actor", ActorContext.current())
@@ -123,6 +124,9 @@ public class AssistantService {
     @Transactional
     public MessageResponse sendMessage(String sessionId, MessageRequest request) {
         getSession(sessionId); projects.get(request.projectId());
+        if (jdbc.sql("select exists(select 1 from assistant_crew_wetask_session where session_id=:id)")
+                .param("id",sessionId).query(Boolean.class).single())
+            throw new IllegalArgumentException("请从个人 WeTask 待办委派，普通对话请另开会话");
         jdbc.sql("select id from assistant_session where id=:id for update").param("id",sessionId).query(String.class).single();
         var key=request.requestId();
         if(key==null)return createMessage(sessionId,request);

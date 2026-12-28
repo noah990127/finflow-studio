@@ -3,6 +3,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from inspect import iscoroutinefunction
+import json
 import re
 from typing import Literal, Self
 import unicodedata
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
@@ -25,6 +26,7 @@ _LINE_BREAK = re.compile(r"\r\n|[\n\v\f\r\x85\u2028\u2029]")
 _TODO_DUE_AT = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2}(?:\.\d{1,9})?)?"
     r"(Z|[+-](?:(?:0\d|1[0-7]):[0-5]\d|18:00))", re.ASCII)
+_TODO_ACTIONS = frozenset(("CLAIM", "PROGRESS", "BLOCK", "RESUME", "SUBMIT"))
 
 
 def _check(condition, message="TeamOps 响应字段无效。"):
@@ -138,19 +140,27 @@ def _validate_job(job: dict, provider: str):
         _check(isinstance(payload.get("description"), str))
 
 
-def _todo_text(value, limit, *, identifier=False, optional=False):
+def _todo_text(value, limit, *, identifier=False, optional=False, multiline=False):
     _check(isinstance(value, str) and len(value) <= limit and (optional or value.strip())
-           and all(unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in value)
+           and all((multiline and c in "\r\n\t") or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in value)
            and len(value.encode("utf-16-le")) <= 2 * limit)
     if identifier:
         _check(not any(c.isspace() for c in value))
     return value
 
 
-def _todo_item(row, employee):
-    external = row["externalId"]
+def _todo_version(value):
+    _check(_positive(value) and value < 2**53)
+    return value
+
+
+def _todo_id(external):
     _check(_text(external) and re.fullmatch(r"[A-Za-z0-9_:.@/-]{1,160}", external))
-    item = dict(employeeId=employee, externalId=external,
+    return external
+
+
+def _todo_item(row, employee):
+    item = dict(employeeId=employee, externalId=_todo_id(row["externalId"]),
                 projectKey=_todo_text(row["projectKey"], 256, identifier=True),
                 title=_todo_text(row["title"], 240), status=_todo_text(row["status"], 64))
     for key, limit in (("projectName", 160), ("priority", 32)):
@@ -159,6 +169,15 @@ def _todo_item(row, employee):
     if (progress := row.get("progress")) is not None:
         _check(type(progress) is int and 0 <= progress <= 100)
         item["progress"] = progress
+    if (version := row.get("version")) is not None:
+        item["version"] = _todo_version(version)
+    if (description := row.get("description")) is not None:
+        item["description"] = _todo_text(description, 4000, optional=True, multiline=True)
+    if (actions := row.get("actions")) is not None:
+        _check(isinstance(actions, list) and len(actions) <= len(_TODO_ACTIONS)
+               and all(isinstance(a, str) and a in _TODO_ACTIONS for a in actions)
+               and len(set(actions)) == len(actions) and (not actions or "version" in item))
+        item["actions"] = list(actions)
     if (due := row.get("dueAt")) is not None:
         match = _TODO_DUE_AT.fullmatch(due)
         _check(match)
@@ -183,7 +202,7 @@ def _todo_pages(lookup, employee):
             yield "MISMATCH", []
             return
         _check(not isinstance(rows, (str, bytes, bytearray, Mapping)))
-        seen, items = set(), []
+        seen, items, page_bytes = {}, [], 0
         for row in rows:
             _check(isinstance(row, dict) and _text(row.get("employeeId")))
             if row["employeeId"] != employee:  # Check even duplicates across page boundaries.
@@ -191,12 +210,22 @@ def _todo_pages(lookup, employee):
                 return
             item = _todo_item(row, employee)
             key = (item["projectKey"], item["externalId"])
-            if key not in seen:
-                seen.add(key)
-                items.append(item)
-                if len(items) == 100:
-                    yield "PAGE", items
-                    items = []
+            grant = (item.get("version"), frozenset(item.get("actions", ())))
+            if key in seen:
+                # Never merge different revisions or grants across a moving source cursor.
+                _check(seen[key] == grant)
+                continue
+            seen[key] = grant
+            # A page of 100 long descriptions can exceed the 1 MiB TLS gateway limit.
+            encoded = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+            if items and page_bytes + encoded > 900 * 1024:
+                yield "PAGE", items
+                items, page_bytes = [], 0
+            items.append(item)
+            page_bytes += encoded
+            if len(items) == 100:
+                yield "PAGE", items
+                items, page_bytes = [], 0
         yield "READY", items
     except Exception:
         # No exception text, credentials, or incomplete items in a failure receipt.

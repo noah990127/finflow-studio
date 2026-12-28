@@ -29,7 +29,7 @@ def contract() -> dict:
             methods.extend(["dispatch_once", "reconcile_page"])
             if provider == "wetask":
                 methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
-                                "list_todos_once"])
+                                "list_todos_once", "todo_action_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -137,6 +137,19 @@ class Adapter:
     def list_todos_once(self, lookup: Callable[[str], tuple[str, Iterable[dict]] | None]) -> bool:
         """Look up the verified employee and stream only that person's WeTask to-dos."""
         return self._bridge.list_todos_once(lookup)
+
+    def todo_action_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
+        """Process one personal WeTask command or reconcile its key without re-executing.
+
+        Verify the employee's current grant and use a conditional write at expectedVersion.
+        A reviewed attachment arrives as attachment["data"] bytes. Return SENT only after
+        confirming the entire result, including any attachment, under this idempotency key.
+        """
+        from ._todo_actions import process_one
+        self._bridge._allow("wetask")
+        _check_handler(execute)
+        _check_handler(lookup)
+        return process_one(self._bridge._http, execute, lookup)
 
     def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
         """Read the effective employee from the personal WeTask MCP session."""

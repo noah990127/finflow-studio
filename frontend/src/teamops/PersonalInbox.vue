@@ -208,9 +208,9 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 <template>
   <el-drawer v-model="open" class="tf-drawer" append-to-body :title="weTask?.enabled || weTaskFailed ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
-      <WeTaskInbox v-if="open && (weTask?.enabled || weTaskFailed || weTaskLoading)" :data="weTask" :page="weTaskPage"
+      <WeTaskInbox v-if="open && (weTask?.enabled || weTaskFailed || weTaskLoading)" :project-id="projectId" :data="weTask" :page="weTaskPage"
         :loading="weTaskLoading" :failed="weTaskFailed" :compact="!result || !!pending"
-        @change="loadWeTask($event)" @refresh="loadWeTask(1, true)"/>
+        @change="loadWeTask($event)" @refresh="loadWeTask(1, true)" @reload="loadWeTask(weTaskPage, true)"/>
       <header>
         <span>{{ issue ? '团队待办同步中断' : result ? (weTask?.enabled ? '团队任务 ' : '任务 ') + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>

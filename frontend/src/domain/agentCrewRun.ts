@@ -25,8 +25,9 @@ export type TeamReportProject = {
 export const teamReportTools = ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks'] as const
 export type TeamReportTool = typeof teamReportTools[number]
 export type TeamReport = Omit<TeamReportProject, 'tenantName' | 'projectName'> & { tool: TeamReportTool }
-export type WorkOptions = { source?: WorkSource; sources?: WorkSource[]; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
+export type WorkOptions = { wetaskVersion?: number; source?: WorkSource; sources?: WorkSource[]; target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport }
 type WorkRequest = {
+  wetaskVersion?: number
   source?: SourceRef
   sources?: SourceRef[]
   report?: TeamReport
@@ -90,6 +91,10 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
   if (!options) return command
   const { source, sources, target, autoSubmit, report } = options
   const work: WorkRequest = {}
+  if (options.wetaskVersion !== undefined) {
+    if (!validVersion(options.wetaskVersion) || target || report || autoSubmit) return
+    work.wetaskVersion = options.wetaskVersion
+  }
   if (report) {
     const { tenantId, projectId, version, access, tool } = report
     if (autoSubmit || !tenantId || !projectId || projectId === '~' || !validVersion(version)

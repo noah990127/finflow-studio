@@ -107,3 +107,29 @@ create table if not exists team_wetask_todo_item (
     primary key(read_id,batch_id,project_key,external_id)
 );
 create index if not exists team_wetask_todo_sort on team_wetask_todo_item(read_id,batch_id,due_at);
+
+-- Old read-only adapters supply no version and no permitted actions.
+alter table team_wetask_todo_item add column if not exists source_version bigint not null default 0;
+alter table team_wetask_todo_item add column if not exists description text not null default '';
+alter table team_wetask_todo_item add column if not exists permitted_actions varchar(80) not null default '';
+
+-- Independent WeTask actions are private to the originating employee. No team task, project or
+-- approval is created. Keep the receipt beyond inbox refreshes, purge content after handoff.
+create table if not exists team_wetask_personal_action (
+    id varchar(36) primary key, tenant_id varchar(64) not null references team_tenant(id),
+    actor varchar(64) not null, identity_hash varchar(64) not null, employee_id varchar(256) not null,
+    request_id varchar(100) not null, request_hash varchar(64) not null,
+    project_key varchar(256) not null, external_id varchar(160) not null, source_version bigint not null,
+    operation varchar(16) not null, progress integer, note text,
+    file_name varchar(240), media_type varchar(160), size_bytes integer, checksum varchar(64),
+    state varchar(16) not null, remote_version bigint, lease_id varchar(36) unique,
+    due_at timestamp with time zone not null, created_at timestamp with time zone not null,
+    updated_at timestamp with time zone not null, unique(tenant_id,actor,request_id)
+);
+create index if not exists team_personal_action_work on team_wetask_personal_action(tenant_id,state,due_at);
+create index if not exists team_personal_action_expiry on team_wetask_personal_action(state,due_at);
+create index if not exists team_personal_action_target on team_wetask_personal_action(tenant_id,actor,project_key,external_id,created_at);
+create table if not exists team_wetask_personal_part (
+    job_id varchar(36) not null references team_wetask_personal_action(id) on delete cascade,
+    part_start integer not null, content bytea not null, primary key(job_id,part_start)
+);

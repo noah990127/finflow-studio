@@ -17,6 +17,9 @@ export type WeTaskItem = Pick<Source, 'tenantId' | 'tenantName'> & {
   dueAt: string | null
   progress: number | null
   url: string
+  description?: string
+  version: number
+  actions?: string[]
 }
 export type WeTaskInboxPage = { enabled: boolean; total: number; items: WeTaskItem[]; sources: Source[] }
 type Read = (params: { page: number; size: number; refresh: boolean }) => Promise<WeTaskInboxPage>

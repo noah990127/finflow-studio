@@ -10,8 +10,8 @@ import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
-const emit = defineEmits<{ append: [text: string]; close: []; change: [] }>()
+  wetask?: {title: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
+const emit = defineEmits<{ append: [text: string]; selectArtifact: [run: CrewRun]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
 const pending = pendingCrewWrite(requestId)
@@ -35,10 +35,12 @@ const sources = shallowRef<WorkSource[]>([])
 const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
 const draftTarget = shallowRef<WorkTarget>()
-const working = computed(() => !!props.target || tools.value)
-const readOnly = computed(() => !!props.target && props.disabled)
+const working = computed(() => !!props.target || !!props.wetask || tools.value)
+const readOnly = computed(() => (!!props.target || !!props.wetask) && props.disabled)
 const stale = computed(() => !sameTaskVersion(props.target, draftTarget.value))
-const current = computed(() => sameTaskVersion(props.target, run.value?.work?.target))
+const current = computed(() => props.wetask
+  ? props.wetask.version === run.value?.work?.wetaskVersion
+  : sameTaskVersion(props.target, run.value?.work?.target))
 const maySubmit = computed(() => !props.disabled && !props.deliveryBlock && canSubmitWord(props.target, run.value))
 const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && current.value
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
@@ -70,7 +72,7 @@ const appendBlock = computed(() => appendIssue(props.draft, output.value))
 const prepared = computed(() => {
   if (stale.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
-    report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+    wetaskVersion: props.wetask?.version, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value)
@@ -79,7 +81,7 @@ let timer = 0
 const dirty = ref(false)
 const sourceDraft = ref('')
 const suggestion = computed(() => working.value && !readOnly.value && !stale.value
-  ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target) : undefined)
+  ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target || !!props.wetask) : undefined)
 watch(task, () => { autoSubmit.value = false })
 function addBrief() {
   if (!suggestion.value || posting.value || props.disabled) return
@@ -310,8 +312,15 @@ async function copy() {
     copied.value = '浏览器未允许直接复制，请复制已选文字。'
   }
 }
+function selectArtifact() {
+  const active = run.value
+  if (!props.wetask?.canSubmit || props.disabled || !active?.work?.output || !active.work.wetaskVersion ||
+      active.work.target || !output.value || posting.value || loading.value) return
+  emit('selectArtifact', active)
+  close()
+}
 function append() {
-  if (props.disabled || props.target || run.value?.work?.target || appendBlock.value) return
+  if (props.disabled || props.target || props.wetask || run.value?.work?.target || appendBlock.value) return
   emit('append', output.value)
   close()
 }
@@ -336,6 +345,10 @@ function append() {
             <strong>{{ draftTarget.title }}</strong>
             <p>如果任务尚未认领，AI 成员会代你认领，再按任务说明、期限和验收标准生成 Word。AI 步骤仅你可见，不会改写任务进度。</p>
           </section>
+          <section v-if="wetask" class="plan">
+            <strong>{{ wetask.title }}</strong>
+            <p>开始后，模型会读取这张工单的标题、说明、状态、优先级、进度和截止时间。生成的 Word 先由你核对，确认提交后才会同步到 WeTask。</p>
+          </section>
           <div class="line">
             <h3 class="ux-section-title">按以下顺序协作</h3>
             <button type="button" class="flat" :disabled="posting || loading" @click="editing = true">更换成员</button>
@@ -356,14 +369,14 @@ function append() {
             <span>已保留上次未提交的协作任务。</span>
             <button type="button" :disabled="posting" @click="useCurrentDraft">替换为当前个人草稿</button>
           </div>
-          <label v-if="!target" class="tools">
+          <label v-if="!target && !wetask" class="tools">
             <input v-model="tools" type="checkbox" aria-label="用工具完成" :disabled="posting"/>
             用工具完成
             <span>生成 Word 成果</span>
           </label>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
           <CrewWorkOptions v-if="working" v-model:report="report" v-model:sources="sources" v-model:auto-submit="autoSubmit"
-            :team="!!target" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
+            :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
           <button v-if="suggestion" type="button" class="flat brief" :disabled="posting || disabled"
             @click="addBrief">补充要求 · {{ suggestion.label }}</button>
           <p v-if="working" :id="id + '-scope'">模型可使用计算和日期工具，只能看到本次任务、成员职责、授权资料与统计、前序结果。{{ target ? '个人对话和原文件不会自动分享。' : '成果保存在当前个人项目。' }}</p>
@@ -412,7 +425,7 @@ function append() {
             <p class="crew-result">{{ run.input }}</p>
           </details>
           <details v-if="run.work?.context">
-            <summary>核对团队任务要求</summary>
+            <summary>{{ wetask ? '核对工单要求' : '核对团队任务要求' }}</summary>
             <p class="crew-result">{{ run.work.context }}</p>
           </details>
           <details v-if="run.work?.receipt">
@@ -455,15 +468,16 @@ function append() {
             </div>
             <p ref="resultText" class="crew-final crew-result" tabindex="0">{{ output }}</p>
             <p role="status" v-if="copied">{{ copied }}</p>
-            <p v-if="!target && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
+            <p v-if="wetask && run.work?.output">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? '选用后可添加说明，确认后才会提交。' : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
+            <p v-else-if="!target && !wetask && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
           </template>
         </article>
         <p role="status" v-if="loading">正在读取记录…</p>
       </div>
       <footer v-if="view !== 'history' || issue">
         <p v-if="issue" role="alert" class="danger">{{ issue }}</p>
-        <p v-if="target && view === 'draft' && (stale || disabled)" class="danger" role="alert">任务状态已变化，请关闭后重新核对任务。</p>
-        <p v-if="!target && disabled && view !== 'history'">普通助手正在工作，结束后可以开始协作或追加结果。</p>
+        <p v-if="(target || wetask) && view === 'draft' && (stale || disabled)" class="danger" role="alert">任务状态已变化，请关闭后重新核对任务。</p>
+        <p v-if="!target && !wetask && disabled && view !== 'history'">普通助手正在工作，结束后可以开始协作或追加结果。</p>
         <div v-if="view === 'draft'" class="actions">
           <span v-if="target && autoSubmit" class="notice">完成后自动提交 Word</span>
           <button v-if="!readOnly" type="button" class="primary" :disabled="!canStart" @click="act('start')"><Play :size="15"/>开始协作</button>
@@ -493,14 +507,16 @@ function append() {
             <button v-if="mayRetry" type="button" class="primary" :disabled="posting || loading"
               @click="run.work?.target?.mode === 'SUBMIT' ? confirming = 'retry' : act('retry')">从失败处继续</button>
             <button v-if="maySubmit" type="button" class="primary" :disabled="posting || loading" @click="confirming = 'submit'">提交验收</button>
-            <button v-if="output && !target && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
+            <button v-if="wetask?.canSubmit && output && run.work?.wetaskVersion && run.work.output && !run.work.target" type="button" class="primary"
+              :disabled="posting || loading || disabled" @click="selectArtifact"><Check :size="16"/>选用这份成果</button>
+            <button v-if="output && !target && !wetask && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
               <Check :size="16"/>追加到个人草稿
             </button>
           </div>
         </template>
       </footer>
     </dialog>
-    <AgentCrewEditor v-if="editing" :selected="members" :team="!!target" @choose="choose" @updated="members = $event" @close="editorClosed"/>
+    <AgentCrewEditor v-if="editing" :selected="members" :team="!!target || !!wetask" @choose="choose" @updated="members = $event" @close="editorClosed"/>
   </Teleport>
 </template>
 

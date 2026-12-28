@@ -123,6 +123,8 @@ def main():
     assert callable(Adapter.list_projects_once)
     assert "list_todos_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.list_todos_once)
+    assert "todo_action_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.todo_action_once)
     assert "workspace_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.workspace_once)
     with tempfile.TemporaryDirectory() as directory:
