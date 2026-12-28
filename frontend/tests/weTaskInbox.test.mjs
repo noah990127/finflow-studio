@@ -56,6 +56,8 @@ test('local browser grants require one scoped URL and submission never implies f
   const source = { tenantId: 'org', state: 'READY', automatic: true, memberCount: 2, tools: [], grantRevision }
   const browserUrl = 'https://portal.test/report'
   for (const tools of [['BROWSER_DOWNLOAD'], ['BROWSER_FORM'], ['BROWSER_FORM','BROWSER_SUBMIT'],
+    ['BROWSER_INTERACT'], ['BROWSER_INTERACT','BROWSER_UPLOAD'], ['BROWSER_FORM','BROWSER_INTERACT'],
+    ['BROWSER','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT','BROWSER_INTERACT','BROWSER_UPLOAD'],
     ['BROWSER','BROWSER_DOWNLOAD','BROWSER_FORM','BROWSER_SUBMIT']]) {
     assert.deepEqual(readGrant({ ...source, tools, browserUrl }), { tools, browserUrl })
     assert.deepEqual(grantCommand(source, { tools, browserUrl }),
@@ -63,7 +65,8 @@ test('local browser grants require one scoped URL and submission never implies f
     assert.equal(grantCommand(source, { tools, browserUrl: '' }), undefined)
     assert.equal(grantCommand(source, { tools, browserUrl: 'https://portal.test/logout' }), undefined)
   }
-  for (const tools of [['BROWSER_SUBMIT'], ['BROWSER', 'BROWSER_SUBMIT'], ['BROWSER_DOWNLOAD', 'BROWSER_SUBMIT']])
+  for (const tools of [['BROWSER_SUBMIT'], ['BROWSER', 'BROWSER_SUBMIT'], ['BROWSER_DOWNLOAD', 'BROWSER_SUBMIT'],
+    ['BROWSER_UPLOAD'], ['BROWSER','BROWSER_UPLOAD'], ['BROWSER_INTERACT','BROWSER_SUBMIT'], ['BROWSER_FORM','BROWSER_SUBMIT','BROWSER_UPLOAD']])
     assert.equal(grantCommand(source, { tools, browserUrl }), undefined)
   assert.equal(automationLabel({ state: 'REVIEW', format: 'xlsx', formats: ['xlsx','pptx','unknown'] }),
     '成果待审核 · Excel、PPT')
@@ -256,4 +259,24 @@ test('only active WeTask bindings enable automatic creation, only old unattempte
     assert.equal(canDeliver(current, 4), ['FAILED','CANCELLED'].includes(state))
     assert.equal(canDeliver({ ...current, canSend: false }, 4), false)
   }
+})
+
+test('dynamic browser grants apply the same safe path rule to both sides of a hash route', () => {
+  const source = { tenantId: 'org', automatic: true, state: 'READY', memberCount: 2, tools: [], grantRevision }
+  const tools = ['BROWSER', 'BROWSER_INTERACT']
+  const command = browserUrl => grantCommand(source, { tools, browserUrl })
+  for (const browserUrl of ['https://portal.test/#/projects/weekly', 'https://portal.test/#/',
+    'https://portal.test:8443/hub/index.html#/projects/A-2_report.~', 'https://portal.test#/section/abc']) {
+    assert.equal(validBrowserPage(browserUrl, true), true, browserUrl)
+    assert.equal(validBrowserPage(browserUrl), false)
+    assert.equal(grantCommand(source, { tools: ['BROWSER'], browserUrl }), undefined)
+    assert.deepEqual(command(browserUrl), { tenantId: 'org', enabled: true, confirmed: true, tools, browserUrl, grantRevision })
+  }
+  for (const path of ['//evil.test', '/%2e', '/a/./b', '/a/../b', '/./', '/secret?token=x', '/%23',
+    '/a#other','/a#/other', '/a\\b', '/account/approve', '/auth', '/account/submit.cgi', '/remove/item', '/Logout']) {
+    assert.equal(command('https://portal.test/#' + path), undefined, path)
+    assert.equal(command('https://portal.test' + path + '#/projects'), undefined, path)
+  }
+  for (const suffix of ['#', '#abc', '#//', '# ', '#?q=1', '#/a/禁用', '#/' + 'x'.repeat(1024)])
+    assert.equal(command('https://portal.test/' + suffix), undefined, suffix)
 })

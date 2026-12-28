@@ -105,7 +105,7 @@ def runtime(root, cache, offline, lite):
     for sub in ("bin","Scripts"):
         if (libs/sub).is_dir():
             shutil.rmtree(libs/sub)
-    for package in ("browser_use","a2a","playwright","fastapi","win32","websockets"):
+    for package in ("browser_use","a2a","playwright","pypdf","fastapi","win32","websockets"):
         if not (libs/package).is_dir():
             raise ValueError(f"Missing {package}")
     if not (libs/"pydantic_core/_pydantic_core.cp313-win_amd64.pyd").is_file():

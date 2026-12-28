@@ -57,7 +57,11 @@ class Report(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.seen.append("POST "+self.path+" "+self.rfile.read(int(self.headers["Content-Length"])).decode())
-        if self.path=="/privateform" and self.headers.get("Cookie")=="test_access=authorized":
+        if self.path in {"/submit","/api/search","/attachment"} and self.headers.get("Cookie")=="test_access=authorized":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path in {"/privateform","/api/weekly/save"} and self.headers.get("Cookie")=="test_access=authorized":
             self.send_response(200)
             ack=b'{"success":true}'
             self.send_header("Content-Type","application/json")
@@ -91,6 +95,60 @@ class Report(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.path=="/start":
             self.wfile.write(b"<main>Corporate test user</main>")
+            return
+        if self.path=="/export":
+            self.wfile.write(b"<script>fetch('/unapproved.js')</script>")
+            return
+        if self.path=="/work":
+            self.wfile.write("""<!doctype html><title>Team</title><main>
+                <section aria-label="进度"><p id="progress">January</p></section>
+                <button onclick="progress.textContent='February'">下一页</button>
+                <button onclick="history.pushState({},'', '/work#/detail')">展开详情</button>
+                <a href="https://other.localhost/report.csv">跨站资料</a>
+                <input type=search aria-label="查询" id="query">
+                <button onclick="window.location='/report.csv'">下载表格</button>
+                <a href="/report.csv">直接下载</a>
+                <button onclick="window.location='/export'">导出明细</button>
+                <div tabindex="0" role="combobox" aria-label="城市" onclick="city.hidden=false">选择城市</div>
+                <div hidden id="city" role="option" onclick="this.hidden=true;progress.textContent='Hangzhou'">杭州</div>
+                <form action="/submit" method="post">
+                    <input name="csrf" type="hidden" value="fixture001">
+                    <input name="recordId" type="hidden" value="28">
+                    <label>日期<input name="day" type="date"></label>
+                    <label>标题<input id="headline" name="subject" oninput="fetch('/autosave',{method:'POST'}).catch(()=>{})"></label>
+                    <label>说明<textarea name="details"></textarea></label>
+                    <label>地区<select name="area"><option value="n">华北</option><option value="s">华南</option></select></label>
+                    <label>完工<input name="done" type="checkbox"></label>
+                    <button>提交</button>
+                </form>
+                <form action="/attachment" enctype="multipart/form-data" method="post">
+                    <label>本机附件<input type="file" name="attachment"></label>
+                    <button>提交报告</button>
+                </form>
+                <form id="weekly">
+                    <input type="hidden" name="recordId" value="28">
+                    <label>进展<input name="report"></label>
+                    <label>已复核<input type="checkbox" name="ready"></label>
+                    <button id="save" type="button">保存</button>
+                </form>
+                <script>
+                save.onclick=async ()=>{
+                    const data={recordId:weekly.recordId.value,report:weekly.report.value,ready:weekly.ready.checked};
+                    const post=(path,body)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+                                                      body:JSON.stringify(body)}).catch(()=>null);
+                    await post('/api/weekly/other',data);
+                    await post('/api/weekly/save',{...data,unauthorized:true});
+                    await post('/api/weekly/save',data);
+                    await post('/api/weekly/save',data);
+                };
+                query.onkeydown=async e=>{
+                    if(e.key==='Enter') {
+                        let r=await fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},
+                                                         body:JSON.stringify({q:query.value})});
+                        if(r.ok)progress.textContent='Found';
+                    }
+                };
+                </script></main>""".encode())
             return
         if self.path in {"/privateform","/scripted"}:
             self.wfile.write(b"""<html><title>Weekly</title><img src="/badge">
@@ -149,7 +207,7 @@ async def operations(base,desktop,browsers):
     actions=CrewActions(desktop,browsers)
     command=dict(desktop,sessions=[],url=base+"/files",tool="BROWSER_DOWNLOAD")
     try:
-        for ext in TYPES:
+        for ext in ("csv","xlsx","pdf"):
             cmd=dict(command,task="Download report."+ext,operationId="read-"+ext)
             token=await stage(cmd)
             result=await actions.complete(token)
@@ -221,12 +279,181 @@ async def operations(base,desktop,browsers):
         await browsers.reap(all_sessions=True)
 
 
-async def verify(base):
+async def interactive(base,desktop,browsers,upload_mib):
+    import tkinter as tk
+    actions=CrewActions(desktop,browsers)
+    url=base+"/work#/projects/weekly"
+    async def answer(button):
+        while tk._default_root is None or getattr(tk._default_root,"picker",False):
+            await asyncio.sleep(.02)
+        widgets=tk._default_root.winfo_children()
+        assert base in widgets[0]["text"] and "fixture001" not in widgets[0]["text"]
+        next(w for w in widgets if w["text"]==button).invoke()
+    async def upload(plan):
+        path=Path.home()/"monthly.csv"
+        with path.open("wb") as stream:
+            stream.write(b"month,count\nApril,732\n")
+            for _ in range(upload_mib*1024-1):
+                stream.write(b"A"*1021+b",1\n")
+            stream.write(b"B"*999+b",1\n")
+        assert path.stat().st_size==upload_mib*1024**2
+        original=tk.Tk
+        def open_dialog(*args,**kw):
+            root=original(*args,**kw)
+            if threading.current_thread() is threading.main_thread():
+                return root
+            import weakref
+            window=root
+            root=weakref.proxy(window)
+            root.picker=True
+            # Drive the OS/Tk file picker itself. The request contains no path or filename.
+            def controls(name):
+                for child in root.tk.splitlist(root.tk.call("winfo","children",name)):
+                    yield child
+                    yield from controls(child)
+            def choose():
+                widgets=list(controls("."))
+                fields=[w for w in widgets if root.tk.call("winfo","class",w) in {"Entry","TEntry"}]
+                buttons=[w for w in widgets if root.tk.call("winfo","class",w) in {"Button","TButton"}
+                         and root.tk.call(w,"cget","-text")=="Open"]
+                if not fields or not buttons:
+                    root.after(100,choose)
+                    return
+                root.tk.call(fields[-1],"delete","0","end")
+                root.tk.call(fields[-1],"insert","0",str(path))
+                root.tk.call(buttons[0],"invoke")
+            root.after(200,choose)
+            root.after(6000,root.destroy)
+            return window
+        tk.Tk=open_dialog
+        try:
+            cmd=await stage(plan,0,"确认上传")
+        finally:
+            tk.Tk=original
+        receipt=await actions.complete(cmd)
+        assert "monthly" not in receipt["text"] and "732" not in receipt["text"]
+        assert not any(r.startswith("POST /attachment") for r in Report.seen)
+        result=await actions.complete(await stage(plan,1,"确认提交"))
+        records=[r for r in Report.seen if r.startswith("POST /attachment")]
+        assert "成功回执" in result["text"] and len(records)==1 and "April,732" in records[0]
+        assert str(path) not in records[0] and path.name not in result["text"]
+    async def denied(coro):
+        try:
+            await coro
+        except (ValueError,FileExistsError):
+            return
+        raise AssertionError("Unexpectedly authorized action")
+    def command(key,plan,sessions):
+        return dict(desktop,url=url,sessions=sessions,operationId=key,tool="BROWSER_INTERACT",
+                    steps=[dict(action=a,target=t,value=v) for a,t,v in plan])
+    async def stage(plan,index,approval=None):
+        click=asyncio.create_task(answer(approval)) if approval else None
+        try:
+            reply=await actions.prepare(dict(plan,stepIndex=index))
+        finally:
+            if click:
+                if not click.done():
+                    click.cancel()
+                await asyncio.gather(click,return_exceptions=True)
+        assert reply["stepIndex"]==index and reply["url"]==url
+        return {**{k:v for k,v in plan.items() if k!="steps"},"nonce":reply["nonce"],"stepIndex":index}
+    try:
+        short=[("next","",""),("read","","")]
+        public=command("anonymous",short,[])
+        await actions.complete(await stage(public,0))
+        assert "February" in (await actions.complete(await stage(public,1)))["text"]
+        await denied(stage(public,0))
+        print("PASS isolated signed-out SPA hash route, next/read, durable replay rejection",flush=True)
+        opened=await browsers.open(SessionRequest(owner=desktop["owner"],site="start",user_authorized=True))
+        sid=opened["session"]
+        main=browsers.sessions[sid].page
+        await main.goto(url)
+        await denied(stage(command("unauthorized",short,[]),0))
+        await denied(stage(command("external",[("click","跨站资料","")],[sid]),0))
+        html=command("download-html",[("download","导出明细","")],[sid])
+        await denied(actions.complete(await stage(html,0)))
+        assert "/export" in Report.seen and "/unapproved.js" not in Report.seen
+        direct=command("download-direct",[("download","直接下载","")],[sid])
+        assert "280" in (await actions.complete(await stage(direct,0)))["text"]
+        print("PASS HTML download destination denied before execution, isolated direct CSV GET allowed",flush=True)
+        first=command("stale",short,[sid])
+        await actions.complete(await stage(first,0))
+        await denied(stage(command("stale",[short[0],("read","进度","")],[sid]),1))
+        rejected=command("cancel",[("fill","标题","January")],[sid])
+        await denied(stage(rejected,0,"取消"))
+        modified=command("modified",[("fill","标题","January"),("submit","提交","")],[sid])
+        await actions.complete(await stage(modified,0,"允许操作"))
+        before=await stage(modified,1,"确认提交")
+        await actions.dynamic.page.locator('form[action="/submit"] [name=recordId]').evaluate("el=>el.value='92'")
+        await denied(actions.complete(before))
+        assert not [r for r in Report.seen if r.startswith("POST /submit")]
+        preview=command("review-only",[("fill","标题","Preview")],[sid])
+        draft=await stage(preview,0,"允许操作")
+        tab=actions.dynamic.page
+        result=await actions.complete(draft)
+        assert "仅预填，未提交" in result["text"] and "已拦截" in result["text"]
+        assert not tab.is_closed() and await tab.locator("#headline").input_value()=="Preview"
+        await tab.get_by_role("button",name="提交",exact=True).click(timeout=3000,no_wait_after=True)
+        await asyncio.sleep(.15)
+        assert not [r for r in Report.seen if r.startswith("POST /submit")]
+        await tab.close()
+        await asyncio.gather(*list(actions.jobs))
+        print("PASS hidden field changes after review rejected; preview frozen against autosave and submit",flush=True)
+        plan=command("dynamic",[
+            ("search","查询","Weekly"),("wait","Found",""),("next","",""),("click","展开详情",""),
+            ("scroll","","down"),("select","城市","杭州"),("read","进度",""),
+            ("fill","标题","January"),("fill","日期","2026-01-01"),("fill","说明","Ready"),
+            ("select","地区","华南"),("check","完工","true"),("download","下载表格",""),("submit","提交","")],[sid])
+        for i in range(len(plan["steps"])):
+            cmd=await stage(plan,i,{3:"允许操作",13:"确认提交"}.get(i))
+            result=await actions.complete(cmd)
+            assert result["stepIndex"]==i and result["session"]==sid and result["url"]==url
+            assert "fixture001" not in json.dumps(result)
+            if i==7:
+                assert "已拦截" in result["text"]
+            if i==6:
+                assert "Hangzhou" in result["text"]
+            if i==12:
+                assert "280" in result["text"]
+            if i==13:
+                assert "成功回执" in result["text"]
+        assert main.url==url and not await main.locator("#headline").input_value()
+        assert not [r for r in Report.seen if "/autosave" in r]
+        assert [r for r in Report.seen if r.startswith("POST /api/search")]==['POST /api/search {"q":"Weekly"}']
+        assert [r for r in Report.seen if r.startswith("POST /submit")]==[
+            "POST /submit csrf=fixture001&recordId=28&day=2026-01-01&subject=January&details=Ready&area=s&done=on"]
+        await denied(actions.complete(cmd))
+        no_config=command("no-config",[("submit","保存","")],[sid])
+        await denied(stage(no_config,0))
+        vue=base+"/work#/vue"
+        await main.goto(vue)
+        url=vue
+        managed=command("managed",[("fill","进展","In progress"),("check","已复核","true"),("submit","保存","")],[sid])
+        for i,approval in enumerate(("允许操作",None,"确认提交")):
+            result=await actions.complete(await stage(managed,i,approval))
+        assert "成功回执" in result["text"] and "已拦截" in result["text"]
+        assert [r for r in Report.seen if r.startswith("POST /api/weekly/")]==[
+            'POST /api/weekly/save {"recordId":"28","report":"In progress","ready":true}']
+        assert not await main.locator('[name="report"]').input_value()
+        print("PASS managed JS-only save, reviewed JSON POST, blocked alternate endpoint, extra keys and repeated writes",flush=True)
+        url=base+"/work#/projects/weekly"
+        await main.goto(url)
+        await upload(command("attach",[("upload","本机附件",""),("submit","提交报告","")],[sid]))
+        print("PASS native file picker, upload review, confirmed multipart POST, no path or content in receipts",flush=True)
+        print("PASS authorized personal SPA search, wait, pagination, click, scroll, dynamic select, scoped read,"
+              " form/date/check, button download and one confirmed POST. Autosave, redirects, plan swaps and replay denied.",flush=True)
+    finally:
+        await actions.close()
+        await browsers.reap(all_sessions=True)
+
+
+async def verify(base,upload_mib):
     browsers=Browsers()
     desktop=dict(owner="employee",device="desktop",tenant="team")
     static, signed, jump, locked = [base + x for x in ("/static","/signed","/jump","/locked")]
     os.environ["BROWSER_SITES_JSON"]=json.dumps({
-        "start":{"url":base+"/start"},"uncertain":{"url":base+"/uncertain"},"files":{"url":base+"/files"},"form":{"url":base+"/form"},"read":{"url":static}, "signed":{"url":signed}, "jump":{"url":jump}, "locked":{"url":locked}})
+        "vue":{"url":base+"/work#/vue","crewSubmitPath":"/api/weekly/save"},
+        "work":{"url":base+"/work#/projects/weekly"},"start":{"url":base+"/start"},"uncertain":{"url":base+"/uncertain"},"files":{"url":base+"/files"},"form":{"url":base+"/form"},"read":{"url":static}, "signed":{"url":signed}, "jump":{"url":jump}, "locked":{"url":locked}})
     params=dict(desktop,url=static,sessions=[])
     async def read(**change):
         return await read_page(dict(params,**change), desktop, browsers)
@@ -251,6 +478,7 @@ async def verify(base):
     assert Report.seen==["/static","/jump","/locked"]
     print("PASS visible desktop, exact HTTPS GET, no script/form/redirect/secondary request or credential extraction",flush=True)
     await operations(base,desktop,browsers)
+    await interactive(base,desktop,browsers,upload_mib)
     try:
         opened=await browsers.open(SessionRequest(owner=desktop["owner"],site="signed"))
         sid=opened["session"]
@@ -278,7 +506,10 @@ async def verify(base):
 def run():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium",default="/usr/bin/chromium")
+    parser.add_argument("--upload-mib",type=int,default=4,help="Real CSV file size for the final upload (1-64 MiB)")
     args=parser.parse_args()
+    if not 1<=args.upload_mib<=64:
+        parser.error("Please use --upload-mib between 1 and 64")
     if not __debug__ or not workstation() or not sys.platform.startswith("linux"):
         parser.error("Run in an isolated Linux employee graphical session without -O")
     with tempfile.TemporaryDirectory(prefix="crew-browser-") as folder:
@@ -302,7 +533,7 @@ def run():
             site.socket=tls.wrap_socket(site.socket,server_side=True)
             threading.Thread(target=site.serve_forever,daemon=True).start()
             try:
-                asyncio.run(verify(f"https://reports.localhost:{site.server_port}"))
+                asyncio.run(verify(f"https://reports.localhost:{site.server_port}",args.upload_mib))
             finally:
                 site.shutdown()
 

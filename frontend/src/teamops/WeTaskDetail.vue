@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ExternalLink, Paperclip, RefreshCw, X } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
+import { desktopConfirmation } from '../domain/crewBrowser'
 import { request } from '../api/client'
 import { requestId } from './api'
 import { dateTime } from './labels'
@@ -39,6 +40,7 @@ const editingScope = ref(false)
 const retryEnabled = computed(() => props.source?.tenantId === props.item.tenantId && props.source.automatic === true)
 const scopeLocked = computed(() => savingScope.value || editingScope.value || props.loading || !retryEnabled.value)
 const browserAction = computed(() => auto.value?.sources?.some(key => key.startsWith('BROWSER_')))
+const desktopReminder = computed(() => auto.value?.state === 'GATHERING' ? desktopConfirmation(auto.value.sources) : '')
 const sources = computed(() => grantedTools(auto.value?.sources).map(t => t.name).join('、'))
 const stopping = ref(false)
 const stopError = ref('')
@@ -242,6 +244,7 @@ async function send() {
             </button>
           </div>
           <p v-if="auto.reason">{{ auto.reason }}</p>
+          <p v-if="desktopReminder" class="tf-alert">{{ desktopReminder }}</p>
           <p v-if="sources">{{ browserAction ? '本次操作' : '本次查询' }} · {{ sources }}</p>
           <p v-if="retry && !retryEnabled">请先在「我的待办 → AI 自动分配」开启本组织的自动分配。</p>
           <WeTaskScope v-else-if="retry && source && Array.isArray(source.tools)" inline :source="source"

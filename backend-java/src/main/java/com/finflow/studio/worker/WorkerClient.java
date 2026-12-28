@@ -55,8 +55,8 @@ public class WorkerClient {
                                 : workerError(response.statusCode().value(), body))))
                 .bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {})
                 .timeout(Duration.ofSeconds(switch (operation) {
-                    case "crew/prepare" -> 66;
-                    case "crew/complete" -> 25;
+                    case "crew/prepare" -> 108;
+                    case "crew/complete" -> 113;
                     case "crew/read" -> 45;
                     default -> 140;
                 })).block();

@@ -68,11 +68,13 @@ public class WeTaskAutomation {
         var allowed=input.tools()==null?List.<String>of():input.tools();
         if (!CrewPlan.TOOLS.containsAll(allowed) || new HashSet<>(allowed).size()!=allowed.size())
             throw new IllegalArgumentException("请核对已授权来源");
+        if (allowed.contains("BROWSER_UPLOAD") && !allowed.contains("BROWSER_INTERACT"))
+            throw new IllegalArgumentException("上传还需授权本机动态网页操作");
         if (allowed.contains("BROWSER_SUBMIT") && !allowed.contains("BROWSER_FORM"))
             throw new IllegalArgumentException("请求提交还需授权本机填写表单");
         String tools=CrewPlan.encodeTools(CrewPlan.TOOLS.stream().filter(allowed::contains).toList());
         boolean page=allowed.stream().anyMatch(CrewPlan::browser);
-        String url=page?WeTaskBrowserReader.validate(input.browserUrl()):"";
+        String url=page?WeTaskBrowserReader.validate(input.browserUrl(),allowed.contains("BROWSER_INTERACT")):"";
         if (page && (url.isBlank() || url.length()>1024))
             throw new IllegalArgumentException("请指定可访问的本人网页");
         var grants=guard.permissions(tenant,actor,auth);

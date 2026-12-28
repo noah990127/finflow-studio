@@ -58,8 +58,13 @@ def install(runtime):
             venv.create(env,with_pip=True)
             subprocess.run([python,"-I","-m","pip","install","--disable-pip-version-check",
                             "--only-binary=:all:","-r",ROOT/"desktop-browser-requirements.txt"],check=True)
-    subprocess.run([python,"-I","-c","import sys, browser_use, playwright, a2a, fastapi, websockets, httpx; "
-                    "assert sys.version_info[:2]==(3,12)"],check=True,cwd=dest)
+    # An administrator-supplied interpreter bypasses pip. Check it before changing the
+    # active runtime pointer so a failed upgrade cannot silently break larger uploads.
+    subprocess.run([python,"-I","-c","import sys, browser_use, playwright, pypdf, a2a, fastapi, websockets, httpx; "
+                    "from importlib.metadata import version; "
+                    "assert sys.version_info[:2]==(3,12); "
+                    "assert (1,66)<=tuple(map(int,version('playwright').split('.')[:2]))<(2,0), "
+                    "'Desktop browser requires Playwright >=1.66,<2'"],check=True,cwd=dest)
     save(dest/"runtime.pyz",data)
     save(dest/"python.path",str(python).encode())
 

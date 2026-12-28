@@ -200,7 +200,9 @@ public class CrewWorkExecutor {
 
         private List<String> formats() {
             if (work.automationId()!=null) return research.formats(work.automationId());
-            return CrewPlan.formatsForWork(work.context(),run.input());
+            String request=work.browser()==null?run.input()
+                    :CrewWebSteps.from(run.input()).map(CrewWebSteps.Plan::business).orElse(run.input());
+            return CrewPlan.formatsForWork(work.context(),request);
         }
 
         private Optional<CrewOutputBrief.Sum> sum() {

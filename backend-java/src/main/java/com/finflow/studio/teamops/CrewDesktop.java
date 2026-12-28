@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.CrewPlan;
+import com.finflow.studio.assistant.CrewWebSteps;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.annotation.JsonDeserialize;
@@ -13,6 +14,19 @@ import static com.finflow.studio.teamops.TeamDirectory.denied;
 /** Single-run browser authority is never imported from a message, a model response or a prior run. */
 @Service
 public class CrewDesktop {
+    /** Safe for an execution record. Never copy provider errors, site content or field values. */
+    public static final class StepFailure extends IllegalStateException {
+        StepFailure(int index, int count, CrewWebSteps.Step step) {
+            super("本机网页第 "+(index+1)+"/"+count+" 步未完成。"+switch (step.action()) {
+                case "upload" -> "请核对文件类型、大小和本机授权。";
+                case "download" -> "请核对下载按钮、文件类型和大小。";
+                case "submit" -> "请核对本机确认框和网站回执。";
+                case "wait","read","scroll" -> "请核对本机页面是否已加载并登录。";
+                default -> "请核对本机页面和控件名称，确保只匹配一个控件。";
+            }+"如已上传或提交，请先查原网站。不会自动重放。");
+        }
+    }
+
     private final TeamDirectory directory;
     private final WeTaskBrowserReader browser;
     private final WeTaskResearch privacy;
@@ -36,12 +50,13 @@ public class CrewDesktop {
             if (!Boolean.TRUE.equals(confirmed) || tenantId==null || tenantId.isBlank() || tools==null ||
                     tools.isEmpty() || new HashSet<>(tools).size()!=tools.size()
                     || tools.stream().anyMatch(t->!CrewPlan.browser(t) || !CrewPlan.TOOLS.contains(t))
+                    || (tools.contains(CrewWebSteps.UPLOAD) && !tools.contains(CrewWebSteps.INTERACT))
                     || (tools.contains("BROWSER_SUBMIT") && !tools.contains("BROWSER_FORM"))) throw denied();
             if ((deviceId==null)!=(grantVersion==null) ||
                     (deviceId!=null && (!deviceId.matches("[A-Za-z0-9_-]{1,64}") ||
                             grantVersion<1 || grantVersion>Integer.MAX_VALUE))) throw denied();
             tools=List.copyOf(tools);
-            url=WeTaskBrowserReader.validate(url);
+            url=WeTaskBrowserReader.validate(url,tools.contains(CrewWebSteps.INTERACT));
             if (url.isBlank() || url.length()>1024) throw denied();
         }
 
@@ -53,9 +68,15 @@ public class CrewDesktop {
                 throw new IllegalArgumentException("请提供不含敏感信息的操作说明，最多 4500 字");
             var links=WeTaskResearch.URL.matcher(input);
             while (links.find()) {
-                if (!url.equals(WeTaskBrowserReader.validate(links.group())))
+                if (!url.equals(WeTaskBrowserReader.validate(links.group(),tools.contains(CrewWebSteps.INTERACT))))
                     throw new IllegalArgumentException("操作说明中的地址与本次授权页面不符");
             }
+            var dynamic=CrewWebSteps.from(input);
+            if (dynamic.isPresent()) {
+                dynamic.get().require(tools);
+                return List.of(CrewWebSteps.INTERACT);
+            }
+            if (url.contains("#")) throw new IllegalArgumentException("该页面含有 #/ 路由，请写明动态网页操作，例如「动态网页，读取页面」。");
             var required=CrewPlan.required(input).stream().filter(CrewPlan::browser).toList();
             if (required.isEmpty() && tools.equals(List.of("BROWSER")) && !CrewPlan.browserExcluded(input)) return tools;
             if (required.isEmpty() || !tools.containsAll(required))
@@ -80,7 +101,9 @@ public class CrewDesktop {
             report.accept(tool.equals("BROWSER_SUBMIT")?"请在本机确认表单内容和提交地址":"正在执行："+label);
             Runnable current=()->{ verify.run(); check(consent,results); };
             current.run();
-            var page=browser.actWithProof(consent,tool,id,input,current);
+            var page=CrewWebSteps.INTERACT.equals(tool)
+                    ? browser.interact(consent.tenantId(),consent.url(),id,input,consent.tools(),consent,current,report)
+                    : browser.actWithProof(consent,tool,id,input,current);
             current.run();
             results.proofs.add(page.proof());
             results.inputs.put("资料 · "+label,privacy.minimize(tenant,page.text()));

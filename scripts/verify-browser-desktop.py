@@ -44,7 +44,8 @@ class LocalPage(http.server.BaseHTTPRequestHandler):
         <button onclick="document.querySelector('h1').textContent='Checked in'">Check in</button>
         <h1>Welcome</h1>""")
         if self.path=="/weekly":
-            self.wfile.write(b'<nav><a href="/weekly.csv">CSV</a></nav>')
+            self.wfile.write("""<nav><a href="/weekly.csv">CSV</a>
+                <button type="button" onclick="document.querySelector('h1').textContent='Weekly total 782'">下一页</button></nav>""".encode())
 
 
 @contextmanager
@@ -97,7 +98,12 @@ def verify(root,args,stack):
               DATABUDDY_SERVER="browser-pool",BROWSER_POOL_ROUTE_FILE=str(root/"routes.db"))
     gateway=[sys.executable,"-B","-m","uvicorn","app.browser_pool.service:create_app","--factory",
              "--port",str(port),"--ssl-keyfile",key,"--ssl-certfile",cert,"--no-access-log"]
-    api=stack.enter_context(helper["backend"](str(java),args.jar.resolve(),root,password))
+    if args.crew_model_port:
+        if not args.crew or not args.crew_worker_port:
+            raise ValueError("--crew-model-port requires --crew and --crew-worker-port")
+        with (root/"application.properties").open("a") as settings:
+            settings.write(f"finflow.crew.model-base-url=http://127.0.0.1:{args.crew_model_port}/v1\n")
+    api=stack.enter_context(helper["backend"](str(java),args.jar.resolve(),root,password,worker_port=args.crew_worker_port or 1))
     if args.unified_zip:
         from unified_desktop_check import unified
         pool.update(TEST_JAVA_PORT=str(api),BROWSER_DESKTOP_GRANT_URL=f"http://127.0.0.1:{api}/internal/desktop/browser")
@@ -225,6 +231,9 @@ if __name__=="__main__":
     parser.add_argument("--chromium",default="/usr/bin/chromium")
     parser.add_argument("--unified-zip",type=Path)
     parser.add_argument("--crew",action="store_true",help="Also test unified desktop report reads with temporary NSS trust")
+    parser.add_argument("--dist",type=Path,default=ROOT/"frontend/dist")
+    parser.add_argument("--crew-model-port",type=int,help="Also run a real AI member against a loopback model and check delivery")
+    parser.add_argument("--crew-worker-port",type=int)
     parser.add_argument("--jar",type=Path,default=helper["DEFAULT_JAR"])
     if not __debug__:
         parser.error("Do not disable assertions")

@@ -84,6 +84,19 @@ class WeTaskBrowserReaderTest {
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("本人电脑");
     }
 
+    @Test void hashRoutesRequireAnExplicitDynamicGrantAndCannotBeAnotherAddress() {
+        String route=PAGE+"#/projects/weekly";
+        assertThat(WeTaskBrowserReader.validate(route,true)).isEqualTo(route);
+        assertThatThrownBy(()->WeTaskBrowserReader.validate(route)).isInstanceOf(IllegalArgumentException.class);
+        for (String suffix:List.of("#","#fragment","#//other.org","#/../other","#/auth","#/approve","#/x?a=1","#/%2fnew"))
+            assertThatThrownBy(()->WeTaskBrowserReader.validate(PAGE+suffix,true)).isInstanceOf(IllegalArgumentException.class);
+        var grant=new CrewDesktop.Consent("org",route,List.of("BROWSER_INTERACT","BROWSER"),true,"desktop",2L);
+        assertThat(grant.plan("下一页\n读取页面")).containsExactly("BROWSER_INTERACT");
+        assertThat(grant.plan("动态网页，读取页面")).containsExactly("BROWSER_INTERACT");
+        assertThatThrownBy(()->grant.plan("读取网页")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->grant.plan("点击：列表\n"+PAGE+"#/other")).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void oneTimeConsentCannotFollowAReplacementDeviceOrChangedGrant() {
         var desktop=new CrewDesktop(mock(TeamDirectory.class),reader,mock(WeTaskResearch.class));
         var once=new CrewDesktop.Consent("org",PAGE,List.of("BROWSER"),true,"desktop",1L);
@@ -165,6 +178,90 @@ class WeTaskBrowserReaderTest {
     private Map<String,Object> operation(String field,String value) {
         return Map.of("tenant","org","device","desktop","session","","url",PAGE,"tool","BROWSER_SUBMIT",
                 "operationId","work",field,value);
+    }
+
+    private Map<String,Object> stepReply(int index,String session,String name,String content) {
+        return Map.of("device","desktop","tenant","org","url",PAGE,"operationId","work","session",session,
+                "tool","BROWSER_INTERACT","stepIndex",index,name,content);
+    }
+    @Test void dynamicStepsStayInOneGrantAndEachCommitNeedsANewChallenge() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        grant("alice","live",PAGE);
+        var allowed=List.of("BROWSER_INTERACT","BROWSER","BROWSER_UPLOAD");
+        var consent=new CrewDesktop.Consent("org",PAGE,allowed,true,"desktop",1L);
+        try(var ignored=ActorContext.bind("alice")) {
+            var progress=new java.util.ArrayList<String>();
+            var order=new java.util.ArrayList<String>();
+            when(worker.browser(anyString(),any())).thenAnswer(call->{
+                String op=call.getArgument(0);
+                Map<String,Object> body=call.getArgument(1);
+                int index=(int)body.get("stepIndex");
+                order.add(op+":"+index);
+                assertThat(body).containsEntry("owner","alice").containsEntry("sessions",List.of("live")).doesNotContainKey("task");
+                String nonce=("N"+index).repeat(22).substring(0,43);
+                if (op.equals("crew/prepare")) {
+                    assertThat(body.get("steps").toString()).contains("search","read","upload").doesNotContain("内部资料");
+                    return stepReply(index,"live","nonce",nonce);
+                }
+                assertThat(body).containsEntry("nonce",nonce).doesNotContainKey("steps");
+                return stepReply(index,"live","text",switch(index) {
+                    case 1 -> "查询结果";
+                    case 2 -> "本人已在本机确认，文件已交给指定网页。请核对网站接收结果。";
+                    default -> "非读取步骤不得提供证据已拦截网页尝试的未授权写入（如自动保存）。";
+                });
+            });
+            var result=reader.interact("org",PAGE,"work","搜索：项目A\n读取页面\n上传文件：附件\n生成一份内部资料",
+                    allowed,consent,()->{},progress::add);
+            assertThat(order).containsExactly("crew/prepare:0","crew/complete:0","crew/prepare:1","crew/complete:1","crew/prepare:2","crew/complete:2");
+            assertThat(progress).hasSize(5);
+            assertThat(result.text()).contains("已拦截网页","核对网站接收结果");
+            assertThat(result.text()).contains("查询结果").doesNotContain("非读取步骤","内部资料","项目A");
+            reader.requireProof("org",PAGE,result.proof());
+            assertThat(db.queryForObject("select label from browser_authorization_audit",String.class))
+                    .doesNotContain("项目A","查询结果",PAGE);
+        }
+    }
+
+    @Test void failedStepShowsPositionWithoutExposingInputsOrReplaying() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        try(var ignored=ActorContext.bind("alice")) {
+            when(worker.browser(eq("crew/prepare"),any()))
+                    .thenReturn(stepReply(0,"","nonce","a".repeat(43)),stepReply(1,"","nonce","b".repeat(43)));
+            when(worker.browser(eq("crew/complete"),any())).thenReturn(stepReply(0,"","text","结果A"))
+                    .thenThrow(new IllegalStateException("网页响应B"));
+            assertThatThrownBy(()->reader.interact("org",PAGE,"work","搜索：项目C\n下一页\n下一页",
+                    List.of("BROWSER_INTERACT"),null,()->{},s->{}))
+                    .isInstanceOf(CrewDesktop.StepFailure.class).hasMessageContaining("第 2/3 步")
+                    .hasMessageContaining("控件名称").hasMessageNotContaining("结果A")
+                    .hasMessageNotContaining("网页响应B").hasMessageNotContaining("项目C");
+            verify(worker,times(2)).browser(eq("crew/complete"),any());
+        }
+    }
+
+    @Test void missingCapabilityAndRevokedOrReplayedStepCannotProceed() {
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(device(1)));
+        var tools=List.of("BROWSER_INTERACT");
+        try(var ignored=ActorContext.bind("alice")) {
+            for (String task:List.of("上传文件：附件","搜索：A\n读取页面","勾选：完成","填写 主题：周报","下载文件：明细","提交表单：保存"))
+                assertThatThrownBy(()->reader.interact("org",PAGE,"work",task,tools,null,()->{},s->{}))
+                        .isInstanceOf(IllegalArgumentException.class);
+            verifyNoInteractions(worker);
+            String nonce="N".repeat(43);
+            when(worker.browser(eq("crew/prepare"),any())).thenReturn(stepReply(0,"","nonce",nonce),
+                    stepReply(1,"","nonce",nonce),stepReply(5,"","nonce",nonce));
+            when(worker.browser(eq("crew/complete"),any())).thenReturn(stepReply(0,"","text","OK"));
+            for (int i=0;i<2;i++) assertThatThrownBy(()->reader.interact("org",PAGE,"work","点击：目录\n下一页",tools,null,()->{},s->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(1)).browser(eq("crew/complete"),any());
+            grant("alice","live",PAGE);
+            doAnswer(call->{
+                db.update("update browser_user_grant set status='REVOKED'");
+                return stepReply(0,"live","nonce",nonce);
+            }).when(worker).browser(eq("crew/prepare"),any());
+            assertThatThrownBy(()->reader.interact("org",PAGE,"work","点击：目录",tools,null,()->{},s->{}))
+                    .isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(1)).browser(eq("crew/complete"),any());
+        }
     }
 
     @Test void onlyDesktopApprovalCanMintAChallengeAndCommitHasNoTaskParameters() {

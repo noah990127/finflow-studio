@@ -9,7 +9,7 @@ import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigu
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
-import { browserInputLimit, requestsBrowser, type BrowserGrant } from '../domain/crewBrowser'
+import { browserInputLimit, desktopConfirmation, requestsBrowser, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
   wetask?: {tenantId: string; title: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
@@ -34,6 +34,7 @@ const issue = ref('')
 const confirming = ref<'delete' | 'submit' | 'retry'>()
 const tools = ref(false)
 const toolsPicked = ref(false)
+const desktopReminder = computed(() => run.value?.status === 'RUNNING' ? desktopConfirmation(run.value.work?.browser?.tools) : '')
 const artifacts = computed(() => crewArtifacts(run.value?.work))
 const artifact = computed(() => artifacts.value[0])
 const formats = computed(() => artifacts.value.map(file => file.label).join('、'))
@@ -421,6 +422,7 @@ function append() {
           </div>
           <section v-if="run.work" class="plan">
             <strong v-if="run.work.phase && !['FAILED', 'CANCELED'].includes(run.status)" role="status">{{ run.work.phase }}</strong>
+            <p v-if="desktopReminder" class="notice">{{ desktopReminder }}</p>
             <ol v-if="run.work.log.length" class="work-log" aria-label="工具执行记录">
               <li v-for="(item, index) in run.work.log" :key="index">{{ item }}</li>
             </ol>

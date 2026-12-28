@@ -187,6 +187,15 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         assertThat(stored).contains("\"artifacts\"").doesNotContain("\"output\":");
     }
 
+    @Test void missingBrowserConsentCannotSilentlyProduceAReportForAnUnexecutedAction() {
+        var session=open();
+        var start=new Start(List.of(member),"搜索：星云\n下一页\n读取页面\n交付 Word",id(),personal());
+        assertThatThrownBy(()->runs.submit(session,start.requestId(),start,null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("操作动态网页");
+        assertThat(runs.recent(session)).isEmpty();
+        verify(worker,never()).fixedWorkModelStreaming(any(),any());
+    }
+
     @Test void failedSecondFileLeavesNoPartialDelivery() {
         String session=open();
         var before=db.queryForObject("select count(*) from deliverable_resource",Long.class);

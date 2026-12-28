@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { crewFormat } from '../domain/agentCrewRun.ts'
-import { browserActions, needsBrowserPage, validBrowserPage, type ToolGrant } from '../domain/crewBrowser.ts'
+import { browserActions, missingBrowserPermission, needsBrowserPage, validBrowserPage, type ToolGrant } from '../domain/crewBrowser.ts'
 export { validBrowserPage } from '../domain/crewBrowser.ts'
 import { inboxHint, type InboxPage } from './personal.ts'
 
@@ -187,10 +187,10 @@ export function grantCommand(source: WeTaskSource, grant: ToolGrant): Automation
   const versioned = supportsToolGrants(source)
   if (!versioned && (tools.length || source.tools.length || source.grantRevision !== undefined)) return
   if (tools.length !== grant.tools.length) return
-  if (tools.includes('BROWSER_SUBMIT') && !tools.includes('BROWSER_FORM')) return
+  if (tools.some(t => missingBrowserPermission(t, tools))) return
   const needsUrl = needsBrowserPage(tools)
   const browserUrl = needsUrl ? grant.browserUrl.trim() : ''
-  if (needsUrl && !validBrowserPage(browserUrl)) return
+  if (needsUrl && !validBrowserPage(browserUrl, tools.includes('BROWSER_INTERACT'))) return
   return { tenantId: source.tenantId, enabled: true, confirmed: true, tools,
     ...(versioned && { grantRevision: source.grantRevision }), ...(browserUrl && { browserUrl }) }
 }

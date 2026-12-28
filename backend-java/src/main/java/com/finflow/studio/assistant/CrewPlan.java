@@ -9,7 +9,7 @@ public final class CrewPlan {
     private CrewPlan() {}
     public static final Set<String> FORMATS=Set.of("docx","pdf","xlsx","pptx");
     public static final List<String> TOOLS=List.of("MINUTES","MAIL","WETASK","BROWSER",
-            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT");
+            "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD);
     // Keep file types separate from content descriptions. A PDF 汇报材料 is still just a PDF.
     private static final Pattern FORMAT=Pattern.compile(
             "(?<![a-z0-9])(?:(xlsx?|excel|spreadsheet)|(pptx?|powerpoint)|(word|docx?)|(pdf))(?![a-z0-9])"
@@ -170,12 +170,20 @@ public final class CrewPlan {
 
     // Keep the original VARCHAR(64) grants readable during upgrades, without altering a live column.
     public static String encodeTools(Collection<String> tools) {
-        return String.join(",",tools.stream().map(s->s.replace("BROWSER_","B_")).toList());
+        return String.join(",",tools.stream().map(s->switch (s) {
+            case CrewWebSteps.INTERACT -> "B_I";
+            case CrewWebSteps.UPLOAD -> "B_U";
+            default -> s.replace("BROWSER_","B_");
+        }).toList());
     }
 
     public static List<String> decodeTools(String stored) {
         return stored==null || stored.isBlank()?List.of():Arrays.stream(stored.split(","))
-                .map(s->s.startsWith("B_")?"BROWSER_"+s.substring(2):s).toList();
+                .map(s->switch (s) {
+                    case "B_I" -> CrewWebSteps.INTERACT;
+                    case "B_U" -> CrewWebSteps.UPLOAD;
+                    default -> s.startsWith("B_")?"BROWSER_"+s.substring(2):s;
+                }).toList();
     }
 
     public static String instructions(String format) {
@@ -196,6 +204,8 @@ public final class CrewPlan {
             case "MAIL" -> "Outlook 邮件";
             case "WETASK" -> "相关 WeTask 工单";
             case "BROWSER" -> "本机网页";
+            case CrewWebSteps.INTERACT -> "本机动态网页操作";
+            case CrewWebSteps.UPLOAD -> "本机选择并确认上传";
             case "BROWSER_DOWNLOAD" -> "本机下载资料";
             case "BROWSER_FORM" -> "本机填写表单";
             case "BROWSER_SUBMIT" -> "本机确认提交表单";
@@ -216,7 +226,11 @@ public final class CrewPlan {
         return sources(input,List.of());
     }
 
-    public static List<String> sources(String input,List<String> recommended) {
+    public static List<String> sources(String request,List<String> recommended) {
+        // Form values and search terms are data, not connector queries. A model cannot
+        // reinterpret a UI label such as “邮件” as permission to read an employee's mailbox.
+        var dynamic=CrewWebSteps.from(request);
+        String input=dynamic.map(CrewWebSteps.Plan::business).orElse(request);
         var result=new ArrayList<String>();
         if (mentions(input,"会议纪要|会议记录|周会纪要|例会纪要|会后纪要|(?:查|根据|结合|参考|读取).{0,18}(?:周会|例会|纪要)|meeting (?:minutes|notes)")) result.add("MINUTES");
         if (mentions(input,"邮件|邮箱|收件箱|来信|outlook|\\be-?mails?\\b|\\binbox\\b")
@@ -236,7 +250,11 @@ public final class CrewPlan {
                 "[^，。；,;\\n]{0,12}(?:"+hints.get(source)+")"));
         if (mentions(input,"(?:起草|写一封|草拟|拟一封|draft an?).{0,6}(?:邮件|e-?mail)")
                 && !mentions(input,"(?:查|结合|参考|根据|读取).{0,12}(?:邮件|来信|邮箱)")) result.remove("MAIL");
-        browserActions(input,result);
+        // One dynamic plan owns a single live tab and must not also run legacy actions.
+        if (dynamic.isPresent()) {
+            result.remove("BROWSER");
+            result.add(CrewWebSteps.INTERACT);
+        } else browserActions(input,result);
         return List.copyOf(result);
     }
 
@@ -278,7 +296,7 @@ public final class CrewPlan {
             +"|"+FILL+"\\s*(?:in |out )?"+OBJECT+"\\s*(?:并提交|后提交|并确认提交|then submit))"
             +"(?:给系统|一次| it)?$");
     private static final Pattern DOWNLOAD_COMMAND=Pattern.compile(
-            "^"+DOWNLOAD+"[^,;。!?\\n]{0,32}(?:资料|文件|附件|明细|清单|报表|表格|数据|报告|文档|清册|pdf|xlsx|excel|csv|file|report)");
+            "^"+DOWNLOAD+"[^,;。!?\\n]{0,32}(?:资料|文件|附件|明细|清单|报表|表格|数据|报告|文档|清册|pdf|xlsx|excel|csv|docx|pptx|file|report)");
 
     private static String browserText(String input) {
         return Normalizer.normalize(withoutLinks(input),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
@@ -319,6 +337,11 @@ public final class CrewPlan {
 
     public static String keyword(String title,String description) {
         String text=title+"\n"+Objects.toString(description,"");
+        var dynamic=CrewWebSteps.from(text);
+        if (dynamic.isPresent()) {
+            text=dynamic.get().business();
+            title=text.split("，",2)[0];
+        }
         var matcher=MENTION.matcher(text);
         if (matcher.find()) {
             for (int i=1;i<=matcher.groupCount();i++) if (matcher.group(i)!=null) return term(matcher.group(i));

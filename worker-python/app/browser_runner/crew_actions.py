@@ -1,6 +1,5 @@
 """One-shot operations on the paired employee's visible Chromium. Never exposed to the HTTP runner."""
 import asyncio
-import base64
 from contextlib import AsyncExitStack
 import hashlib
 import json
@@ -13,7 +12,6 @@ import time
 import unicodedata
 from urllib.parse import urlsplit, urlencode
 
-from .crew_files import TYPES, MAX_BYTES, save_report, validate_report
 from .crew_read import approved_page, isolated_page, validate, _SECRET
 from .engine import origin
 
@@ -67,29 +65,6 @@ _FORM = r"""({url,values,empty}) => {
     const summary = document.title + ' ' + document.body.innerText;
     return summary.length>2000 ? null : {rows,submit,summary};
 }"""
-# Only used for a same-origin GET. Forms always use the website’s own HTML submit control.
-_REQUEST = r"""async ({url,limit,type}) => {
-    const controller = new AbortController();
-    const timer = setTimeout(()=>controller.abort(),12000);
-    try {
-        const response = await fetch(url, {method:'GET',redirect:'error',mode:'same-origin',cache:'no-store',
-            signal:controller.signal});
-        if (!response.ok || response.url !== url || response.redirected) return null;
-        const mime = (response.headers.get('content-type') || '').split(';')[0].toLowerCase().trim();
-        if (mime !== type && mime!=='application/octet-stream') return null;
-        if (Number(response.headers.get('content-length')) > limit || !response.body) return null;
-        const stream = response.body.getReader(), pieces=[];
-        let total=0;
-        while(true){
-            const {done,value}=await stream.read();
-            if(done) break;
-            total+=value.length;
-            if(total>limit){controller.abort();return null;}
-            for(let i=0;i<value.length;i+=8192) pieces.push(String.fromCharCode(...value.subarray(i,i+8192)));
-        }
-        return btoa(pieces.join(''));
-    } finally {clearTimeout(timer);}
-}"""
 _LINKS = r"""() => Array.from(document.querySelectorAll('a[href]')).filter(
     a=>a.checkVisibility({opacityProperty:true,visibilityProperty:true}) && a.getBoundingClientRect().width &&
        a.getBoundingClientRect().height && !a.closest('[hidden], [aria-hidden=true], [inert]'))
@@ -101,9 +76,9 @@ def safe(text, size):
         c=="\n" or unicodedata.category(c) not in {"Cf","Cs","Cc","Zp","Zl"} for c in text)
 
 
-async def native_confirm(summary):
+async def native_confirm(summary,action="确认提交"):
     """User-owned dialog. No acknowledgement from an HTML element, WSS peer or model can approve it."""
-    title = "Databuddy · 确认提交网页表单"
+    title = "Databuddy · "+action
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -124,7 +99,7 @@ async def native_confirm(summary):
         root.protocol("WM_DELETE_WINDOW", lambda:answer(False))
         root.bind("<Escape>",lambda _:answer(False))
         tk.Label(root,text=summary,justify="left",wraplength=600,padx=22,pady=16).pack()
-        yes=tk.Button(root,text="确认提交",command=lambda:answer(True),width=16)
+        yes=tk.Button(root,text=action,command=lambda:answer(True),width=16)
         yes.pack(side="right",padx=16,pady=12)
         cancel=tk.Button(root,text="取消",command=lambda:answer(False),width=16)
         cancel.pack(side="left",padx=16,pady=12)
@@ -146,8 +121,8 @@ def choose_link(body, links):
     if (len(links)>100 or not re.search(r"(?i)下载|导出|download|export",task) or
             re.search(r"(?i)(?:无需|不|勿|别|禁止|避免|never|do not|without|don't).{0,10}(?:下载|导出|download|export)",task)):
         raise ValueError()
-    types = [t for t,pattern in {"xlsx":"excel|xlsx","csv":"csv","pdf":"pdf"}.items() if re.search(pattern,task,re.I)]
-    filenames=set(re.findall(r"(?<![a-zA-Z0-9_.-])[a-zA-Z0-9_-]{1,96}\.(?:xlsx|pdf|csv)(?![a-zA-Z0-9_.-])",task,re.I))
+    types = [t for t,pattern in {"xlsx":"excel|xlsx","csv":"csv","pdf":"pdf","pptx":"pptx|powerpoint","docx":"docx|word"}.items() if re.search(pattern,task,re.I)]
+    filenames=set(re.findall(r"(?<![a-zA-Z0-9_.-])[a-zA-Z0-9_-]{1,96}\.(?:xlsx|pdf|csv|pptx|docx)(?![a-zA-Z0-9_.-])",task,re.I))
     if len(filenames)>1:
         raise ValueError()
     matching = []
@@ -159,7 +134,7 @@ def choose_link(body, links):
             continue
         name=parts.path.rsplit("/",1)[-1]
         suffix=name.split(".")[-1].lower()
-        if (origin(url)!=origin(body["url"]) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}\.(?:xlsx|csv|pdf)",name,re.I)
+        if (origin(url)!=origin(body["url"]) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}\.(?:xlsx|csv|pdf|pptx|docx)",name,re.I)
                 or _DANGER.search(parts.path+" "+entry["label"])):
             continue
         named = name in filenames
@@ -307,6 +282,8 @@ class CrewActions:
         self.browsers=browsers
         self.pending=None
         self.jobs={}
+        from .crew_dynamic import Interaction
+        self.dynamic=Interaction(desktop,browsers,self.jobs)
 
     def _later(self, stack, delay, page=None):
         async def expire():
@@ -329,6 +306,7 @@ class CrewActions:
         return task
 
     async def close(self):
+        await self.dynamic.close()
         jobs=self.jobs.copy()
         for job in jobs:
             job.cancel()
@@ -341,6 +319,10 @@ class CrewActions:
             self.pending=None
 
     async def prepare(self, body):
+        if body.get("tool")=="BROWSER_INTERACT":
+            if self.pending:
+                raise ValueError()
+            return await self.dynamic.prepare(body)
         if self.pending or len(self.jobs)>=3 or set(body) != BASE | {"operationId","tool","task"} or body["tool"] not in TOOLS:
             raise ValueError()
         if not re.fullmatch("[a-zA-Z0-9_-]{1,96}",body["operationId"]) or not safe(body["task"],4500):
@@ -401,6 +383,8 @@ class CrewActions:
         return await page.evaluate(_FORM,{"url":body["url"]})==plan
 
     async def complete(self, command):
+        if command.get("tool")=="BROWSER_INTERACT" or self.dynamic.active:
+            return await self.dynamic.complete(command)
         if self.pending is None:
             raise ValueError()
         nonce,held,body,result,page,permit,plan,timer,deadline,preview,signed=self.pending
@@ -417,14 +401,9 @@ class CrewActions:
                 if result["session"] and result["session"] not in self.browsers.sessions:
                     raise ValueError()
                 link,extension=plan
-                if permit is not None:
-                    permit.append((link,"GET",None))
-                raw=await isolated(page,_REQUEST,{"url":link,"type":TYPES[extension],"limit":MAX_BYTES})
-                if not raw or not await self.unchanged(body,plan,page):
-                    raise ValueError()
-                data,text=await asyncio.to_thread(validate_report,extension,base64.b64decode(raw,validate=True))
+                from .crew_transfer import download_link
                 consume(body)
-                message=save_report(extension,data,text)
+                message=await download_link(page,link,extension,permit,lambda:self.unchanged(body,plan,page))
             elif op=="BROWSER_FORM":
                 consume(body)
                 # Inspect the prefilled values locally. Closing this temporary tab cannot submit it.

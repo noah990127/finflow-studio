@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
-from .browser_pool.desktop import LIMIT, RUNNER, CREW, CREW_READ, CREW_PREPARE, allowed
+from .browser_pool.desktop import LIMIT, RUNNER, CREW, CREW_READ, CREW_PREPARE, CREW_COMPLETE, allowed
 
 
 def endpoint(origin):
@@ -93,7 +93,11 @@ async def session(ws, owner, desktop=None):
                 from .browser_runner.crew_read import read_page
                 if not desktop or not workstation():
                     raise ValueError
-                async with asyncio.timeout(60 if path==CREW_PREPARE else 35 if path==CREW_READ else 20):
+                # Each dynamic interaction is prepared (including local review) and committed separately.
+                # The browser-pool call must outlive the GUI timeout, even when selecting a large file.
+                dynamic = body.get("tool") == "BROWSER_INTERACT"
+                timeout = {CREW_PREPARE: 100 if dynamic else 60, CREW_READ: 35, CREW_COMPLETE: 105}[path]
+                async with asyncio.timeout(timeout):
                     if path==CREW_READ:
                         result = await read_page(body, desktop, runner.browsers)
                     elif path==CREW_PREPARE:

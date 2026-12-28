@@ -193,6 +193,8 @@ public class AgentCrewRuns {
                 if (start.work()!=null) {
                     work=CrewJobs.Work.requested(start.work());
                     if (work.browser()!=null) work.browser().plan(input);
+                    else if (automatic==null && CrewWebSteps.from(input).isPresent())
+                        throw new IllegalArgumentException("请展开「本机浏览器」，选择「操作动态网页」并授权所需步骤。");
                 }
                 members = start.members();
                 outputs = List.of();
@@ -274,7 +276,8 @@ public class AgentCrewRuns {
                 }
                 if (run.work()!=null && run.work().browser()!=null)
                     message="本次本机委派未完成。请核对原网站、本机助手和授权，结果不明时不要重复提交。";
-                if (e instanceof CrewArtifacts.MaterialLimit) message=e.getMessage();
+                if (e instanceof CrewArtifacts.MaterialLimit || e instanceof com.finflow.studio.teamops.CrewDesktop.StepFailure)
+                    message=e.getMessage();
                 if (e instanceof CrewWorkExecutor.MissingToolResult)
                     message = "正文未引用本步工具的准确结果，已停止后续协作。请核对执行记录中的计算结果、符号和单位。";
                 if (e instanceof CrewWorkExecutor.InvalidToolRequest)

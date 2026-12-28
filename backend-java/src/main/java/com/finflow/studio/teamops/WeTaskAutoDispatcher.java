@@ -4,6 +4,7 @@ import com.finflow.studio.assistant.AgentCrewCatalog;
 import com.finflow.studio.assistant.AgentCrewRuns;
 import com.finflow.studio.assistant.WeTaskCrewRouter;
 import com.finflow.studio.assistant.CrewPlan;
+import com.finflow.studio.assistant.CrewWebSteps;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import org.slf4j.Logger;
@@ -181,7 +182,7 @@ public class WeTaskAutoDispatcher {
                 case "GATHERING" -> {
                     if (!Boolean.TRUE.equals(tx.execute(s->lock(job)))) return;
                     current(job);
-                    boolean ready=research.gather(job.id());
+                    boolean ready=research.gather(job.id(),job.lease());
                     tx.executeWithoutResult(s->{
                         if (!lock(job)) return;
                         current(job);
@@ -242,7 +243,9 @@ public class WeTaskAutoDispatcher {
             research.plan(job.id(),item,choice);
             var now=time(Instant.now());
             boolean gather=!choice.sources().isEmpty();
-            var formats=CrewPlan.formats(item.title()+"\n"+Objects.toString(item.description(),""),choice.format());
+            String ticket=item.title()+"\n"+Objects.toString(item.description(),"");
+            String business=CrewWebSteps.from(ticket).map(CrewWebSteps.Plan::business).orElse(ticket);
+            var formats=CrewPlan.formats(business,choice.format());
             db.update("""
                     update team_wetask_auto_job set state=?,member_id=?,member_version=?,member_name=?,
                       reason=?,planned_tools=?,output_format=?,output_formats=?,lease_id=null,attempts=0,due_at=?,updated_at=? where id=?

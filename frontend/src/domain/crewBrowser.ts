@@ -2,7 +2,17 @@ export const browserActions = [
   { key: 'BROWSER_DOWNLOAD', name: '下载指定资料' },
   { key: 'BROWSER_FORM', name: '填写表单' },
   { key: 'BROWSER_SUBMIT', name: '申请提交表单' },
+  { key: 'BROWSER_INTERACT', name: '操作动态网页' },
+  { key: 'BROWSER_UPLOAD', name: '上传本机文件' },
 ] as const
+
+// A child permission must never imply consent for its parent. Use the same rule
+// for the one-run request, the standing policy, and clearing dependent checkboxes.
+export function missingBrowserPermission(key: string, tools: string[]) {
+  return (key === 'BROWSER_SUBMIT' && !tools.includes('BROWSER_FORM')) ||
+    (key === 'BROWSER_UPLOAD' && !tools.includes('BROWSER_INTERACT'))
+}
+
 export function needsBrowserPage(tools: string[]) {
   return tools.includes('BROWSER') || browserActions.some(action => tools.includes(action.key))
 }
@@ -11,17 +21,24 @@ export type ToolGrant = { tools: string[]; browserUrl: string }
 
 // Mirror WeTaskBrowserReader.validate on the *raw* URL. new URL() would silently
 // normalize relative paths, encoded separators and control characters before review.
-const pageAddress = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?(\/[a-z0-9_./~-]*)?$/i
+const pageAddress = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?(\/[^#]*)?(?:#(.*))?$/i
 const pageHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i
 const unsafePath = /(?:^|\/)(?:logout|signout|auth|token|callback|password|confirm|submit|approve|delete|remove|revoke)(?:\/|\.|$)/i
 
-export function validBrowserPage(value: string) {
+function validPagePath(path: string) {
+  return /^\/[a-z0-9_./~-]*$/i.test(path) && !path.includes('//') &&
+    !path.split('/').some(s => s === '.' || s === '..') && !unsafePath.test(path)
+}
+
+// A client-side router can change pages without changing the pathname. The
+// route itself must be explicit and passes exactly the same checks as a path.
+export function validBrowserPage(value: string, interactive = false) {
   if (value.length > 1024) return false
   const match = pageAddress.exec(value.trim())
   if (!match) return false
-  const [, host, port, path = '/'] = match
+  const [, host, port, path = '/', route] = match
   if (!host || host.length > 253 || !pageHost.test(host) || (port && (+port === 0 || +port > 65535))) return false
-  return !path.includes('//') && !path.split('/').some(s => s === '.' || s === '..') && !unsafePath.test(path)
+  return validPagePath(path) && (route === undefined || (interactive === true && validPagePath(route)))
 }
 
 export const browserInputLimit = 4500
@@ -49,12 +66,42 @@ export function browserDevice(status: BrowserStatus, organizations: Organization
 const browserTools = ['BROWSER', ...browserActions.map(a => a.key)]
 export function browserGrant(input: BrowserGrant, scope?: string): BrowserGrant | undefined {
   if (typeof input?.tenantId !== 'string' || !input.tenantId.trim() || (scope && input.tenantId !== scope) || input.confirmed !== true ||
-      !validDevice(input.deviceId, input.grantVersion) || !Array.isArray(input.tools) || !input.tools.length || typeof input.url !== 'string' || !validBrowserPage(input.url)) return
+      !validDevice(input.deviceId, input.grantVersion) || !Array.isArray(input.tools) || !input.tools.length
+      || typeof input.url !== 'string' || !validBrowserPage(input.url, input.tools.includes('BROWSER_INTERACT'))) return
   const tools = browserTools.filter(key => input.tools.includes(key))
-  if (tools.length !== input.tools.length || (tools.includes('BROWSER_SUBMIT') && !tools.includes('BROWSER_FORM'))) return
+  if (tools.length !== input.tools.length || tools.some(t => missingBrowserPermission(t, tools))) return
   return { tenantId: input.tenantId, deviceId: input.deviceId, grantVersion: input.grantVersion, url: input.url.trim(), tools, confirmed: true }
 }
 
+// Suggestions affect only the initial disclosure, never the user's task text or permissions.
 export function requestsBrowser(text: string) {
-  return /浏览器|网页|网站|(?:查|访问|下载|读取|打开|操作).{0,16}(?:看板|页面)|填.{0,4}表单|提交表单|\bbrowser\b|https:\/\//i.test(text)
+  const directive = /^(?:请|再|然后)?(?:点击|点开|单击|下一页|翻页|向[上下]滚动|(?:搜索|检索|等待|(?:下载|上传)(?:文件)?|(?:取消)?勾选|(?:搜索|填写|选择|输入)[ \t]+[^:：]{1,32})\s*[:：])/
+  return text.split(/[\n，,。；;]/).some(line => directive.test(line.trimStart())) || /浏览器|网页|网站|(?:查|访问|下载|读取|打开|操作).{0,16}(?:看板|页面)|填.{0,4}表单|提交表单|\bbrowser\b|https:\/\//i.test(text)
+}
+
+// Copy-only examples. Use labels visible on the page, never a local path or a
+// selector. Keep a potential submission last and out of all read-only examples.
+export function browserExample(tools: string[]) {
+  if (!tools.includes('BROWSER_INTERACT') || tools.some(t => missingBrowserPermission(t, tools))) return ''
+  const steps: string[] = []
+  const read = tools.includes('BROWSER')
+  const form = tools.includes('BROWSER_FORM')
+  const upload = tools.includes('BROWSER_UPLOAD')
+  const download = tools.includes('BROWSER_DOWNLOAD')
+  if (read || (!form && !upload && !download)) {
+    steps.push('搜索：星云', '点击：项目列表', '下一页')
+    if (read) steps.push('读取页面')
+  }
+  if (download) steps.push('下载文件：导出明细')
+  if (form) steps.push('填写 项目名称：星云', '选择 阶段：验收', '勾选：已复核')
+  if (upload) steps.push('上传文件：项目附件')
+  if (tools.includes('BROWSER_SUBMIT')) steps.push('提交表单：保存')
+  return steps.join('\n')
+}
+
+export function desktopConfirmation(tools?: string[]) {
+  if (!Array.isArray(tools)) return ''
+  if (tools.includes('BROWSER_UPLOAD')) return '请留意本机桌面助手。上传时需由你选择文件并确认目标网站。'
+  if (tools.includes('BROWSER_SUBMIT') || tools.includes('BROWSER_INTERACT')) return '请留意本机桌面助手，重要操作需要你在电脑上确认。'
+  return ''
 }

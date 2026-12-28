@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.CrewPlan;
+import com.finflow.studio.assistant.CrewWebSteps;
 import com.finflow.studio.assistant.WeTaskCrewRouter;
 import com.finflow.studio.auth.ActorContext;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -56,7 +57,7 @@ public class WeTaskResearch {
     static final Pattern SENSITIVE=Pattern.compile(
             "(?i)密码|验证码|密钥|口令|绝密|禁止外传|仅限本人|私钥|authorization:|bearer\\s|(?:api[_-]?key|password|secret|token)\\s*[:=]|-----begin .*private");
     private static final Pattern NAMED_DOWNLOAD=Pattern.compile(
-            "(?i)(?<![a-z0-9_.-])[a-z0-9_-]{1,96}\\.(?:xlsx|csv|pdf)(?![a-z0-9_.-])");
+            "(?i)(?<![a-z0-9_.-])[a-z0-9_-]{1,96}\\.(?:xlsx|csv|pdf|docx|pptx)(?![a-z0-9_.-])");
     private static final Pattern EXCESS=Pattern.compile("(?i)(?:所有|全部|整个|完整|全量)(?:的|我的|本人)?(?:邮件|邮箱|收件箱)|all (?:e?mails?|messages)|entire inbox");
 
     private Ticket ticket(String id) {
@@ -92,6 +93,10 @@ public class WeTaskResearch {
                 """,job.member(),actor(),job.memberVersion()).isEmpty()) throw denied();
         var item=inbox.requireCurrent(job.tenant(),job.project(),job.ticket());
         if (!guard.requirements(item).equals(job.requirements()) || !WeTaskAutomationGuard.eligible(item)) throw denied();
+        if (CrewWebSteps.INTERACT.equals(tool)) {
+            var plan=CrewWebSteps.from(item.title()+"\n"+Objects.toString(item.description(),"")).orElseThrow(TeamDirectory::denied);
+            if (!grant.names().containsAll(plan.permissions())) throw denied();
+        }
         if ("RUNNING".equals(phase)) guard.requireRunning(id,item,job.version());
         else if (job.version()!=item.version()) throw denied();
         return grant;
@@ -102,10 +107,22 @@ public class WeTaskResearch {
         var names=choice.sources();
         if (names.isEmpty()) return;
         var grants=permissions(item.tenantId());
-        String keyword=CrewPlan.keyword(item.title(),item.description());
         String text=item.title()+"\n"+Objects.toString(item.description(),"");
         if (EXCESS.matcher(text).find()) throw new Incomplete("请缩小资料范围，再按具体主题委派。");
-        var explicit=CrewPlan.required(text);
+        List<String> explicit;
+        String keyword;
+        try {
+            explicit=CrewPlan.required(text);
+            keyword=CrewPlan.keyword(item.title(),item.description());
+            if (names.contains(CrewWebSteps.INTERACT)) {
+                if (names.stream().filter(CrewPlan::browser).count()!=1 || !explicit.contains(CrewWebSteps.INTERACT))
+                    throw new Incomplete("请核对动态网页步骤和本机权限。");
+                var plan=CrewWebSteps.from(text).orElseThrow(TeamDirectory::denied);
+                plan.require(grants.names());
+            }
+        } catch (IllegalArgumentException invalid) {
+            throw new Incomplete("请核对动态网页操作说明，按需授权读取、填表、下载、上传和提交。");
+        }
         for (String kind:names) {
             if (!grants.names().contains(kind))
                 throw new Incomplete("需要授权"+CrewPlan.label(kind)+"，请在自动分配中设置。");
@@ -118,10 +135,12 @@ public class WeTaskResearch {
                     throw new Incomplete("请在工单中明确写出要执行的网页操作。");
                 if ("BROWSER_DOWNLOAD".equals(kind) && !URL.matcher(text).find() && !NAMED_DOWNLOAD.matcher(text).find())
                     throw new Incomplete("自动下载需要在工单中写明文件名或已授权的页面地址。");
+                if (grants.url().contains("#") && !CrewWebSteps.INTERACT.equals(kind))
+                    throw new Incomplete("授权地址含有 #/ 路由，请写明动态网页操作。");
                 var links=URL.matcher(text);
                 while (links.find()) {
                     try {
-                        if (!grants.url().equals(WeTaskBrowserReader.validate(links.group())))
+                        if (!grants.url().equals(WeTaskBrowserReader.validate(links.group(),CrewWebSteps.INTERACT.equals(kind))))
                             throw new Incomplete("工单中的地址与授权页面不同，请人工核对。");
                     } catch (IllegalArgumentException invalid) {
                         throw new Incomplete("该网址不符合本机授权要求，请人工核对。");
@@ -177,7 +196,9 @@ public class WeTaskResearch {
     }
 
     // No job locks during the desktop round trip. A timed-out click is never replayed automatically.
-    boolean gather(String id) {
+    boolean gather(String id) { return gather(id,null); }
+
+    boolean gather(String id,String lease) {
         var entries=entries(id);
         if (entries.isEmpty()) throw denied();
         for (var entry:entries) {
@@ -195,14 +216,17 @@ public class WeTaskResearch {
         if (pending.stream().anyMatch(e->!CrewPlan.browser(e.kind()))) return false;
         var entry=pending.getFirst();
         String tool=entry.kind();
+        boolean dynamic=CrewWebSteps.INTERACT.equals(tool);
+        if (dynamic && lease==null) throw denied();
         boolean submit="BROWSER_SUBMIT".equals(tool);
+        boolean once=submit || dynamic;
         var job=ticket(id);
         var grant=check(id,"GATHERING",tool);
         var current=inbox.requireCurrent(job.tenant(),job.project(),job.ticket(),job.version());
         tx.executeWithoutResult(status->{
             if (db.update("update team_wetask_material set state='READING' where id=? and state='WAITING'",entry.id())!=1)
                 throw new Incomplete("上次网页操作结果不明，请先在原网站核对。");
-            if (submit && db.update("""
+            if (once && db.update("""
                     update team_wetask_auto_job set browser_dispatched=true where id=? and state='GATHERING'
                     and browser_dispatched=false
                     """,id)!=1) throw new Incomplete("此次提交已请求过，请在原网站核对结果。");
@@ -211,12 +235,34 @@ public class WeTaskResearch {
         });
         String tenant=job.tenant();
         WeTaskBrowserReader.Page answer;
-        Runnable verify=()->check(id,"GATHERING",tool);
+        Runnable verify=()->{
+            var active=check(id,"GATHERING",tool);
+            if (!active.revision().equals(grant.revision())) throw denied();
+            if (lease!=null) {
+                // No DB transaction is held across human input. Renew only the existing live
+                // claim at the boundary of each operation; a stale worker cannot resurrect it.
+                var now=Instant.now();
+                if (entries.stream().anyMatch(e->!e.expires().isAfter(now.plusSeconds(110))) ||
+                        db.update("""
+                            update team_wetask_auto_job set due_at=?
+                            where id=? and state='GATHERING' and lease_id=? and due_at>?
+                            """,time(now.plusSeconds(135)),id,lease,time(now))!=1) throw denied();
+            }
+        };
         try {
-            answer="BROWSER".equals(tool) ? browser.readWithProof(tenant,grant.url(),verify)
-                    : browser.actWithProof(tenant,grant.url(),tool,id,
-                    current.title()+"\n"+Objects.toString(current.description(),""),verify);
+            String instruction=current.title()+"\n"+Objects.toString(current.description(),"");
+            if (dynamic) {
+                answer=browser.interact(tenant,grant.url(),id,instruction,grant.names(),null,verify,
+                        message->{
+                            verify.run();
+                            if (db.update("update team_wetask_auto_job set reason=? where id=? and state='GATHERING' and lease_id=?",
+                                    message,id,lease)!=1) throw denied();
+                        });
+            } else answer="BROWSER".equals(tool) ? browser.readWithProof(tenant,grant.url(),verify)
+                    : browser.actWithProof(tenant,grant.url(),tool,id,instruction,verify);
         } catch (IllegalStateException | IllegalArgumentException unavailable) {
+            if (unavailable instanceof CrewDesktop.StepFailure) throw new Incomplete(unavailable.getMessage());
+            if (dynamic) throw new Incomplete("网页步骤未全部完成，请核对本机窗口、控件名称与网站记录。不会自动重放。");
             throw new Incomplete(submit?"未确认提交成功，请核对网站记录。为防重复，不会再次提交。":
                     CrewPlan.label(tool)+"未完成，请核对助手、页面、任务要求与授权。");
         }

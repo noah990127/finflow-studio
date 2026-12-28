@@ -129,7 +129,7 @@ async def isolated_page(context, url, valid=lambda:True):
 
 
 @asynccontextmanager
-async def fresh_page(url, parts):
+async def fresh_context(url, parts, *, scripts=False):
     from playwright.async_api import async_playwright
     # Private addresses must be explicitly pinned in the employee-side managed sites file.
     # Resolve an unconfigured public site once and pin Chrome to the checked destination.
@@ -147,17 +147,20 @@ async def fresh_page(url, parts):
         browser = await runtime.chromium.launch(headless=False, chromium_sandbox=True, args=args,
                                                 **({"executable_path": executable} if executable else {}))
         try:
-            context = await browser.new_context(java_script_enabled=False, service_workers="block",
+            context = await browser.new_context(java_script_enabled=scripts, service_workers="block",
                                                 accept_downloads=False)
-            async with isolated_page(context,url) as opened:
-                yield opened
+            yield context
         finally:
             await browser.close()
 
 
 @asynccontextmanager
-async def approved_page(body, desktop, browsers, preview=None):
-    parts = validate(body, desktop)
+async def approved_origin(body, desktop, browsers, *, interactive=False):
+    if interactive:
+        from .crew_dynamic_gate import entry_parts
+        parts = entry_parts(body,desktop)
+    else:
+        parts = validate(body, desktop)
     if (os.environ.get("BROWSER_DESKTOP_SESSION") != "1" or os.environ.get("BROWSER_INTERACTIVE_HEADED") != "true"
             or _BUSY.locked()):
         raise ValueError()
@@ -179,13 +182,23 @@ async def approved_page(body, desktop, browsers, preview=None):
                     raise ValueError()
                 if session.page.url != url:
                     raise ValueError()
-                yield dict(result, session=key), session.page, None
+                yield dict(result, session=key), session, parts
                 return
+        yield dict(result, session=""), None, parts
+
+
+@asynccontextmanager
+async def approved_page(body, desktop, browsers, preview=None):
+    async with approved_origin(body, desktop, browsers) as (result, current, parts):
+        if current:
+            yield result, current.page, None
+            return
         async with AsyncExitStack() as opened:
-            page, allowed = await opened.enter_async_context(fresh_page(url,parts))
+            context = await opened.enter_async_context(fresh_context(body["url"],parts))
+            page, allowed = await opened.enter_async_context(isolated_page(context,body["url"]))
             if preview is not None:
                 preview.append(opened)
-            yield dict(result, session=""), page, allowed
+            yield result, page, allowed
 
 
 async def read_page(body, desktop, browsers):

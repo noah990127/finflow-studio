@@ -7,6 +7,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import time
+from uuid import uuid4
 import zipfile
 
 from playwright.sync_api import expect, sync_playwright
@@ -89,7 +91,7 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
     try:
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=args.chromium,chromium_sandbox=True)
-            page=web["workbench"](browser,f"http://127.0.0.1:{api}",ROOT/"frontend/dist","organizer",password,1280,errors)
+            page=web["workbench"](browser,f"http://127.0.0.1:{api}",args.dist.resolve(),"organizer",password,1280,errors)
             page.goto("/#/")
             panel=page.locator(".project-manager-panel")
             panel.get_by_label("个人工作目标",exact=True).fill("统一桌面助手验收")
@@ -166,6 +168,39 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
             assert "Jan\t280" in reply["text"] and len(list((desk.home/"Downloads/Databuddy").glob("*.csv")))==1
             post("runner/crew/complete",commit,status=502)
             print("PASS packaged assistant, unified WSS, cross-org/device refusal, read and one-shot download",flush=True)
+            steps=[dict(action=kind,target="",value="") for kind in ("next","read")]
+            dynamic=dict(read,tool="BROWSER_INTERACT",operationId=str(uuid4()))
+            for index in range(len(steps)):
+                op=dict(dynamic,stepIndex=index)
+                challenge=post("runner/crew/prepare",dict(op,steps=steps))
+                assert challenge["stepIndex"]==index and challenge["operationId"]==op["operationId"]
+                command=dict(op,nonce=challenge["nonce"])
+                reply=post("runner/crew/complete",command)
+                assert reply["stepIndex"]==index and reply["session"]==""
+            assert "Weekly total 782" in reply["text"]
+            post("runner/crew/complete",command,status=502)
+            post("runner/crew/prepare",dict(dynamic,stepIndex=0,steps=steps),status=502)
+            print("PASS desktop JS pagination, live page read, step receipt and replay refusal",flush=True)
+            if args.crew_model_port:
+                current,=actor.call(devices)["devices"]
+                grant=dict(tenantId=tenant,deviceId=read["device"],grantVersion=current["grants"]["version"],
+                           tools=["BROWSER_INTERACT","BROWSER"],confirmed=True,url=args.crew_url)
+                project=actor.call("/api/projects",dict(name="员工本机取数验收",description=""),201)
+                session=actor.call("/api/assistant/sessions",dict(title="周报",projectId=project["id"]),201)
+                runs="/api/assistant/sessions/"+session["id"]+"/crew-runs"
+                member=actor.call("/api/assistant/crews",dict(name="数据复核员",version=0,roles=[
+                    dict(name="数据复核员",instructions="核实资料中的数字，用中文简短回答周报的总量，保留阿拉伯数字。")]))
+                request=dict(requestId=str(uuid4()),members=[dict(id=member["id"],version=member["version"])],
+                             input="下一页\n读取页面\n根据网页标题回答周报总量，交付 Word。",work=dict(browser=grant))
+                run=actor.call(runs,request)
+                stop=time.monotonic()+145
+                while run["status"]=="RUNNING" and time.monotonic()<stop:
+                    time.sleep(.6)
+                    run=actor.call(runs+"/"+run["id"])
+                assert run["status"]=="SUCCEEDED" and run["work"]["output"]["format"]=="docx", (run["status"],run.get("error"))
+                assert "782" in run["outputs"][-1]
+                assert actor.call(runs,request)["id"]==run["id"]
+                print("PASS authenticated Studio AI member, employee device, live JS navigation, model and Word delivery",flush=True)
         yield
         actor.call(path+"/revoke",dict(confirmed=True))
         assert not manage()["paired"]

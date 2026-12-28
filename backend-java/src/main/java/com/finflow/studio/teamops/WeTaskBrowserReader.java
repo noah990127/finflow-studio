@@ -1,6 +1,8 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.BrowserAuthorizationService;
+import com.finflow.studio.assistant.CrewWebSteps;
+import java.util.function.Consumer;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.worker.WorkerClient;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -37,22 +39,28 @@ public class WeTaskBrowserReader {
         this.db=db;
     }
 
-    public static String validate(String value) {
+    public static String validate(String value) { return validate(value,false); }
+
+    private static boolean safePath(String path) {
+        return path.matches("/[A-Za-z0-9_./~-]*") && !path.contains("//") && !UNSAFE.matcher(path).find()
+                && List.of(path.split("/")).stream().noneMatch(s->s.equals("..") || s.equals("."));
+    }
+
+    static String validate(String value,boolean dynamic) {
         if (value==null || value.isBlank()) return "";
         try {
             var uri=URI.create(value.strip());
             String host=uri.getHost().toLowerCase(Locale.ROOT);
             String path=uri.getRawPath().isEmpty()?"/":uri.getRawPath();
+            String route=uri.getRawFragment();
             int port=uri.getPort();
             if (value.length()>1024 || !"https".equalsIgnoreCase(uri.getScheme()) ||
-                    uri.getRawUserInfo()!=null || uri.getRawQuery()!=null || uri.getRawFragment()!=null ||
+                    uri.getRawUserInfo()!=null || uri.getRawQuery()!=null || (route!=null && (!dynamic || !safePath(route))) ||
                     host.length()>253 || !HOST.matcher(host).matches() || port==0 || port>65535 ||
-                    uri.getRawAuthority().endsWith(":") || !path.matches("/[A-Za-z0-9_./~-]*") ||
-                    path.contains("//") || List.of(path.split("/")).stream().anyMatch(s->s.equals("..") || s.equals(".")) ||
-                    UNSAFE.matcher(path).find()) throw new IllegalArgumentException();
-            return "https://"+host+((port<0 || port==443)?"":":"+port)+path;
+                    uri.getRawAuthority().endsWith(":") || !safePath(path)) throw new IllegalArgumentException();
+            return "https://"+host+((port<0 || port==443)?"":":"+port)+path+(route==null?"":"#"+route);
         } catch (IllegalArgumentException | NullPointerException badAddress) {
-            throw new IllegalArgumentException("请填写固定的 HTTPS 页面地址，不含账号、参数或片段");
+            throw new IllegalArgumentException("请填写固定的 HTTPS 页面地址，不含账号和参数，只有动态网页可附带 #/ 路由");
         }
     }
 
@@ -97,7 +105,7 @@ public class WeTaskBrowserReader {
     /** Discard queued material when the device, website session or page consent changed before model input. */
     void requireProof(String tenant,String approvedUrl,String expected) {
         if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current())) throw denied();
-        String actor=ActorContext.current(),url=validate(approvedUrl);
+        String actor=ActorContext.current(),url=validate(approvedUrl,true);
         if (url.isEmpty()) throw denied();
         var current=device(actor,tenant);
         if (proof(current,url,"").equals(expected)) return;
@@ -135,6 +143,122 @@ public class WeTaskBrowserReader {
     // The automatic policy is organization-wide for this employee; it resolves the current device per job.
     Page actWithProof(String tenant,String approvedUrl,String tool,String operationId,String task,Runnable verifyAccess) {
         return execute(tenant,approvedUrl,tool,operationId,task,verifyAccess,null);
+    }
+
+    private Map<String,Object> sendStep(String operation,Map<String,Object> request,int index,List<CrewWebSteps.Step> steps) {
+        try {
+            return send(operation,request);
+        } catch (IllegalStateException unavailable) {
+            throw new CrewDesktop.StepFailure(index,steps.size(),steps.get(index));
+        }
+    }
+
+    private static final String DYNAMIC=CrewWebSteps.INTERACT;
+    private static final String BLOCKED_WRITE="已拦截网页尝试的未授权写入（如自动保存）。";
+    private static final String PREVIEW="仅预填，未提交。本机可核对 30 秒。";
+    private static final String FILE_OFFERED="本人已在本机确认，文件已交给指定网页。请核对网站接收结果。";
+    private static final String POST_CONFIRMED="本人已在本机确认提交表单，目标网站已返回成功回执。";
+    private static final Set<String> PREPARED=Set.of("device","tenant","url","session","tool","operationId","stepIndex","nonce");
+    private static final Set<String> EXECUTED=Set.of("device","tenant","url","session","tool","operationId","stepIndex","text");
+
+    private static void stepIdentity(Map<String,Object> result,String id,int index,Set<String> keys) {
+        if (!result.keySet().equals(keys) || !DYNAMIC.equals(result.get("tool"))
+                || !id.equals(result.get("operationId")) || !Integer.valueOf(index).equals(result.get("stepIndex")))
+            throw denied();
+    }
+
+    // A nonce is minted on the employee's device for exactly one step. Between prepare and
+    // complete, revalidate the originating ticket, account, device, website session and lease.
+    // Never send the rest of the ticket or any original file to the desktop.
+    Page interact(String tenant,String approvedUrl,String id,String task,List<String> grants,CrewDesktop.Consent once,
+                  Runnable verify,Consumer<String> progress) {
+        if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current()) || id==null
+                || !id.matches("[a-zA-Z0-9_-]{1,96}") || task==null || WeTaskResearch.SENSITIVE.matcher(task).find()) throw denied();
+        var plan=CrewWebSteps.from(task).orElseThrow(TeamDirectory::denied);
+        plan.require(grants);
+        String actor=ActorContext.current(),url=validate(approvedUrl,true);
+        if (url.isBlank()) throw denied();
+        if (once!=null) {
+            if (!once.tenantId().equals(tenant) || !once.url().equals(url)) throw denied();
+            plan.require(once.tools());
+        }
+        verify.run();
+        var device=device(actor,tenant);
+        if (once!=null) match(device,once);
+        var eligible=sessions(actor,url);
+        var wire=plan.steps().stream().map(CrewWebSteps.Step::wire).toList();
+        var evidence=new StringBuilder();
+        var used=new java.util.HashSet<String>();
+        var notices=new java.util.LinkedHashSet<String>();
+        String session=null;
+        boolean done=false;
+        try {
+            for (int i=0;i<wire.size();i++) {
+                var step=plan.steps().get(i);
+                progress.accept("本机网页 "+(i+1)+"/"+wire.size()+" · "+step.label());
+                verify.run();
+                if (session!=null) requireProof(tenant,url,proof(device,url,session));
+                Map<String,Object> base=Map.of("owner",actor,"tenant",tenant,"device",device.id(),"url",url,
+                        "sessions",eligible,"tool",DYNAMIC,"operationId",id,"stepIndex",i);
+                var prepare=new LinkedHashMap<>(base);
+                prepare.put("steps",wire);
+                var pending=sendStep("crew/prepare",prepare,i,plan.steps());
+                stepIdentity(pending,id,i,PREPARED);
+                String selected=verifyReply(actor,tenant,url,device,eligible,pending);
+                if (session!=null && !session.equals(selected)) throw denied();
+                session=selected;
+                if (!(pending.get("nonce") instanceof String nonce) || !nonce.matches("[a-zA-Z0-9_-]{43}") || !used.add(nonce)) throw denied();
+                var commit=new LinkedHashMap<>(base);
+                commit.put("nonce",nonce);
+                verify.run();
+                requireProof(tenant,url,proof(device,url,session));
+                var result=sendStep("crew/complete",commit,i,plan.steps());
+                verify.run();
+                stepIdentity(result,id,i,EXECUTED);
+                if (!session.equals(verifyReply(actor,tenant,url,device,eligible,result))) throw denied();
+                if (!(result.get("text") instanceof String text) || text.isBlank() || text.length()>4000 ||
+                        text.codePoints().anyMatch(c->(Character.isISOControl(c) && c!='\n' && c!='\t')
+                                || Character.getType(c)==Character.FORMAT || Character.getType(c)==Character.SURROGATE)) throw denied();
+                if (text.endsWith(BLOCKED_WRITE)) {
+                    if (notices.add(BLOCKED_WRITE)) progress.accept(BLOCKED_WRITE);
+                    text=text.substring(0,text.length()-BLOCKED_WRITE.length()).strip();
+                }
+                String expected=switch (step.action()) {
+                    case "submit" -> POST_CONFIRMED;
+                    case "upload" -> FILE_OFFERED;
+                    default -> null;
+                };
+                if (expected!=null) {
+                    if (!text.equals(expected)) throw denied();
+                    progress.accept(expected);
+                    notices.add(expected);
+                } else if (PREVIEW.equals(text)) {
+                    progress.accept(PREVIEW);
+                    notices.add("仅预填，未提交。");
+                }
+                // Only read and download can contribute untrusted content. A click cannot grant a read.
+                if (Set.of("read","download").contains(step.action())) {
+                    if (WeTaskResearch.SENSITIVE.matcher(text).find()) throw denied();
+                    evidence.append("\n步骤 ").append(i+1).append(" · ").append(step.label()).append("\n").append(text);
+                }
+            }
+            done=true;
+            String status="本机已完成 "+wire.size()+" 步："+String.join("、",plan.steps().stream()
+                    .map(s->switch (s.action()) {
+                        case "upload" -> "已选择并提供文件给页面";
+                        case "submit" -> "已确认提交";
+                        default -> s.label();
+                    }).toList());
+            status+=String.join("",notices);
+            int limit=2950-status.length();
+            if (evidence.length()>limit) {
+                evidence.setLength(Character.isHighSurrogate(evidence.charAt(limit-1))?limit-1:limit);
+                evidence.append("\n摘录已截断，不能作为全量统计。");
+            }
+            return new Page(status+evidence,proof(device,url,session));
+        } finally {
+            this.grants.recordOperation("crew.dynamic",device.id()+"\n"+url+"\n"+id,done);
+        }
     }
 
     private Page execute(String tenant,String approvedUrl,String tool,String operationId,String task,Runnable verifyAccess,
