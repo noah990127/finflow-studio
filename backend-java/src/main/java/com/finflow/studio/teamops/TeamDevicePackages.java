@@ -109,6 +109,11 @@ class TeamDevicePackages {
         devices.owner(tenant);
         return Map.of("items",Collections.unmodifiableSet(files.keySet()));
     }
+    String publishedDigest() {
+        return files.keySet().stream().filter(i->i.format().equals("exe") && i.target().equals("windows-amd64"))
+                .map(Item::sha256).findFirst().orElse(null);
+    }
+
     // Only the immutable Windows installer snapshot is available to paired devices.
     ResponseEntity<?> update(String target,String expected) throws java.io.IOException {
         if (!"windows-amd64".equals(target))

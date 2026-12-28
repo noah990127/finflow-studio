@@ -7,6 +7,9 @@ import { connectLocal, detectionBlocked, matchDesktop, probe, supportedDesktop, 
 import { desktopChoice, desktopPreferenceKey, packageLinks, pairingApproval, selectedDesktop,
   type AgentPackage, type DesktopDevice, type DesktopGrants } from './welink'
 import type { Tenant } from './types'
+import { updateView } from './desktopUpdate'
+import DesktopUpdateNotice from './DesktopUpdateNotice.vue'
+import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
 import DesktopAccounts from './DesktopAccounts.vue'
 import DevicePermissions from './DevicePermissions.vue'
 import './forms.css'
@@ -28,6 +31,7 @@ const busy = ref(false)
 const error = ref('')
 const pending = computed(() => ['waiting', 'pairing', 'starting'].includes(phase.value))
 const device = shallowRef<DesktopDevice>()
+const tracked = shallowRef<{tenant:string; item:DesktopDevice}>()
 const grants = ref<DesktopGrants>()
 const manual = computed(() => '#/team?' + new URLSearchParams({ tenant: tenant.value, entry: 'device', from: 'setup' }))
 const offer = shallowRef<LocalDesktop>()
@@ -57,6 +61,7 @@ function useDevice(item: DesktopDevice, quiet: boolean) {
   if (!chosen || !key) return fail()
   save(key, chosen)
   if (read(key) !== chosen) return fail(new Error('浏览器禁止保存本机选择，请在桌面助手中手动选择。'))
+  tracked.value = { tenant: tenant.value, item }
   if (quiet && Number(read(key + ':accounts')) > Date.now()) return hide()
   device.value = item
   quietAccounts.value = quiet
@@ -71,6 +76,7 @@ function showPending(item: DesktopDevice) {
 
 async function detect(explicit = false, requested = '') {
   if (phase.value === 'done') hide()
+  tracked.value = undefined
   const n = cancel()
   busy.value = true
   try {
@@ -117,11 +123,15 @@ async function detect(explicit = false, requested = '') {
       if (!found) { phase.value = snoozed ? 'hidden' : 'other'; return }
       if (found.state === 'PENDING') return showPending(found)
       device.value = found
+      if (!found.online && updateView(found).switching) {
+        tracked.value = { tenant: tenant.value, item: found }
+        return hide()
+      }
       if (!found.online) { phase.value = snoozed ? 'hidden' : 'offline'; return }
       if (read(key) && read(key) !== desktopChoice(found)) { phase.value = snoozed ? 'hidden' : 'switch'; return }
       return useDevice(found, !explicit)
     }
-    if (snoozed) return hide()
+    if (snoozed || (!explicit && !local && remembered && updateView(remembered).switching)) return hide()
     if (local) phase.value = 'ready'
     else if (!explicit && remembered?.online) hide()
     else if (blocked) phase.value = 'blocked'
@@ -220,12 +230,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <DesktopUpdateNotice v-if="tracked" :key="tracked.tenant + tracked.item.id" :tenant="tracked.tenant"
+    :matched="tracked.item" :visible="phase === 'hidden'" @refreshed="item => { if (phase === 'done') device = item }"/>
   <aside v-if="phase !== 'hidden'" v-show="phase !== 'done' || !quietAccounts" class="welcome ux-surface tf-form" aria-label="连接本机桌面助手">
     <header>
       <span class="badge"><Check v-if="phase === 'done'" :size="20"/><LoaderCircle v-else-if="pending" class="spin" :size="20"/><Laptop v-else :size="20"/></span>
       <h2 class="ux-section-title" aria-live="polite">{{ title[phase] }}</h2>
       <button aria-label="关闭连接提示" title="关闭连接提示" @click="dismiss"><X :size="17"/></button>
     </header>
+    <DesktopUpdateStatus v-if="phase === 'done' && device" :device="device"/>
     <DesktopAccounts v-if="phase === 'done' && device" :key="device.id" :tenant="tenant" :device="device"
       :quiet="quietAccounts" @reveal="quietAccounts = false" @finish="hide"/>
     <template v-else>

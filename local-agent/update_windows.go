@@ -19,6 +19,10 @@ func desktopDir(exe string) string {
 }
 
 func startUpdater(ctx context.Context, w *worker) updateQueue {
+	if embeddedManifest != "" && w.d.Unified && (!w.login || !w.d.Enterprise || !w.d.AutoStart || updateStamp == "") {
+		go (updateReporter{api: w.api}).status(ctx, "MANUAL")
+		return updateQueue{}
+	}
 	if !w.login || !w.d.Enterprise || !w.d.Approved || !w.d.AutoStart || !w.d.Unified ||
 		!releasePattern.MatchString(updateStamp) || w.d.Server != studioOrigin || welink.CheckDesktop() != nil {
 		return updateQueue{}
@@ -30,6 +34,7 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 	dir := desktopDir(exe)
 	sum, err := readLimited(filepath.Join(dir, "app", "installed.sha256"), 64)
 	if err != nil || !installerHash.Match(sum) {
+		go (updateReporter{api: w.api}).status(ctx, "SETUP_REQUIRED")
 		return updateQueue{}
 	}
 	offers := make(chan string, 1)
@@ -40,6 +45,8 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 // Jitter both login and periodic checks to spread downloads across a fleet.
 // A failed poll is independent of the normal queue and device heartbeat.
 func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, installed string) {
+	r := updateReporter{a, installed}
+	r.status(ctx, "STARTED")
 	delay := time.Minute + rand.N(4*time.Minute)
 	ignored := ""
 	for {
@@ -50,11 +57,13 @@ func (a *API) pollUpdates(ctx context.Context, offers chan string, dir, exe, ins
 		cleanupUpdates(dir)
 		delay = 4*time.Hour + rand.N(2*time.Hour)
 		var next updateInfo
-		if a.post(ctx, "/update", map[string]string{"target": updateTarget}, &next) != nil || !next.valid() ||
-			next.SHA256 == installed || next.SHA256 == ignored {
+		r.status(ctx, "CHECKING")
+		err := a.post(ctx, "/update", map[string]string{"target": updateTarget}, &next)
+		if phase := checkPhase(next, err, installed, ignored); phase != "" {
+			r.status(ctx, phase)
 			continue
 		}
-		if a.stageUpdate(ctx, offers, dir, exe, next) {
+		if r.stageUpdate(ctx, offers, dir, exe, next) {
 			ignored = next.SHA256
 		}
 	}
@@ -84,7 +93,13 @@ func cleanupUpdates(dir string) {
 
 // Return true only for an authenticated but incompatible release. Keep
 // retrying transient failures, including a busy desktop and a failed self-test.
-func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe string, next updateInfo) bool {
+func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir, exe string, next updateInfo) bool {
+	outcome := "INSTALL_FAILED"
+	defer func() {
+		if ctx.Err() == nil && outcome != "" {
+			r.status(ctx, outcome)
+		}
+	}()
 	root, err := os.MkdirTemp(dir, ".upgrade-")
 	if err != nil {
 		return false
@@ -97,12 +112,16 @@ func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe stri
 	attempt := filepath.Join(dir, "last-update-attempt")
 	if last, err := readLimited(attempt, 64); err == nil && string(last) == next.SHA256 {
 		if info, err := os.Stat(attempt); err == nil && time.Since(info.ModTime()) < 4*time.Hour {
+			outcome = "DEFERRED"
 			return false
 		}
 	}
-	if a.download(ctx, next, path) != nil {
+	if r.download(ctx, next, path) != nil {
+		outcome = "DOWNLOAD_FAILED"
 		return false
 	}
+	outcome = "VERIFY_FAILED"
+	r.status(ctx, "VERIFYING")
 	if tmp, err := os.CreateTemp(dir, ".attempt-"); err == nil {
 		_, writeErr := tmp.WriteString(next.SHA256)
 		if tmp.Close() == nil && writeErr == nil {
@@ -124,6 +143,7 @@ func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe stri
 		return false
 	}
 	if !newer(updateStamp, signedStamp(path)) {
+		outcome = "INCOMPATIBLE"
 		return true
 	}
 	if ctx.Err() != nil || welink.CheckDesktop() != nil {
@@ -131,6 +151,8 @@ func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe stri
 	}
 	// No CommandContext: after a successful handoff the parent exits, but
 	// the independent installer must finish committing or rolling back.
+	outcome = "INSTALL_FAILED"
+	r.send(ctx, "PREPARING", next.SHA256, nil)
 	cmd := exec.Command(path, "/S")
 	cmd.Dir = root
 	hideBrowserConsole(cmd)
@@ -143,7 +165,13 @@ func (a *API) stageUpdate(ctx context.Context, offers chan string, dir, exe stri
 	default:
 	}
 	offers <- root
+	started := time.Now()
 	_ = cmd.Wait()
+	if private(filepath.Join(root, "accepted"), false) {
+		outcome = "" // the independent installer now owns the handoff
+	} else if time.Since(started) >= 15*time.Minute {
+		outcome = "DEFERRED"
+	}
 	os.Remove(filepath.Join(root, "ready"))
 	return false
 }

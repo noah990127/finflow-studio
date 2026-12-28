@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -66,12 +67,12 @@ func TestUpdateDownloadOnlyFromPairedTLSOrigin(t *testing.T) {
 			w.api.base = srv.URL + apiPath
 			w.api.client.Transport = srv.Client().Transport
 			dest := filepath.Join(t.TempDir(), "installer")
-			err := w.api.download(t.Context(), good, dest)
+			err := w.api.downloadTo(t.Context(), good, dest, new(atomic.Int64))
 			if kind == "ok" {
 				if err != nil || !matchesFile(dest, good.SHA256) {
 					t.Fatal("download failed", err)
 				}
-				if w.api.download(t.Context(), good, dest) == nil {
+				if w.api.downloadTo(t.Context(), good, dest, new(atomic.Int64)) == nil {
 					t.Fatal("overwrote destination")
 				}
 			} else if err == nil || private(dest, false) {
@@ -143,4 +144,72 @@ func TestRuntimeSwapRollbackPreservesPrivateState(t *testing.T) {
 	}
 	check(r.app, "version", "old")
 	check(dir, "device.dat", "private")
+}
+
+func TestUpdateCheckPhasesAndByteProgress(t *testing.T) {
+	release := updateInfo{strings.Repeat("f", 64), 1000}
+	if checkPhase(release, nil, release.SHA256, "") != "CURRENT" ||
+		checkPhase(release, nil, "", release.SHA256) != "INCOMPATIBLE" ||
+		checkPhase(release, nil, "", "") != "" || checkPhase(updateInfo{}, nil, "", "") != "UNPUBLISHED" ||
+		checkPhase(release, errRetry, "", "") != "CHECK_FAILED" || checkPhase(updateInfo{Size: 100}, nil, "", "") != "CHECK_FAILED" {
+		t.Fatal("incorrect check state")
+	}
+	var total atomic.Int64
+	counter := downloadCounter{&total}
+	_, _ = counter.Write(make([]byte, 125))
+	_, _ = counter.Write(make([]byte, 375))
+	if downloadPercent(total.Load(), 1000) != 50 || downloadPercent(1000, 1000) != 99 || downloadPercent(0, 0) != 0 {
+		t.Fatal("download progress is not derived from written bytes")
+	}
+}
+
+func TestUpdateReportsStayOnPairedEndpointAndCannotBlockUpgrade(t *testing.T) {
+	w := fixture(t)
+	const body = "MZsigned"
+	next := updateInfo{fmt.Sprintf("%x", sha256.Sum256([]byte(body))), int64(len(body))}
+	reports := make(chan updateReport, 8)
+	old := strings.Repeat("c", 64)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != w.d.authorization() || req.Method != "POST" {
+			t.Error("wrong authentication")
+		}
+		switch req.RequestURI {
+		case apiPath + "/update":
+			fmt.Fprint(rw, body)
+		case apiPath + "/update/status":
+			var report updateReport
+			dec := json.NewDecoder(req.Body)
+			dec.DisallowUnknownFields()
+			if dec.Decode(&report) != nil || report.Version != version || report.Installed != old {
+				t.Error("bad status envelope")
+			}
+			reports <- report
+			rw.WriteHeader(404) // Older control plane. Optional reporting cannot break the download.
+		default:
+			t.Error("unexpected route")
+		}
+	}))
+	defer srv.Close()
+	w.api.base = srv.URL + apiPath
+	w.api.client.Transport = srv.Client().Transport
+	r := updateReporter{w.api, old}
+	updateReporter{w.api, "invalid"}.send(t.Context(), "INSTALLING", next.SHA256, nil)
+	r.status(t.Context(), "CHECKING")
+	dest := filepath.Join(t.TempDir(), "package")
+	if r.download(t.Context(), next, dest) != nil || !matchesFile(dest, next.SHA256) {
+		t.Fatal("status failure blocked download")
+	}
+	r.send(t.Context(), "PREPARING", next.SHA256, nil)
+	if len(reports) != 3 {
+		t.Fatal("missing reports")
+	}
+	if (<-reports).Phase != "CHECKING" {
+		t.Fatal("wrong first phase")
+	}
+	if download := <-reports; download.Phase != "DOWNLOADING" || download.Progress == nil || *download.Progress != 0 {
+		t.Fatal("missing zero progress")
+	}
+	if prepare := <-reports; prepare.Phase != "PREPARING" || prepare.Target != next.SHA256 {
+		t.Fatal("wrong target")
+	}
 }

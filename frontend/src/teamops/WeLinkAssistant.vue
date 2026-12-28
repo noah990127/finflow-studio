@@ -11,6 +11,8 @@ import {
   type DesktopGrants, type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
 } from './welink'
 import DevicePermissions from './DevicePermissions.vue'
+import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
+import { updateView } from './desktopUpdate'
 import WeLinkInstaller from './WeLinkInstaller.vue'
 import WeLinkTasks from './WeLinkTasks.vue'
 import { supportedDesktop } from './desktopDiscovery'
@@ -33,6 +35,7 @@ const preference = desktopPreferenceKey(tenant, props.actor)
 let preferenceKey = ''
 const selected = ref('')
 const device = computed(() => selectedDesktop(active.value, selected.value))
+const update = computed(() => device.value && updateView(device.value))
 const source = ref<MeetingSourceMode>('CLI')
 const mode = computed(() => device.value && runtimeLabel(device.value))
 const owner = ref<HTMLElement>()
@@ -124,7 +127,7 @@ async function load() {
   } finally {
     if (marker === generation) {
       loading.value = false
-      const watching = pairing.value || waiting.value.length || state.value?.jobs.some(pending) || device.value?.online === false
+      const watching = update.value?.updating || pairing.value || waiting.value.length || state.value?.jobs.some(pending) || device.value?.online === false
       if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, watching ? 3000 : 12000)
     }
   }
@@ -319,12 +322,13 @@ async function addDevice() {
           <section class="tf-stack">
             <div class="tf-row" role="status">
               <strong class="device-name"><Laptop :size="18"/>{{ device.name }}</strong>
-              <span class="tf-chip" :class="device.online ? 'done' : 'warn'">{{ device.online ? '在线' : '离线' }}</span>
+              <span class="tf-chip" :class="device.online ? 'done' : 'warn'">{{ update?.switching ? '重启中' : device.online ? '在线' : '离线' }}</span>
               <button v-if="device.online && device.grants && device.meetingSource === 'CLI' && supportedDesktop()"
                 class="tf-link" @click="quickConnect">检测工作账号</button>
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
+            <DesktopUpdateStatus v-if="device.grants" :device="device"/>
             <DevicePermissions v-if="device.grants" :key="device.id + device.grants.version" :device="device" :grants="device.grants"
               @save="savePermissions(device, $event)"/>
             <p v-if="device.grants && !device.grants.meetings" class="ux-caption">本机会议读取未开启。</p>
@@ -332,8 +336,8 @@ async function addDevice() {
             <p v-else-if="device.meetingSource === 'EXPORT'">会议来源 · 「{{ device.name }}」的转写文件夹</p>
             <p v-else class="tf-alert">{{ sourceLabel(device.meetingSource) }}。请到这台电脑的助手设置核对，更新助手并重新配对后可显示来源。</p>
             <p v-if="connecting" class="tf-hint" role="status">配对已确认，正在等待助手连接。若已选择登录自启，请等助手提示已在后台运行后再关闭窗口。</p>
-            <p v-else-if="!device.online" class="tf-hint">请确认这台电脑已登录并联网。若已暂停，请按「设备管理」中的说明恢复。离线请求会排队等待。只有这台电脑上线后才能处理未过期的请求。</p>
-            <details v-if="!connecting && !adding && !pairing && (!device.online || device.runtimeMode !== 'LOGIN')" :key="'setup-' + device.id">
+            <p v-else-if="!device.online && !update?.switching" class="tf-hint">请确认这台电脑已登录并联网。若已暂停，请按「设备管理」中的说明恢复。离线请求会排队等待。只有这台电脑上线后才能处理未过期的请求。</p>
+            <details v-if="!update?.switching && !connecting && !adding && !pairing && (!device.online || device.runtimeMode !== 'LOGIN')" :key="'setup-' + device.id">
               <summary>如何开启登录自启？</summary>
               <div class="tf-stack">
                 <p>在这台电脑上启动一次新版助手。若助手正在前台运行，请先退出。授权有效期内无需重新配对。</p>

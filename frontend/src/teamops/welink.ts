@@ -8,7 +8,12 @@ export const stateNames = {
 type Operation = keyof typeof operationNames
 export type MeetingSourceMode = 'CLI' | 'EXPORT'
 export type DesktopGrants = { meetings: boolean; send: boolean; browser: boolean; version: number }
+export type DesktopUpdate = {
+  phase: string; version?: string | null; targetVersion?: string | null; progress?: number | null
+  reportedAt: string; checkedAt?: string | null; updatedAt?: string | null; updatedVersion?: string | null
+}
 export type DesktopDevice = {
+  update?: DesktopUpdate | null
   grants?: DesktopGrants | null
   available?: Operation[]
   meetingSource?: MeetingSourceMode | 'UNKNOWN'

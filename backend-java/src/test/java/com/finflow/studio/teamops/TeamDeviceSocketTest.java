@@ -136,6 +136,71 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(panel(path+"/summary").at("/0/state").asString()).isEqualTo("ACTIVE");
     }
 
+    @Test void updatesArePrivateAndRequireMatchingRestartBeforeReportingSuccess() throws Exception {
+        var tenant=post("/api/teamops/tenants",new TeamOrgService.CreateTenant("升级","update-ui",true)).get("id").asString();
+        var path="/api/teamops/"+tenant+"/devices";
+        var code=post(path+"/pairing",Map.of("confirmed",true,"meetingSource","CLI")).get("code").asString();
+        var secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"电脑",secret,
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        var id=paired.get("deviceId").asString();
+        var auth="Bearer "+id+"."+secret;
+        String route="update/status";
+        String old="a".repeat(64);
+        var first=Map.of("phase","STARTED","version","1.2","installed",old);
+        devicePost(route,null,json.writeValueAsString(first),401);
+        devicePost(route,auth,json.writeValueAsString(first),401);
+        post(path+"/"+id+"/approve",Map.of("confirmed",true,"fingerprint",paired.get("fingerprint"),
+                "grants",new TeamDevices.Grants(true,false,false,0)));
+        var digest=devicePost("update",auth,"{\"target\":\"windows-amd64\"}",200).get("sha256").asString();
+        var progress=new java.util.HashMap<String,Object>(first);
+        progress.put("phase","DOWNLOADING");
+        for (var value:List.of(-1,101,"42",0.1)) {
+            progress.put("progress",value);
+            devicePost(route,auth,json.writeValueAsString(progress),401);
+        }
+        progress.put("progress",42);
+        devicePost(route,auth,json.writeValueAsString(progress),200);
+        var summary=panel(path+"/summary").get(0);
+        assertThat(summary.at("/update/progress").asInt()).isEqualTo(42);
+        assertThat(summary.get("online").asBoolean()).isFalse();
+        assertThat(summary.toString()).doesNotContain(old,secret,digest);
+        progress.put("url","https://example.org");
+        devicePost(route,auth,json.writeValueAsString(progress),401);
+        var change=new java.util.HashMap<String,Object>(first);
+        change.put("phase","UPDATED");
+        devicePost(route,auth,json.writeValueAsString(change),401);
+        change.put("phase","CURRENT");
+        devicePost(route,auth,json.writeValueAsString(change),401);
+        change.put("phase","INSTALLING");
+        change.put("target","f".repeat(64));
+        change.put("version","1.3");
+        devicePost(route,auth,json.writeValueAsString(change),401);
+        change.put("target",digest);
+        devicePost(route,auth,json.writeValueAsString(change),200);
+        var installing=panel(path).at("/devices/0/update");
+        assertThat(installing.get("version").asString()).isEqualTo("1.2");
+        assertThat(installing.get("targetVersion").asString()).isEqualTo("1.3");
+        assertThat(installing.get("updatedAt").isNull()).isTrue();
+        devicePost("claim",auth,"{\"mode\":\"LOGIN\"}",200);
+        devicePost(route,auth,json.writeValueAsString(first),200);
+        assertThat(panel(path+"/summary").at("/0/update/phase").asString()).isEqualTo("RETAINED");
+        devicePost(route,auth,json.writeValueAsString(change),200);
+        var started=Map.of("phase","STARTED","version","1.3","installed",digest);
+        devicePost(route,auth,json.writeValueAsString(started),401); // no new background connection yet
+        devicePost("claim",auth,"{\"mode\":\"LOGIN\"}",200);
+        devicePost(route,auth,json.writeValueAsString(started),200);
+        var activated=panel(path).at("/devices/0/update");
+        assertThat(activated.get("phase").asString()).isEqualTo("UPDATED");
+        assertThat(activated.get("updatedAt").isString()).isTrue();
+        assertThat(activated.toString()).doesNotContain(digest);
+        devicePost(route,auth,json.writeValueAsString(Map.of("phase","CURRENT","version","1.3","installed",digest)),200);
+        assertThat(panel(path+"/summary").at("/0/update/updatedAt")).isEqualTo(activated.get("updatedAt"));
+        post(path+"/"+id+"/revoke",Map.of("confirmed",true));
+        devicePost(route,auth,json.writeValueAsString(started),401);
+        assertThat(panel(path+"/summary").at("/0/update").isNull()).isTrue();
+    }
+
     @Test void statusCannotClaimWorkOrRefreshPresenceAndStopKeepsTheGrant() throws Exception {
         var tenant = post("/api/teamops/tenants", new TeamOrgService.CreateTenant("设备", "presence", true)).get("id").asString();
         var path = "/api/teamops/" + tenant + "/devices";

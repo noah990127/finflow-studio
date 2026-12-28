@@ -42,7 +42,7 @@ public class TeamDevices {
     public record Paired(String deviceId, String fingerprint, String actor, String tenantName) {}
     record Summary(String id, String name, String state, String fingerprint, List<String> capabilities,
                    List<String> targets, boolean online, String runtimeMode, Instant lastSeenAt, Instant createdAt, Instant expiresAt,
-                   String meetingSource, Grants grants, List<String> available) {}
+                   String meetingSource, Grants grants, List<String> available, TeamDeviceUpdate.View update) {}
     record Owner(String tenant, String actor, int member, int session) {}
     record Device(String id, Owner owner, String state, String digest, List<String> capabilities,
                   List<String> targets, Instant expiresAt, String meetingSource, Grants grants) {
@@ -211,7 +211,9 @@ public class TeamDevices {
             return new Summary(d.id(),r.getString("device_name"),state,removed ? "" : d.fingerprint(),
                     removed ? List.of() : d.allowed(), removed ? List.of() : d.targets(),
                     online,online ? mode : null,
-                    seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt(),d.meetingSource(),removed ? null : d.grants(),removed ? List.of() : d.capabilities());
+                    seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt(),d.meetingSource(),removed ? null : d.grants(),removed ? List.of() : d.capabilities(),
+                    "ACTIVE".equals(state) && r.getString("update_status")!=null ?
+                            json.readValue(r.getString("update_status"),TeamDeviceUpdate.class).view() : null);
         },owner.tenant(),owner.actor(),time(Instant.now()),owner.member(),owner.session());
     }
     Device lookup(String id, boolean lock) {
@@ -232,6 +234,19 @@ public class TeamDevices {
         if (d==null || !d.fresh() || !valid(d.owner())) throw invalid();
         return d;
     }
+    @Transactional
+    public void reportUpdate(String auth,Map<?,?> body,String published) {
+        var device=authenticate(auth,true);
+        if (!device.active() || device.grants()==null) throw invalid();
+        var next=db.queryForObject("select update_status,runtime_mode,last_seen from team_device where id=?",(r,n)->{
+            String previous=r.getString("update_status");
+            var seen=r.getTimestamp("last_seen");
+            return TeamDeviceUpdate.accept(previous==null?null:json.readValue(previous,TeamDeviceUpdate.class),
+                    body,published,Instant.now(),seen!=null && "LOGIN".equals(r.getString("runtime_mode"))?seen.toInstant():null);
+        },device.id());
+        db.update("update team_device set update_status=? where id=?",json.writeValueAsString(next),device.id());
+    }
+
     /** Checking a grant must never refresh a heartbeat or take work from the queue. */
     @Transactional
     public String status(String authorization,boolean stopped) {

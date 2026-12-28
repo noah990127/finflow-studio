@@ -46,7 +46,8 @@ func (w *worker) run(parent context.Context) error {
 	}
 	claims := *w.api
 	claims.minutes = w.d.Unified && c.CanReadMinutes(w.d.Actor)
-	updates := startUpdater(ctx, w)
+	var updates updateQueue
+	updaterStarted := false
 	var browser browserChild
 	defer browser.stop()
 	var retry backoff
@@ -67,6 +68,12 @@ func (w *worker) run(parent context.Context) error {
 		retry = backoff{}
 		if next.State != "ACTIVE" && (next.State != "PENDING" || next.Job != nil) {
 			return errProtocol
+		}
+		// Only a worker which has authenticated and received its first active claim
+		// may acknowledge a newly installed release.
+		if next.State == "ACTIVE" && !updaterStarted {
+			updates = startUpdater(ctx, w)
+			updaterStarted = true
 		}
 		if w.d.Unified && next.State == "ACTIVE" {
 			if next.Grants == nil {

@@ -172,6 +172,11 @@ class TeamDeviceTransport {
         var auth=bearer(request);
         return Map.of("state",devices.status(auth,requestedMode(request,"STOPPED")));
     }
+    @PostMapping("/update/status")
+    Map<String,Boolean> updateStatus(HttpServletRequest request) {
+        devices.reportUpdate(bearer(request),read(request,Map.class,512),packages.publishedDigest());
+        return Map.of("accepted",true);
+    }
     @PostMapping("/update")
     org.springframework.http.ResponseEntity<?> update(HttpServletRequest request) throws IOException {
         if (!devices.authenticate(bearer(request),false).active()) throw invalid();

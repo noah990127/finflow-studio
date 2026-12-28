@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,7 +39,7 @@ func (u updateInfo) valid() bool {
 
 // Only POST to the already paired HTTPS endpoint. No server-supplied URL,
 // command, path or arguments. A release switch during download causes a retry.
-func (a *API) download(ctx context.Context, u updateInfo, path string) error {
+func (a *API) downloadTo(ctx context.Context, u updateInfo, path string, written *atomic.Int64) error {
 	if !u.valid() {
 		return errProtocol
 	}
@@ -65,7 +66,7 @@ func (a *API) download(ctx context.Context, u updateInfo, path string) error {
 		return err
 	}
 	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(resp.Body, u.Size+1))
+	n, err := io.Copy(io.MultiWriter(f, sum, downloadCounter{written}), io.LimitReader(resp.Body, u.Size+1))
 	if err == nil {
 		err = f.Sync()
 	}

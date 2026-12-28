@@ -58,6 +58,11 @@ func (s store) commitUpdate(ctx context.Context, stage, root string) error {
 	if !current() {
 		return errRefused
 	}
+	// The signed candidate has passed its self-tests. Until the new login
+	// worker reports back, this is only a target version.
+	old, _ := readLimited(filepath.Join(dir, "app", "installed.sha256"), 64)
+	report := updateReporter{api, string(old)}
+	report.send(ctx, "WAITING", string(sum), nil)
 	until, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	if !awaitHandoff(until, root) {
@@ -84,6 +89,7 @@ func (s store) commitUpdate(ctx context.Context, stage, root string) error {
 		_ = launchBackground(dest)
 		return errRefused
 	}
+	report.send(ctx, "INSTALLING", string(sum), nil)
 	return s.activate(lock, dest, stage, original, ca)
 }
 
