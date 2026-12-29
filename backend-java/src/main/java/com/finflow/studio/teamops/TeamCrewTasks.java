@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.teamops.TaskModels.Command;
 import com.finflow.studio.teamops.TaskModels.OutputSelection;
 import com.finflow.studio.teamops.TaskModels.Task;
@@ -138,6 +139,13 @@ public class TeamCrewTasks {
         return authorize(tenant,null,snapshot,"private_systems");
     }
 
+    /** Only the pinned, browser-only personal catalog can skip organization policy. */
+    public Permit authorizeBrowserSystems(CrewDesktop.Consent consent,Map<String,Object> snapshot) {
+        if (!TeamDevices.personal(consent.tenantId())) return authorizeSystems(consent.tenantId(),snapshot);
+        if (!consent.tools().contains(WebObjective.MEMORY)) throw TeamDirectory.denied();
+        return authorize(consent.tenantId(),null,snapshot,"browser_systems");
+    }
+
     /** The WeTask inbox verifies the employee grant. Charge the same policy without exposing the item. */
     public Permit authorizeWeTask(String tenant, Map<String,Object> snapshot) {
         return authorize(tenant,null,snapshot,"private_wetask");
@@ -148,7 +156,9 @@ public class TeamCrewTasks {
                 && (snapshot == null || !"direct-api-v2".equals(snapshot.get("executor"))
                 || !(snapshot.get("tools") instanceof List<?> tools) || !tools.isEmpty()))
             throw new IllegalStateException("AI 成员推理配置无效");
-        var run = governance.start(tenant, TeamGovernance.PROGRESS, category);
+        var run = "browser_systems".equals(category)
+                ? governance.startBrowser(tenant,TeamGovernance.PROGRESS,category)
+                : governance.start(tenant, TeamGovernance.PROGRESS, category);
         try {
             run.model(snapshot);
             if (target!=null) current(target, true);

@@ -4,6 +4,7 @@ import { missingBrowserPermission } from '../domain/crewBrowser'
 import { kinds, newSystem, saveSystem, systemIssue, toolNames, webExtras, type CrewDevice, type CrewSystems,
   type LearnedSkill, type SavedSystem, type SystemEntry, type SystemKind } from '../domain/crewSystems'
 import { post } from '../teamops/api'
+import { personalDesktop } from '../teamops/desktopScopes'
 
 const props = defineProps<{ tenant: string; library: CrewSystems; device?: CrewDevice; disabled: boolean; suggestion?: string }>()
 const emit = defineEmits<{ changed: [value: CrewSystems]; editing: [open: boolean]; refresh: [] }>()
@@ -14,6 +15,7 @@ const removal = ref<{ action: 'remove' | 'forget'; id: string; label: string }>(
 const busy = ref(false)
 const issue = ref('')
 const notice = ref('')
+const personal = computed(() => props.tenant === personalDesktop)
 const validation = computed(() => draft.value && systemIssue(draft.value, props.library, editingId.value))
 const locked = computed(() => props.disabled || busy.value)
 const editing = computed(() => !!draft.value || !!removal.value || busy.value)
@@ -38,6 +40,7 @@ function edit(item?: SavedSystem) {
 }
 function switchKind(event: Event) {
   const kind = (event.target as HTMLSelectElement).value as SystemKind
+  if (personal.value || editingId.value || !Object.hasOwn(kinds, kind)) return
   draft.value = newSystem(kind, props.suggestion)
 }
 function skillSystems(item: LearnedSkill) {
@@ -45,6 +48,7 @@ function skillSystems(item: LearnedSkill) {
 }
 async function apply() {
   if (locked.value || props.device && props.device.tenantId !== props.tenant) return
+  if (personal.value && draft.value && draft.value.kind !== 'WEB') return
   const action = removal.value?.action ?? 'save'
   const body = removal.value ? { revision: props.library.revision, confirmed: true, id: removal.value.id }
     : draft.value && props.device && saveSystem(draft.value, props.library, props.device, editingId.value)
@@ -66,7 +70,7 @@ async function apply() {
 <template>
   <div class="library">
     <div v-if="draft" class="grid edit" @keydown.esc.stop.prevent="!locked && reset()">
-      <label class="grid">系统类型
+      <label v-if="!personal" class="grid">系统类型
         <select :disabled="locked || !!editingId" :value="draft.kind" @change="switchKind">
           <option v-for="(title, key) in kinds" :key="key" :value="key">{{ title }}</option>
         </select>
@@ -94,9 +98,9 @@ async function apply() {
         <p v-if="draft.tools.includes('BROWSER_UPLOAD')">上传时请在本机选择文件并确认目标网站。</p>
       </template>
       <p v-else>{{ draft.kind === 'MINUTES' ? '仅查询你可见的已发布会议纪要。' : '仅查询本人跨项目 WeTask 待办、进度和截止时间。' }}</p>
-      <p>授权仅用于你在本组织的这台电脑。以后手动委派默认允许 AI 按目标选用，可随时取消。工作台模型可读取相关摘录。成功流程会形成技能，上传和提交仍需你确认。</p>
+      <p>{{ personal ? '仅授权个人工作台在这台电脑上使用该网站。' : '授权仅用于你在本组织的这台电脑。' }}以后手动委派默认允许 AI 按目标选用，可随时取消。工作台模型可读取相关摘录。成功流程会形成技能，上传和提交仍需你确认。</p>
       <p v-if="editingId">重新保存会清除关联技能。</p>
-      <p v-if="library.systems.length">如已为 WeTask 自动分配启用常用系统，变更后需重新核对授权。</p>
+      <p v-if="!personal && library.systems.length">如已为 WeTask 自动分配启用常用系统，变更后需重新核对授权。</p>
       <p v-if="validation" class="hint">{{ validation }}</p>
       <div class="row">
         <button type="button" class="primary" :disabled="locked || !!validation || !device" @click="apply">
@@ -108,7 +112,7 @@ async function apply() {
     <div v-else-if="removal" class="grid edit" @keydown.esc.stop.prevent="!locked && reset()">
       <p v-if="removal.action === 'remove'">移除「{{ removal.label }}」并撤销授权？关联技能也会删除。</p>
       <p v-else>忘记「{{ removal.label }}」？已授权的系统不会移除，以后成功执行时可重新学习。</p>
-      <p>如已为 WeTask 自动分配启用常用系统，变更后需重新核对授权。</p>
+      <p v-if="!personal">如已为 WeTask 自动分配启用常用系统，变更后需重新核对授权。</p>
       <div class="row">
         <button type="button" class="danger" :disabled="locked" @click="apply">
           {{ busy ? '正在处理…' : removal.action === 'remove' ? '确认移除' : '确认忘记' }}
@@ -121,7 +125,7 @@ async function apply() {
         <button v-if="device" type="button" :disabled="locked || library.systems.length >= 32" @click="edit()">添加常用系统</button>
         <button type="button" :disabled="locked" @click="emit('refresh')">刷新列表</button>
       </div>
-      <p v-if="!library.systems.length">保存内网网址、会议纪要或 WeTask。下次只说目标，AI 会按需选用。</p>
+      <p v-if="!library.systems.length">{{ personal ? '保存常用网站并授权。' : '保存内网网址、会议纪要或 WeTask。' }}下次只说目标，AI 会按需选用。</p>
       <div v-for="item in library.systems" :key="item.id" class="item">
         <div class="row">
           <strong>{{ item.name }}</strong>

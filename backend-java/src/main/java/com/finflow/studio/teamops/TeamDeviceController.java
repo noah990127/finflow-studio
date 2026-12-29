@@ -43,9 +43,15 @@ class TeamDeviceController {
     @GetMapping
     TeamDeviceQueue.Panel list(@PathVariable String tenant) { return jobs.panel(tenant); }
 
+    @GetMapping("/available")
+    Availability available(@PathVariable String tenant) {
+        if (!personal(tenant)) throw TeamDirectory.denied();
+        return devices.availability();
+    }
+
     @GetMapping("/summary")
     java.util.List<Summary> summary(@PathVariable String tenant) {
-        return devices.list(devices.owner(tenant));
+        return devices.list(devices.panelOwner(tenant));
     }
 
     @PostMapping(value="/quick-pair",consumes="application/json")

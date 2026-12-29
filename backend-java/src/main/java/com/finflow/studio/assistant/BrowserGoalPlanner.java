@@ -109,7 +109,7 @@ public class BrowserGoalPlanner {
         var fields=new LinkedHashMap<String,String>();
         for (var key:input.keySet()) fields.put(key,parts[fields.size()]);
         String policy=operation.equals("crew_system_route")?TeamGovernance.ROUTE:TeamGovernance.EXECUTION;
-        try (var run=governance.start(tenant,policy,operation)) {
+        try (var run=governance.startBrowser(tenant,policy,operation)) {
             run.model(snapshot);
             verify.run();
             capacity.admit(ActorContext.current());

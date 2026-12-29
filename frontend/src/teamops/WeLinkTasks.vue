@@ -12,14 +12,14 @@ import {
 
 // The parent keys this form by desktop. Draft text and consent never follow a device switch.
 const props = defineProps<{
-  device: DesktopDevice; jobs: DesktopJob[]; directory: Directory; now: number
+  device: DesktopDevice; jobs: DesktopJob[]; directory?: Directory; now: number
   projectId?: string; bindings: MeetingBinding[]
   queue: (deviceId: string, command: object) => Promise<boolean>
   bind: (deviceId: string, command: object) => Promise<boolean>
 }>()
 const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const date = ref(toLocal(new Date().toISOString()).slice(0, 10))
-const projects = computed(() => importProjects(props.directory))
+const projects = computed(() => props.directory ? importProjects(props.directory) : [])
 const pinned = computed(() => projects.value.find(p => p.id === props.projectId))
 const list = computed(() => props.jobs.find(job => job.date === date.value && usableList(job, props.device, props.now)))
 const rows = computed(() => list.value?.meetings.map(source => ({
@@ -56,7 +56,7 @@ function viewList(day: string) {
 defineExpose({ viewList })
 
 async function bindMeeting(source: MeetingSource, scope: MeetingBinding['scope']) {
-  if (!list.value || !pinned.value) return
+  if (!props.directory || !list.value || !pinned.value) return
   error.value = ''
   try {
     const command = bindingCommand(props.device, props.jobs, props.directory, list.value.id,
@@ -74,7 +74,7 @@ function selectMeeting(row: typeof rows.value[number]) {
 }
 
 async function capture() {
-  if (!choice.value || !reviewed.value) return
+  if (!props.directory || !choice.value || !reviewed.value) return
   try {
     const command = importCommand(props.device, props.jobs, props.directory, choice.value.listJobId,
       choice.value.source.id, props.projectId ?? project.value, consent.value, allowModel.value,
@@ -174,7 +174,7 @@ async function confirmSend() {
       <template v-else-if="list">
         <p v-if="!list.meetings.length" class="tf-meta">当天没有可导入的会议。请切换日期或检查电脑上的 WeLink 数据源。</p>
         <template v-else>
-          <p v-if="!projects.length" class="tf-alert">你还没有可管理的项目。请联系组织管理员分配项目后再导入转写。</p>
+          <p v-if="directory && !projects.length" class="tf-alert">你还没有可管理的项目。请联系组织管理员分配项目后再导入转写。</p>
           <div class="tf-stack results" :class="{ picker: pinned }">
             <div v-for="row in rows" :key="row.source.id" class="tf-row tf-between source">
               <div class="source-info">
@@ -185,13 +185,13 @@ async function confirmSend() {
                 <p v-if="row.unavailable" class="tf-alert">原项目已停用或你已无管理权限。请在可管理的项目中重新绑定本次会议。</p>
                 <p v-else-if="pinned && row.occurrence && row.occurrence.id !== pinned.id" class="tf-meta">如需更改本次绑定，请先到原项目解除。</p>
               </div>
-              <div v-if="row.canBindOccurrence || row.canBindSeries || (row.canImport && canUse(device, 'IMPORT'))" class="tf-row">
+              <div v-if="directory && (row.canBindOccurrence || row.canBindSeries || (row.canImport && canUse(device, 'IMPORT')))" class="tf-row">
                 <button v-if="row.canBindOccurrence" class="tf-btn" @click="bindMeeting(row.source, 'OCCURRENCE')">绑定本次</button>
                 <button v-if="row.canBindSeries" class="tf-btn" @click="bindMeeting(row.source, 'SERIES')">绑定整个周期</button>
                 <button v-if="row.canImport && canUse(device, 'IMPORT')" :class="pinned ? 'tf-link' : 'tf-btn'"
                   @click="selectMeeting(row)">导入转写</button>
               </div>
-              <WeLinkSeriesAutomation v-if="row.seriesBinding?.automation" :key="row.seriesBinding.id"
+              <WeLinkSeriesAutomation v-if="directory && row.seriesBinding?.automation" :key="row.seriesBinding.id"
                 :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding" :before="row.source.heldAt" :upcoming="row.source.id === nextRecap"
                 @refresh="emit('refresh')" @meeting="emit('meeting', $event)"/>
             </div>
@@ -203,7 +203,7 @@ async function confirmSend() {
           </details>
         </template>
       </template>
-      <p v-else class="tf-meta">会议列表仅你可见，最多保留 20 分钟。选中会议后再导入转写。</p>
+      <p v-else class="tf-meta">会议列表仅你可见，最多保留 20 分钟。<template v-if="directory">选中会议后再导入转写。</template></p>
       <details v-if="!fetching && !list?.meetings.length && device.meetingSource === 'CLI'">
         <summary>没有找到会议？</summary>
         <p>请确认这台电脑上的 WeLink CLI 已登录配对时的账号，并核对会议日期及转写权限。</p>

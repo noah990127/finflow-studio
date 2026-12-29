@@ -51,9 +51,9 @@ public class WeTaskAccounts {
     @PostMapping(value=WEB,consumes="application/json")
     public Status checkAccount(@PathVariable String tenant,@PathVariable String device,
                                @RequestBody Map<String,Boolean> request) {
-        var d=devices.owned(devices.owner(tenant),device);
+        var d=devices.owned(devices.panelOwner(tenant),device);
         if (!d.active() || d.grants()==null) throw TeamDirectory.denied();
-        if (!policy.enabled(tenant,"wetask")) return new Status("DISABLED");
+        if (personal(tenant) || !policy.enabled(tenant,"wetask")) return new Status("DISABLED");
         var id=employee(d);
         if (id==null) return new Status("UNMAPPED");
         var now=Instant.now();

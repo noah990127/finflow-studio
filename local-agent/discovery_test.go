@@ -112,7 +112,12 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 	}
 	var raw [32]byte
 	rand.Read(raw[:])
-	d := device{Server: origin, CA: ca, Actor: "organizer", Secret: base64.RawURLEncoding.EncodeToString(raw[:])}
+	pairOnly := os.Getenv("STUDIO_TEST_ENROLL_PAIR_ONLY") == "1"
+	actor := "organizer"
+	if pairOnly {
+		actor = "newcomer"
+	}
+	d := device{Server: origin, CA: ca, Actor: actor, Secret: base64.RawURLEncoding.EncodeToString(raw[:])}
 	start := func(offer *desktopOffer) *http.Server {
 		ln, err := net.Listen("tcp4", discoveryHost)
 		if err != nil {
@@ -162,7 +167,8 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	var claim claim
-	if err = api.post(ctx, "/claim", map[string]string{"mode": "LOGIN"}, &claim); err != nil || claim.Job != nil || claim.Grants == nil || !claim.Grants.Meetings || claim.Grants.Browser || claim.Grants.Send {
+	wantMeetings := !pairOnly
+	if err = api.post(ctx, "/claim", map[string]string{"mode": "LOGIN"}, &claim); err != nil || claim.Job != nil || claim.Grants == nil || claim.Grants.Meetings != wantMeetings || claim.Grants.Browser || claim.Grants.Send {
 		t.Fatal("unexpected grants", err)
 	}
 	t.Log("online")

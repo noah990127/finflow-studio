@@ -27,6 +27,12 @@ import static com.finflow.studio.teamops.TeamDirectory.blank;
 /** A personal device acts only on jobs queued by the signed-in owner of this exact grant. */
 @Service
 public class TeamDevices {
+    // Only device and private browser APIs understand this route. It cannot be used as
+    // an organization credential, project membership or team event owner.
+    static final String PERSONAL="personal";
+    static boolean personal(String tenant) { return PERSONAL.equals(tenant); }
+    static String storageTenant(String tenant) { return personal(tenant)?null:tenant; }
+    record Availability(boolean available, boolean paired) {}
     public record Pairing(String code, Instant expiresAt, String meetingSource) {}
     public record Enrol(String code, String name, String secret, List<String> capabilities, List<String> targets,
                         String meetingSource, @tools.jackson.databind.annotation.JsonDeserialize(using=TeamDecisions.Confirmation.class) Boolean unified) {
@@ -47,8 +53,8 @@ public class TeamDevices {
     record Device(String id, Owner owner, String state, String digest, List<String> capabilities,
                   List<String> targets, Instant expiresAt, String meetingSource, Grants grants, TeamDeviceCheck updateCheck) {
         List<String> allowed() {
-            return grants==null ? capabilities : capabilities.stream()
-                    .filter(k -> "SEND".equals(k) ? grants.send() : grants.meetings()).toList();
+            return capabilities.stream().filter(k -> !personal(owner.tenant()) || !"IMPORT".equals(k))
+                    .filter(k -> grants==null || ("SEND".equals(k) ? grants.send() : grants.meetings())).toList();
         }
         String fingerprint() { return digest.substring(0, Math.min(12,digest.length())).toUpperCase(Locale.ROOT); }
         boolean fresh() { return expiresAt.isAfter(Instant.now()) && !"REVOKED".equals(state); }
@@ -88,8 +94,10 @@ public class TeamDevices {
     static void confirmed(boolean ok) { check(ok,"请先确认此操作"); }
     static SecurityException invalid() { return new SecurityException("设备凭据无效或授权已失效，请重新配对"); }
     private Owner principal(ResultSet row) throws SQLException {
-        return new Owner(row.getString("tenant_id"),row.getString("username"),
-                row.getInt("member_version"),row.getInt("session_version"));
+        String tenant=row.getString("tenant_id"), actor=row.getString("username");
+        if (tenant==null && (!actor.equals(row.getString("personal_owner")) || row.getInt("member_version")!=0))
+            throw invalid();
+        return new Owner(tenant==null?PERSONAL:tenant,actor,row.getInt("member_version"),row.getInt("session_version"));
     }
     private Device device(ResultSet row) throws SQLException {
         return new Device(row.getString("id"),principal(row),row.getString("state"),row.getString("secret_hash"),
@@ -101,13 +109,21 @@ public class TeamDevices {
     }
     private Optional<Owner> identity(String tenant, String actor) {
         if (!accounts.allowsEmployee(actor)) return Optional.empty();
+        if (personal(tenant)) return db.query("""
+                select session_version from user_account where username=? and enabled=true
+                """,(r,i)->new Owner(PERSONAL,actor,0,r.getInt(1)),actor).stream().findFirst();
         return db.query("""
                 select m.tenant_id,m.username,m.version member_version,u.session_version
                 from team_member m join user_account u on u.username=m.username
                 where m.tenant_id=? and m.username=? and m.enabled=true and u.enabled=true
                 """,(r,i)->principal(r),tenant,actor).stream().findFirst();
     }
+    // Keep every existing team-only caller on the strict membership boundary.
     Owner owner(String tenant) {
+        if (personal(tenant)) throw TeamDirectory.denied();
+        return panelOwner(tenant);
+    }
+    Owner panelOwner(String tenant) {
         if (!enabled) throw new AccessDeniedException("本部署已暂停本地助手");
         if (!accounts.allowsEmployee(directory.actor())) throw new AccessDeniedException("请使用本人公司账号登录后配对");
         return identity(tenant,directory.actor()).orElseThrow(TeamDirectory::denied);
@@ -115,8 +131,25 @@ public class TeamDevices {
     boolean valid(Owner owner) {
         return enabled && identity(owner.tenant(),owner.actor()).filter(owner::equals).isPresent();
     }
+    boolean joined(String actor) {
+        return !db.queryForList("select 1 from team_member where username=? and enabled=true limit 1",actor).isEmpty();
+    }
+    Availability availability() {
+        var actor=directory.actor();
+        if (!enabled) return new Availability(false,false);
+        var user=identity(PERSONAL,actor).orElseThrow(TeamDirectory::denied);
+        boolean paired=!db.queryForList("""
+                select 1 from team_device where username=? and personal_owner=? and tenant_id is null
+                  and state in ('PENDING','ACTIVE') and expires_at>current_timestamp and session_version=? limit 1
+                """,actor,actor,user.session()).isEmpty();
+        return new Availability(paired || !joined(actor),paired);
+    }
     void lock(String tenant) {
+        if (personal(tenant)) { lockAccount(directory.actor()); return; }
         if (db.queryForList("select id from team_tenant where id=? for update",tenant).isEmpty()) throw invalid();
+    }
+    private void lockAccount(String actor) {
+        if (db.queryForList("select username from user_account where username=? for update",actor).isEmpty()) throw invalid();
     }
     private static boolean supported(String source) {
         return "CLI".equals(source) || "EXPORT".equals(source);
@@ -127,7 +160,7 @@ public class TeamDevices {
         String source=meetingSource==null ? "CLI" : meetingSource;
         check(supported(source),"请选择本机 WeLink CLI 或转写文件夹");
         lock(tenant);
-        var user=owner(tenant);
+        var user=panelOwner(tenant);
         var code=new StringBuilder();
         for (int i=0;i<20;i++) code.append(ALPHABET.charAt(RANDOM.nextInt(32)));
         var until=register(user,hash(code.toString()),source);
@@ -140,13 +173,22 @@ public class TeamDevices {
     public void quickPair(String tenant,String challenge,String accountCheck) {
         check(challenge!=null && challenge.matches("[a-f0-9]{64}"),"助手连接请求已失效");
         lock(tenant);
-        var user=owner(tenant);
+        var user=panelOwner(tenant);
         check(hash(challenge+":user:"+user.actor()).equals(accountCheck),"请确认本机 WeLink 和工作台使用同一工号");
         register(user,challenge,"CLI");
     }
 
     private Instant register(Owner user,String digest,String source) {
         var until=Instant.now().plusSeconds(300);
+        if (personal(user.tenant())) {
+            check(!joined(user.actor()),"你已加入组织，请在相应组织中连接新设备");
+            db.update("delete from personal_device_code where username=?",user.actor());
+            db.update("""
+                    insert into personal_device_code(username,session_version,token_hash,expires_at,meeting_source)
+                    values (?,?,?,?,?)
+                    """,user.actor(),user.session(),digest,time(until),source);
+            return until;
+        }
         db.update("delete from team_device_code where tenant_id=? and username=?",user.tenant(),user.actor());
         db.update("""
                 insert into team_device_code(tenant_id,username,member_version,session_version,token_hash,expires_at,meeting_source)
@@ -169,36 +211,50 @@ public class TeamDevices {
         check(targets.size()<=20 && targets.stream().allMatch(s->s!=null && s.matches("[A-Za-z0-9_-]{1,40}"))
                 && new HashSet<>(targets).size()==targets.size() && caps.contains("SEND")==!targets.isEmpty(),"请核对发送目标");
         var digest=hash(code);
-        var user=db.query("select * from team_device_code where token_hash=?",(r,i)->principal(r),digest)
-                .stream().findFirst().orElseThrow(TeamDevices::invalid);
-        lock(user.tenant());
+        var candidates=db.query("select * from team_device_code where token_hash=?",(r,i)->principal(r),digest);
+        candidates.addAll(db.query("select username,session_version from personal_device_code where token_hash=?",
+                (r,i)->new Owner(PERSONAL,r.getString(1),0,r.getInt(2)),digest));
+        if (candidates.size()!=1) throw invalid();
+        var user=candidates.getFirst();
+        boolean privateScope=personal(user.tenant());
+        if (privateScope) {
+            if (!Boolean.TRUE.equals(request.unified())) throw invalid();
+            lockAccount(user.actor());
+            if (joined(user.actor())) throw invalid();
+        } else lock(user.tenant());
         var now=Instant.now();
         // Consume the one-time code only when the local helper uses the source selected on the web.
-        if (!valid(user) || db.update("""
+        if (!valid(user)) throw invalid();
+        int consumed=privateScope ? db.update("""
+                delete from personal_device_code where token_hash=? and expires_at>? and meeting_source=?
+                  and username=? and session_version=?
+                """,digest,time(now),request.meetingSource(),user.actor(),user.session()) : db.update("""
                 delete from team_device_code where token_hash=? and expires_at>? and meeting_source=?
-                """,digest,time(now),request.meetingSource())!=1)
-            throw invalid();
+                  and tenant_id=? and username=? and session_version=? and member_version=?
+                """,digest,time(now),request.meetingSource(),user.tenant(),user.actor(),user.session(),user.member());
+        if (consumed!=1) throw invalid();
         if (db.queryForObject("""
-                select count(*) from team_device where tenant_id=? and username=? and state<>'REVOKED' and expires_at>?
+                select count(*) from team_device where tenant_id is not distinct from ? and username=? and state<>'REVOKED' and expires_at>?
                 and member_version=? and session_version=?
-                """,Long.class,user.tenant(),user.actor(),time(now),user.member(),user.session())>=5)
+                """,Long.class,storageTenant(user.tenant()),user.actor(),time(now),user.member(),user.session())>=5)
             throw new RateLimitException("已有五台设备，请先解除旧设备");
         String id=uuid(), secret=hash(request.secret());
         db.update("""
                 insert into team_device(id,tenant_id,username,member_version,session_version,device_name,secret_hash,
-                  capabilities,targets,state,created_at,expires_at,meeting_source) values(?,?,?,?,?,?,?,?,?,'PENDING',?,?,?)
-                """,id,user.tenant(),user.actor(),user.member(),user.session(),name,secret,
+                  capabilities,targets,state,created_at,expires_at,meeting_source,personal_owner)
+                  values(?,?,?,?,?,?,?,?,?,'PENDING',?,?,?,?)
+                """,id,storageTenant(user.tenant()),user.actor(),user.member(),user.session(),name,secret,
                 json.writeValueAsString(caps),json.writeValueAsString(targets),time(now),time(now.plusSeconds(300)),
-                request.meetingSource());
+                request.meetingSource(),privateScope?user.actor():null);
         if (Boolean.TRUE.equals(request.unified())) db.update("""
                 update team_device set browser_hash=?,meeting_enabled=false,send_enabled=false where id=?
                 """,hash(browserKey(request.secret())),id);
         return new Paired(id,secret.substring(0,12).toUpperCase(Locale.ROOT),user.actor(),
-                db.queryForObject("select name from team_tenant where id=?",String.class,user.tenant()));
+                privateScope?"个人工作台":db.queryForObject("select name from team_tenant where id=?",String.class,user.tenant()));
     }
     List<Summary> list(Owner owner) {
         return db.query("""
-                select * from team_device where tenant_id=? and username=?
+                select * from team_device where tenant_id is not distinct from ? and username=?
                 order by case when state<>'REVOKED' and expires_at>? and member_version=? and session_version=?
                     then 0 else 1 end, created_at desc limit 20
                 """,(r,i)->{
@@ -217,7 +273,7 @@ public class TeamDevices {
                     online,online ? mode : null,
                     seen==null ? null : seen.toInstant(),r.getTimestamp("created_at").toInstant(),d.expiresAt(),d.meetingSource(),removed ? null : d.grants(),removed ? List.of() : d.capabilities(),
                     report,control);
-        },owner.tenant(),owner.actor(),time(Instant.now()),owner.member(),owner.session());
+        },storageTenant(owner.tenant()),owner.actor(),time(Instant.now()),owner.member(),owner.session());
     }
     Device lookup(String id, boolean lock) {
         return db.query("select * from team_device where id=?"+(lock?" for update":""),(r,i)->device(r),id)
@@ -239,7 +295,7 @@ public class TeamDevices {
     }
     @Transactional
     public void requestUpdate(String tenant,String id,String fingerprint) {
-        var device=owned(owner(tenant),id);
+        var device=owned(panelOwner(tenant),id);
         if (!device.fingerprint().equals(fingerprint)) throw TeamDirectory.denied();
         requestUpdate(device);
     }
@@ -301,8 +357,18 @@ public class TeamDevices {
             }
         });
     }
+    void personalEvent(String key,String digest,String action,String device,String aggregate) {
+        db.update("""
+                insert into personal_device_event(username,request_id,request_hash,action,device_id,aggregate_id)
+                values(?,?,?,?,?,?)
+                """,directory.actor(),key,digest,action,device,aggregate);
+    }
     void audit(String tenant,String id,String action) {
         var key=uuid();
+        if (personal(tenant)) {
+            personalEvent(key,"",action,id,id);
+            return;
+        }
         var detail=Map.of("device",id,"action",action);
         events.begin(tenant,key,detail);
         events.emit(tenant,key,"device",id,action,detail,List.of());
@@ -314,7 +380,7 @@ public class TeamDevices {
     @Transactional
     public void approve(String tenant,String id,String fingerprint, Grants grants) {
         lock(tenant);
-        var d=owned(owner(tenant),id);
+        var d=owned(panelOwner(tenant),id);
         check(supported(d.meetingSource()),
                 "旧版设备未标明会议来源，请拒绝并使用新版助手重新配对");
         check("PENDING".equals(d.state()) && d.fingerprint().equals(fingerprint),"请核对本机配对指纹和有效期");
@@ -340,7 +406,7 @@ public class TeamDevices {
     @Transactional
     public void permissions(String tenant,String id,String fingerprint,Grants grants) {
         lock(tenant);
-        var d=owned(owner(tenant),id);
+        var d=owned(panelOwner(tenant),id);
         check(d.active() && d.fingerprint().equals(fingerprint),"请刷新并核对设备");
         saveGrants(d,grants);
         signal(id,false);
@@ -380,7 +446,7 @@ public class TeamDevices {
     @Transactional
     public void revoke(String tenant,String id) {
         lock(tenant);
-        owned(owner(tenant),id);
+        owned(panelOwner(tenant),id);
         invalidate(id);
         audit(tenant,id,"DEVICE_REVOKED");
         signal(id,true);
@@ -403,11 +469,14 @@ public class TeamDevices {
     public void expire() {
         var now=time(Instant.now());
         db.update("delete from team_device_code where expires_at<=?",now);
+        db.update("delete from personal_device_code where expires_at<=?",now);
         var stale=db.queryForList("""
                 select id from team_device d where d.state<>'REVOKED' and (d.expires_at<=? or not exists
-                    (select 1 from team_member m join user_account a on m.username=a.username
-                    where m.username=d.username and m.tenant_id=d.tenant_id and m.version=d.member_version
-                    and a.session_version=d.session_version and m.enabled=true and a.enabled=true))
+                    (select 1 from user_account a where a.username=d.username and a.enabled=true
+                    and a.session_version=d.session_version and (
+                      (d.tenant_id is null and d.personal_owner=a.username and d.member_version=0)
+                      or exists(select 1 from team_member m where m.username=a.username and m.tenant_id=d.tenant_id
+                                and m.version=d.member_version and m.enabled=true))))
                 order by d.id limit 100 for update
                 """,String.class,now);
         for (var id:stale) { invalidate(id); signal(id,true); }

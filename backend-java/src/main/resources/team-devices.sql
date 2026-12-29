@@ -216,3 +216,67 @@ create table if not exists team_desktop_notice_item (
     primary key(device_id,kind,source_id)
 );
 create index if not exists idx_desktop_delivery_items on team_desktop_notice_item(delivery_id);
+
+-- Personal-only computers have no tenant and no team membership. The existing composite
+-- FK still covers every organization device. Account and session remain mandatory.
+-- Attach the constraint with the new column before allowing a NULL tenant. This is
+-- safe to replay with existing devices in both H2 and PostgreSQL.
+alter table team_device add column if not exists personal_owner varchar(64) references user_account(username)
+    check ((tenant_id is null and personal_owner is not null and personal_owner=username and member_version=0)
+        or (tenant_id is not null and personal_owner is null));
+alter table team_device alter column tenant_id drop not null;
+create table if not exists personal_device_code (
+    username varchar(64) primary key references user_account(username) on delete cascade,
+    token_hash varchar(64) not null unique,
+    session_version integer not null,
+    expires_at timestamp with time zone not null,
+    meeting_source varchar(8) not null check (meeting_source in ('CLI','EXPORT'))
+);
+-- Separate from the organization event stream. Keep only operation identifiers and request digests.
+create table if not exists personal_device_event (
+    username varchar(64) not null references user_account(username) on delete cascade,
+    request_id varchar(128) not null,
+    request_hash varchar(64) not null,
+    action varchar(48) not null,
+    device_id varchar(36) not null references team_device(id),
+    aggregate_id varchar(36) not null,
+    created_at timestamp with time zone not null default current_timestamp,
+    primary key (username,request_id)
+);
+
+-- Private web destinations may be learned before the first organization invitation.
+-- Separate storage prevents an enrollment or a revoked team grant from changing scopes.
+create table if not exists personal_crew_catalog (
+    tenant_id varchar(64) not null check (tenant_id='personal'),
+    username varchar(64) not null references user_account(username) on delete cascade,
+    generation bigint not null,
+    systems_json text not null,
+    primary key (tenant_id,username)
+);
+create table if not exists personal_crew_skill (
+    id varchar(36) primary key,
+    tenant_id varchar(64) not null,
+    username varchar(64) not null,
+    signature varchar(64) not null,
+    label varchar(16) not null,
+    routes_json text not null,
+    successes integer not null,
+    updated_at timestamp with time zone not null,
+    unique (tenant_id,username,signature),
+    foreign key (tenant_id,username) references personal_crew_catalog(tenant_id,username) on delete cascade
+);
+
+create table if not exists personal_browser_call (
+    id varchar(36) primary key,
+    username varchar(64) not null references user_account(username) on delete cascade,
+    operation varchar(32) not null,
+    outcome varchar(16) not null,
+    elapsed_ms bigint not null default 0,
+    created_at timestamp with time zone not null default current_timestamp,
+    finished_at timestamp with time zone,
+    model_name varchar(160),
+    model_hash varchar(64),
+    input_tokens bigint,
+    output_tokens bigint,
+    cached_tokens bigint
+);

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api } from '../api/client'
 import { get } from '../teamops/api'
-import type { Tenant } from '../teamops/types'
+import { desktopScopes, personalDesktop, type DesktopScope } from '../teamops/desktopScopes'
 import type { DesktopDevice } from '../teamops/welink'
 import { browserActions, browserDevice, browserGrant, changeSystemMode, systemMemory, validSystemRevision,
   type BrowserGrant, type ToolGrant } from '../domain/crewBrowser'
@@ -23,7 +23,7 @@ const draft = computed({
 })
 const device = shallowRef<CrewDevice>()
 const tenant = ref('')
-const offlineTenants = shallowRef<Tenant[]>([])
+const offlineTenants = shallowRef<DesktopScope[]>([])
 const library = shallowRef<CrewSystems>()
 const loading = ref(false)
 const editing = ref(false)
@@ -75,7 +75,8 @@ function choose(enabled: boolean) {
   if (!enabled) expanded.value = true
 }
 function update(value: CrewSystems) {
-  if (!value || !validSystemRevision(value.revision) || !Array.isArray(value.systems) || !Array.isArray(value.skills)) {
+  if (!value || !validSystemRevision(value.revision) || !Array.isArray(value.systems) || !Array.isArray(value.skills)
+    || (tenant.value === personalDesktop && value.systems.some(s => s?.kind !== 'WEB'))) {
     library.value = undefined
     libraryIssue.value = '无法核实常用系统，请刷新后重试。'
     return
@@ -102,11 +103,6 @@ async function loadLibrary(current: number) {
     if (tenant.value) {
       const data = await get<CrewSystems>(tenant.value, '/crew-systems')
       if (current === generation) update(data)
-    } else {
-      // An unpaired desktop may no longer identify any tenant. Ask the user
-      // which catalog to manage. Never infer an organization from list order.
-      const orgs = await get<Tenant[]>('', '/tenants')
-      if (current === generation) offlineTenants.value = orgs
     }
   } catch (error) {
     if (current === generation) libraryIssue.value = error instanceof Error ? error.message : '暂时无法读取常用系统。'
@@ -126,30 +122,47 @@ function manageOffline(event: Event) {
 async function check() {
   if (loading.value) return
   const current = ++generation
+  const previous = device.value
   loading.value = true
   issue.value = libraryIssue.value = ''
   device.value = library.value = undefined
   offlineTenants.value = []
-  tenant.value = props.tenantId || ''
+  tenant.value = ''
   try {
-    const status = await api.desktopBrowser('status')
+    const [visible, probe] = await Promise.allSettled([desktopScopes(), api.desktopBrowser('status')])
     if (current !== generation) return
-    if (!props.tenantId && status.tenant) tenant.value = status.tenant
+    if (visible.status === 'rejected') throw visible.reason
+    const scopes = visible.value
+    // An offline or removed device must never select another catalog by list order.
+    if (props.tenantId) {
+      if (props.tenantId === personalDesktop || !scopes.some(s => s.id === props.tenantId))
+        throw new Error('当前任务的组织授权已变化，请核对账号和所属组织。')
+      tenant.value = props.tenantId
+    } else offlineTenants.value = scopes
+    if (probe.status === 'rejected') throw probe.reason
+    const status = probe.value
     if (status.mode !== 'desktop' || !status.unified || !status.tenant || !status.paired)
       throw new Error('请在桌面助手中配对本机并授权浏览器。')
     if (props.tenantId && props.tenantId !== status.tenant)
-      throw new Error('已授权浏览器属于其他组织。请先在当前组织为本机授权。')
+      throw new Error('该浏览器未在当前组织授权。请在桌面助手中核对设备和权限。')
+    if (!scopes.some(s => s.id === status.tenant))
+      throw new Error('无法访问该设备的授权范围，请在桌面助手中重新核对。')
+    tenant.value = status.tenant
     if (!status.online) throw new Error('本机浏览器离线，请检查桌面助手的连接。')
-    const [organizations, devices] = await Promise.all([
-      get<Tenant[]>('', '/tenants'), get<DesktopDevice[]>(status.tenant, '/devices/summary'),
-    ])
+    const devices = await get<DesktopDevice[]>(status.tenant, '/devices/summary')
     if (current !== generation) return
-    const found = browserDevice(status, organizations, devices, props.tenantId)
+    const found = browserDevice(status, scopes, devices, props.tenantId)
     if (!found) throw new Error('无法核实设备或授权版本，请在本机桌面助手重新授权浏览器。')
     device.value = found
   } catch (error) {
     if (current !== generation) return
     issue.value = error instanceof Error ? error.message : '暂时无法核对浏览器授权。'
+  }
+  // A one-off URL and its permissions belong to the original device and scope.
+  if (previous && (!device.value || previous.deviceId !== device.value.deviceId || previous.tenantId !== device.value.tenantId
+    || previous.grantVersion !== device.value.grantVersion)) {
+    manual.value = { tools: [], browserUrl: '' }
+    optedOut = true
   }
   await loadLibrary(current)
 }
@@ -182,7 +195,7 @@ async function check() {
         <strong v-if="device">{{ device.organization }} · {{ device.device }}</strong>
         <label v-else-if="offlineTenants.length">离线管理
           <select :value="tenant" :disabled="disabled || editing" @change="manageOffline">
-            <option disabled value="">选择组织以查看或移除授权</option>
+            <option disabled value="">选择范围以查看或移除授权</option>
             <option v-for="org in offlineTenants" :key="org.id" :value="org.id">{{ org.name }}</option>
           </select>
         </label>

@@ -10,8 +10,9 @@ import { canAssist } from '../teamops/personalEvidence'
 import type { Playbook } from '../teamops/playbooks'
 import type { StagePlan } from '../teamops/stages'
 import type { Task, TaskDetail } from '../teamops/types'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
+import { desktopManagerKey } from '../teamops/desktopScopes'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ArrowLeft, Check, Laptop, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
@@ -44,6 +45,7 @@ type PasteFormat = 'AUTO' | 'CSV' | 'TSV' | 'MARKDOWN_TABLE' | 'JSON' | 'TEXT'
 const props = defineProps<{ project: Project | null; loading: boolean; error: string; account: string; admin?: boolean }>()
 const accountSettingsOpen = ref(false)
 const emit = defineEmits<{ logout: [] }>()
+const openDesktop = inject(desktopManagerKey)!
 const projectStore = useProjectsStore()
 const works = ref<AgentWork[]>([]), selectedWorkId = ref('')
 const sharedLinks = ref<WorkShareLink[]>([]), sharedState = ref<WorkShareState | null>(null)
@@ -1128,6 +1130,10 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
         <DailyDesk v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="daily" :actor="account" :project="project" :current="activeTab?.resource"
           :materials="starterMaterials" :loaded-project="workspace?.project.id" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
+        <button v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
+          aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
+          <Laptop :size="17"/><span>桌面助手</span>
+        </button>
         <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
@@ -1168,7 +1174,10 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
     <AssistantPanel :account="account" v-if="project || sharedActive || sharedRouteLoading" :combined-inbox="weTaskInbox" :defer-session="openingDraft" :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
       <template #team-actions>
-        <div v-if="!projectManagerOpen && (inboxVisible || related)" class="mobile-inbox">
+        <div v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="mobile-inbox">
+          <button type="button" aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
+            <Laptop :size="17"/>
+          </button>
           <button v-if="inboxVisible" :aria-label="inboxLabel" :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
             <ListChecks :size="16"/><span v-if="inboxCount == null">重试</span><template v-else><span v-if="!related || !inboxCount">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount || '' }}</template>
           </button>
@@ -1212,7 +1221,14 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </section></div>
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="!openingDraft && (projectManagerOpen = false)">
       <section class="project-manager-panel">
-        <header><div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div><button class="icon-button" type="button" title="关闭" aria-label="关闭我的项目" :disabled="openingDraft" @click="projectManagerOpen = false"><X :size="18"/></button></header>
+        <header>
+          <div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div>
+          <button v-if="!sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
+            aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
+            <Laptop :size="17"/>桌面助手
+          </button>
+          <button class="icon-button" type="button" title="关闭" aria-label="关闭我的项目" :disabled="openingDraft" @click="projectManagerOpen = false"><X :size="18"/></button>
+        </header>
         <div class="project-manager-toolbar">
           <span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span>
           <button v-if="inboxVisible && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel"
@@ -1366,6 +1382,25 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
   .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .agent-model-trigger svg) { flex: none; width: 16px; height: 16px; }
   .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher) { grid-template-columns: minmax(0, 1fr) 32px; }
   .project-shell :deep(.assistant-control-row:has(.mobile-inbox) .assistant-session-switcher > svg) { display: none; }
+}
+.desktop-entry { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 36px; min-width: 36px; gap: 6px; padding: 6px 9px; color: #234970; background: transparent; border: 0; border-radius: 7px; font-size: var(--font-control); cursor: pointer; }
+.desktop-entry:hover { background: #eef5ff; }
+.desktop-entry:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
+.desktop-entry + .team-entry { margin-left: 0; }
+.project-manager-panel > header .desktop-entry { margin-inline: auto 6px; }
+.project-topbar { container-type: inline-size; column-gap: 4px; }
+.project-topbar > div { margin-right: 6px; }
+@media (max-width: 450px) {
+  .project-manager-panel > header:has(.desktop-entry) small { display: none; }
+  .project-manager-panel > header, .project-manager-toolbar { padding-inline: 12px; }
+  .project-topbar { padding-inline: 8px; }
+}
+.project-topbar .desktop-entry { margin-inline: auto 4px; }
+@container (max-width: 420px) {
+  .desktop-entry span, .project-topbar :deep(.daily-button span) { display: none; }
+}
+@media (max-width: 980px) {
+  .project-shell.assistant-open:has(.assistant-codex-panel) .project-topbar .desktop-entry { display: none; }
 }
 .team-entry:hover { background: #e1edfe; }
 .project-topbar > div { min-width: 0; }

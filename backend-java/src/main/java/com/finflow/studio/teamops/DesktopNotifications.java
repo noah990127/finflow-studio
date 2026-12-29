@@ -55,7 +55,7 @@ class DesktopNotifications {
     }
 
     private Device owned(String tenant,String id) {
-        var d=devices.owned(devices.owner(tenant),id);
+        var d=devices.owned(devices.panelOwner(tenant),id);
         if (!d.active() || d.grants()==null) throw TeamDirectory.denied();
         return d;
     }
@@ -248,6 +248,9 @@ class DesktopNotifications {
         """;
 
     private Batch batch(Device d,String kind,String deliveryId,Instant since) {
+        // A private pairing never inherits organization alerts, including after an invitation.
+        if (personal(d.owner().tenant()) && !kind.equals("DRAFT") && !kind.equals("AI"))
+            return new Batch(kind,List.of(),Instant.MAX);
         String sql=switch(kind) {
             case "DRAFT" -> RUN+" and r.daily_seen=false";
             case "TEAM" -> """
@@ -273,7 +276,7 @@ class DesktopNotifications {
         args.put("tenant",d.owner().tenant());
         args.put("actor",d.owner().actor());
         args.put("since",time(since));
-        if (kind.equals("AI")) args.put("employee",wetask.desktopEmployeeHash(d.owner().tenant(),d.owner().actor()));
+        if (kind.equals("AI")) args.put("employee",personal(d.owner().tenant())?"":wetask.desktopEmployeeHash(d.owner().tenant(),d.owner().actor()));
         var results=named.query("select e.source_id,e.occurred from ("+sql+") e where e.occurred>=:since and "
                 +filter+" order by e.occurred,e.source_id limit 200",args,
                 (r,n)->Map.entry(r.getString(1),r.getTimestamp(2).toInstant()));

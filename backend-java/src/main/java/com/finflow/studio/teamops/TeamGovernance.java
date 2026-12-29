@@ -154,6 +154,29 @@ public class TeamGovernance {
         return overview(tenant);
     }
 
+    /** Called by the browser planner and results writer after checking a pinned consent. Team policy
+     * cannot be bypassed by passing a personal device for a team job (CrewJobs.Request). */
+    public Run startBrowser(String tenant, String name, String operation) {
+        if (!TeamDevices.personal(tenant)) return start(tenant,name,operation);
+        if (!(ROUTE.equals(name) && "crew_system_route".equals(operation))
+                && !(PROGRESS.equals(name) && "browser_systems".equals(operation))
+                && !(EXECUTION.equals(name) && "browser_goal_next".equals(operation))) throw TeamDirectory.denied();
+        var actor=directory.actor();
+        if ("default".equalsIgnoreCase(actor)) throw TeamDirectory.denied();
+        return independent.execute(status->{
+            var id=UUID.randomUUID().toString();
+            if (db.update("""
+                    insert into personal_browser_call(id,username,operation,outcome)
+                    select ?,username,?,'RUNNING' from user_account a where a.username=? and a.enabled=true
+                    and exists(select 1 from team_device d where d.tenant_id is null and d.personal_owner=a.username
+                        and d.username=a.username and d.member_version=0 and d.state='ACTIVE' and d.browser_enabled=true
+                        and d.browser_hash is not null and d.grant_version>0
+                        and d.session_version=a.session_version and d.expires_at>current_timestamp)
+                    """,id,operation,actor)!=1) throw TeamDirectory.denied();
+            return new Run(id,null,agent(name),DEFAULT,"FAILED");
+        });
+    }
+
     /** Reserve before executing even a read-only operation. Never keep locks while running it. */
     public Run start(String tenant, String name, String structure) {
         var capability = agent(name);
@@ -233,6 +256,14 @@ public class TeamGovernance {
             if (cached != null && (input == null || cached > input)) cached = null;
         }
         @Override public void close() {
+            if (tenant==null) {
+                independent.executeWithoutResult(status->db.update("""
+                        update personal_browser_call set outcome=?,elapsed_ms=?,finished_at=?,model_name=?,model_hash=?,
+                            input_tokens=?,output_tokens=?,cached_tokens=? where id=? and outcome='RUNNING'
+                        """,outcome,(System.nanoTime()-started)/1_000_000,Timestamp.from(Instant.now()),
+                        model,hash,input,output,cached,id));
+                return;
+            }
             var estimate = input == null || output == null || rule.inputPrice == null || rule.outputPrice == null ? null :
                     rule.inputPrice.multiply(BigDecimal.valueOf(input)).add(rule.outputPrice.multiply(BigDecimal.valueOf(output)))
                             .movePointLeft(6).setScale(10,RoundingMode.HALF_UP);

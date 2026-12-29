@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { inject, ref } from 'vue'
+import { desktopManagerKey } from '../teamops/desktopScopes'
 import { ShieldCheck, X, RefreshCw, Ban, Hand, Play } from 'lucide-vue-next'
 import DesktopBrowserPairing from './DesktopBrowserPairing.vue'
 import { api } from '../api/client'
 
 const opened = ref(false)
+const openDesktop = inject(desktopManagerKey)!
+function manageDesktop(scope?: string) {
+  dialog.value?.close()
+  openDesktop(scope)
+}
 const dialog = ref<HTMLDialogElement | null>(null)
 const tab = ref<'connections' | 'grants' | 'history'>('connections')
 const connections = ref<Awaited<ReturnType<typeof api.browserConnections>>>([])
@@ -64,7 +70,7 @@ async function revoke(id: string) {
       <p v-if="notice" role="status">{{ notice }}</p>
       <p v-if="busy" role="status">正在处理…</p>
       <section v-if="tab === 'connections'" aria-label="我的浏览器连接">
-        <DesktopBrowserPairing v-if="opened" />
+        <DesktopBrowserPairing v-if="opened" @manage="manageDesktop" />
         <p v-if="!busy && !connections.length">暂无活动连接</p>
         <article v-for="item in connections" :key="item.session">
           <div><strong>{{ item.origin }}</strong><small>{{ item.loginWindowExpired ? '人工操作时间已到，可重新接管' : item.status === 'HUMAN_CONTROL' ? '由你操作' : '由 Agent 操作' }}</small></div>

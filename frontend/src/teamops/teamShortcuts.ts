@@ -120,7 +120,7 @@ export function choicesFor(directory: Directory, platformAdmin: boolean, input: 
 }
 
 // A bookmark is never a grant. A direct link to an unavailable tenant must show the access error.
-export function landingTenant(visible: Tenant[], explicit: string, previous: string) {
+export function landingTenant(visible: Pick<Tenant, 'id'>[], explicit: string, previous: string) {
   if (explicit) return visible.find(t => t.id === explicit)?.id ?? ''
   return visible.find(t => t.id === previous)?.id || visible[0]?.id || ''
 }

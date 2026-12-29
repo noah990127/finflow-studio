@@ -95,6 +95,8 @@ public final class OidcAccounts {
                     where not exists(select 1 from auth_enterprise_identity i where i.username=u.username and i.active)
                     and (exists(select 1 from team_device d where d.username=u.username
                                 and d.state<>'REVOKED' and d.session_version=u.session_version)
+                      or exists(select 1 from personal_device_code c where c.username=u.username
+                                and c.session_version=u.session_version)
                       or exists(select 1 from team_device_code c where c.username=u.username
                                 and c.session_version=u.session_version))
                     """);

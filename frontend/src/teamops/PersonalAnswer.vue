@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import AgentConversation from './AgentConversation.vue'
 import { hideInvitation } from './meetingOperation'
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { desktopManagerKey } from './desktopScopes'
+import { inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { get, post } from './api'
 import EmployeeEnrollment from './EmployeeEnrollment.vue'
 import { meetingLookup, myWeTaskLookup, teamInvite } from './assistantQuery'
@@ -95,7 +96,9 @@ onMounted(async () => {
     else busy.value = false
   } catch (error) { issue.value = (error as Error).message; busy.value = false }
 })
+const openDesktop = inject(desktopManagerKey)!
 function go(entry:string, id?:string) {
+  if (entry === 'device') return openDesktop(tenant.value)
   const query = new URLSearchParams({ tenant:tenant.value,entry })
   if (id) query.set('task',id)
   location.hash = '/team?' + query

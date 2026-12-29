@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { desktopManagerKey } from '../teamops/desktopScopes'
+import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Layers, Paperclip } from 'lucide-vue-next'
 import { api, request, type Project, type WorkspaceResource } from '../api/client'
 import { useDailyResults, type DraftResult } from '../stores/dailyResults'
@@ -16,6 +17,12 @@ import CanvasAction from './CanvasAction.vue'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
 const props=defineProps<{actor:string;project?:Project|null;loadedProject?:string;current?:WorkspaceResource;materials:WorkspaceResource[];ensure:()=>Promise<Project>}>()
 const projects=useProjectsStore()
+const openDesktop = inject(desktopManagerKey)!
+function manageNotifications() {
+  // Keep the draft and uploads mounted while giving the pairing prompt keyboard focus.
+  open.value = false
+  openDesktop()
+}
 const results=useDailyResults()
 const viewedProject=ref('')
 function markVisible(){
@@ -511,7 +518,7 @@ function command() {
         <p class="ux-caption">仅在网页保持打开时生效，通知不含工作内容。</p>
         <p v-if="results.preferenceIssue" role="status">{{results.preferenceIssue}}</p>
       </div>
-      <p class="ux-caption">想在关闭网页后收到提醒？可为已配对的电脑<a href="#/team?entry=device" target="_blank" rel="noopener">开启桌面提醒</a>。</p>
+      <p class="ux-caption">想在关闭网页后收到提醒？<button class="text-button" type="button" aria-haspopup="dialog" @click="manageNotifications">开启桌面提醒</button></p>
       <details v-if="history.length"><summary>最近的起草记录 · {{history.length}}</summary>
         <button type="button" v-for="item in history" :key="item.id" class="file" :disabled="busy" @click="inspect(item)">
           {{item.title}} · {{runStatus[item.status]}} · {{new Date(item.createdAt).toLocaleString('zh-CN')}}

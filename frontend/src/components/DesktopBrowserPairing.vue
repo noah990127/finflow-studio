@@ -3,9 +3,7 @@ import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { api } from '../api/client'
 
 const info = ref<Awaited<ReturnType<typeof api.desktopBrowser>>>()
-function deviceLink(tenant?: string) {
-  return '#/team?' + new URLSearchParams({ entry: 'device', tenant: tenant ?? '' })
-}
+const emit = defineEmits<{ manage: [tenant?: string] }>()
 const code = ref('')
 const error = ref('')
 const pending = ref(false)
@@ -50,7 +48,7 @@ onBeforeUnmount(() => { closed = true; clearInterval(timer) })
     </div>
     <template v-if="info?.unified">
       <p>{{ info.online ? '网页操作在你的电脑上进行，可随时接管。' : info.paired ? '网页操作已授权，等待电脑连接。请确认已登录电脑，桌面助手未暂停。' : '在桌面助手开启网页操作，已配对电脑无需再次安装。' }}</p>
-      <div class="row"><a class="team-btn" :href="deviceLink(info.tenant)">管理桌面助手</a></div>
+      <div class="row"><button type="button" class="team-btn" aria-haspopup="dialog" @click="emit('manage', info.tenant)">管理桌面助手</button></div>
     </template>
     <p v-else-if="pending">请在电脑上的浏览器助手核对账号并确认。若已超时，取消后重新配对。</p>
     <form v-else-if="info && !info.paired" @submit.prevent="update('pair')">

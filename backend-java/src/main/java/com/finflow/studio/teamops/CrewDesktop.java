@@ -157,7 +157,9 @@ public class CrewDesktop {
     public void requireCurrent(Consent consent) {
         if (consent==null || consent.deviceId()==null || consent.grantVersion()==null)
             throw new com.finflow.studio.auth.AccessDeniedException("请在当前委派面板重新核对本人设备和权限");
-        directory.scope(consent.tenantId());
+        // No membership can authorize a private browser. The live device proof below
+        // binds actor, personal scope, device ID, grant version and current account.
+        if (!TeamDevices.personal(consent.tenantId())) directory.scope(consent.tenantId());
         if (consent.tools().contains(WebObjective.MEMORY)) memory.check(consent);
         else browser.requireDevice(consent);
     }

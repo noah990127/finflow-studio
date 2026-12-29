@@ -106,7 +106,7 @@ class TeamDevicePackages {
     }
     @GetMapping
     Map<String,Set<Item>> packages(@PathVariable String tenant) {
-        devices.owner(tenant);
+        devices.panelOwner(tenant);
         return Map.of("items",Collections.unmodifiableSet(files.keySet()));
     }
     String publishedDigest() {
@@ -132,7 +132,7 @@ class TeamDevicePackages {
 
     @GetMapping("/{target}")
     ResponseEntity<?> download(@PathVariable String tenant,@PathVariable String target) {
-        devices.owner(tenant);
+        devices.panelOwner(tenant);
         for (var entry:files.entrySet()) {
             if (entry.getKey().target().equals(target)) {
                 var response=ResponseEntity.ok().cacheControl(CacheControl.noStore())

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useDailyResults } from './stores/dailyResults'
 import ProjectWorkbench from './views/ProjectWorkbench.vue'
 import LoginView from './views/LoginView.vue'
@@ -7,6 +8,11 @@ import { useAssistantStore } from './stores/assistant'
 import { useProjectsStore } from './stores/projects'
 import { api, type AuthUser } from './api/client'
 
+import { desktopManagerKey } from './teamops/desktopScopes'
+
+const WeLinkAssistant = defineAsyncComponent(() => import('./teamops/WeLinkAssistant.vue'))
+const welcome = ref<{ hide: () => void }>()
+const desktop = ref<{ requested: string }>()
 const DesktopWelcome = defineAsyncComponent(() => import('./teamops/DesktopWelcome.vue'))
 const TeamWorkbench = defineAsyncComponent(() => import('./teamops/TeamWorkbench.vue'))
 const teamRoute = ref('')
@@ -20,6 +26,20 @@ const projects = useProjectsStore()
 const assistant = useAssistantStore()
 const user = ref<AuthUser | null>(null)
 const resolvingSession = ref(true)
+provide(desktopManagerKey, (requested = '') => {
+  if (!user.value || invitation.value) return
+  welcome.value?.hide()
+  desktop.value = { requested }
+})
+watch([teamRoute, () => user.value?.username], () => { desktop.value = undefined }, { flush: 'sync' })
+function openMeeting(id: string, tenant: string) {
+  if (assistant.canInterrupt) {
+    ElMessage.warning('请先完成或中止当前任务，再打开团队会议。')
+    return
+  }
+  desktop.value = undefined
+  window.location.hash = '/team?' + new URLSearchParams({ tenant, meeting: id })
+}
 const drafts=useDailyResults()
 watch(()=>user.value?.username,actor=>drafts.start(actor ?? ''),{flush:'sync'})
 
@@ -77,5 +97,7 @@ onBeforeUnmount(() => {
   <LoginView v-else-if="!user || invitation" @login="login" />
   <TeamWorkbench v-else-if="teamRoute" :key="teamRoute" :account="user.username" :admin="user.admin" @logout="logout" />
   <ProjectWorkbench v-else :project="projects.current" :loading="projects.loading" :error="projects.error" :account="user.username" :admin="user.admin" @logout="logout" />
-  <DesktopWelcome v-if="!resolvingSession && user && !invitation" :key="user.username" :actor="user.username" />
+  <WeLinkAssistant v-if="desktop && user && !invitation" :key="user.username" :actor="user.username"
+    :requested="desktop.requested" @close="desktop = undefined" @meeting="openMeeting" />
+  <DesktopWelcome ref="welcome" v-if="!resolvingSession && user && !invitation" :key="user.username" :actor="user.username" />
 </template>

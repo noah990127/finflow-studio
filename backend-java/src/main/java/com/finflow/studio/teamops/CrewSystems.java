@@ -74,7 +74,7 @@ public class CrewSystems {
         }
         Device pinned(String id,Long version) {
             if (device==null || !device.id().equals(id) || version==null || version!=device.grants().version())
-                throw new IllegalStateException("请先在本组织为本人的桌面助手授权网页操作，并核对设备。");
+                throw new IllegalStateException("请先为本人的桌面助手授权网页操作，并核对设备。");
             return device;
         }
         Approval existing(String id) {
@@ -92,11 +92,19 @@ public class CrewSystems {
         this.devices=devices;
     }
 
+    // Scope selects only constant table names, never a user-provided SQL identifier.
+    private static String catalog(Owner owner) {
+        return personal(owner.tenant()) ? "personal_crew_catalog" : "team_crew_catalog";
+    }
+    private static String skillsTable(Owner owner) {
+        return personal(owner.tenant()) ? "personal_crew_skill" : "team_crew_skill";
+    }
+
     private State read(String tenant,boolean includeSkills) {
         actor(); // Never accept the fallback account, including with a valid membership.
-        var owner=devices.owner(tenant);
+        var owner=devices.panelOwner(tenant);
         var device=devices.browserDevice(owner.actor(),null).filter(d->d.owner().equals(owner)).orElse(null);
-        var stored=db.query("select generation,systems_json from team_crew_catalog where tenant_id=? and username=?",
+        var stored=db.query("select generation,systems_json from "+catalog(owner)+" where tenant_id=? and username=?",
                 (r,i)->new Stored(r.getLong(1),List.of(json.readValue(r.getString(2),Approval[].class))),
                 tenant,owner.actor()).stream().findFirst().orElse(new Stored(0,List.of()));
         String revision=hash(json.writeValueAsString(List.of(tenant,owner.actor(),owner.member(),owner.session(),
@@ -107,13 +115,13 @@ public class CrewSystems {
 
     private List<Learned> skills(Owner owner,long generation) {
         var learned=db.query("""
-                select id,label,signature,routes_json,successes,updated_at from team_crew_skill
+                select id,label,signature,routes_json,successes,updated_at from %s
                 where tenant_id=? and username=? order by updated_at desc,id
-                """,(r,i)->new Learned(r.getString(1),r.getString(2),r.getString(3),
+                """.formatted(skillsTable(owner)),(r,i)->new Learned(r.getString(1),r.getString(2),r.getString(3),
                 List.of(json.readValue(r.getString(4),Route[].class)),r.getInt(5),r.getTimestamp(6).toInstant()),
                 owner.tenant(),owner.actor());
         // Avoid a torn read if another instance revoked an approval while loading the skills.
-        long latest=db.queryForObject("select coalesce(max(generation),0) from team_crew_catalog where tenant_id=? and username=?",
+        long latest=db.queryForObject("select coalesce(max(generation),0) from "+catalog(owner)+" where tenant_id=? and username=?",
                 Long.class,owner.tenant(),owner.actor());
         if (latest!=generation) throw new IllegalStateException("常用系统已变化，请刷新。");
         return learned;
@@ -165,9 +173,9 @@ public class CrewSystems {
         if (db.queryForList("select username from user_account where username=? for update",actor).isEmpty()) throw denied();
         // Revocation/expiry can change the device independently of a user-account update.
         db.queryForList("""
-                select id from team_device where username=? and tenant_id=? and browser_enabled=true
+                select id from team_device where username=? and tenant_id is not distinct from ? and browser_enabled=true
                 and state='ACTIVE' order by id for update
-                """,actor,tenant);
+                """,actor,storageTenant(tenant));
         var state=read(tenant,true);
         state.verify(revision);
         return state;
@@ -177,9 +185,9 @@ public class CrewSystems {
         var owner=state.owner();
         String entries=json.writeValueAsString(approvals);
         if (db.update("""
-                update team_crew_catalog set generation=generation+1,systems_json=? where tenant_id=? and username=?
-                """,entries,owner.tenant(),owner.actor())==0)
-            db.update("insert into team_crew_catalog(tenant_id,username,generation,systems_json) values(?,?,1,?)",
+                update %s set generation=generation+1,systems_json=? where tenant_id=? and username=?
+                """.formatted(catalog(owner)),entries,owner.tenant(),owner.actor())==0)
+            db.update("insert into "+catalog(owner)+"(tenant_id,username,generation,systems_json) values(?,?,1,?)",
                     owner.tenant(),owner.actor(),entries);
         return list(owner.tenant());
     }
@@ -214,6 +222,7 @@ public class CrewSystems {
         String name=text(input.name(),40),purpose=text(input.purpose(),120);
         var tools=tools(input);
         boolean web="WEB".equals(input.kind());
+        if (!web && personal(tenant)) throw denied();
         String url=web?WeTaskBrowserReader.validate(input.url(),true):"";
         check(!web || (!url.isBlank() && url.length()<=1024),"请指定固定的 HTTPS 页面。");
         var approvals=new ArrayList<>(state.approvals());
@@ -235,7 +244,7 @@ public class CrewSystems {
     }
 
     private void deleteSkill(Owner owner,String id) {
-        if (db.update("delete from team_crew_skill where tenant_id=? and username=? and id=?",
+        if (db.update("delete from "+skillsTable(owner)+" where tenant_id=? and username=? and id=?",
                 owner.tenant(),owner.actor(),id)!=1) throw denied();
     }
 
@@ -298,14 +307,14 @@ public class CrewSystems {
         String encoded=json.writeValueAsString(routes);
         var now=time(Instant.now());
         if (db.update("""
-                update team_crew_skill set label=?,routes_json=?,successes=successes+1,updated_at=?
+                update %s set label=?,routes_json=?,successes=successes+1,updated_at=?
                 where tenant_id=? and username=? and signature=?
-                """,label,encoded,now,tenant,owner.actor(),signature)==0) {
+                """.formatted(skillsTable(owner)),label,encoded,now,tenant,owner.actor(),signature)==0) {
             if (state.learned().size()>=128) deleteSkill(owner,state.learned().getLast().id());
             db.update("""
-                    insert into team_crew_skill(id,tenant_id,username,signature,label,routes_json,successes,updated_at)
+                    insert into %s(id,tenant_id,username,signature,label,routes_json,successes,updated_at)
                     values(?,?,?,?,?,?,1,?)
-                    """,uuid(),tenant,owner.actor(),signature,label,encoded,now);
+                    """.formatted(skillsTable(owner)),uuid(),tenant,owner.actor(),signature,label,encoded,now);
         }
     }
 }

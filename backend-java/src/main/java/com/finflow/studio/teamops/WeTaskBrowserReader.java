@@ -73,7 +73,7 @@ public class WeTaskBrowserReader {
     private TeamDevices.Device device(String actor,String tenant) {
         return devices.browserDevice(actor,null)
                 .filter(d->d.owner().tenant().equals(tenant) && d.owner().actor().equals(actor) && d.grants().browser())
-                .orElseThrow(()->new IllegalStateException("请在本组织为本人的桌面助手授权浏览器"));
+                .orElseThrow(()->new IllegalStateException("请先为本人的桌面助手授权浏览器，并核对当前工作范围"));
     }
 
     private static void match(TeamDevices.Device selected,CrewDesktop.Consent consent) {

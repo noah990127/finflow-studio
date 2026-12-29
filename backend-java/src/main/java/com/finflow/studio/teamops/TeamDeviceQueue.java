@@ -81,36 +81,36 @@ class TeamDeviceQueue {
     // Poll exactly one list request. Do not return other jobs, external IDs, payloads or device credentials.
     @Transactional(readOnly=true)
     public Listing listing(String tenant,String deviceId,String jobId) {
-        var user=devices.owner(tenant);
+        var user=devices.panelOwner(tenant);
         var now=time(Instant.now());
         return db.query("""
                 select j.state,j.listing from team_device_job j join team_device d on j.device_id=d.id
                 where j.id=? and j.device_id=? and j.kind='LIST' and j.expires_at>?
-                  and d.tenant_id=? and d.username=? and d.member_version=? and d.session_version=?
+                  and d.tenant_id is not distinct from ? and d.username=? and d.member_version=? and d.session_version=?
                   and d.state='ACTIVE' and d.expires_at>?
                 """,(r,n)->{
             var state=r.getString("state");
             return new Listing(state,"SUCCEEDED".equals(state) ?
                     Arrays.stream(json.readValue(r.getString("listing"),Item[].class))
                             .map(row -> new MeetingTime(row.title(),row.heldAt())).toList() : List.of());
-        },jobId,deviceId,now,tenant,user.actor(),user.member(),user.session(),now)
+        },jobId,deviceId,now,storageTenant(tenant),user.actor(),user.member(),user.session(),now)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
     }
 
     @Transactional(readOnly=true)
     public Panel panel(String tenant) {
-        var user=devices.owner(tenant);
-        var scope=directory.scope(tenant);
+        var user=devices.panelOwner(tenant);
+        var scope=personal(tenant)?null:directory.scope(tenant);
         var list=devices.list(user);
         var now=Instant.now();
-        var index=bindings.index(user,scope,null,null);
+        var index=scope==null?new TeamDeviceBindings.Index(Map.of()):bindings.index(user,scope,null,null);
         var jobs=db.query("""
                 select j.id,j.kind,j.device_id,j.state,j.created_at,j.expires_at,j.project_id,j.unit_id,j.meeting_id,
                   j.listing,j.send_target,j.receipt,j.payload,d.state as device_state,d.expires_at as device_expiry,
                   p.status as project_status from team_device_job j
                 join team_device d on j.device_id=d.id
                 left join team_project p on p.tenant_id=d.tenant_id and p.id=j.project_id
-                where d.tenant_id=? and d.username=?
+                where d.tenant_id is not distinct from ? and d.username=?
                 and d.member_version=? and d.session_version=? order by j.created_at desc limit 40
                 """,(r,i)->{
             var expires=instant(r,"expires_at");
@@ -118,7 +118,7 @@ class TeamDeviceQueue {
             var device=r.getString("device_id");
             var project=r.getString("project_id");
             boolean active="ACTIVE".equals(r.getString("device_state")) && instant(r,"device_expiry").isAfter(now);
-            boolean managed=active && "ACTIVE".equals(r.getString("project_status")) && scope.manages(r.getString("unit_id"),project);
+            boolean managed=scope!=null && active && "ACTIVE".equals(r.getString("project_status")) && scope.manages(r.getString("unit_id"),project);
             var info="{}".equals(r.getString("payload")) ? new Info("",null,false,"",null) :
                     json.readValue(r.getString("payload"),Info.class);
             var items=active && "LIST".equals(kind) && expires.isAfter(now)
@@ -127,7 +127,7 @@ class TeamDeviceQueue {
             return new Job(r.getString("id"),device,kind,r.getString("state"),
                     instant(r,"created_at"),expires,blank(info.date()),managed ? project : "",managed ? r.getString("meeting_id") : "",
                     !managed || info.source()==null ? "" : info.source().title(),r.getString("send_target"),items,r.getString("receipt"));
-        },tenant,user.actor(),user.member(),user.session());
+        },storageTenant(tenant),user.actor(),user.member(),user.session());
         return new Panel(list,jobs,index.visible());
     }
 
@@ -135,8 +135,19 @@ class TeamDeviceQueue {
     public String submit(String tenant,String deviceId,Command c) {
         confirmed(c.confirmed());
         check(c.kind()!=null && Set.of("LIST","IMPORT","SEND").contains(c.kind()),"不支持此设备操作");
-        String prior=events.begin(tenant,c.requestId(),new Order(deviceId,c));
-        var user=devices.owner(tenant);
+        String prior, digest="";
+        if (personal(tenant)) {
+            check(c.requestId()!=null && !c.requestId().isBlank() && c.requestId().length()<=128,"缺少有效的请求编号");
+            devices.lock(tenant);
+            digest=hash(json.writeValueAsString(new Order(deviceId,c)));
+            var receipts=db.query("""
+                    select request_hash,aggregate_id from personal_device_event where username=? and request_id=?
+                    """,(r,i)->Map.entry(r.getString(1),r.getString(2)),directory.actor(),c.requestId());
+            if (!receipts.isEmpty() && !digest.equals(receipts.getFirst().getKey()))
+                throw new IllegalStateException("请求编号已使用，请重新核对");
+            prior=receipts.isEmpty()?null:receipts.getFirst().getValue();
+        } else prior=events.begin(tenant,c.requestId(),new Order(deviceId,c));
+        var user=devices.panelOwner(tenant);
         var device=devices.owned(user,deviceId);
         if (!device.active() || !device.allowed().contains(c.kind())) throw TeamDirectory.denied();
         if (prior!=null) return prior;
@@ -196,7 +207,8 @@ class TeamDeviceQueue {
                 insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
                   send_target,created_at,expires_at) values(?,?,?,'QUEUED',?,?,?,?,?,?,?,?)
                 """,id,deviceId,c.kind(),payload,sourceKey,project,unit,version,target,time(now),time(now.plusSeconds(ttl)));
-        events.emit(tenant,c.requestId(),"device",id,"QUEUE_"+c.kind(),
+        if (personal(tenant)) devices.personalEvent(c.requestId(),digest,"QUEUE_"+c.kind(),deviceId,id);
+        else events.emit(tenant,c.requestId(),"device",id,"QUEUE_"+c.kind(),
                 Map.of("device",deviceId,"consent",c.consent(),"allowModel",c.allowModel()),List.of());
         devices.signal(deviceId,false);
         return id;
@@ -223,8 +235,9 @@ class TeamDeviceQueue {
     @Transactional
     public void cancel(String tenant,String jobId) {
         var key=uuid();
-        events.begin(tenant,key,Map.of("cancel",jobId));
-        var user=devices.owner(tenant);
+        if (personal(tenant)) devices.lock(tenant);
+        else events.begin(tenant,key,Map.of("cancel",jobId));
+        var user=devices.panelOwner(tenant);
         var device=db.queryForList("select device_id from team_device_job where id=?",String.class,jobId)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
         devices.owned(user,device);
@@ -232,7 +245,8 @@ class TeamDeviceQueue {
                  update team_device_job set state='CANCELLED',source_hash=null,payload='{}'
                  where id=? and device_id=? and state='QUEUED'
                  """,jobId,device)!=1) throw new IllegalStateException("设备已领取或处理完毕，无法取消");
-        events.emit(tenant,key,"device",jobId,"DEVICE_CANCELLED",Map.of("device",device),List.of());
+        if (personal(tenant)) devices.personalEvent(key,"","DEVICE_CANCELLED",device,jobId);
+        else events.emit(tenant,key,"device",jobId,"DEVICE_CANCELLED",Map.of("device",device),List.of());
     }
 
     // Network failure after dispatch can never make a SEND safe to repeat.

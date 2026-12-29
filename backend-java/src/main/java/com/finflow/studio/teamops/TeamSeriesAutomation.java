@@ -215,8 +215,10 @@ class TeamSeriesAutomation {
     @Transactional
     public Plan plan(String auth,boolean reporting) {
         var device=devices.authenticate(auth,true);
-        cli(device);
         var owner=device.owner();
+        if (TeamDevices.personal(owner.tenant()) && device.active())
+            return new Plan(List.of(),List.of(),null,null);
+        cli(device);
         try (var actor=ActorContext.bind(owner.actor())) {
             var scope=directory.scope(owner.tenant());
             var now=Instant.now();
