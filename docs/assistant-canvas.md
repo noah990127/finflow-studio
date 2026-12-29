@@ -13,9 +13,17 @@
 - 核对带有“资料 2”等编号的选区时，在下拉框中对照原资料编号和版本手动选择。资料已有新版时，原件仍可用就能选当时的旧版本。本项目补选的资料仅能用当前版。定位词仅取首处匹配附近约一万字，超过 12,000 字的解析内容需先定位。请使用有辨识度的短语，核对返回的实际片段。模型处理期间如果选中片段发生变化，系统会放弃本次建议。
 - 在「原文与版本」输入版本号并点「查看」，再选择 Word 或 PDF，点「导出第 … 版」。排版服务按标题和段落生成下载文件，限 16,000 字，不追加画布版本，不调用写作模型。复杂 Markdown 表格、代码或图表可能保留为原文。请在交付前打开下载文件核对版式。需要保留完整 Markdown 内容时直接下载原稿。
 
+## 从画布交给 AI 或同事评审
+
+1. 保存画布。在原文编辑区选中需要核对的段落，点「@ 评审」。没有选区时预览的是本版全文。预览区会显示实际要分享的 1 至 8,000 字，超限请重选。收件人、要求与分享范围均需核对，勾选确认后点「发起评审」。只保存、选中或打开面板不会发送。
+2. **先找 AI 成员**。从私人 AI 成员中选一位。可点「管理 AI 成员」建立评审员。模型仅做文字评审，使用所选成员配置、本次要求、版本号和正文片段，写作偏好按私人授权处理。不会读取整段对话、原始附件或启动外部工具。执行期间可关闭画布，返回「@ 评审」查看记录。在已结束的原对话或无可用模型时，请先处理提示。重试不确定的请求前先查记录。
+3. **再请同事核对**。切换到「@ 同事」，选择共同组织、进行中项目和具体同事。双方必须为同一个项目的直接成员或负责人，只有上级查看权限不够。确认后该同事的个人待办增加一项画布评审，打开即可看到发起人、项目、版号、要求和分享的文字，最多回复 4,000 字。只给这位同事阅读选区的权限，不授予个人项目权限。正文中的链接、账号、联系方式等也可能随选区发送，请在确认前检查。不会新建 WeTask 工单或向聊天软件外发。
+4. **收回意见**。同事确认回复后，待办转到发起人。发起人可在待办标为已阅，也可从原画布的评审记录查阅。记录按发起时间分页，每页 10 条。仅同一版本可显式将意见追加到草稿，还要保存才会产生新版本。新版本不会同步给旧评审人，需要重新选择并确认。评审回复不代表工作验收通过。
+5. **撤回与权限变化**。同事回复前发起人可撤回。成功后清除服务端评审副本，无法收回对方已看过或摘录的内容。同事回复后不能再读取该评审。双方账号、组织和共同项目权限在每次取数及回复时重新校验。失去权限、项目暂停或停用时无法继续查看，恢复权限后已有记录可能恢复可见。删除画布会级联删除评审副本，私人 AI 协作记录独立保留。
+
 ## 部署与验证
 
-1. 备份数据库和输出件存储。Java 的 `schema.sql` 新增 `assistant_canvas` 表，关联来源、个人项目、输出件和资料版本。继续使用 `deliverable_resource`、`deliverable_version`、对象存储及已有 `/api/native-documents` 版本接口。删除输出件会级联清理画布关联。
-2. 先部署各 Java 实例，再更新网页。网关允许登录用户访问 `POST /api/assistant/canvases`、`GET /api/assistant/canvases/{id}/evidence`、`POST /api/assistant/canvases/{id}/suggest` 和 `POST /api/assistant/canvases/{id}/export`，禁止共享缓存。模型使用站点现有的无工具执行配置和每日额度。导出使用已有 Word、PDF 排版服务和执行额度。没有合规纯文本模型时仍可开画布、编辑和存版本。
-3. 在前端目录运行 `node --test tests/assistantCanvas.test.mjs tests/nativeDocument.test.mjs`。在 Java 目录运行 `mvn -Dtest=AssistantCanvasTest test`。双库测试覆盖并发重复打开、角色归属、强制确认、版本冲突、复原和模型地址限制。
-4. 构建后在隔离开发机用真实的本地模型和 Worker 验证。前提为模型接口运行在回环地址的 18493 端口，Worker 在 18494 端口，已有 Playwright Chromium、JDK 21 和 Python 3.11+。从仓库根目录运行 `python3 -B scripts/verify-assistant-canvas.py --worker-port 18494 --model-port 18493`。脚本独立启动 Java 和临时 H2，使用两个临时用户，实际起草、编辑、选择核对资料、保存及恢复版本。可用 `--java`、`--chromium`、`--jar` 和 `--dist` 指定本机构建和运行时路径。
+1. 备份数据库和输出件存储。Java 的 `schema.sql` 新增 `assistant_canvas`、`assistant_canvas_review` 表，关联来源、个人项目、输出件和资料版本。继续使用 `deliverable_resource`、`deliverable_version`、对象存储及已有 `/api/native-documents` 版本接口。删除输出件会级联清理画布关联。
+2. 先部署各 Java 实例，再更新网页。画布评审需允许 `/api/assistant/canvases` 下的 GET `/review-projects`、`/reviewers`、`/reviews`，GET 和 POST `/{id}/reviews`、`/reviews/{review}`，POST `/{id}/ai-review`。待办数量使用登录用户自己的 `/api/teamops/inbox` 响应，搜索条件不改变评审计数。网关允许登录用户访问 `POST /api/assistant/canvases`、`GET /api/assistant/canvases/{id}/evidence`、`POST /api/assistant/canvases/{id}/suggest` 和 `POST /api/assistant/canvases/{id}/export`，禁止共享缓存。模型使用站点现有的无工具执行配置和每日额度。导出使用已有 Word、PDF 排版服务和执行额度。没有合规纯文本模型时仍可开画布、编辑和存版本。
+3. 在前端目录运行 `node --test tests/assistantCanvas.test.mjs tests/nativeDocument.test.mjs tests/weTaskInbox.test.mjs`。在 Java 目录运行 `mvn -Dtest=AssistantCanvasTest,TeamInboxTest test`。双库测试覆盖并发重复打开、角色归属、强制确认、版本冲突、复原和模型地址限制。
+4. 构建后在隔离开发机用真实的本地模型和 Worker 验证。前提为模型接口运行在回环地址的 18493 端口，Worker 在 18494 端口，已有 Playwright Chromium、JDK 21 和 Python 3.11+。从仓库根目录运行 `python3 -B scripts/verify-assistant-canvas.py --worker-port 18494 --model-port 18493`。脚本独立启动 Java 和临时 H2，使用两个临时用户，实际起草、编辑、选择核对资料、保存及恢复版本。再由第二账号从待办回复，检查未获原稿权限、仅分享了选区、回执可读及 AI 成员私下评审的结果。可用 `--java`、`--chromium`、`--jar` 和 `--dist` 指定本机构建和运行时路径。
