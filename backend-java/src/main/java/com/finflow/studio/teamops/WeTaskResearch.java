@@ -332,8 +332,9 @@ public class WeTaskResearch {
                 var actual=local(item,entry.kind(),entry.keyword());
                 if (actual==null || !actual.proof().equals(entry.proof())) throw denied();
             } else if (entry.kind().equals("MINUTES")) {
-                if (devices.list(devices.owner(job.tenant())).stream().noneMatch(d->"ACTIVE".equals(d.state())
-                        && d.grants()!=null && d.grants().meetings() && entry.proof().equals(d.id()+":"+d.grants().version()))) throw denied();
+                var owner=devices.owner(job.tenant());
+                if (devices.list(owner).stream().noneMatch(d->"ACTIVE".equals(d.state())
+                        && d.grants()!=null && d.grants().meetings() && entry.proof().equals(proof(owner,d.id(),d.grants())))) throw denied();
             } else if (CrewPlan.browser(entry.kind())) {
                 browser.requireProof(job.tenant(),grant.url(),entry.proof());
             }
@@ -356,7 +357,7 @@ public class WeTaskResearch {
     record Lease(String id,String job,String owner,String lease,String keyword,String proof,String state) {}
     private static final String ROWS="""
             select m.id,m.job_id,j.actor,m.lease_id,m.keyword,m.proof,m.state
-            from team_wetask_material m join team_wetask_auto_job j on j.id=m.job_id
+            from team_wetask_material m join team_wetask_auto_job j on j.id=m.job_id and j.tenant_id=m.tenant_id
             where m.tenant_id=? and m.kind=? and m.expires_at>?
             """;
 
@@ -432,29 +433,57 @@ public class WeTaskResearch {
         accept(lease,kind,receipt.excerpt());
     }
 
-    private static boolean desktop(TeamDevices.Device device) {
+    private static String proof(Owner owner,String id,Grants grants) {
+        return "desktop:"+hash(String.join("\n",owner.tenant(),owner.actor(),String.valueOf(owner.member()),
+                String.valueOf(owner.session()),id,String.valueOf(grants.version())));
+    }
+
+    private static boolean desktop(Device device) {
         return device.active() && "CLI".equals(device.meetingSource()) && device.grants()!=null &&
-                device.grants().meetings() && device.allowed().contains("IMPORT");
+                device.grants().meetings() && device.capabilities().contains("IMPORT");
     }
 
     @org.springframework.transaction.annotation.Transactional
     public TeamDeviceQueue.Claim minutes(String auth,TeamDeviceQueue.Claim original) {
         var device=devices.authenticate(auth,true);
         if (!desktop(device)) return original;
-        var lease=take(device.owner().tenant(),"MINUTES",device.owner().actor(),device.id()+":"+device.grants().version());
-        return lease==null?original:new TeamDeviceQueue.Claim("ACTIVE",
-                new TeamDeviceQueue.Lease(lease.id(),"MINUTES",lease.lease(),Map.of("keyword",lease.keyword())),device.grants(),original.updateCheck());
+        var actor=device.owner().actor();
+        // Only candidate scopes for the account on this computer. No scan over
+        // other users' jobs or organizations on every idle desktop heartbeat.
+        var tenants=db.queryForList("""
+                select m.tenant_id from team_wetask_material m
+                join team_wetask_auto_job j on j.id=m.job_id and j.tenant_id=m.tenant_id
+                join team_member u on u.tenant_id=j.tenant_id and u.username=j.actor and u.enabled=true
+                where j.actor=? and j.state='GATHERING' and m.kind='MINUTES' and m.state='WAITING'
+                  and m.expires_at>current_timestamp
+                group by m.tenant_id order by min(m.expires_at),m.tenant_id limit 8
+                """,String.class,actor);
+        for (String tenant:tenants) {
+            var owner=devices.context(tenant,actor).orElse(null);
+            if (owner==null) continue;
+            var selected=devices.project(device,owner);
+            if (!selected.allowed().contains("IMPORT")) continue;
+            var lease=take(tenant,"MINUTES",actor,proof(owner,device.id(),selected.grants()));
+            if (lease!=null) return new TeamDeviceQueue.Claim("ACTIVE",
+                    new TeamDeviceQueue.Lease(lease.id(),"MINUTES",lease.lease(),Map.of("keyword",lease.keyword())),
+                    device.grants(),original.updateCheck());
+        }
+        return original;
     }
 
     @org.springframework.transaction.annotation.Transactional
     public boolean minutesReceipt(String auth,TeamDeviceResults.Receipt response) {
-        if (db.queryForList("select 1 from team_wetask_material where id=? and kind='MINUTES'",response.id()).isEmpty())
-            return false;
+        var tenants=db.queryForList("select tenant_id from team_wetask_material where id=? and kind='MINUTES'",
+                String.class,response.id());
+        if (tenants.isEmpty()) return false;
         var device=devices.authenticate(auth,true);
         if (!desktop(device)) throw denied();
-        var lease=lookup(device.owner().tenant(),"MINUTES",response.lease());
-        if (!lease.owner().equals(device.owner().actor()) || !lease.id().equals(response.id())
-                || !lease.proof().equals(device.id()+":"+device.grants().version())) throw denied();
+        var tenant=tenants.getFirst();
+        var owner=devices.context(tenant,device.owner().actor()).orElseThrow(TeamDirectory::denied);
+        var selected=devices.project(device,owner);
+        var lease=lookup(tenant,"MINUTES",response.lease());
+        if (!selected.allowed().contains("IMPORT") || !lease.owner().equals(owner.actor()) || !lease.id().equals(response.id())
+                || !lease.proof().equals(proof(owner,device.id(),selected.grants()))) throw denied();
         var node=response.result();
         String summary=null;
         if ("SUCCESS".equals(response.outcome()) && node!=null && node.size()==1 && node.path("text").isString())

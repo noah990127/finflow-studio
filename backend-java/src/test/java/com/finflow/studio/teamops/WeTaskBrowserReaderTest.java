@@ -61,7 +61,11 @@ class WeTaskBrowserReaderTest {
     }
 
     private TeamDevices.Device device(String id,int version) {
-        return new TeamDevices.Device(id,new TeamDevices.Owner("org","alice",1,1),"ACTIVE","hash",
+        return device(id,version,new TeamDevices.Owner("org","alice",1,1));
+    }
+
+    private TeamDevices.Device device(String id,int version,TeamDevices.Owner owner) {
+        return new TeamDevices.Device(id,owner,"ACTIVE","hash",
                 List.of(),List.of(),Instant.now().plusSeconds(300),"EXPORT",new TeamDevices.Grants(false,false,true,version),
                 new TeamDeviceCheck(false,null,null));
     }
@@ -133,6 +137,36 @@ class WeTaskBrowserReaderTest {
                     .isInstanceOf(AccessDeniedException.class);
         }
         verifyNoInteractions(worker);
+    }
+
+    @Test void physicalChannelIsSharedButProofRequiresTheExactLiveTeamAndMembershipVersion() {
+        var account=new TeamDevices.Owner("personal","alice",0,1);
+        var one=new TeamDevices.Owner("org","alice",1,1);
+        var two=new TeamDevices.Owner("other","alice",1,1);
+        var changed=new TeamDevices.Owner("org","alice",2,1);
+        var physical=device("desktop",1,account);
+        when(devices.browserDevice("alice",null)).thenReturn(Optional.of(physical));
+        for (var owner:List.of(one,two,changed))
+            when(devices.project(physical,owner)).thenReturn(device("desktop",1,owner));
+        when(devices.context("org","alice")).thenReturn(Optional.of(one));
+        when(devices.context("other","alice")).thenReturn(Optional.of(two));
+        try(var ignored=ActorContext.bind("alice")) {
+            var request=Map.of("owner","alice","tenant","personal","device","desktop","url",PAGE,"sessions",List.of());
+            when(worker.browser("crew/read",request)).thenReturn(Map.of("device","desktop","tenant","personal",
+                    "session","","url",PAGE,"text","summary"));
+            var queued=reader.pin(new CrewDesktop.Consent("org",PAGE,List.of("BROWSER"),true,"desktop",1L));
+            reader.requireDevice(queued);
+            var page=reader.readWithProof("org",PAGE,()->{});
+            reader.requireProof("org",PAGE,page.proof());
+            assertThatThrownBy(()->reader.requireProof("other",PAGE,page.proof())).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reader.requireProof("personal",PAGE,page.proof())).isInstanceOf(AccessDeniedException.class);
+            when(devices.context("org","alice")).thenReturn(Optional.of(changed));
+            assertThatThrownBy(()->reader.requireDevice(queued)).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reader.requireProof("org",PAGE,page.proof())).isInstanceOf(AccessDeniedException.class);
+            when(devices.context("org","alice")).thenReturn(Optional.empty());
+            assertThatThrownBy(()->reader.readWithProof("org",PAGE,()->{})).isInstanceOf(AccessDeniedException.class);
+            verify(worker,times(1)).browser("crew/read",request);
+        }
     }
 
     @Test void onlyCurrentOwnersLiveSessionsOnExactOriginCanBeReused() {

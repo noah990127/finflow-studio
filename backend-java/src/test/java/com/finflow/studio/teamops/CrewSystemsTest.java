@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static com.finflow.studio.teamops.TeamDevices.hash;
 import static com.finflow.studio.teamops.TeamDevices.uuid;
@@ -228,12 +229,49 @@ class CrewSystemsTest extends TeamDatabaseTest {
         assertThatThrownBy(()->api.list(ORG)).isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test void sameComputerChecksEachWeTaskMappingIndependently(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp)
+            throws Exception {
+        var file=tmp.resolve("policy.json");
+        var north=uuid();
+        var south=uuid();
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of("tenants",Map.of(
+                ORG,Map.of("wetaskToken",north,"people",Map.of("host",Map.of("employeeId","north7"))),
+                "south",Map.of("wetaskToken",south,"people",Map.of("host",Map.of("employeeId","south9")))))));
+        var accounts=new WeTaskAccounts(devices,new EnterprisePolicy(file.toString(),json),db);
+        var device=desktop.deviceId();
+        for (String tenant:List.of(ORG,"south"))
+            assertThat(accounts.checkAccount(tenant,device,Map.of()).state()).isEqualTo("CHECKING");
+        var a=accounts.claim(ORG,"Bearer "+north);
+        var b=accounts.claim("south","Bearer "+south);
+        assertThat(a.employeeId()).isEqualTo("north7");
+        assertThat(b.employeeId()).isEqualTo("south9");
+        var result=new WeTaskAccounts.Receipt(a.leaseId(),"CONNECTED",a.employeeId());
+        assertThatThrownBy(()->accounts.receipt("south","Bearer "+south,result)).isInstanceOf(AccessDeniedException.class);
+        accounts.receipt(ORG,"Bearer "+north,result);
+        db.update("update team_member set version=version+1 where username='host' and tenant_id='south'");
+        assertThatThrownBy(()->accounts.receipt("south","Bearer "+south,
+                new WeTaskAccounts.Receipt(b.leaseId(),"CONNECTED",b.employeeId()))).isInstanceOf(AccessDeniedException.class);
+        assertThat(accounts.checkAccount("south",device,Map.of()).state()).isEqualTo("CHECKING");
+        var again=accounts.claim("south","Bearer "+south);
+        assertThat(again.leaseId()).isNotEqualTo(b.leaseId());
+        accounts.receipt("south","Bearer "+south,new WeTaskAccounts.Receipt(again.leaseId(),"CONNECTED","north7"));
+        assertThat(accounts.checkAccount("south",device,Map.of()).state()).isEqualTo("MISMATCH");
+        assertThat(accounts.checkAccount(ORG,device,Map.of()).state()).isEqualTo("CONNECTED");
+        assertThat(accounts.checkAccount(TeamDevices.PERSONAL,device,Map.of()).state()).isEqualTo("DISABLED");
+    }
+
     @Test void noFallbackNoOtherTenantNoOtherEmployeeEvenForKnownIds() {
         var initial=addSite();
         var id=initial.systems().getFirst().id();
         assertThat(api.list("south").systems()).isEmpty();
-        assertThatThrownBy(()->api.save("south",web(api.list("south").revision(),URL,WEB,null)))
+        assertThatThrownBy(()->api.save("south",web(initial.revision(),URL,WEB,null)))
                 .isInstanceOf(IllegalStateException.class);
+        var south=api.save("south",web(api.list("south").revision(),URL,WEB,null));
+        assertThat(south.systems().getFirst().id()).isNotEqualTo(id);
+        assertThat(api.list(TeamDevices.PERSONAL).systems()).isEmpty();
+        db.update("update team_member set enabled=false where tenant_id='south' and username='host'");
+        assertThatThrownBy(()->api.list("south")).isInstanceOf(AccessDeniedException.class);
+        assertThat(api.list(ORG).systems().getFirst().active()).isTrue();
         db.update("insert into user_account(username,password_hash,role,created_at) values('second','unused','USER',current_timestamp)");
         member(ORG,"second");
         try (var other=ActorContext.bind("second")) {

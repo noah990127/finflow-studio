@@ -31,6 +31,14 @@ let version = 0
 let checking = false
 let timer: ReturnType<typeof setTimeout>
 
+defineExpose({
+  openDesktop() {
+    if (!space.value?.ready) return false
+    void space.value.openDesktop()
+    return true
+  },
+})
+
 function selectOrganizationAction(command: string | { action: 'organization' }) {
   if (typeof command !== 'string') space.value?.openOrganization()
   else if (command) select(command)

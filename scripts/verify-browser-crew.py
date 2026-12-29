@@ -593,7 +593,7 @@ async def interactive(base,desktop,browsers,upload_mib):
 
 async def verify(base,upload_mib):
     browsers=Browsers()
-    desktop=dict(owner="employee",device="desktop",tenant="team")
+    desktop=dict(owner="employee",device="desktop",tenant="personal")
     static, signed, jump, locked = [base + x for x in ("/static","/signed","/jump","/locked")]
     os.environ["BROWSER_SITES_JSON"]=json.dumps({
         "vue":{"url":base+"/work#/vue","crewSubmitPath":"/api/weekly/save"},

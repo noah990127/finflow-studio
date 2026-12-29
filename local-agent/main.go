@@ -404,7 +404,7 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	}
 	if !opts.interactive {
 		d.showOwner()
-		fmt.Println("请确认账号和组织均属于本人，并在网页核对指纹后授权。信息不符请停止并撤销设备。")
+		fmt.Println("请确认工作台账号属于本人，并在网页核对指纹后授权。信息不符请停止并撤销设备。")
 		fmt.Println("确认无误后运行 local-agent run 即同意连接。")
 	}
 	return nil

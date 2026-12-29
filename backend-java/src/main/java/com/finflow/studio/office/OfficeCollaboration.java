@@ -84,7 +84,7 @@ public class OfficeCollaboration {
         return """
             select r.id as source_id,r.created_at as occurred from office_live r
             join office_live_member me on me.room_id=r.id and me.username=:actor
-            where r.owner_id<>:actor and r.tenant_id=:tenant and r.state='ACTIVE' and
+            where r.owner_id<>:actor and r.tenant_id in (:tenant) and r.state='ACTIVE' and
             """+VALID;
     }
 

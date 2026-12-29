@@ -66,7 +66,7 @@ public class AgentDeliveries {
                      and (e.state in ('LEASED','UNCERTAIN') or (e.state='QUEUED' and e.deadline>current_timestamp)))
              or exists (select 1 from team_wetask_personal_action p where p.id=a.job_id and p.tenant_id=a.tenant_id
                         and p.actor=a.username and a.source='TODOS' and p.state in ('QUEUED','LEASED','UNCERTAIN','VERIFYING'))
-             or exists (select 1 from team_device_job j where j.id=a.job_id and j.kind='SEND' and a.source='SEND_WELINK'
+             or exists (select 1 from team_device_job j where j.id=a.job_id and j.work_scope=a.tenant_id and j.kind='SEND' and a.source='SEND_WELINK'
                         and (j.state in ('RUNNING','UNCERTAIN') or (j.state='QUEUED' and j.expires_at>current_timestamp))))
             """;
 
@@ -119,7 +119,7 @@ public class AgentDeliveries {
                     and e.username=a.username and e.operation=a.operation and a.source in ('ISSUES','PROJECTS','SEND_MAIL')
                 left join team_wetask_personal_action p on p.id=a.job_id and p.tenant_id=a.tenant_id
                     and p.actor=a.username and a.source='TODOS'
-                left join team_device_job j on j.id=a.job_id and j.kind='SEND' and a.source='SEND_WELINK'
+                left join team_device_job j on j.id=a.job_id and j.work_scope=a.tenant_id and j.kind='SEND' and a.source='SEND_WELINK'
                 where a.username=? and a.created_at>?
                 """;
         var now=Instant.now();

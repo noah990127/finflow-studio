@@ -133,7 +133,7 @@ def enroll_export(agent, work, cert, origin, code, directory):
 def connect(agent, work, cert, origin, code, actor):
     result = enroll_export(agent, work, cert, origin, code, "state")
     result.check_returncode()
-    assert TEAM in result.stdout and actor in result.stdout
+    assert actor in result.stdout and "设备指纹" in result.stdout
     assert enroll_export(agent, work, cert, origin, code, "second-device").returncode != 0
     return re.search(r"[0-9A-F]{12}", result.stdout).group()
 
@@ -181,7 +181,7 @@ def pair(page, drawer, member, devices, agent, work, cert, origin):
     expect(button(drawer, "发送消息")).to_have_count(0)
     expect(drawer).to_contain_text("离线")
     web["fits"](page)
-    print("PASS one-time code via stdin, matching team, owner and fingerprint, owner-only approval", flush=True)
+    print("PASS one-time code via stdin, matching account and fingerprint, owner-only approval", flush=True)
     return device
 
 

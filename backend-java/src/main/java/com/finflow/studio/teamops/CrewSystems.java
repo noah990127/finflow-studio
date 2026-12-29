@@ -103,7 +103,7 @@ public class CrewSystems {
     private State read(String tenant,boolean includeSkills) {
         actor(); // Never accept the fallback account, including with a valid membership.
         var owner=devices.panelOwner(tenant);
-        var device=devices.browserDevice(owner.actor(),null).filter(d->d.owner().equals(owner)).orElse(null);
+        var device=devices.browserDevice(owner.actor(),null).map(d->devices.project(d,owner)).orElse(null);
         var stored=db.query("select generation,systems_json from "+catalog(owner)+" where tenant_id=? and username=?",
                 (r,i)->new Stored(r.getLong(1),List.of(json.readValue(r.getString(2),Approval[].class))),
                 tenant,owner.actor()).stream().findFirst().orElse(new Stored(0,List.of()));
@@ -173,9 +173,9 @@ public class CrewSystems {
         if (db.queryForList("select username from user_account where username=? for update",actor).isEmpty()) throw denied();
         // Revocation/expiry can change the device independently of a user-account update.
         db.queryForList("""
-                select id from team_device where username=? and tenant_id is not distinct from ? and browser_enabled=true
+                select id from team_device where username=? and browser_enabled=true
                 and state='ACTIVE' order by id for update
-                """,actor,storageTenant(tenant));
+                """,actor);
         var state=read(tenant,true);
         state.verify(revision);
         return state;

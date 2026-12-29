@@ -81,7 +81,7 @@ async function change(test = false) {
       <button v-if="state && (state.supported || state.enabled)" type="button" class="tf-btn" :disabled="busy"
               @click="change()">{{ state.enabled ? '关闭桌面提醒' : '开启桌面提醒' }}</button>
     </header>
-    <p>关掉网页后也能收到个人起草、AI 成果、评审、共编邀请和本组织待办提醒。锁屏时也可能显示，通知只提示返回工作台。</p>
+    <p>关掉网页后也能收到个人起草、AI 成果、评审、共编邀请和本人各组织的待办提醒。锁屏时也可能显示，通知只提示返回工作台。</p>
     <p v-if="state && !state.supported" class="ux-caption">还未收到新版助手连接。请更新并启动这台电脑上的标准助手，等待约半分钟。</p>
     <template v-if="state?.enabled">
       <div class="actions">

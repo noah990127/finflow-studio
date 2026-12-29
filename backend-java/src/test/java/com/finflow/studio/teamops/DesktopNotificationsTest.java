@@ -178,8 +178,37 @@ class DesktopNotificationsTest extends TeamDatabaseTest {
         expireLease(third);
         assertThat(push.poll(desktop.auth).notice()).isNull();
         assign(employee);
-        db.update("update team_member set version=version+1 where tenant_id=? and username=?",tenant,employee);
-        assertThatThrownBy(()->push.poll(desktop.auth)).isInstanceOf(SecurityException.class);
+        db.update("update team_member set version=version+1,enabled=false where tenant_id=? and username=?",tenant,employee);
+        assertThat(push.poll(desktop.auth).notice()).isNull();
+        run(employee,false,"SUCCEEDED",0);
+        assertThat(push.poll(desktop.auth).notice().kind()).isEqualTo("DRAFT");
+    }
+
+    @Test void oneDesktopReceivesOtherTeamsAndRechecksMembershipBeforeRetry() {
+        var first=tenant;
+        var firstProject=project;
+        tenant=org.create(new CreateTenant("新团队",uuid(),true)).id();
+        org.member(tenant,new EditMember(employee,"同事","MEMBER","","技术",List.of(),"",true,List.of(),0,uuid(),true));
+        project=org.project(tenant,new EditProject("","实验","","default","目标","ACTIVE",List.of(employee),
+                null,null,List.of(),0,0,uuid(),true)).id();
+        enable(desktop,employee);
+        assign(employee);
+        var notice=push.poll(desktop.auth).notice();
+        assertThat(notice.kind()).isEqualTo("TEAM");
+        expireLease(notice);
+        db.update("update team_member set version=version+1,enabled=false where tenant_id=? and username=?",tenant,employee);
+        assertThat(push.poll(desktop.auth).notice()).isNull();
+        try (var ignored=ActorContext.bind(employee)) {
+            assertThatThrownBy(()->push.settings(tenant,desktop.id)).isInstanceOf(AccessDeniedException.class);
+            assertThat(push.settings(first,desktop.id).enabled()).isTrue();
+            assertThat(push.settings(PERSONAL,desktop.id).enabled()).isTrue();
+        }
+        tenant=first;
+        project=firstProject;
+        assign(employee);
+        var next=push.poll(desktop.auth).notice();
+        assertThat(next.kind()).isEqualTo("TEAM");
+        assertThat(next.id()).isNotEqualTo(notice.id());
     }
 
     private void expireLease(DesktopNotifications.Notice notice) {
@@ -197,6 +226,32 @@ class DesktopNotificationsTest extends TeamDatabaseTest {
                     """,id,session,actor,uuid(),uuid(),state,daily,time(Instant.now().minusSeconds(86400L*days)));
             return id;
         }
+    }
+
+    @Test void employeeHashFromOneWorkspaceCannotQualifyAnotherWorkspacesAlert(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        var other=org.create(new CreateTenant("其他工作组",uuid(),true)).id();
+        org.member(other,new EditMember(employee,"同事","MEMBER","","技术",List.of(),"",true,List.of(),0,uuid(),true));
+        var file=tmp.resolve("policy.json");
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of("tenants",Map.of(
+                tenant,Map.of("wetaskToken",uuid(),"wetaskWorkspace",true,"people",Map.of(employee,Map.of("employeeId","north7"))),
+                other,Map.of("wetaskToken",uuid(),"wetaskWorkspace",true,"people",Map.of(employee,Map.of("employeeId","south9")))))));
+        var identity=new WeTaskInbox(new EnterprisePolicy(file.toString(),json),db,null,null);
+        var service=new DesktopNotifications(db,devices,notices,identity);
+        enable(desktop,employee);
+        var id=run(employee,null,"SUCCEEDED",0);
+        db.update("""
+                insert into assistant_crew_wetask_session(session_id,project_id,owner_id,tenant_id,employee_hash,project_key,external_id)
+                select s.id,s.project_id,r.owner_id,?,?,'project','ticket' from assistant_crew_run r
+                  join assistant_session s on s.id=r.session_id where r.id=?
+                """,other,hash("north7"),id);
+        assertThat(service.poll(desktop.auth).notice()).isNull();
+        db.update("update assistant_crew_wetask_session set employee_hash=? where owner_id=?",hash("south9"),employee);
+        var alert=service.poll(desktop.auth).notice();
+        assertThat(alert.kind()).isEqualTo("AI");
+        expireLease(alert);
+        db.update("update team_member set enabled=false where tenant_id=? and username=?",other,employee);
+        assertThat(service.poll(desktop.auth).notice()).isNull();
     }
 
     @Test void closedBrowserStillReceivesUnseenResultsAndExpiryIsEnforced() {

@@ -15,15 +15,17 @@ const props = defineProps<{
   device: DesktopDevice; jobs: DesktopJob[]; directory?: Directory; now: number
   projectId?: string; bindings: MeetingBinding[]
   queue: (deviceId: string, command: object) => Promise<boolean>
-  bind: (deviceId: string, command: object) => Promise<boolean>
+  bind: (deviceId: string, command: ReturnType<typeof bindingCommand>) => Promise<boolean>
 }>()
 const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const date = ref(toLocal(new Date().toISOString()).slice(0, 10))
 const projects = computed(() => props.directory ? importProjects(props.directory) : [])
-const pinned = computed(() => projects.value.find(p => p.id === props.projectId))
+const bindingProject = ref('')
+const projectScope = computed(() => props.projectId || bindingProject.value || undefined)
+const pinned = computed(() => projects.value.find(p => p.id === projectScope.value))
 const list = computed(() => props.jobs.find(job => job.date === date.value && usableList(job, props.device, props.now)))
 const rows = computed(() => list.value?.meetings.map(source => ({
-  source, ...meetingOptions(source, props.device.id, projects.value, props.bindings, props.projectId),
+  source, ...meetingOptions(source, props.device.id, projects.value, props.bindings, projectScope.value),
 })) ?? [])
 const nextRecap = computed(() => upcomingRecap(rows.value, props.device, props.now))
 const fetching = computed(() => props.jobs.some(job => job.deviceId === props.device.id && job.kind === 'LIST'
@@ -77,7 +79,7 @@ async function capture() {
   if (!props.directory || !choice.value || !reviewed.value) return
   try {
     const command = importCommand(props.device, props.jobs, props.directory, choice.value.listJobId,
-      choice.value.source.id, props.projectId ?? project.value, consent.value, allowModel.value,
+      choice.value.source.id, projectScope.value ?? project.value, consent.value, allowModel.value,
       props.bindings, choice.value.source.bindingId ?? '')
     if (await props.queue(props.device.id, command)) viewList(date.value)
   } catch (e) { error.value = message(e) }
@@ -161,6 +163,12 @@ async function confirmSend() {
         <h3 class="ux-section-title">WeLink 会议</h3>
         <button v-if="!projectId && canUse(device, 'SEND')" class="tf-link" @click="composing = true"><Send :size="15"/>发送消息</button>
       </div>
+      <label v-if="!projectId && list?.meetings.length && projects.length" class="tf-field">绑定会议到项目
+        <select v-model="bindingProject" @change="error = ''">
+          <option value="">暂不绑定，仅查看或导入</option>
+          <option v-for="item in projects" :key="item.id" :value="item.id">{{ item.name }}</option>
+        </select>
+      </label>
       <p v-if="pinned">绑定到「<strong>{{ pinned.name }}</strong>」。单次绑定优先于周期绑定。<template v-if="device.meetingSource === 'CLI'">绑定整个周期后，可展开「会后自动处理」授权导入转写。</template><template v-else>每场会议的转写都需你另行确认后才会导入。</template></p>
       <div class="tf-row list-query">
         <label class="tf-field"><span>会议日期</span>

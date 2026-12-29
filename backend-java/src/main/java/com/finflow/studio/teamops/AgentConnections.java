@@ -523,7 +523,7 @@ public class AgentConnections {
                     """,String.class,s.receipt(),actor,tenant,policy.employeeId(tenant,actor));
             case "SEND_WELINK" -> db.queryForObject("""
                     select j.state from team_device_job j join team_device d on d.id=j.device_id
-                    where j.id=? and d.username=? and d.tenant_id=?
+                    where j.id=? and d.username=? and j.work_scope=?
                     """,String.class,s.receipt(),actor,tenant);
             default -> exchange.result(tenant,actor,s.plan().action().equals("SEND_MAIL")?"outlook":"wetask",s.receipt()).state();
         };

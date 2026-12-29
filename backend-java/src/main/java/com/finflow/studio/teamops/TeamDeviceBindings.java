@@ -85,10 +85,13 @@ class TeamDeviceBindings {
         this.events=events;
     }
     Item selected(Device device,String listJobId,String meetingId) {
-        var list=db.queryForList("""
-                select listing from team_device_job where id=? and device_id=? and kind='LIST'
-                and state='SUCCEEDED' and expires_at>?
-                """,String.class,blank(listJobId),device.id(),time(Instant.now()));
+        var list=db.query("""
+                select listing,member_version from team_device_job where id=? and device_id=? and kind='LIST'
+                and state='SUCCEEDED' and expires_at>? and work_scope=?
+                """,(row,i)->{
+                    if (row.getInt("member_version")!=device.owner().member()) throw TeamDirectory.denied();
+                    return row.getString("listing");
+                },blank(listJobId),device.id(),time(Instant.now()),device.owner().tenant());
         if (list.isEmpty()) throw new IllegalStateException("会议列表已失效，请重新查询");
         return Arrays.stream(json.readValue(list.getFirst(),Item[].class))
                 .filter(m->m.id().equals(meetingId)).findFirst()
@@ -97,28 +100,28 @@ class TeamDeviceBindings {
 
     // One indexed read for the whole panel, or at most two rows when a job is authorized.
     Index index(Owner user,TeamDirectory.Scope scope,String device,Item item) {
-        var args=new ArrayList<Object>(List.of(user.tenant(),user.actor(),user.member(),user.session(),time(Instant.now())));
+        var args=new ArrayList<Object>(List.of(user.tenant(),user.actor(),user.session(),time(Instant.now())));
         String filter="";
         if (item!=null) {
-            filter=" and b.device_id=? and b.source_hash in (?,?)";
+            filter=" and b.device_id=? and b.match_hash in (?,?)";
             args.addAll(List.of(device,occurrence(item),series(item)));
         }
         var entries=new LinkedHashMap<Key,Link>();
         db.query("""
                 select b.*,p.status,d.meeting_source,j.state as last_state,j.meeting_id,j.assigned,
                        j.created_at as job_at,j.auto_result,j.auto_review,j.auto_pending,j.auto_held_at from team_device_binding b
-                join team_device d on d.tenant_id=b.tenant_id and d.id=b.device_id
+                join team_device d on d.id=b.device_id and (d.tenant_id is null or d.tenant_id=b.tenant_id)
                 join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
-                left join team_device_job j on j.id=b.last_job and j.device_id=b.device_id and j.series_binding=b.id
-                where d.tenant_id=? and d.username=? and d.member_version=? and d.session_version=?
+                left join team_device_job j on j.id=b.last_job and j.device_id=b.device_id and j.series_binding=b.id and j.work_scope=b.tenant_id
+                where b.tenant_id=? and d.username=? and d.session_version=?
                 and d.state='ACTIVE' and d.expires_at>?
                 """+filter+" order by b.created_at desc,b.id",r->{
             var b=new Binding(r.getString("id"),r.getString("device_id"),r.getString("project_id"),
                     r.getString("unit_id"),r.getString("binding_scope"),r.getString("title"),
                     r.getTimestamp("held_at").toInstant(),r.getTimestamp("created_at").toInstant(),
                     TeamSeriesAutomation.status(r,proof.enabled()));
-            boolean available="ACTIVE".equals(r.getString("status")) && scope.manages(b.unitId(),b.projectId());
-            entries.put(new Key(b.deviceId(),r.getString("source_hash")),new Link(b,available));
+            boolean available=user.member()==r.getInt("member_version") && "ACTIVE".equals(r.getString("status")) && scope.manages(b.unitId(),b.projectId());
+            entries.put(new Key(b.deviceId(),r.getString("match_hash")),new Link(b,available));
         },args.toArray());
         return new Index(entries);
     }
@@ -154,8 +157,9 @@ class TeamDeviceBindings {
         var id=uuid();
         db.update("""
                 insert into team_device_binding(id,tenant_id,device_id,binding_scope,source_hash,
-                  project_id,unit_id,title,held_at,created_at) values (?,?,?,?,?,?,?,?,?,?)
-                """,id,tenant,deviceId,request.scope(),key.hash(),project,unit,item.title(),time(item.heldAt()),time(Instant.now()));
+                  project_id,unit_id,title,held_at,created_at,match_hash,member_version) values (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,id,tenant,deviceId,request.scope(),hash(tenant+"\n"+key.hash()),project,unit,
+                item.title(),time(item.heldAt()),time(Instant.now()),key.hash(),owner.member());
         events.emit(tenant,request.requestId(),"device",id,"MEETING_BOUND",
                 Map.of("device",deviceId,"scope",request.scope()),List.of());
         return id;
@@ -167,6 +171,7 @@ class TeamDeviceBindings {
         var prior=events.begin(tenant,request.requestId(),new Delete(deviceId,id));
         if (!devices.owned(devices.owner(tenant),deviceId).active()) throw TeamDirectory.denied();
         if (prior!=null) return;
+        if (index(devices.owner(tenant),directory.scope(tenant),deviceId,null).binding(id)==null) throw TeamDirectory.denied();
         if (db.update("delete from team_device_binding where tenant_id=? and device_id=? and id=?",tenant,deviceId,id)!=1)
             throw TeamDirectory.denied();
         TeamSeriesAutomation.cancel(db,id);

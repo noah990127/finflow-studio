@@ -11,6 +11,7 @@ import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigu
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 import CrewGoalSources from './CrewGoalSources.vue'
+import { personalDesktop } from '../teamops/desktopScopes'
 import CrewBrowserPermission from './CrewBrowserPermission.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
 import CanvasAction from './CanvasAction.vue'
@@ -116,7 +117,9 @@ function insertTaskPassages(next:string) {
     taskBox.value?.setSelectionRange(start,next.length)
   })
 }
+const workTenant = computed(() => props.target?.tenantId ?? props.wetask?.tenantId ?? report.value?.tenantId ?? props.initialTenant)
 const prepared = computed(() => {
+  if (working.value && browser.value && browser.value.tenantId !== (workTenant.value ?? personalDesktop)) return
   if (stale.value || reviewQuotes.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
     connections: connections.value, wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
@@ -451,9 +454,9 @@ function append() {
           <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
           <CrewGoalSources v-if="working" v-model="connections" :members="members" :goal="task" :disabled="posting || readOnly || stale"
-            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? initialTenant ?? report?.tenantId"/>
+            :tenant-id="workTenant"/>
           <CrewBrowserPermission v-if="connections === undefined && (working || !toolsPicked)" v-model="browser" @busy="checkingSystems = $event"
-            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? initialTenant ?? report?.tenantId" :disabled="posting || readOnly || stale"
+            :tenant-id="workTenant" :disabled="posting || readOnly || stale"
             :suggested="suggestBrowser" :suggested-page="suggestedBrowserPage(task)"/>
           <CrewWorkOptions v-if="working" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
             v-model:sources="sources" v-model:auto-submit="autoSubmit"

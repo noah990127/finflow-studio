@@ -149,7 +149,7 @@ func (s store) manage(ctx context.Context, op string) error {
 		if !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("请在终端中确认配对")
 		}
-		fmt.Println("请核对网页上的组织、账号、设备指纹和权限。")
+		fmt.Println("请核对网页上的账号、设备指纹和权限。")
 		fmt.Println("同意后将安装到个人目录，登录电脑时自动在后台连接。可在助手设置中暂停或关闭自启。")
 		if updateStamp != "" {
 			fmt.Println("企业助手将在任务空闲时自动安装同一签名公钥、同一版型的更新。")

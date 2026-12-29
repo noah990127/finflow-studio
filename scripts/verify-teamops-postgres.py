@@ -28,6 +28,8 @@ def main():
                            help="Verify workbench queries, delivery receipts, meetings, account isolation and leases")
     selection.add_argument("--assistant", action="store_true",
                            help="Verify employee enrollment, meeting tools, identity isolation and assistant queries")
+    selection.add_argument("--desktop", action="store_true",
+                           help="Verify account pairing, multi-organization jobs, meeting rules and delegated work")
     selection.add_argument("--native", action="store_true",
                            help="Verify Office coediting, personal computer pairing and the paired desktop inbox")
     args = parser.parse_args()
@@ -76,6 +78,10 @@ def main():
                          "TeamSeriesDirectivesTest,WeTaskAutoDispatcherTest,TeamDraftDispatcherTest,"
                          "EnterpriseDeliveryTest,EnterpriseAgendaTest,AssistantCanvasTest,TeamImpactTest,"
                          "TeamInboxTest,TeamCrewTasksTest,KnowledgeParseLeaseTest," + native)
+            if args.desktop:
+                tests = ("PersonalDevicesTest,TeamDevicesTest,TeamDeviceSocketTest,TeamAgentBindingTest,"
+                         "AgentConnectionsTest,TeamAgentMeetingsTest,EnterpriseAgendaTest,DesktopNotificationsTest,"
+                         "CrewDesktopTest,CrewSystemsTest,WeTaskAutoDispatcherTest,WeTaskBrowserReaderTest")
             if args.native:
                 tests = native + ",TeamInboxTest"
             if args.assistant:

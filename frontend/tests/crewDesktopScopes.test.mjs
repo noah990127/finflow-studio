@@ -11,7 +11,7 @@ import { newSystem } from '../src/domain/crewSystems.ts'
 test('private browser grants can only save websites and cannot follow the same employee into a team', async t => {
   const server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, plugins: [vue()],
-    server: { middlewareMode: true, watch: null, hmr: false }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
   })
   t.after(() => server.close())
   async function mount(name, props) {
@@ -39,7 +39,7 @@ test('private browser grants can only save websites and cannot follow the same e
   t.mock.method(globalThis, 'fetch', async (path, init) => {
     requests.push(path)
     if (path === '/api/teamops/tenants') return Response.json(teams)
-    if (path === '/api/teamops/personal/devices/available') return Response.json({ available: true, paired: true })
+    if (path === '/api/teamops/acme/devices/summary') return Response.json([device])
     if (path === '/api/browser/agent-tasks/desktop') return Response.json(browser)
     if (path === '/api/teamops/personal/devices/summary') return Response.json([device])
     if (path === privatePath + '/save') {
@@ -87,14 +87,20 @@ test('private browser grants can only save websites and cannot follow the same e
   requests.length = 0
   props.tenantId = 'acme'
   await setImmediate()
-  assert.equal(panel.device.value, undefined)
+  assert.equal(panel.device.value.tenantId, 'acme')
   assert.equal(panel.selection.value, undefined)
+  assert.equal(panel.library.value.revision, revision)
+  assert.ok(requests.includes('/api/teamops/acme/devices/summary'))
+  assert.ok(!requests.includes('/api/teamops/personal/devices/summary'))
   assert.ok(requests.includes('/api/teamops/acme/crew-systems'))
   assert.ok(!requests.includes(privatePath))
+  panel.manual.value = { tools: ['BROWSER', 'BROWSER_FORM'], browserUrl: page }
+  assert.equal(panel.selection.value.tenantId, 'acme')
   teams.length = 0
   requests.length = 0
   await panel.check()
   assert.ok(!requests.some(path => path.endsWith('/crew-systems')))
+  assert.equal(panel.selection.value, undefined)
   assert.equal(panel.library.value, undefined)
   props.tenantId = undefined
   browser.online = false

@@ -55,24 +55,33 @@ class AgentDesktopNotes {
     @Transactional
     public TeamDeviceQueue.Claim claim(String auth,TeamDeviceQueue.Claim original) {
         var d=devices.authenticate(auth,true);
-        if (!eligible(d)) return original;
+        if (!d.active() || d.grants()==null || !d.grants().meetings()) return original;
         String lease=uuid();
         var found=db.query("""
-                select id,payload from team_agent_exchange where provider='desktop' and tenant_id=? and username=?
-                  and identity_hash=? and state='QUEUED' and deadline>current_timestamp
-                  order by created_at,id limit 1 for update skip locked
-                """,(r,n)->new TeamDeviceQueue.Lease(r.getString(1),"MINUTES",lease,Map.of("keyword",r.getString(2))),
-                d.owner().tenant(),d.owner().actor(),stamp(d));
-        if (found.isEmpty()) return original;
-        var job=found.getFirst();
+                select id,payload,tenant_id,identity_hash from team_agent_exchange
+                where provider='desktop' and username=? and state='QUEUED' and deadline>current_timestamp
+                order by created_at,id limit 64 for update skip locked
+                """,(r,n)->{
+                    var owner=devices.context(r.getString("tenant_id"),d.owner().actor());
+                    if (owner.isEmpty()) return null;
+                    var scoped=devices.project(d,owner.get());
+                    return eligible(scoped) && r.getString("identity_hash").equals(stamp(scoped)) ?
+                            new TeamDeviceQueue.Lease(r.getString(1),"MINUTES",lease,Map.of("keyword",r.getString(2))) : null;
+                },d.owner().actor());
+        var job=found.stream().filter(Objects::nonNull).findFirst().orElse(null);
+        if (job==null) return original;
         db.update("update team_agent_exchange set state='LEASED',lease=?,payload='' where id=?",lease,job.id());
         return new TeamDeviceQueue.Claim("ACTIVE",job,d.grants(),original.updateCheck());
     }
 
     @Transactional
     public boolean accept(String auth,TeamDeviceResults.Receipt receipt) {
-        if (db.queryForList("select 1 from team_agent_exchange where provider='desktop' and id=?",receipt.id()).isEmpty()) return false;
-        var d=devices.authenticate(auth,true);
+        var context=db.queryForList("select tenant_id from team_agent_exchange where provider='desktop' and id=?",
+                String.class,receipt.id());
+        if (context.isEmpty()) return false;
+        var physical=devices.authenticate(auth,true);
+        var owner=devices.context(context.getFirst(),physical.owner().actor()).orElseThrow(TeamDirectory::denied);
+        var d=devices.project(physical,owner);
         var node=receipt.result();
         String text="";
         if ("SUCCESS".equals(receipt.outcome()) && node!=null && node.size()==1 && node.path("text").isString()) {

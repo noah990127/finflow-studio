@@ -33,7 +33,7 @@ func confirmDesktop(d *device) bool {
 	if !discoverable(d) {
 		return false
 	}
-	message := fmt.Sprintf("工作台  %s\n组织  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的账号和指纹。是否允许这台电脑连接工作台，登录 Windows 时自动启动并在空闲时更新？\n\n请在网页上选择权限并确认连接。", d.Server, d.TenantName, d.Actor, d.fingerprint())
+	message := fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的账号和指纹。是否允许这台电脑连接工作台，登录 Windows 时自动启动并在空闲时更新？\n\n配对后个人和团队工作台共用这台电脑。请在网页上选择权限并确认连接。", d.Server, d.Actor, d.fingerprint())
 	return desktopConsent(message)
 }
 

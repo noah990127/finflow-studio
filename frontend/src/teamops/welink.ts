@@ -98,10 +98,10 @@ export function verifyPairing(code: Pairing, requested: MeetingSourceMode) {
 }
 
 // This browser preference is only a hint. Never persist a code, credential, device name or account.
-export async function desktopPreferenceKey(tenant: string, actor: string) {
-  if (!tenant || !actor) return ''
+export async function desktopPreferenceKey(actor: string, legacyTenant?: string) {
+  if (!actor) return ''
   try {
-    const encoded = new TextEncoder().encode(JSON.stringify([tenant, actor]))
+    const encoded = new TextEncoder().encode(JSON.stringify(legacyTenant ? [legacyTenant, actor] : [actor]))
     const digest = await crypto.subtle.digest('SHA-256', encoded)
     return 'teamops:welink-device:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
   } catch { return '' } // Without secure storage the user can still select a device each time.
@@ -116,6 +116,29 @@ export function desktopChoice(device: DesktopDevice) {
 export function selectedDesktop(active: DesktopDevice[], choice: string) {
   if (!choice) return
   return active.find(d => d.state === 'ACTIVE' && desktopChoice(d) === choice)
+}
+
+// Legacy per-organization choices can be reused only when the whole account
+// has one unambiguous match. Never guess from device count or another actor's keys.
+export async function desktopPreference(actor: string, devices: DesktopDevice[], tenantIds: () => Promise<string[]>) {
+  const key = await desktopPreferenceKey(actor)
+  const empty = { key, choice: '' }
+  if (!key) return empty
+  try {
+    const current = localStorage.getItem(key)
+    if (current !== null) return { key, choice: current }
+    if (!devices.some(d => d.state === 'ACTIVE') ||
+      !Object.keys(localStorage).some(k => /^teamops:welink-device:[a-f0-9]{64}$/.test(k))) return empty
+    const keys = await Promise.all((await tenantIds()).map(id => desktopPreferenceKey(actor, id)))
+    const choices = new Set(keys.map(k => k && localStorage.getItem(k)).filter((c): c is string => !!c))
+    // A choice made in another tab while reading memberships takes precedence.
+    const latest = localStorage.getItem(key)
+    if (latest !== null) return { key, choice: latest }
+    const [choice] = choices
+    if (choices.size !== 1 || !choice || !selectedDesktop(devices, choice)) return empty
+    localStorage.setItem(key, choice)
+    return { key, choice }
+  } catch { return empty }
 }
 
 export function runtimeLabel(device: DesktopDevice) {

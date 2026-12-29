@@ -70,16 +70,37 @@ public class WeTaskBrowserReader {
         }
     }
 
-    private TeamDevices.Device device(String actor,String tenant) {
-        return devices.browserDevice(actor,null)
-                .filter(d->d.owner().tenant().equals(tenant) && d.owner().actor().equals(actor) && d.grants().browser())
-                .orElseThrow(()->new IllegalStateException("请先为本人的桌面助手授权浏览器，并核对当前工作范围"));
+    // The desktop transport is paired to an account. Authorize the business context
+    // independently on every step. Never turn a transport scope into a team membership.
+    private record Browser(TeamDevices.Device scope,String channel) {
+        String id(){ return scope.id(); }
+        TeamDevices.Owner owner(){ return scope.owner(); }
+        TeamDevices.Grants grants(){ return scope.grants(); }
     }
 
-    private static void match(TeamDevices.Device selected,CrewDesktop.Consent consent) {
+    private Browser device(String actor,String tenant) {
+        var physical=devices.browserDevice(actor,null)
+                .filter(d->d.owner().actor().equals(actor) && d.grants().browser())
+                .orElseThrow(()->new IllegalStateException("请先为本人的桌面助手授权浏览器，并核对当前工作范围"));
+        if (physical.owner().tenant().equals(tenant)) return new Browser(physical,tenant);
+        if (!TeamDevices.personal(physical.owner().tenant())) throw new IllegalStateException("请核对当前工作范围");
+        var business=devices.context(tenant,actor).orElseThrow(TeamDirectory::denied);
+        return new Browser(devices.project(physical,business),physical.owner().tenant());
+    }
+
+    private static void match(Browser selected,CrewDesktop.Consent consent) {
         if (consent==null || !selected.id().equals(consent.deviceId()) || consent.grantVersion()==null
-                || selected.grants().version()!=consent.grantVersion())
+                || selected.grants().version()!=consent.grantVersion()
+                || consent.memberVersion()!=null && selected.owner().member()!=consent.memberVersion())
             throw new com.finflow.studio.auth.AccessDeniedException("桌面设备或权限已变化，请刷新并重新确认本次委派");
+    }
+
+    CrewDesktop.Consent pin(CrewDesktop.Consent consent) {
+        if (!ActorContext.isBound() || "default".equalsIgnoreCase(ActorContext.current())) throw denied();
+        var current=device(ActorContext.current(),consent.tenantId());
+        match(current,consent);
+        return new CrewDesktop.Consent(consent.tenantId(),consent.url(),consent.tools(),consent.confirmed(),
+                consent.deviceId(),consent.grantVersion(),(long)current.owner().member());
     }
 
     void requireDevice(CrewDesktop.Consent consent) {
@@ -103,8 +124,9 @@ public class WeTaskBrowserReader {
         @Override public String toString() { return "Page[redacted]"; }
     }
 
-    private static String proof(TeamDevices.Device device,String url,String session) {
+    private static String proof(Browser device,String url,String session) {
         return "browser:"+TeamDevices.hash(String.join("\n",device.owner().tenant(),device.owner().actor(),
+                Integer.toString(device.owner().member()),Integer.toString(device.owner().session()),
                 device.id(),Long.toString(device.grants().version()),url,session));
     }
 
@@ -122,12 +144,12 @@ public class WeTaskBrowserReader {
         return actWithProof(tenant,approvedUrl,"BROWSER",null,null,verifyAccess);
     }
 
-    private String verifyReply(String actor,String tenant,String url,TeamDevices.Device device,List<String> eligible,
+    private String verifyReply(String actor,String tenant,String url,Browser device,List<String> eligible,
                                Map<String,Object> answer) {
         var current=device(actor,tenant);
         if (!actor.equals(ActorContext.current()) || !current.id().equals(device.id()) ||
                 current.grants().version()!=device.grants().version() || !url.equals(answer.get("url")) ||
-                !tenant.equals(answer.get("tenant")) || !current.id().equals(answer.get("device")) ||
+                !current.owner().equals(device.owner()) || !device.channel().equals(answer.get("tenant")) || !current.id().equals(answer.get("device")) ||
                 !(answer.get("session") instanceof String sid) ||
                 (!sid.isEmpty() && (!eligible.contains(sid) || !sessions(actor,url).contains(sid)))) throw denied();
         return sid;
@@ -190,7 +212,7 @@ public class WeTaskBrowserReader {
                 if (session!=null) requireProof(tenant,url,proof(selected,url,session));
                 else {
                     var live=device(actor,tenant);
-                    if (!live.id().equals(selected.id()) || live.grants().version()!=selected.grants().version()) throw denied();
+                    if (!live.owner().equals(selected.owner()) || !live.id().equals(selected.id()) || live.grants().version()!=selected.grants().version()) throw denied();
                 }
             }
             void validateFrame(Map<String,Object> frame,Set<String> keys,int index) {
@@ -203,7 +225,7 @@ public class WeTaskBrowserReader {
             }
             @Override public Map<String,Object> exchange(int index,Map<String,Object> choice) {
                 current();
-                Map<String,Object> base=Map.of("owner",actor,"tenant",tenant,"device",selected.id(),"url",url,
+                Map<String,Object> base=Map.of("owner",actor,"tenant",selected.channel(),"device",selected.id(),"url",url,
                         "sessions",eligible,"tool",WebObjective.GOAL,"operationId",id,"stepIndex",index);
                 var prepare=new LinkedHashMap<>(base);
                 prepare.put("permissions",objective.permissions());
@@ -280,7 +302,7 @@ public class WeTaskBrowserReader {
                 progress.accept("本机网页 "+(i+1)+"/"+wire.size()+" · "+step.label());
                 verify.run();
                 if (session!=null) requireProof(tenant,url,proof(device,url,session));
-                Map<String,Object> base=Map.of("owner",actor,"tenant",tenant,"device",device.id(),"url",url,
+                Map<String,Object> base=Map.of("owner",actor,"tenant",device.channel(),"device",device.id(),"url",url,
                         "sessions",eligible,"tool",DYNAMIC,"operationId",id,"stepIndex",i);
                 var prepare=new LinkedHashMap<>(base);
                 prepare.put("steps",wire);
@@ -357,7 +379,7 @@ public class WeTaskBrowserReader {
         // Compare the actual object used to build the outgoing command, not just an earlier lookup.
         if (singleRun!=null) match(device,singleRun);
         var eligible=sessions(actor,url);
-        Map<String,Object> request=new LinkedHashMap<>(Map.of("owner",actor,"tenant",tenant,"device",device.id(),"url",url,"sessions",eligible));
+        Map<String,Object> request=new LinkedHashMap<>(Map.of("owner",actor,"tenant",device.channel(),"device",device.id(),"url",url,"sessions",eligible));
         boolean success=false;
         try {
             verifyAccess.run();
@@ -376,6 +398,7 @@ public class WeTaskBrowserReader {
                 // Only the live desktop can mint this short-lived nonce after reviewing the actual DOM.
                 request.put("nonce",nonce);
                 verifyAccess.run();
+                requireProof(tenant,url,proof(device,url,staged));
             }
             var answer=send(read?"crew/read":"crew/complete",request);
             verifyAccess.run();

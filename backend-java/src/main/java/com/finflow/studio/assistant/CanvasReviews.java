@@ -91,7 +91,7 @@ public class CanvasReviews {
     /** SQL fragment shared with the device inbox. No excerpts, files or permissions leave this query. */
     public static String desktopCandidates() {
         return "select r.id as source_id,case when r.state='ANSWERED' then r.answered_at else r.created_at end as occurred "
-                +CURRENT+PENDING+" and r.tenant_id=:tenant";
+                +CURRENT+PENDING+" and r.tenant_id in (:tenant)";
     }
 
     public record Project(String id,String name) {}

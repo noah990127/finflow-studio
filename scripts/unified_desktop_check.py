@@ -70,7 +70,7 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
     auto=runpy.run_path(str(ROOT/"scripts/verify-teamops-autostart.py"))
     web,button=auto["web"],auto["button"]
     tenant=actor.call("/api/teamops/tenants",web["helpers"]["approved"](name="设备验收"))["id"]
-    devices="/api/teamops/"+tenant+"/devices"
+    devices="/api/teamops/personal/devices"
     release=root/"release"
     with zipfile.ZipFile(args.unified_zip) as archive:
         archive.extractall(release)
@@ -153,12 +153,15 @@ def unified(root,args,env,api,actor,password,origin,cert,post,manage,eventually)
         eventually(lambda:manage()["online"])
         print("PASS single XDG entry resumed browser after login without a code",flush=True)
         if args.crew:
-            read=dict(owner="organizer",tenant=tenant,device=pending["id"],url=args.crew_url,sessions=[])
+            read=dict(owner="organizer",tenant="personal",device=pending["id"],url=args.crew_url,sessions=[])
+            # Only the Java service authorizes real team scopes. The desktop
+            # transport identifies the employee and must refuse a team identifier.
+            post("runner/crew/read",dict(read,tenant=tenant),status=403)
             post("runner/crew/read",dict(read,tenant="other"),status=403)
             post("runner/crew/read",dict(read,device="other"),status=403)
             post("runner/crew/read",dict(read,script="untrusted"),status=502)
             answer=post("runner/crew/read",read)
-            assert answer==dict(tenant=tenant,device=pending["id"],url=args.crew_url,session="",text="Welcome")
+            assert answer==dict(tenant="personal",device=pending["id"],url=args.crew_url,session="",text="Welcome")
             command=dict(read,tool="BROWSER_DOWNLOAD",operationId="weekly")
             pending=post("runner/crew/prepare",dict(command,task="Download weekly.csv"))
             assert pending["operationId"]=="weekly" and len(pending["nonce"])==43

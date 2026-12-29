@@ -118,7 +118,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
             service.receipt(tenant,auth,wrong);
             assertThatThrownBy(()->service.receipt(tenant,auth,wrong)).isInstanceOf(AccessDeniedException.class);
             assertThat(service.checkAccount(tenant,id,Map.of()).state()).isEqualTo("MISMATCH");
-            db.update("update team_wetask_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
+            db.update("update team_wetask_device_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
             service.checkAccount(tenant,id,Map.of());
             var second=service.claim(tenant,auth);
             service.receipt(tenant,auth,new WeTaskAccounts.Receipt(second.leaseId(),"CONNECTED","worker7"));
@@ -126,7 +126,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
             try (var otherActor=ActorContext.bind("default")) {
                 assertThatThrownBy(()->service.checkAccount(tenant,id,Map.of())).isInstanceOf(AccessDeniedException.class);
             }
-            db.update("update team_wetask_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
+            db.update("update team_wetask_device_account set expires_at=? where device_id=?",time(Instant.now().minusSeconds(1)),id);
             service.checkAccount(tenant,id,Map.of());
             var last=service.claim(tenant,auth);
             devices.revoke(tenant,id);

@@ -70,7 +70,12 @@ class TeamAgentBindingTest extends TeamDatabaseTest {
                         Map.of("id","one","title","项目周会","heldAt","2026-03-20T09:00:00+08:00","seriesId","weekly","joinHash",hash("JOIN\nhttps://corp/opaque?ticket=secret")),
                         Map.of("id","two","title","评审","heldAt","2026-03-20T10:00:00+08:00"))))));
     }
-    @AfterEach void close() { actor.close(); }
+    @AfterEach void close() {
+        try {
+            // Each case creates a new team but reuses the same employee account.
+            if (device!=null && devices.lookup(device,false).fresh()) devices.revoke(PERSONAL,device);
+        } finally { actor.close(); }
+    }
 
     String project(String name) {
         return org.project(tenant,new EditProject("",name,"","default","汇总","ACTIVE",List.of(other),
@@ -232,10 +237,10 @@ class TeamAgentBindingTest extends TeamDatabaseTest {
         var now=time(Instant.now());
         db.batchUpdate("""
                 insert into team_device_binding(id,tenant_id,device_id,binding_scope,source_hash,project_id,
-                  unit_id,title,held_at,created_at,auto_enabled,auto_since)
-                values(?,?,?,'SERIES',?,?,'','周会',?,?,true,?)
+                  unit_id,title,held_at,created_at,auto_enabled,auto_since,match_hash,member_version)
+                values(?,?,?,'SERIES',?,?,'','周会',?,?,true,?,?,1)
                 """,IntStream.range(0,100).mapToObj(i->new Object[]{uuid(),tenant,device,hash("seed"+i),
-                project,now,now,now}).toList());
+                project,now,now,now,hash("seed"+i)}).toList());
         assertThatThrownBy(()->agent.execute(tenant,preview)).isInstanceOf(RateLimitException.class);
         assertThat(db.queryForObject("select count(*) from team_device_binding where device_id=?",Integer.class,device))
                 .isEqualTo(100);

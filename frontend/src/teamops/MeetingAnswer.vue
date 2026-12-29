@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { get, write } from './api'
-import { canUse, desktopPreferenceKey, pending, selectedDesktop, stateNames, type DesktopState, type DesktopJob } from './welink'
+import { desktopSelection } from './desktopScopes'
+import { canUse, pending, selectedDesktop, stateNames, type DesktopState, type DesktopJob } from './welink'
 import type { AgendaEntry, MeetingResult } from './types'
 import { agendaItems } from './assistantQuery'
 
@@ -26,10 +27,9 @@ async function readDesktop() {
   clearTimeout(expire)
   const day = props.result.deviceDay
   try {
-    const key = await desktopPreferenceKey(props.tenant, props.actor)
-    const choice = key && localStorage.getItem(key)
-    if (!choice) { status.value = '如需查询 WeLink，请先在助手中选定本人的电脑。'; return }
     const panel = await get<DesktopState>(props.tenant, '/devices')
+    const { key, choice } = await desktopSelection(props.actor, panel.devices)
+    if (!choice) { status.value = '如需查询 WeLink，请先在助手中选定本人的电脑。'; return }
     const device = selectedDesktop(panel.devices, choice)
     if (!device || !(device.meetingSource === 'CLI' || device.meetingSource === 'EXPORT') || !canUse(device,'LIST')) {
       status.value = '请在 桌面助手中核对所选设备和查询授权。'; return

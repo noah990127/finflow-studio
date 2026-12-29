@@ -98,6 +98,10 @@ public class CrewJobs {
                     String sourceText, String context) {
             this(source,target,phase,log,output,submitted,sourceText,context,null,null,null,null,null,null);
         }
+        Work withBrowser(CrewDesktop.Consent consent) {
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
+                    wetaskVersion,wetaskRequirements,automationId,artifacts,consent,connections);
+        }
         // No Request field for this identifier. Only the scheduler can bind a running job.
         Work withAutomation(String id) {
             return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
@@ -314,7 +318,7 @@ public class CrewJobs {
     }
 
     Work prepare(String session, Work work) {
-        if (work!=null && work.browser()!=null) desktop.requireCurrent(work.browser());
+        if (work!=null && work.browser()!=null) work=work.withBrowser(desktop.pin(work.browser()));
         var prepared=wetask.prepare(session,work);
         if (prepared!=null) verify(session,prepared);
         return prepared;

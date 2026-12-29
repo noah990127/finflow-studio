@@ -123,7 +123,7 @@ class TeamAgentBinding {
     // A routine scan or job receipt must not invalidate the preview. Pin the binding and consent only.
     private Existing existing(String tenant,Choice c) {
         return db.query("""
-                select source_hash,title,held_at,auto_version,auto_enabled,auto_model,auto_assign,auto_days,
+                select match_hash,title,held_at,auto_version,auto_enabled,auto_model,auto_assign,auto_days,
                        auto_criteria,auto_recover from team_device_binding
                 where tenant_id=? and device_id=? and id=? and binding_scope=? and project_id=? and unit_id=?
                 for update

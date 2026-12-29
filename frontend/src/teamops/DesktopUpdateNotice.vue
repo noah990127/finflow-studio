@@ -13,7 +13,7 @@ const emit = defineEmits<{ refreshed: [device: DesktopDevice] }>()
 const tenant = props.tenant
 const choice = desktopChoice(props.matched)
 const device = shallowRef<DesktopDevice | undefined>(props.matched)
-const key = 'studio:desktop-update:' + tenant + ':' + props.matched.id
+const key = 'studio:desktop-update:' + props.matched.id
 const dismissed = ref('')
 let generation = 0
 let timer: ReturnType<typeof setTimeout>

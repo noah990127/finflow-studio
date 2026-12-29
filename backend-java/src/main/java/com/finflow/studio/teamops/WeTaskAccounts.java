@@ -58,22 +58,39 @@ public class WeTaskAccounts {
         if (id==null) return new Status("UNMAPPED");
         var now=Instant.now();
         var cached=db.query("""
-                select state,requested_at from team_wetask_account
-                where tenant_id=? and device_id=? and employee_hash=? and expires_at>?
+                select state,requested_at from team_wetask_device_account
+                where tenant_id=? and device_id=? and member_version=? and employee_hash=? and expires_at>?
                 """,(r,i)->{
             var state=r.getString(1);
             boolean refresh=Boolean.TRUE.equals(request.get("refresh")) && !"CHECKING".equals(state)
                     && r.getTimestamp(2).toInstant().isBefore(now.minusSeconds(5));
             return refresh ? "" : state;
-        },tenant,device,hash(id),time(now));
+        },tenant,device,d.owner().member(),hash(id),time(now));
         if (!cached.isEmpty() && !cached.getFirst().isEmpty()) return new Status(cached.getFirst());
         // The device row is locked, including for the first insert across Studio instances.
-        db.update("delete from team_wetask_account where device_id=?",device);
+        db.update("delete from team_wetask_device_account where tenant_id=? and device_id=?",tenant,device);
         db.update("""
-                insert into team_wetask_account(device_id,tenant_id,employee_hash,state,requested_at,expires_at)
-                values(?,?,?,'CHECKING',?,?)
-                """,device,tenant,hash(id),time(now),time(now.plusSeconds(45)));
+                insert into team_wetask_device_account(device_id,tenant_id,member_version,employee_hash,state,requested_at,expires_at)
+                values(?,?,?,?,'CHECKING',?,?)
+                """,device,tenant,d.owner().member(),hash(id),time(now),time(now.plusSeconds(45)));
         return new Status("CHECKING");
+    }
+
+    private record Check(String device,String employeeHash,int member) {}
+    private static Check checkRow(java.sql.ResultSet r,int index) throws java.sql.SQLException {
+        return new Check(r.getString(1),r.getString(2),r.getInt(3));
+    }
+    // Revalidate the exact membership at claim and receipt. The physical device
+    // remains paired after a departure, so its session alone is insufficient.
+    private String verified(String tenant,Check row) {
+        var physical=devices.lookup(row.device(),false);
+        if (physical==null || !physical.active() || !devices.valid(physical.owner())) return null;
+        var owner=devices.context(tenant,physical.owner().actor()).orElse(null);
+        if (owner==null || owner.member()!=row.member() || personal(tenant)) return null;
+        try {
+            var id=employee(devices.project(physical,owner));
+            return id!=null && hash(id).equals(row.employeeHash())?id:null;
+        } catch (AccessDeniedException missing) { return null; }
     }
 
     @Transactional
@@ -82,21 +99,20 @@ public class WeTaskAccounts {
         policy.authorize(tenant,"wetask",auth);
         var now=Instant.now();
         var rows=db.query("""
-                select device_id,employee_hash from team_wetask_account where tenant_id=? and state='CHECKING'
+                select device_id,employee_hash,member_version from team_wetask_device_account where tenant_id=? and state='CHECKING'
                 and expires_at>? and (lease_until is null or lease_until<=?)
                 order by requested_at,device_id limit 1 for update skip locked
-                """,(r,i)->new String[]{r.getString(1),r.getString(2)},tenant,time(now),time(now));
+                """,WeTaskAccounts::checkRow,tenant,time(now),time(now));
         if (rows.isEmpty()) return new Claim(null,null);
         var row=rows.getFirst();
-        var d=devices.lookup(row[0],false);
-        var id=employee(d);
-        if (id==null || !tenant.equals(d.owner().tenant()) || !hash(id).equals(row[1])) {
-            db.update("delete from team_wetask_account where device_id=?",row[0]);
+        var id=verified(tenant,row);
+        if (id==null) {
+            db.update("delete from team_wetask_device_account where tenant_id=? and device_id=?",tenant,row.device());
             return new Claim(null,null);
         }
         var lease=uuid();
-        db.update("update team_wetask_account set lease_id=?,lease_until=? where device_id=?",
-                lease,time(now.plusSeconds(20)),row[0]);
+        db.update("update team_wetask_device_account set lease_id=?,lease_until=? where tenant_id=? and device_id=?",
+                lease,time(now.plusSeconds(20)),tenant,row.device());
         return new Claim(lease,id);
     }
 
@@ -110,18 +126,17 @@ public class WeTaskAccounts {
                 && ("CONNECTED".equals(state)==(body.verifiedEmployeeId()!=null)), "WeTask 账号核对结果无效");
         var now=Instant.now();
         var rows=db.query("""
-                select device_id,employee_hash from team_wetask_account where tenant_id=? and lease_id=?
+                select device_id,employee_hash,member_version from team_wetask_device_account where tenant_id=? and lease_id=?
                 and state='CHECKING' and expires_at>? and lease_until>? for update
-                """,(r,i)->new String[]{r.getString(1),r.getString(2)},tenant,body.leaseId(),time(now),time(now));
+                """,WeTaskAccounts::checkRow,tenant,body.leaseId(),time(now),time(now));
         if (rows.isEmpty()) throw TeamDirectory.denied();
         var row=rows.getFirst();
-        var d=devices.lookup(row[0],false);
-        var id=employee(d);
-        if (id==null || !tenant.equals(d.owner().tenant()) || !hash(id).equals(row[1])) throw TeamDirectory.denied();
+        var id=verified(tenant,row);
+        if (id==null) throw TeamDirectory.denied();
         if ("CONNECTED".equals(state) && !id.equals(body.verifiedEmployeeId())) state="MISMATCH";
         db.update("""
-                update team_wetask_account set state=?,expires_at=?,lease_id=null,lease_until=null where device_id=?
-                """,state,time(now.plusSeconds("CONNECTED".equals(state)?120:30)),row[0]);
+                update team_wetask_device_account set state=?,expires_at=?,lease_id=null,lease_until=null where tenant_id=? and device_id=?
+                """,state,time(now.plusSeconds("CONNECTED".equals(state)?120:30)),tenant,row.device());
         return Map.of("accepted",true);
     }
 }

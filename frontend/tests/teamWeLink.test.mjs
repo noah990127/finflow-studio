@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   canUse, importCommand, importProjects, packageGroups, packageLinks, pairingApproval, pending, runtimeLabel,
-  desktopChoice, desktopPreferenceKey, pairingRequest, selectedDesktop, sendCommand, sourceLabel, usableList, verifyPairing,
+  desktopChoice, desktopPreference, desktopPreferenceKey, pairingRequest, selectedDesktop, sendCommand, sourceLabel, usableList, verifyPairing,
 } from '../src/teamops/welink.ts'
 
 const device = {
@@ -50,13 +50,48 @@ test('new browsers require explicit selection, offline and revoked grants never 
   assert.ok(!chosen.includes('finance'))
 })
 
-test('the browser preference never uses an account name as a key and is scoped to user and tenant', async () => {
-  const key = await desktopPreferenceKey('tenant-example', 'account-example')
+test('device selection is account-wide, opaque and isolated from previous users', async () => {
+  const key = await desktopPreferenceKey('account-example')
   assert.match(key, /^teamops:welink-device:[a-f0-9]{64}$/)
-  assert.equal(await desktopPreferenceKey('tenant-example', 'account-example'), key)
-  assert.notEqual(await desktopPreferenceKey('tenant-example', 'another'), key)
-  assert.notEqual(await desktopPreferenceKey('another', 'account-example'), key)
-  assert.equal(await desktopPreferenceKey('tenant', ''), '')
+  assert.equal(await desktopPreferenceKey('account-example'), key)
+  assert.notEqual(await desktopPreferenceKey('another'), key)
+  assert.notEqual(await desktopPreferenceKey('account-example', 'personal'), key)
+  assert.equal(await desktopPreferenceKey(''), '')
+})
+
+test('migration checks the actor, full device identity and conflicting historical selections', async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storage = {
+    getItem(key) { return this[key] ?? null },
+    setItem(key, value) { this[key] = value },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'localStorage', old)
+    else delete globalThis.localStorage
+  })
+  const account = 'account-example'
+  const other = { ...device, id: 'other' }
+  const tenants = async () => ['personal', 'team1', 'team2']
+  const key = await desktopPreferenceKey(account)
+  const previous = await desktopPreferenceKey(account, 'team1')
+  const privateKey = await desktopPreferenceKey(account, 'personal')
+  const choice = desktopChoice(device)
+  const all = [device, other]
+  storage.setItem(await desktopPreferenceKey('someone-else', 'team2'), choice)
+  assert.deepEqual(await desktopPreference(account, all, tenants), { key, choice: '' })
+  storage.setItem(previous, choice)
+  assert.deepEqual(await desktopPreference(account, [{ ...device, fingerprint: 'changed' }], tenants), { key, choice: '' })
+  storage.setItem(privateKey, desktopChoice(other))
+  assert.deepEqual(await desktopPreference(account, all, tenants), { key, choice: '' })
+  storage.setItem(privateKey, choice)
+  assert.deepEqual(await desktopPreference(account, all, tenants), { key, choice })
+  assert.equal(storage.getItem(key), choice)
+  storage.setItem(previous, desktopChoice(other))
+  // A previously selected machine has disappeared. Never fall back to other equipment.
+  const retained = await desktopPreference(account, [other], async () => { throw new Error('unreachable') })
+  assert.equal(selectedDesktop([other], retained.choice), undefined)
+  assert.equal(retained.choice, choice)
 })
 
 test('a pairing code must match the selected meeting source and never infers it from send access', () => {

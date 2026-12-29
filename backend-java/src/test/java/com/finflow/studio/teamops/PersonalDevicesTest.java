@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -27,6 +28,8 @@ import static org.assertj.core.api.Assertions.*;
 })
 class PersonalDevicesTest extends TeamDatabaseTest {
     @Autowired TeamDevices devices;
+    @Autowired TeamDeviceBindings bindings;
+    @Autowired AgentDesktopNotes notes;
     @Autowired TeamDeviceQueue queue;
     @Autowired TeamDeviceResults results;
     @Autowired TeamDeviceController controller;
@@ -83,7 +86,7 @@ class PersonalDevicesTest extends TeamDatabaseTest {
         }
     }
 
-    @Test void noTeamRequiredNoMembershipCreatedAndNoTransferOnJoining() {
+    @Test void noMembershipCreatedAndOneDeviceFollowsTheEmployeeOnJoining() {
         assertThat(controller.available(PERSONAL)).isEqualTo(new Availability(true,false));
         assertThat(packages.packages(PERSONAL)).containsKey("items");
         var device=activate();
@@ -108,13 +111,129 @@ class PersonalDevicesTest extends TeamDatabaseTest {
         join();
         assertThat(directory.tenants()).extracting(TeamDirectory.Tenant::id).containsExactly(team);
         assertThat(controller.available(PERSONAL)).isEqualTo(new Availability(true,true));
-        assertThat(controller.summary(team)).isEmpty();
-        assertThatThrownBy(()->devices.revoke(team,device.id())).isInstanceOf(AccessDeniedException.class);
-        assertThatThrownBy(()->devices.pairing(PERSONAL,"CLI")).isInstanceOf(IllegalArgumentException.class);
-        devices.revoke(PERSONAL,device.id());
-        assertThat(controller.available(PERSONAL)).isEqualTo(new Availability(false,false));
+        assertThat(controller.summary(team)).extracting(Summary::id).containsExactly(device.id());
+        assertThat(controller.summary(team).getFirst().capabilities()).contains("IMPORT");
+        assertThat(devices.pairing(PERSONAL,"CLI").code()).hasSize(20);
+        devices.revoke(team,device.id());
+        assertThat(controller.available(PERSONAL)).isEqualTo(new Availability(true,false));
         assertThatThrownBy(()->queue.claim(device.auth())).isInstanceOf(SecurityException.class);
         assertThat(devices.pairing(team,"CLI").code()).hasSize(20);
+    }
+
+    private String newTeam() {
+        try (var ignored=ActorContext.bind("default")) {
+            var id=org.create(new TeamOrgService.CreateTenant("第二组",uuid(),true)).id();
+            org.member(id,new TeamOrgService.EditMember(me,"新成员","MEMBER","","技术",
+                    List.of(),"",true,List.of(),0,uuid(),true));
+            return id;
+        }
+    }
+    private void membership(String id,boolean enabled) {
+        db.update("update team_member set version=version+1,enabled=? where tenant_id=? and username=?",enabled,id,me);
+    }
+    private String project(String id) {
+        try (var ignored=ActorContext.bind("default")) {
+            return org.project(id,new TeamOrgService.EditProject("","周会项目","",me,"项目进度","ACTIVE",
+                    List.of(me),null,null,List.of(),0,0,uuid(),true)).id();
+        }
+    }
+    private String list(String tenant,Desktop d) {
+        return queue.submit(tenant,d.id(),new TeamDeviceQueue.Command(uuid(),true,"LIST","2026-03-20",
+                null,null,null,null,false,false,null,null,null));
+    }
+    private void finishList(Desktop d,TeamDeviceQueue.Lease job) {
+        var rows=List.of(Map.of("id","one","seriesId","weekly","title","开发周会","heldAt","2026-03-20T10:00:00+08:00"));
+        results.submit(d.auth(),new TeamDeviceResults.Receipt(job.id(),job.lease(),"SUCCESS",
+                json.valueToTree(Map.of("meetings",rows))));
+    }
+    @Test void oneAccountRevokesOnlyDepartedWorkAndCannotRouteJobsAcrossTeams() {
+        var d=activate();
+        join();
+        var second=newTeam();
+        var firstJob=list(team,d);
+        var claim=queue.claim(d.auth()).job();
+        assertThat(claim.id()).isEqualTo(firstJob);
+        var stale=list(team,d);
+        var live=list(second,d);
+        assertThatThrownBy(()->queue.cancel(second,stale)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->queue.listing(PERSONAL,d.id(),firstJob)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->queue.listing(team,d.id(),live)).isInstanceOf(AccessDeniedException.class);
+        membership(team,false);
+        finishList(d,claim);
+        queue.cleanup();
+        assertThat(db.queryForObject("select state from team_device_job where id=?",String.class,stale)).isEqualTo("CANCELLED");
+        assertThatThrownBy(()->controller.summary(team)).isInstanceOf(AccessDeniedException.class);
+        devices.expire();
+        var next=queue.claim(d.auth()).job();
+        assertThat(next.id()).isEqualTo(live);
+        finishList(d,next);
+        assertThat(queue.listing(second,d.id(),live).items()).hasSize(1);
+        assertThat(queue.panel(PERSONAL).jobs()).isEmpty();
+        assertThat(db.queryForList("select state from team_device_job where id in (?,?)",String.class,firstJob,stale))
+                .containsExactly("CANCELLED","CANCELLED");
+        membership(team,true);
+        assertThat(queue.panel(team).jobs()).isEmpty();
+        assertThat(controller.summary(team)).extracting(Summary::id).containsExactly(d.id());
+        var id=list(team,d);
+        assertThat(queue.claim(d.auth()).job().id()).isEqualTo(id);
+        devices.permissions(second,d.id(),d.fingerprint(),new Grants(false,false,false,1));
+        assertThat(controller.summary(team).getFirst().capabilities()).isEmpty();
+        assertThat(queue.claim(d.auth()).job()).isNull();
+        devices.revoke(PERSONAL,d.id());
+        assertThat(controller.summary(second).getFirst().state()).isEqualTo("REVOKED");
+    }
+    private String schedule(Desktop d,String tenant,String project,String source) {
+        var rule=bindings.bind(tenant,d.id(),new TeamDeviceBindings.Bind(uuid(),true,source,"one","SERIES",project,""));
+        series.edit(tenant,d.id(),rule,new TeamSeriesAutomation.Edit(uuid(),true,0,true,false,false,7,"提交进度"));
+        db.update("update team_device_binding set auto_since=? where id=?",time(Instant.now().minusSeconds(1800)),rule);
+        return rule;
+    }
+    @Test void identicalSeriesInTwoTeamsRotateAndNeverCrossPost() {
+        var d=activate();
+        join();
+        var second=newTeam();
+        var projectA=project(team);
+        var projectB=project(second);
+        var a=list(team,d);
+        finishList(d,queue.claim(d.auth()).job());
+        assertThatThrownBy(()->schedule(d,second,projectB,a)).isInstanceOf(IllegalStateException.class);
+        var b=list(second,d);
+        finishList(d,queue.claim(d.auth()).job());
+        var first=schedule(d,team,projectA,a);
+        var otherRule=schedule(d,second,projectB,b);
+        var firstPass=series.plan(d.auth(),true);
+        var secondPass=series.plan(d.auth(),true);
+        assertThat(firstPass.rules()).hasSize(1);
+        assertThat(secondPass.rules()).hasSize(1);
+        assertThat(List.of(firstPass.rules().getFirst().id(),secondPass.rules().getFirst().id()))
+                .containsExactlyInAnyOrder(first,otherRule);
+        var at=Instant.now().minusSeconds(600);
+        var ready=new TeamSeriesAutomation.Ready(first,1,"two","weekly","第二期周会",at,at.plusSeconds(90));
+        series.ready(d.auth(),ready);
+        assertThat(queue.panel(team).jobs()).extracting(TeamDeviceQueue.Job::kind).contains("IMPORT");
+        assertThat(queue.panel(second).jobs()).extracting(TeamDeviceQueue.Job::kind).containsExactly("LIST");
+        assertThatThrownBy(()->bindings.remove(second,d.id(),first,new TeamDeviceBindings.Remove(uuid(),true)))
+                .isInstanceOf(AccessDeniedException.class);
+        membership(team,false);
+        assertThatThrownBy(()->series.ready(d.auth(),ready)).isInstanceOf(AccessDeniedException.class);
+        assertThat(queue.claim(d.auth()).job()).isNull();
+        assertThat(series.plan(d.auth(),true).rules()).extracting(TeamSeriesAutomation.Rule::id).containsExactly(otherRule);
+        membership(team,true);
+        assertThat(series.plan(d.auth(),true).rules()).extracting(TeamSeriesAutomation.Rule::id).containsExactly(otherRule);
+    }
+    @Test void minutesWorkerSelectsTheApprovedContextAndRejectsAnObsoleteLease() {
+        var d=activate();
+        join();
+        var second=newTeam();
+        String old=notes.request(team,d.id(),"季度进展");
+        membership(team,false);
+        String id=notes.request(second,d.id(),"周会纪要");
+        var job=notes.claim(d.auth(),queue.claim(d.auth())).job();
+        assertThat(job.id()).isEqualTo(id).isNotEqualTo(old);
+        membership(second,false);
+        var receipt=new TeamDeviceResults.Receipt(id,job.lease(),"SUCCESS",json.valueToTree(Map.of("text","待核对")));
+        assertThatThrownBy(()->notes.accept(d.auth(),receipt)).isInstanceOf(AccessDeniedException.class);
+        assertThat(controller.summary(PERSONAL).getFirst().state()).isEqualTo("ACTIVE");
     }
 
     @Test void schemaIsReplayableAndNeverAllowsAmbiguousOwners() {
@@ -122,14 +241,21 @@ class PersonalDevicesTest extends TeamDatabaseTest {
         join();
         var enrolled=devices.pair(new Enrol(devices.pairing(team,"CLI").code(),"公司电脑",
                 hash(uuid()).substring(0,43),List.of("LIST","IMPORT"),List.of(),"CLI",true));
-        new ResourceDatabasePopulator(new ClassPathResource("team-devices.sql")).execute(db.getDataSource());
-        assertThat(controller.summary(PERSONAL)).extracting(Summary::id).containsExactly(d.id());
-        assertThat(controller.summary(team)).extracting(Summary::id).containsExactly(enrolled.deviceId());
+        // Reproduce an existing standard helper paired under the previous schema.
+        db.update("update team_device set personal_owner=null, tenant_id=?,member_version=? where id=?",
+                team,devices.owner(team).member(),d.id());
+        var migration=new ResourceDatabasePopulator(new ClassPathResource("team-devices.sql"));
+        migration.execute(db.getDataSource());
+        migration.execute(db.getDataSource());
+        assertThat(queue.claim(d.auth()).grants()).isEqualTo(new Grants(true,true,true,1));
+        assertThat(controller.summary(PERSONAL)).extracting(Summary::id).containsExactlyInAnyOrder(d.id(),enrolled.deviceId());
+        assertThat(controller.summary(team)).extracting(Summary::id).containsExactlyInAnyOrder(d.id(),enrolled.deviceId());
+        assertThat(devices.lookup(d.id(),false).owner().tenant()).isEqualTo(PERSONAL);
         assertThatThrownBy(()->db.update("update team_device set personal_owner=null where id=?",d.id()))
                 .isInstanceOf(DataIntegrityViolationException.class);
         assertThatThrownBy(()->db.update("update team_device set personal_owner=? where id=?",other,d.id()))
                 .isInstanceOf(DataIntegrityViolationException.class);
-        assertThatThrownBy(()->db.update("update team_device set personal_owner=? where id=?",me,enrolled.deviceId()))
+        assertThatThrownBy(()->db.update("update team_device set tenant_id=? where id=?",team,enrolled.deviceId()))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 

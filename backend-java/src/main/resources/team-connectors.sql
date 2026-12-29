@@ -210,3 +210,6 @@ create table if not exists team_wetask_personal_file_part (
     primary key(job_id,file_index,part_start),
     foreign key(job_id,file_index) references team_wetask_personal_file(job_id,file_index) on delete cascade
 );
+
+create index if not exists wetask_material_desktop on team_wetask_material(kind,state,expires_at,job_id);
+create index if not exists wetask_auto_desktop on team_wetask_auto_job(actor,state,id);

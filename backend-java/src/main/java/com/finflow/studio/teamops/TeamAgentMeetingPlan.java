@@ -124,8 +124,8 @@ class TeamAgentMeetingPlan {
         var sources=new ArrayList<Source>();
         var ref=intent.reference();
         String referencedBinding=ref==null || ref.identifier()==null ? "" : db.queryForList("""
-                select id from team_device_binding where device_id=? and binding_scope='SERIES' and source_hash=?
-                """,String.class,device.id(),ref.identifier()).stream().findFirst().orElse("");
+                select id from team_device_binding where tenant_id=? and device_id=? and binding_scope='SERIES' and match_hash=?
+                """,String.class,tenant,device.id(),ref.identifier()).stream().findFirst().orElse("");
         // A series binding outlives LIST receipts. Reuse an exact verified series when
         // enabling automation, without requiring another occurrence on today's calendar.
         boolean initial=p.date()==null && intent.date()==null;

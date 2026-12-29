@@ -152,7 +152,7 @@ def pair(page, drawer, devices, desktop, origin):
         fingerprint = pending["fingerprint"]
         expect(drawer.locator(".fingerprint")).to_have_text(fingerprint)
         assert pending["id"] == saved["deviceId"] and fingerprint.encode() in output
-        assert b"organizer" in output and device["TEAM"].encode() in output
+        assert b"organizer" in output and device["TEAM"].encode() not in output
         confirm = button(drawer, "确认配对")
         expect(confirm).to_be_disabled()
         prompt("YES", "YES")

@@ -207,7 +207,7 @@ function navigate(next: Tab, filter: TaskScope = {}, status = '') {
   scope.value = filter
   window.scrollTo({ top: 0 })
 }
-defineExpose({ ready: computed(() => !!directory.value), openOrganization: () => navigate('org') })
+defineExpose({ ready: computed(() => !!directory.value), openOrganization: () => navigate('org'), openDesktop: () => choose({ action: 'device' }) })
 // Shortcuts only navigate or open existing forms. Authorization, review and writes stay with those forms.
 async function choose(target: Destination) {
   const current = directory.value

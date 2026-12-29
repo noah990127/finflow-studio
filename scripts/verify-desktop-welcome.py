@@ -13,12 +13,14 @@ import runpy
 import secrets
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 HERE = Path(__file__).resolve().parent
 devices = runpy.run_path(str(HERE / "verify-teamops-device.py"))
 web = devices["web"]
+PERSONAL = "/api/teamops/personal/devices"
 
 
 @contextmanager
@@ -70,7 +72,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     personal.goto("/")
     personal_url = personal.url
     welcome = personal.locator('[aria-label="连接本机桌面助手"]')
-    target = "/api/teamops/personal/devices/packages/windows-amd64"
+    target = PERSONAL + "/packages/windows-amd64"
     expect(welcome.get_by_role("link", name="下载并连接")).to_have_attribute("href", target)
     welcome.locator("summary").click()
     welcome.get_by_role("button", name="手动连接", exact=True).click()
@@ -81,7 +83,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     assert personal.url == personal_url and personal.request.get("/api/teamops/tenants").json() == []
     with personal.expect_download() as download:
         welcome.get_by_role("link", name="下载并连接").click()
-    assert download.value.suggested_filename.endswith("windows-amd64.exe")
+    assert download.value.suggested_filename.endswith("windows-amd64.exe") and urlsplit(download.value.url).path == target
     download.value.delete()
     with enrollment_peer(args, origin, cert, work, pair_only=True):
         expect(welcome.get_by_role("button", name="指纹一致，确认授权")).to_be_disabled(timeout=22000)
@@ -92,20 +94,22 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         expect(welcome).to_contain_text("未授予会议、发送或网页操作权限")
         expect(welcome.get_by_role("link", name="在本机扫码登录")).to_have_count(0)
         expect(welcome.get_by_role("button", name="管理权限和桌面提醒")).to_be_enabled()
-        private = "/api/teamops/personal/devices"
-        item, = personal.request.get(private + "/summary").json()
+        item, = personal.request.get(PERSONAL + "/summary").json()
         assert item["state"] == "ACTIVE" and item["online"] and item["capabilities"] == []
         assert all(item["grants"][key] is False for key in ("meetings", "send", "browser"))
         assert personal.request.get("/api/teamops/tenants").json() == [] and personal.url == personal_url
-        devices["post"](personal.request, private + "/" + item["id"] + "/revoke", {"confirmed": True})
+        devices["post"](personal.request, PERSONAL + "/" + item["id"] + "/revoke", {"confirmed": True})
     personal.context.close()
     print("PASS personal Windows onboarding, manual and automatic setup, no team or grants, revocation", flush=True)
 
     path = "/api/teamops/" + tenant + "/devices"
+    pairing_requests = []
+    page.on("request", lambda req: pairing_requests.append(urlsplit(req.url).path)
+            if req.method == "POST" and req.url.endswith(("/pairing", "/quick-pair")) else None)
     panel = page.locator('[aria-label="连接本机桌面助手"]')
     page.goto("/")
     install = panel.get_by_role("link", name="下载并连接")
-    expect(install).to_have_attribute("href", path + "/packages/windows-amd64")
+    expect(install).to_have_attribute("href", target)
     expect(panel).to_contain_text("Windows x64 安装包内置 Python 和独立浏览器")
     def layout(name):
         for width in (1280, 360):
@@ -129,7 +133,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     page.reload()
     with page.expect_download() as download:
         install.click()
-    assert download.value.suggested_filename.endswith("windows-amd64.exe")
+    assert download.value.suggested_filename.endswith("windows-amd64.exe") and urlsplit(download.value.url).path == target
     download.value.delete()
     print("PASS nonblocking first login, dismiss, Windows download and 360px layout",flush=True)
     with enrollment_peer(args, origin, cert, work):
@@ -140,7 +144,10 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         expect(panel.get_by_role("button", name="指纹一致，仅配对")).to_have_count(0)
         grant.click()
         expect(panel).to_contain_text("桌面助手已连接", timeout=18000)
-        item, = page.request.get(path + "/summary").json()
+        assert pairing_requests == [PERSONAL + "/quick-pair"]
+        item, = page.request.get(PERSONAL + "/summary").json()
+        shared, = page.request.get(path + "/summary").json()
+        assert all(shared[key] == item[key] for key in ("id", "fingerprint", "grants"))
         assert item["online"] and item["grants"]["meetings"] and not item["grants"]["browser"]
         print("PASS local discovery, automatic code exchange, explicit permission and online state",flush=True)
         # Protocol fixtures for the two enterprise responses. Exercise real
@@ -191,9 +198,11 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         second.goto("/#/team?tenant=" + tenant)
         second.wait_for_function("""() => Object.keys(localStorage).some(k=>k.startsWith('teamops:welink-device:'))""")
         expect(second.locator('[aria-label="连接本机桌面助手"]')).to_have_count(0)
-        assert len(second.request.get(path+"/summary").json()) == 1
+        verified, = second.request.get(path + "/summary").json()
+        assert verified["id"] == item["id"] and verified["fingerprint"] == item["fingerprint"]
         print("PASS new browser verifies this computer without another pairing or prompt",flush=True)
         devices["post"](page.request, path + "/" + item["id"] + "/revoke", {"confirmed": True})
+        assert not any(d["state"] == "ACTIVE" for d in page.request.get(PERSONAL + "/summary").json())
         assert not errors, errors
 
 

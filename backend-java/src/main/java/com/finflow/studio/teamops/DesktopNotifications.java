@@ -136,6 +136,10 @@ class DesktopNotifications {
         try (var ignored=ActorContext.bind(d.owner().actor())) {
             var now=now();
             var since=grant.since.isBefore(now.minusSeconds(7*86400))?now.minusSeconds(7*86400):grant.since;
+            // Pairing and the notification toggle belong to the computer. Rebuild
+            // organization visibility from live memberships, including on delivery retries.
+            var tenants=db.queryForList("select tenant_id from team_member where username=? and enabled=true order by tenant_id",
+                    String.class,d.owner().actor());
             // One outstanding lease per device. A second process cannot steal it or drain the queue.
             var open=db.query("""
                     select * from team_desktop_delivery where device_id=? and expires_at>?
@@ -144,12 +148,12 @@ class DesktopNotifications {
                     """,DesktopNotifications::delivery,id,time(now),time(now));
             for (var slot:open) {
                 if (slot.due.isAfter(now)) return new Poll(true,null);
-                if (slot.kind.equals("TEST") || visible(d,batch(d,slot.kind,slot.id,since))) return lease(slot,now);
+                if (slot.kind.equals("TEST") || visible(d,batch(d,tenants,slot.kind,slot.id,since))) return lease(slot,now);
                 db.update("update team_desktop_delivery set state='STALE',lease_id=null where id=?",slot.id);
             }
 
             // Prefer the oldest eligible category, grouping bursts without skipping late commits.
-            var batches=KINDS.stream().map(kind->batch(d,kind,null,since)).filter(b->!b.ids.isEmpty())
+            var batches=KINDS.stream().map(kind->batch(d,tenants,kind,null,since)).filter(b->!b.ids.isEmpty())
                     .sorted(Comparator.comparing(Batch::earliest)).toList();
             for (var batch:batches) {
                 var slot=create(id,batch.kind,now);
@@ -216,7 +220,21 @@ class DesktopNotifications {
     }
 
     private boolean visible(Device d,Batch batch) {
-        return !batch.ids.isEmpty() && (!batch.kind.equals("TEAM") || notices.needsDesktop(d.owner().tenant(),batch.ids));
+        if (batch.ids.isEmpty()) return false;
+        if (!batch.kind.equals("TEAM")) return true;
+        var tenants=named.queryForList("""
+                select distinct n.tenant_id from team_notice n
+                join team_member m on m.tenant_id=n.tenant_id and m.username=n.recipient and m.enabled=true
+                where n.id in (:ids) and n.recipient=:actor and n.read_at is null
+                """,Map.of("ids",batch.ids,"actor",d.owner().actor()),String.class);
+        for (String tenant:tenants) {
+            try {
+                if (notices.needsDesktop(tenant,batch.ids)) return true;
+            } catch (com.finflow.studio.auth.AccessDeniedException removed) {
+                // Losing one membership must not suppress other visible organizations.
+            }
+        }
+        return false;
     }
 
     private static final List<String> KINDS=List.of("DRAFT","REVIEW","TEAM","AI","OFFICE");
@@ -232,13 +250,12 @@ class DesktopNotifications {
     private static final String AI=RUN+"""
          and r.daily_seen is null and not r.attention_dismissed and coalesce(r.handoff,'')<>'SUBMITTED'
          and not exists(select 1 from assistant_crew_task_session c
-              where c.session_id=s.id and (c.owner_id<>:actor or c.tenant_id<>:tenant
+              where c.session_id=s.id and (c.owner_id<>:actor or c.tenant_id not in (:tenant)
                   or not exists(select 1 from team_task t where t.tenant_id=c.tenant_id and t.id=c.task_id
                     and t.owner=:actor and t.status in ('PENDING_CLAIM','IN_PROGRESS','RETURNED_FOR_REVISION')
                     and not t.transfer_pending)))
          and not exists(select 1 from assistant_crew_wetask_session w
-              where w.session_id=s.id and (w.owner_id<>:actor or w.project_id<>p.id or w.tenant_id<>:tenant
-                   or w.employee_hash<>:employee or :employee=''
+              where w.session_id=s.id and (w.owner_id<>:actor or w.project_id<>p.id or %s
                    or exists(select 1 from team_wetask_personal_action a where a.tenant_id=w.tenant_id
                       and a.actor=w.owner_id and a.project_key=w.project_key and a.external_id=w.external_id
                       and a.operation='SUBMIT' and a.state='SENT')))
@@ -247,18 +264,37 @@ class DesktopNotifications {
                   or (newer.created_at=r.created_at and newer.id>r.id)))
         """;
 
-    private Batch batch(Device d,String kind,String deliveryId,Instant since) {
-        // A private pairing never inherits organization alerts, including after an invitation.
-        if (personal(d.owner().tenant()) && !kind.equals("DRAFT") && !kind.equals("AI"))
+    private String aiFilter(List<String> tenants,String actor,Map<String,Object> args) {
+        // A WeTask mapping only authorizes the matching tenant and employee together.
+        // No cross-product of organizations and hashes. Never interpolate user data.
+        var authorized=new ArrayList<String>();
+        for (var tenant:tenants) {
+            var employee=wetask.desktopEmployeeHash(tenant,actor);
+            if (employee.isEmpty()) continue;
+            int i=authorized.size();
+            args.put("source"+i,tenant);
+            args.put("employee"+i,employee);
+            authorized.add("(w.tenant_id=:source"+i+" and w.employee_hash=:employee"+i+")");
+        }
+        return AI.formatted(authorized.isEmpty()?"1=1":"not ("+String.join(" or ",authorized)+")");
+    }
+
+    private Batch batch(Device d,List<String> tenants,String kind,String deliveryId,Instant since) {
+        if (tenants.isEmpty() && !kind.equals("DRAFT") && !kind.equals("AI"))
             return new Batch(kind,List.of(),Instant.MAX);
+        var args=new HashMap<String,Object>();
         String sql=switch(kind) {
-            case "DRAFT" -> RUN+" and r.daily_seen=false";
+            case "DRAFT" -> RUN+"""
+                 and r.daily_seen=false
+                 and not exists(select 1 from assistant_crew_task_session c where c.session_id=s.id)
+                 and not exists(select 1 from assistant_crew_wetask_session w where w.session_id=s.id)
+                 """;
             case "TEAM" -> """
                  select n.id as source_id,n.created_at as occurred from team_notice n
-                 where n.recipient=:actor and n.tenant_id=:tenant and n.read_at is null
+                 where n.recipient=:actor and n.tenant_id in (:tenant) and n.read_at is null
                  """;
             case "REVIEW" -> CanvasReviews.desktopCandidates();
-            case "AI" -> AI;
+            case "AI" -> aiFilter(tenants,d.owner().actor(),args);
             case "OFFICE" -> com.finflow.studio.office.OfficeCollaboration.desktopCandidates();
             default -> throw invalid();
         };
@@ -269,14 +305,12 @@ class DesktopNotifications {
                 exists (select 1 from team_desktop_notice_item i
                         where i.delivery_id=:batch and i.source_id=e.source_id)
                 """;
-        var args=new HashMap<String,Object>();
         args.put("device",d.id());
         args.put("kind",kind);
         args.put("batch",deliveryId);
-        args.put("tenant",d.owner().tenant());
+        args.put("tenant",tenants.isEmpty()?List.of(""):tenants);
         args.put("actor",d.owner().actor());
         args.put("since",time(since));
-        if (kind.equals("AI")) args.put("employee",personal(d.owner().tenant())?"":wetask.desktopEmployeeHash(d.owner().tenant(),d.owner().actor()));
         var results=named.query("select e.source_id,e.occurred from ("+sql+") e where e.occurred>=:since and "
                 +filter+" order by e.occurred,e.source_id limit 200",args,
                 (r,n)->Map.entry(r.getString(1),r.getTimestamp(2).toInstant()));

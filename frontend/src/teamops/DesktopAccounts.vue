@@ -3,9 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { request } from '../api/client'
 import { post } from './api'
 import { checkWeLink, type LinkState } from './desktopDiscovery'
+import DesktopBusinessTeam from './DesktopBusinessTeam.vue'
+import { personalDesktop, type DesktopScope } from './desktopScopes'
 import type { DesktopDevice } from './welink'
 
-const props = defineProps<{ device: DesktopDevice; tenant: string; quiet: boolean }>()
+const props = defineProps<{ device: DesktopDevice; actor: string; requested?: string; quiet: boolean; taskOnly?: DesktopScope }>()
 const emit = defineEmits<{ reveal: []; finish: [] }>()
 const linkLabels = {
   CHECKING: '正在检测本机 CLI…', READY: '已登录，工号一致', MISMATCH: '账号不一致，请在本机切换到本人账号',
@@ -18,8 +20,9 @@ const taskLabels = {
   UNAVAILABLE: '暂时无法核对，请检查企业桥接服务',
 }
 type TaskState = keyof typeof taskLabels
-const link = ref<LinkState | 'CHECKING'>('CHECKING')
+const link = ref<LinkState | 'CHECKING'>(props.taskOnly ? 'LEGACY' : 'CHECKING')
 const task = ref<TaskState>('CHECKING')
+const tenant = ref('')
 const portals = ref<Record<string, string>>({})
 const busy = computed(() => link.value === 'CHECKING' || task.value === 'CHECKING')
 let show = !props.quiet
@@ -33,7 +36,7 @@ const linkUntil = ref(0)
 const taskUntil = ref(0)
 const waiting = computed(() => !!(linkUntil.value || taskUntil.value))
 function report() {
-  if (gone) return
+  if (gone || props.taskOnly || (show && !tenant.value)) return
   const issue = !['CHECKING', 'READY', 'LEGACY'].includes(link.value) ||
     ['LOGIN_REQUIRED', 'MISMATCH', 'UNAVAILABLE'].includes(task.value)
   if (issue && !show) { show = true; emit('reveal') }
@@ -65,11 +68,23 @@ async function readLink() {
   }
   report()
 }
+function changeTeam(team?: DesktopScope) {
+  if (gone || (team && team.id === tenant.value)) return
+  ++taskGeneration
+  clearTimeout(taskTimer)
+  clearTimeout(doneTimer)
+  taskUntil.value = 0
+  tenant.value = team?.id ?? ''
+  task.value = team ? 'CHECKING' : 'DISABLED'
+  if (team) void readTask()
+  else report()
+}
 async function readTask(refresh = false, until = Date.now() + 40000) {
+  if (!tenant.value || tenant.value === personalDesktop) return
   const n = ++taskGeneration
   let state: TaskState = 'UNAVAILABLE'
   try {
-    const result = await post<{state: TaskState}>(props.tenant, '/devices/' + encodeURIComponent(props.device.id) + '/wetask-account', { refresh })
+    const result = await post<{state: TaskState}>(tenant.value, '/devices/' + encodeURIComponent(props.device.id) + '/wetask-account', { refresh })
     if (Object.hasOwn(taskLabels, result.state)) state = result.state
   } catch { /* Keep the working desktop usable even if the bridge is offline. */ }
   if (gone || n !== taskGeneration) return
@@ -88,8 +103,11 @@ function refresh() {
   clearTimeout(linkTimer)
   clearTimeout(doneTimer)
   linkUntil.value = taskUntil.value = 0
-  task.value = link.value = 'CHECKING'
-  void readLink()
+  if (!props.taskOnly) {
+    link.value = 'CHECKING'
+    void readLink()
+  }
+  if (tenant.value) task.value = 'CHECKING'
   void readTask(true)
 }
 onMounted(() => {
@@ -101,8 +119,8 @@ onMounted(() => {
       if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) portals.value[name] = url.href
     }
   }).catch(() => {})
-  void readLink()
-  void readTask()
+  if (props.taskOnly) changeTeam(props.taskOnly)
+  else void readLink()
 })
 onBeforeUnmount(() => {
   gone = true
@@ -114,11 +132,14 @@ onBeforeUnmount(() => {
 
 <template>
   <section aria-label="工作账号" class="accounts">
-    <p role="status"><strong>WeLink</strong> · {{ linkLabels[link] }}</p>
-    <a v-if="link === 'LOGIN_REQUIRED' && !linkUntil" class="tf-btn primary" href="databuddy-assistant://welink/" @click="connect('link')">在本机扫码登录</a>
-    <a v-else-if="portals.welinkHelp && !['READY','CHECKING'].includes(link) && !linkUntil" class="tf-link"
-       :href="portals.welinkHelp" target="_blank" rel="noopener noreferrer" @click="connect('link')">查看安装与登录说明</a>
-    <p role="status"><strong>WeTask</strong> · {{ taskLabels[task] }}</p>
+    <template v-if="!taskOnly">
+      <p role="status"><strong>WeLink</strong> · {{ linkLabels[link] }}</p>
+      <a v-if="link === 'LOGIN_REQUIRED' && !linkUntil" class="tf-btn primary" href="databuddy-assistant://welink/" @click="connect('link')">在本机扫码登录</a>
+      <a v-else-if="portals.welinkHelp && !['READY','CHECKING'].includes(link) && !linkUntil" class="tf-link"
+         :href="portals.welinkHelp" target="_blank" rel="noopener noreferrer" @click="connect('link')">查看安装与登录说明</a>
+      <DesktopBusinessTeam :actor="actor" :requested="requested" :disabled="waiting" @change="changeTeam"/>
+    </template>
+    <p v-if="tenant" role="status"><strong>WeTask</strong> · {{ taskLabels[task] }}</p>
     <template v-if="['LOGIN_REQUIRED', 'MISMATCH'].includes(task)">
       <a v-if="portals.wetask && !taskUntil" class="tf-btn primary" :href="portals.wetask" target="_blank" rel="noopener noreferrer"
          @click="connect('task')">打开 WeTask 授权页</a>

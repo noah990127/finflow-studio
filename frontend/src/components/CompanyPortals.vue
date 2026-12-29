@@ -8,6 +8,7 @@ const actions = [
   ['outlook', '管理 Outlook 授权'],
   ['welinkHelp', 'WeLink 本机助手帮助'],
 ] as const
+const props = defineProps<{ only?: typeof actions[number][0] }>()
 const links = ref<{ title: string; href: string; host: string }[]>([])
 const error = ref(false)
 async function load() {
@@ -15,7 +16,7 @@ async function load() {
   try {
     const urls = await request<Record<string, string>>('/api/auth/company-portals')
     links.value = actions.flatMap(([key, title]) => {
-      if (!urls?.[key]) return []
+      if ((props.only && key !== props.only) || !urls?.[key]) return []
       const u = new URL(urls[key])
       if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return []
       return [{ title, href: u.href, host: u.host }]
@@ -30,7 +31,7 @@ onMounted(load)
 
 <template>
   <section v-if="links.length || error" class="portals" aria-label="企业服务">
-    <h3>企业服务</h3>
+    <h3 v-if="!only" class="ux-section-title">企业服务</h3>
     <div v-if="error" role="alert">暂时无法读取企业入口。<button type="button" class="text-button" @click="load">重试</button></div>
     <template v-else>
       <a v-for="item in links" :key="item.title" :href="item.href" target="_blank"
@@ -38,7 +39,7 @@ onMounted(load)
         <strong>{{ item.title }} <ExternalLink :size="13" aria-hidden="true"/></strong>
         <span>{{ item.host }}</span>
       </a>
-      <p>在新窗口打开公司页面。授权状态请在对应服务中核实。</p>
+      <p v-if="!only">在新窗口打开公司页面。授权状态请在对应服务中核实。</p>
     </template>
   </section>
 </template>

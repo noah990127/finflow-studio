@@ -55,7 +55,7 @@ func displayable(s string) bool {
 }
 
 func (d *device) showOwner() {
-	fmt.Printf("设备指纹 %s\n工作台账号 %q\n所属组织 %q\n", d.fingerprint(), d.Actor, d.TenantName)
+	fmt.Printf("设备指纹 %s\n工作台账号 %q\n", d.fingerprint(), d.Actor)
 }
 
 type store struct{ dir string }

@@ -119,11 +119,13 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
     @Test void quickPairViaBrowserNeverGrantsOrSelectsAnotherMachine() throws Exception {
         var tenant=post("/api/teamops/tenants", new TeamOrgService.CreateTenant("助手","quick",true)).get("id").asString();
         var path="/api/teamops/"+tenant+"/devices";
+        // Another team may already have used this employee's computer.
+        var before=panel(path+"/summary");
         String code="ABCDEFGH234567ABCDEF", challenge=TeamDevices.hash(code);
         var registered=post(path+"/quick-pair",Map.of("confirmed",true,"challenge",challenge,
                 "accountCheck",TeamDevices.hash(challenge+":user:default")));
         assertThat(registered.has("code")).isFalse();
-        assertThat(panel(path+"/summary").size()).isZero();
+        assertThat(panel(path+"/summary")).isEqualTo(before);
         String secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
         var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"本机",secret,
                 List.of("LIST","IMPORT"),List.of(),"CLI",true));

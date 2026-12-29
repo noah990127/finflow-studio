@@ -51,7 +51,12 @@ class TeamAgentMeetingsTest extends TeamDatabaseTest {
         auth="Bearer "+device+"."+enrol.secret();
         devices.approve(tenant,device,paired.fingerprint(),new Grants(true,false,false,0));
     }
-    @AfterEach void close() { actor.close(); }
+    @AfterEach void close() {
+        try {
+            // Each case creates a new team but reuses the same employee account.
+            if (device!=null && devices.lookup(device,false).fresh()) devices.revoke(PERSONAL,device);
+        } finally { actor.close(); }
+    }
 
     TeamAgent.Request request(String question) {
         return new TeamAgent.Request(question,List.of(),project,"","",false,true);

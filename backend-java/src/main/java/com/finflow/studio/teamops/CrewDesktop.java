@@ -54,7 +54,12 @@ public class CrewDesktop {
                           @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,
                           @JsonInclude(JsonInclude.Include.NON_NULL) String deviceId,
                           @JsonInclude(JsonInclude.Include.NON_NULL)
-                          @JsonDeserialize(using=EnterpriseAgenda.Version.class) Long grantVersion) {
+                          @JsonDeserialize(using=EnterpriseAgenda.Version.class) Long grantVersion,
+                          @JsonInclude(JsonInclude.Include.NON_NULL)
+                          @JsonDeserialize(using=EnterpriseAgenda.Version.class) Long memberVersion) {
+        public Consent(String tenantId,String url,List<String> tools,Boolean confirmed,String deviceId,Long grantVersion) {
+            this(tenantId,url,tools,confirmed,deviceId,grantVersion,null);
+        }
         // Preserve reads of historical work_json. An unpinned record cannot authorize a new operation.
         public Consent(String tenantId,String url,List<String> tools,Boolean confirmed) {
             this(tenantId,url,tools,confirmed,null,null);
@@ -66,6 +71,8 @@ public class CrewDesktop {
                     || (tools.contains(CrewWebSteps.UPLOAD) && !WebObjective.usesTab(tools))
                     || (tools.contains(WebObjective.GOAL) && tools.contains(CrewWebSteps.INTERACT))
                     || (tools.contains("BROWSER_SUBMIT") && !tools.contains("BROWSER_FORM"))) throw denied();
+            if (memberVersion!=null && (memberVersion<1 || memberVersion>Integer.MAX_VALUE || deviceId==null
+                    || TeamDevices.personal(tenantId) || tools.contains(WebObjective.MEMORY))) throw denied();
             if ((deviceId==null)!=(grantVersion==null) ||
                     (deviceId!=null && (!deviceId.matches("[A-Za-z0-9_-]{1,64}") ||
                             grantVersion<1 || grantVersion>Integer.MAX_VALUE))) throw denied();
@@ -120,6 +127,9 @@ public class CrewDesktop {
     }
 
     public Materials collect(Consent consent,String id,String input,Runnable verify,Consumer<String> report) {
+        // Do not resume an old, unversioned organization delegation after a re-enrollment.
+        if (consent!=null && !TeamDevices.personal(consent.tenantId()) && !consent.tools().contains(WebObjective.MEMORY)
+                && consent.memberVersion()==null) throw denied();
         requireCurrent(consent);
         var tenant=consent.tenantId();
         var results=new Materials();
@@ -152,6 +162,14 @@ public class CrewDesktop {
 
     public String bindLinks(Consent consent,String text) {
         return memory.bindLinks(consent,text);
+    }
+
+    /** Store the server-observed membership with one-off organizational work.
+     * A saved system revision already includes its membership and session. */
+    public Consent pin(Consent consent) {
+        requireCurrent(consent);
+        if (TeamDevices.personal(consent.tenantId()) || consent.tools().contains(WebObjective.MEMORY)) return consent;
+        return browser.pin(consent);
     }
 
     public void requireCurrent(Consent consent) {

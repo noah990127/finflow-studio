@@ -135,3 +135,5 @@ create table if not exists team_flow_draft (
     deleted boolean not null default false
 );
 create index if not exists team_flow_mine on team_flow_draft(username,deleted,updated_at);
+
+create index if not exists team_agent_exchange_desktop on team_agent_exchange(username,provider,state,created_at);

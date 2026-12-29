@@ -62,8 +62,10 @@ function validDevice(id: string, version: number) {
 // Never select the first organization or infer a device from another permission.
 export function browserDevice(status: BrowserStatus, organizations: Organization[], devices: Desktop[], scope?: string) {
   if (status.mode !== 'desktop' || status.unified !== true || status.paired !== true || status.online !== true ||
-      !status.device || !status.tenant || (scope && scope !== status.tenant)) return
-  const org = organizations.find(o => o.id === status.tenant)
+      !status.device || status.tenant !== 'personal') return
+  // The device is personal even when working on a team task. Only the task
+  // determines the catalog, never the browser gateway or a recent team.
+  const org = organizations.find(o => o.id === (scope ?? 'personal'))
   const device = devices.find(d => d.id === status.device && d.online && d.state === 'ACTIVE' && d.grants?.browser === true)
   if (!org || !device?.grants || !validDevice(device.id, device.grants.version)) return
   return { tenantId: org.id, deviceId: device.id, grantVersion: device.grants.version, organization: org.name, device: device.name }

@@ -55,10 +55,11 @@ class TeamDeviceResults {
         try (var actor=ActorContext.bind(task.device().owner().actor())) {
             try {
                 meetings.fromDevice(task.device().owner().tenant(),task.request(),meetingId->{
-                    var device=devices.authenticate(auth,true);
-                    var w=locked(device,receipt);
+                    var physical=devices.authenticate(auth,true);
+                    var w=locked(physical,receipt);
                     requireLease(w,digest);
-                    if (!queue.permitted(device,w)) throw stale();
+                    var device=queue.authorized(physical,w);
+                    if (device==null || !device.owner().equals(task.device().owner())) throw stale();
                     if (w.automatic()) {
                         var rule=series.current(device,w);
                         int assigned=0;
@@ -116,13 +117,14 @@ class TeamDeviceResults {
                 || !digest.equals(w.resultHash())) throw stale();
     }
     private Import reserve(String auth,Receipt receipt,String digest) {
-        var device=devices.authenticate(auth,true);
-        var w=locked(device,receipt);
+        var physical=devices.authenticate(auth,true);
+        var w=locked(physical,receipt);
         if (digest.equals(w.resultHash()) && !"RUNNING".equals(w.state())) return null;
         requireLease(w,"");
-        try (var actor=ActorContext.bind(device.owner().actor())) {
-            if (!queue.permitted(device,w)) {
-                finish(w,"CANCELLED",digest,"[]","","");
+        try (var actor=ActorContext.bind(physical.owner().actor())) {
+            var device=queue.authorized(physical,w);
+            if (device==null) {
+                finish(w,"SEND".equals(w.kind()) ? "UNCERTAIN" : "CANCELLED",digest,"[]","","");
                 return null;
             }
             var node=receipt.result();

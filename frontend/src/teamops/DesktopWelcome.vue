@@ -2,11 +2,10 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { Check, Download, Laptop, LoaderCircle, X } from 'lucide-vue-next'
 import { get, post } from './api'
-import { landingTenant } from './teamShortcuts'
 import { connectLocal, detectionBlocked, matchDesktop, probe, supportedDesktop, type LocalDesktop } from './desktopDiscovery'
-import { desktopChoice, desktopPreferenceKey, packageLinks, pairingApproval, selectedDesktop,
+import { desktopChoice, packageLinks, pairingApproval, selectedDesktop,
   type AgentPackage, type DesktopDevice, type DesktopGrants } from './welink'
-import { desktopManagerKey, desktopScopes, personalDesktop, recentDesktopScope, rememberDesktopScope, type DesktopScope } from './desktopScopes'
+import { desktopManagerKey, desktopSelection, personalDesktop } from './desktopScopes'
 import { updateView } from './desktopUpdate'
 import DesktopUpdateNotice from './DesktopUpdateNotice.vue'
 import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
@@ -15,12 +14,11 @@ import DevicePermissions from './DevicePermissions.vue'
 import './forms.css'
 
 const props = defineProps<{ actor: string }>()
-const teams = ref<DesktopScope[]>([])
 const tenant = ref('')
-const team = computed(() => teams.value.find(t => t.id === tenant.value))
+const requestedTeam = ref('')
 const installer = shallowRef<ReturnType<typeof packageLinks>[number]>()
 const title = {
-  hidden: '', choose: '选择新电脑的配对范围', checking: '正在检测本机助手', install: '连接桌面助手', offline: '还没连上这台电脑', ready: '已找到桌面助手',
+  hidden: '', checking: '正在检测本机助手', install: '连接桌面助手', offline: '还没连上这台电脑', ready: '已找到桌面助手',
   waiting: '正在等待助手启动', pairing: '正在连接这台电脑', confirm: '核对设备和权限',
   starting: '配对已确认，等待助手上线', switch: '使用这台电脑？', other: '请核对配对账号',
   done: '桌面助手已连接', blocked: '浏览器未允许本机检测', error: '暂时无法连接',
@@ -40,7 +38,7 @@ function hasPermissions(value?: DesktopGrants | null) {
 const manage = inject(desktopManagerKey)!
 function manual() {
   hide()
-  manage(tenant.value)
+  manage(requestedTeam.value || tenant.value)
 }
 defineExpose({ hide })
 const offer = shallowRef<LocalDesktop>()
@@ -56,7 +54,7 @@ function stale(n: number) { return closed || n !== revision }
 function hide() { cancel(); phase.value = 'hidden' }
 function dismiss() {
   if (key && phase.value === 'done') save(key + ':accounts', String(Date.now() + 86400000))
-  if (key && ['install', 'offline', 'other', 'ready', 'blocked', 'switch', 'choose'].includes(phase.value)) save(key + ':later', String(Date.now() + 7 * 86400000))
+  if (key && ['install', 'offline', 'other', 'ready', 'blocked', 'switch'].includes(phase.value)) save(key + ':later', String(Date.now() + 7 * 86400000))
   hide()
 }
 function fail(reason?: unknown) {
@@ -70,7 +68,6 @@ function useDevice(item: DesktopDevice, quiet: boolean) {
   if (!chosen || !key) return fail()
   save(key, chosen)
   if (read(key) !== chosen) return fail(new Error('浏览器禁止保存本机选择，请在桌面助手中手动选择。'))
-  rememberDesktopScope(props.actor, tenant.value)
   tracked.value = { tenant: tenant.value, item }
   if (quiet && (!hasPermissions(item.grants) || Number(read(key + ':accounts')) > Date.now())) return hide()
   device.value = item
@@ -84,26 +81,24 @@ function showPending(item: DesktopDevice) {
   phase.value = 'confirm'
 }
 
-async function detect(explicit = false, requested = '') {
+async function detect(explicit = false, requested = '', business = '') {
   const n = cancel()
   tracked.value = offer.value = device.value = installer.value = grants.value = undefined
-  teams.value = []
-  key = tenant.value = ''
+  key = ''
+  const id = requested || personalDesktop
+  tenant.value = id
+  const current = /^#\/team(?:\?|$)/.test(location.hash) ? new URLSearchParams(location.hash.split('?')[1]).get('tenant') : ''
+  requestedTeam.value = id === personalDesktop ? business || current || '' : id
   phase.value = explicit ? 'checking' : 'hidden'
   busy.value = true
   try {
-    const list = await desktopScopes()
-    if (stale(n)) return
-    const route = new URLSearchParams(location.hash.split('?')[1])
-    const id = landingTenant(list, requested || route.get('tenant') || '', recentDesktopScope(props.actor))
-    if (!id) throw new Error('当前账号已无法使用这个配对范围，请打开手动连接重新核对。')
-    const [items, released, preference] = await Promise.all([
-      inventory(id), get<{items: AgentPackage[]}>(id, '/devices/packages').catch(() => ({items: []})), desktopPreferenceKey(id, props.actor),
+    const [items, released] = await Promise.all([
+      inventory(id), get<{items: AgentPackage[]}>(id, '/devices/packages').catch(() => ({items: []})),
     ])
     if (stale(n)) return
-    key = preference
-    teams.value = list
-    tenant.value = id
+    const preference = await desktopSelection(props.actor, items)
+    if (stale(n)) return
+    key = preference.key
     installer.value = packageLinks(id, released.items).find(item => 'installer' in item)
     const remembered = selectedDesktop(items, read(key))
     const local = await probe()
@@ -113,23 +108,7 @@ async function detect(explicit = false, requested = '') {
     error.value = ''
     const snoozed = !explicit && key && Number(read(key + ':later')) > Date.now()
     if (local?.state === 'paired') {
-      // An employee can belong to multiple organizations. Only select a
-      // matching authorized device in its original organization.
-      let found = await matchDesktop(local, items)
-      if (!found && !requested) {
-        for (const other of list.filter(t => t.id !== id)) {
-          if (stale(n)) return
-          found = await matchDesktop(local, await inventory(other.id))
-          if (found) {
-            const scoped = await desktopPreferenceKey(other.id, props.actor)
-            if (stale(n)) return
-            tenant.value = other.id
-            installer.value = undefined
-            key = scoped
-            break
-          }
-        }
-      }
+      const found = await matchDesktop(local, items)
       if (stale(n)) return
       if (!found) { phase.value = snoozed ? 'hidden' : 'other'; return }
       if (found.state === 'PENDING') return showPending(found)
@@ -143,12 +122,6 @@ async function detect(explicit = false, requested = '') {
       return useDevice(found, !explicit)
     }
     if (snoozed || (!explicit && !local && remembered && updateView(remembered).switching)) return hide()
-    // After joining a team, an existing private device remains usable but additional
-    // devices require an explicit organization. Never silently redirect a challenge.
-    if (id === personalDesktop && list.length > 1) {
-      phase.value = local || explicit ? 'choose' : 'hidden'
-      return
-    }
     if (local) phase.value = 'ready'
     else if (!explicit && remembered?.online) hide()
     else if (blocked) phase.value = 'blocked'
@@ -203,7 +176,7 @@ function waitForInstall() {
     }
     offer.value = local
     if (local.state === 'ready') return begin(local)
-    await detect(true)
+    await detect(true, tenant.value, requestedTeam.value)
   }
   timer = setTimeout(check, 2000)
 }
@@ -234,8 +207,9 @@ async function approve(pairOnly: boolean) {
 }
 
 function launch(event: Event) {
-  const id = (event as CustomEvent<string>).detail
-  if (typeof id === 'string') void detect(true, id)
+  const detail = (event as CustomEvent<string | { tenant: string; business?: string }>).detail
+  if (typeof detail === 'string') void detect(true, detail)
+  else if (typeof detail?.tenant === 'string') void detect(true, detail.tenant, detail.business)
 }
 onMounted(() => {
   if (!supportedDesktop()) return
@@ -264,15 +238,10 @@ onBeforeUnmount(() => {
       <p>已配对，未授予会议、发送或网页操作权限。需要时可单独开启桌面提醒。</p>
       <button type="button" @click="manual">管理权限和桌面提醒</button>
     </template>
-    <DesktopAccounts v-else-if="phase === 'done' && device" :key="device.id" :tenant="tenant" :device="device"
+    <DesktopAccounts v-else-if="phase === 'done' && device" :key="device.id" :requested="requestedTeam" :actor="actor" :device="device"
       :quiet="quietAccounts" @reveal="quietAccounts = false" @finish="hide"/>
     <template v-else>
-      <label v-if="teams.length > 1 && ['install','ready','offline','choose'].includes(phase)" class="tf-field">配对范围
-        <select :value="tenant" :disabled="busy" @change="detect(true, ($event.target as HTMLSelectElement).value)">
-          <option v-for="t in teams" :key="t.id" :value="t.id" :disabled="t.id === personalDesktop">{{ t.name }}</option>
-        </select>
-      </label>
-      <p v-else class="ux-caption"><template v-if="team">{{ team.name }} · </template>{{ actor }}</p>
+      <p class="ux-caption">{{ actor }} · 这台电脑只需配对一次，个人工作台和本人加入的团队共用。</p>
       <template v-if="phase === 'install' || phase === 'offline'">
         <p v-if="phase === 'install'">连接后可接收桌面提醒、查本机会议，或授权 AI 在这台电脑上操作网页。</p>
         <p v-else>助手可能已暂停，或浏览器未允许访问本地网络。已安装时直接打开即可。</p>
@@ -287,7 +256,7 @@ onBeforeUnmount(() => {
             <summary>更多方式</summary>
             <div class="actions">
               <a v-if="phase === 'offline' && installer" :href="installer.href" download @click="waitForInstall">下载 {{ installer.label }}</a>
-              <button :disabled="busy" @click="detect(true, tenant)">重新检测</button>
+              <button :disabled="busy" @click="detect(true, tenant, requestedTeam)">重新检测</button>
               <button type="button" @click="manual">手动连接</button>
             </div>
           </details>
@@ -298,7 +267,6 @@ onBeforeUnmount(() => {
         <p>助手已启动，点击连接后自动配对，无需复制配对码。</p>
         <button class="primary" :disabled="busy" @click="begin(offer)">连接这台电脑</button>
       </template>
-      <p v-else-if="phase === 'choose'">你的个人电脑仍保持原授权。要连接新电脑，请在上方选择所属组织。</p>
       <p v-else-if="phase === 'blocked'">请在浏览器地址栏左侧的「网站设置」中允许访问本机或本地网络，再点重新检测。也可使用配对码手动连接，无需重装。</p>
       <p v-else-if="phase === 'waiting'">请打开安装包，完成后勾选「启动助手」。若本机提示登录 WeLink，请用本人账号扫码。浏览器提示访问本地网络时，请核对工作台网址并允许，此页会自动继续。</p>
       <p v-else-if="phase === 'pairing'">正在核对本机 WeLink 账号，请留意助手确认窗口。</p>
@@ -316,10 +284,10 @@ onBeforeUnmount(() => {
         <p>你之前选择了其他设备。是否改用本机的「{{ device.name }}」？</p>
         <button class="primary" @click="useDevice(device, false)">改用这台电脑</button>
       </template>
-      <p v-else-if="phase === 'other'">这台电脑的配对与当前账号或组织不匹配。请检查登录账号和授权状态，无需重新安装。</p>
+      <p v-else-if="phase === 'other'">这台电脑的配对与当前账号不匹配。请检查登录账号和授权状态，无需重新安装。</p>
       <p v-else-if="phase === 'error'" role="alert">{{ error }}</p>
       <div v-if="!['confirm', 'install', 'offline'].includes(phase)" class="actions footer">
-        <button v-if="!pending || phase === 'waiting'" :disabled="busy" @click="detect(true, tenant)">重新检测</button>
+        <button v-if="!pending || phase === 'waiting'" :disabled="busy" @click="detect(true, tenant, requestedTeam)">重新检测</button>
         <button v-if="phase !== 'checking'" type="button" @click="manual">手动连接</button>
       </div>
     </template>

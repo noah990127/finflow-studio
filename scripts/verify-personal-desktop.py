@@ -174,6 +174,202 @@ def check_notification_shortcut(page):
     print("PASS notification shortcut is actionable, preserving the unsubmitted scene draft", flush=True)
 
 
+def create_team(admin, name):
+    tenant = post(admin, "/api/teamops/tenants", approved(name=name))["id"]
+    base = "/api/teamops/" + tenant
+    # Permission to import comes from the team, never from pairing. The organizer
+    # keeps ownership of the project so membership can be removed during this test.
+    post(admin, base + "/members", approved(username="alice", displayName="陈静", role="LEADER",
+                                             unitId="", enabled=True, version=0))
+    project = post(admin, base + "/projects", approved(name=name + "项目", owner="organizer",
+                                                        memberIds=["alice"]))["id"]
+    return base, project
+
+
+def same_device(client, paths, original, meetings):
+    grants = None
+    for path in paths:
+        current, = read(client, path + "/summary")
+        assert current["state"] == "ACTIVE" and current["online"]
+        assert current["id"] == original["id"] and current["fingerprint"] == original["fingerprint"]
+        assert current["grants"]["meetings"] is meetings
+        assert not current["grants"]["browser"] and not current["grants"]["send"]
+        if grants is not None:
+            assert current["grants"] == grants
+        grants = current["grants"]
+        expected = {"LIST"} if path == PERSONAL else {"LIST", "IMPORT"}
+        assert set(current["capabilities"]) == (expected if meetings else set())
+
+
+def assert_jobs(client, path, expected):
+    jobs = read(client, path)["jobs"]
+    assert {job["id"] for job in jobs} == set(expected)
+    assert all(job["state"] == "SUCCEEDED" for job in jobs)
+    assert all("text" not in meeting for job in jobs for meeting in job.get("meetings") or [])
+
+
+def create_export(exports, day, title):
+    source = dict(id="meeting-" + day, title=title, heldAt=day + "T10:00:00+08:00",
+                  text="陈静：会议正文 " + secrets.token_hex(8))
+    (exports / (source["id"] + ".json")).write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
+    return source
+
+
+def list_meetings(page, drawer, item, source):
+    drawer.get_by_label("会议日期").fill(source["heldAt"][:10])
+    listing = click(page, button(drawer, "获取会议列表"), item + "/jobs").json()["id"]
+    expect(drawer.locator(".source")).to_contain_text(source["title"], timeout=25000)
+    return listing
+
+
+def import_draft(page, admin, drawer, item, project, source):
+    base, _ = item.rsplit("/devices/", 1)
+    listing = list_meetings(page, drawer, item, source)
+    button(drawer.locator(".source"), "导入转写").click()
+    drawer.get_by_label("关联项目").select_option(project)
+    generate = button(drawer, "生成私密草稿")
+    expect(generate).to_be_disabled()
+    drawer.get_by_label("我已获得转写内容的导入授权").check()
+    response = click(page, generate, item + "/jobs")
+    payload = response.request.post_data_json
+    assert payload["kind"] == "IMPORT" and payload["listJobId"] == listing
+    assert payload["meetingId"] == source["id"] and payload["consent"] and not payload["allowModel"]
+    expect(button(drawer, "打开草稿")).to_be_visible(timeout=25000)
+    meeting, = read(page.request, base + "/meetings")["items"]
+    detail = base + "/meetings/" + meeting["id"]
+    draft = read(page.request, detail)
+    assert draft["status"] == "DRAFT" and draft["projectId"] == project
+    assert source["text"][-16:] in json.dumps(draft["segments"])
+    assert not read(admin, base + "/meetings")["total"] and admin.get(detail).status == 403
+    assert not read(page.request, base + "/tasks")["total"]
+    return listing, response.json()["id"]
+
+
+def revoke(page, drawer, item):
+    drawer.locator("summary").filter(has_text="设备管理").click()
+    button(drawer, "撤销授权").click()
+    click(page, button(drawer, "确认撤销"), item + "/revoke")
+    expect(button(drawer, "生成配对码")).to_be_visible()
+
+
+def check_business_switch(page, alpha, beta, source_a, source_b):
+    # Keep the shared computer, switch only the work history. The personal
+    # view must never inherit the last team tab's import results.
+    page.bring_to_front()
+    drawer = open_settings(page)
+    expect(button(drawer, "打开草稿")).to_have_count(0)
+    button(drawer, "团队工作 · 导入会议与管理 Agent 授权").click()
+    work = drawer.get_by_role("combobox", name="工作组织")
+    for base, visible, hidden in ((alpha, source_a, source_b), (beta, source_b, source_a)):
+        work.select_option(base.rsplit("/", 1)[1])
+        expect(drawer).to_contain_text(visible["heldAt"][:10])
+        expect(drawer).not_to_contain_text(hidden["heldAt"][:10])
+        button(drawer, "查看列表").click()
+        expect(drawer.locator(".source")).to_contain_text(visible["title"])
+        expect(drawer).not_to_contain_text(hidden["title"])
+        expect(button(drawer, "打开草稿")).to_be_visible()
+        expect(drawer.get_by_label(MEETINGS)).to_be_checked()
+        expect(button(drawer, "生成配对码")).not_to_be_visible()
+    button(drawer, "返回个人操作").click()
+    expect(work).to_have_count(0)
+    expect(button(drawer, "打开草稿")).to_have_count(0)
+    expect(drawer).to_contain_text("2026-05-13")
+    close_settings(page, drawer)
+
+
+def check_team_reuse(page, admin, exports, personal_job, errors):
+    original, = read(page.request, PERSONAL)["devices"]
+    pair_requests = []
+    page.context.on("request", lambda req: pair_requests.append(req.url)
+                    if req.method == "POST" and req.url.endswith(("/pairing", "/quick-pair")) else None)
+    alpha, project_a = create_team(admin, "研发团队")
+    beta, project_b = create_team(admin, "产品团队")
+    a, b = alpha + "/devices", beta + "/devices"
+    paths = PERSONAL, a, b
+    private, first, second = (path + "/" + original["id"] for path in paths)
+    same_device(page.request, paths, original, True)
+    for path in paths:
+        other = read(admin, path)
+        assert not other["devices"] and not other["jobs"]
+        assert admin.get(path + "/" + original["id"] + "/notifications").status == 403
+    assert_jobs(page.request, PERSONAL, [personal_job])
+    assert_jobs(page.request, a, [])
+    assert_jobs(page.request, b, [])
+    personal = open_settings(page)
+    expect(personal.get_by_label("配对范围")).to_have_count(0)
+    expect(personal.get_by_label(MEETINGS)).to_be_checked()
+    close_settings(page, personal)
+
+    # A new tab shares the employee's login and confirmed device choice. The
+    # personal draft stays open in the first tab throughout both team operations.
+    team = page.context.new_page()
+    team.set_default_timeout(15000)
+    team.on("pageerror", lambda error: errors.append(str(error)))
+    team.goto("/#/team?tenant=" + alpha.rsplit("/", 1)[1])
+    picker = button(team, "切换组织")
+    expect(picker).to_contain_text("研发团队")
+    drawer = open_settings(team)
+    expect(button(drawer, "生成配对码")).not_to_be_visible()
+    source_a = create_export(exports, "2026-05-14", "研发评审")
+    jobs_a = import_draft(team, admin, drawer, first, project_a, source_a)
+    close_settings(team, drawer)
+    picker.click()
+    team.get_by_role("menuitem").filter(has_text="产品团队").click()
+    expect(picker).to_contain_text("产品团队")
+    drawer = open_settings(team)
+    expect(drawer).not_to_contain_text(source_a["title"])
+    expect(button(drawer, "打开草稿")).to_have_count(0)
+    # A valid device and current project do not make another organization's
+    # previously listed meeting an admissible source for an import.
+    stale = approved(kind="IMPORT", projectId=project_b, unitId="", meetingId=source_a["id"],
+                     listJobId=jobs_a[0], consent=True, allowModel=False)
+    assert team.request.post(second + "/jobs", data=stale).status in (403, 409)
+    assert_jobs(page.request, b, [])
+    source_b = create_export(exports, "2026-05-15", "产品发布会")
+    jobs_b = import_draft(team, admin, drawer, second, project_b, source_b)
+    assert_jobs(page.request, a, jobs_a)
+    assert_jobs(page.request, b, jobs_b)
+    assert_jobs(page.request, PERSONAL, [personal_job])
+    for path in paths:
+        assert_jobs(admin, path, [])
+    print("PASS shared fingerprint, two teams, real LIST and IMPORT, isolated histories and private drafts", flush=True)
+    check_business_switch(page, alpha, beta, source_a, source_b)
+    team.bring_to_front()
+    print("PASS switching business histories on the personal page did not change the selected computer", flush=True)
+
+    post(admin, alpha + "/members", approved(username="alice", displayName="陈静", role="LEADER",
+                                             unitId="", enabled=False, version=1))
+    assert page.request.get(a).status == 403
+    assert page.request.post(first + "/jobs", data=approved(kind="LIST", date="2026-05-16")).status == 403
+    assert ["/api/teamops/" + row["id"] for row in read(page.request, "/api/teamops/tenants")] == [beta]
+    same_device(page.request, (PERSONAL, b), original, True)
+    after = create_export(exports, "2026-05-16", "退组后工作例会")
+    next_job = list_meetings(team, drawer, second, after)
+    assert_jobs(page.request, b, [*jobs_b, next_job])
+    assert_jobs(page.request, PERSONAL, [personal_job])
+    change(team, drawer, second, False)
+    same_device(page.request, (PERSONAL, b), original, False)
+    assert page.request.post(private + "/jobs", data=approved(kind="LIST", date="2026-05-16")).status == 403
+    close_settings(team, drawer)
+    team.close()
+    personal = open_settings(page)
+    expect(personal.get_by_label(MEETINGS)).not_to_be_checked()
+    change(page, personal, private, True)
+    same_device(page.request, (PERSONAL, b), original, True)
+    own = create_export(exports, "2026-05-17", "个人复盘会")
+    own_job = list_meetings(page, personal, private, own)
+    assert_jobs(page.request, PERSONAL, [personal_job, own_job])
+    assert_jobs(page.request, b, [*jobs_b, next_job])
+    revoke(page, personal, private)
+    for path in (PERSONAL, b):
+        assert not any(row["state"] == "ACTIVE" for row in read(page.request, path)["devices"])
+    assert page.request.post(second + "/jobs", data=approved(kind="LIST", date="2026-05-17")).status == 403
+    assert not pair_requests
+    close_settings(page, personal)
+    print("PASS membership removal blocked only one team, continued personal/team execution and global grant/revoke", flush=True)
+    return a, b
+
+
 def verify(args, root, cert, origin, browser, password):
     errors = []
     def workbench(actor, secret, width):
@@ -209,35 +405,15 @@ def verify(args, root, cert, origin, browser, password):
         jobs = read(page.request, PERSONAL)["jobs"]
         assert len(jobs) == 1 and jobs[0]["id"] == request["id"] and jobs[0]["state"] == "SUCCEEDED"
         assert marker not in json.dumps(jobs)
-        change(page, personal, item, False)
         close_settings(page, personal)
         expect(goal).to_have_value(draft)
         assert page.url == start and not read(page.request, "/api/teamops/tenants")
         assert not read(page.request, "/api/projects") and not read(lead.request, PERSONAL)["devices"]
         print("PASS no membership, personal download and standard install, grants, 360px and unsent draft", flush=True)
 
-        tenant = post(lead.request, "/api/teamops/tenants", approved(name="组织设备验收"))["id"]
-        base = "/api/teamops/" + tenant
-        post(lead.request, base + "/members", approved(username="alice", displayName="陈静", role="MEMBER",
-                                                       unitId="", enabled=True, version=0))
-        assert not read(page.request, base + "/devices")["devices"]
-        private = read(page.request, PERSONAL)["devices"]
-        assert len(private) == 1 and item.endswith("/" + private[0]["id"])
-        assert not lead.request.get(item + "/notifications").ok
-        scopes = open_settings(page)
-        selector = scopes.get_by_label("配对范围")
-        expect(selector).to_have_value("personal")
-        expect(scopes.get_by_label(MEETINGS)).not_to_be_checked()
-        expect(button(scopes, "配对另一台电脑")).to_have_count(0)
-        selector.select_option(tenant)
-        expect(button(scopes, "生成配对码")).to_be_visible()
-        expect(scopes.get_by_text("验收专用办公电脑", exact=True)).to_have_count(0)
-        selector.select_option("personal")
-        expect(scopes.get_by_label(MEETINGS)).not_to_be_checked()
-        close_settings(page, scopes)
+        a, b = check_team_reuse(page, lead.request, desk.profile / "exports", request["id"], errors)
         expect(goal).to_have_value(draft)
         assert page.url == start
-        print("PASS joining a team did not expose, move or remove the private pairing", flush=True)
 
     lead.reload()
     lead.get_by_label("个人工作目标", exact=True).fill(draft)
@@ -246,12 +422,14 @@ def verify(args, root, cert, origin, browser, password):
     expect(composer).to_have_value(draft)
     start = lead.url
     drawer = open_settings(lead, args.screenshots, "personal-project")
-    path = base + "/devices"
-    with download(lead, drawer, args, root / "organization", cert, path) as desktop:
-        item = pair(lead, drawer, desktop, origin, path, page.request)
+    with download(lead, drawer, args, root / "organization", cert, PERSONAL) as desktop:
+        item = pair(lead, drawer, desktop, origin, PERSONAL, page.request)
+        current, = read(lead.request, PERSONAL)["devices"]
+        assert not any(row["id"] == current["id"] for row in read(page.request, b)["devices"])
         change(lead, drawer, item, True)
         close_settings(lead, drawer)
-        assert lead.url == start and not read(page.request, path)["devices"]
+        assert lead.url == start
+        same_device(lead.request, (PERSONAL, a, b), current, True)
         expect(composer).to_have_value(draft)
         check_notification_shortcut(lead)
         expect(composer).to_have_value(draft)
@@ -264,20 +442,24 @@ def verify(args, root, cert, origin, browser, password):
         lead.set_viewport_size(dict(width=1360, height=840))
         button(lead.locator(".project-topbar"), "团队工作台").click()
         expect(lead.get_by_role("navigation", name="团队工作台")).to_be_visible()
+        picker = button(lead, "切换组织")
+        if "产品团队" not in picker.inner_text():
+            picker.click()
+            lead.get_by_role("menuitem").filter(has_text="产品团队").click()
+        expect(picker).to_contain_text("产品团队")
         drawer = open_settings(lead)
         expect(drawer.get_by_label(MEETINGS)).to_be_checked()
         expect(button(drawer, "生成配对码")).not_to_be_visible()
-        change(lead, drawer, item, False)
+        change(lead, drawer, b + "/" + current["id"], False)
+        same_device(lead.request, (PERSONAL, a, b), current, False)
         close_settings(lead, drawer)
         lead.get_by_role("link", name="个人工作台", exact=True).click()
         expect(composer).to_have_value(draft)
         drawer = open_settings(lead)
         expect(drawer.get_by_label(MEETINGS)).not_to_be_checked()
-        drawer.locator("summary").filter(has_text="设备管理").click()
-        button(drawer, "撤销授权").click()
-        click(lead, button(drawer, "确认撤销"), item + "/revoke")
-        expect(button(drawer, "生成配对码")).to_be_visible()
-        assert not [d for d in read(lead.request, path)["devices"] if d["state"] == "ACTIVE"]
+        revoke(lead, drawer, item)
+        for path in (PERSONAL, a, b):
+            assert not any(row["state"] == "ACTIVE" for row in read(lead.request, path)["devices"])
         close_settings(lead, drawer)
         expect(composer).to_have_value(draft)
         assert not errors, errors

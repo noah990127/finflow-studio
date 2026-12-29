@@ -94,8 +94,7 @@ class TeamSeriesAutomation {
 
     private TeamDeviceBindings.Binding readable(String tenant,String deviceId,String bindingId) {
         var owner=devices.owner(tenant);
-        var device=devices.lookup(deviceId,false);
-        if (device==null || !device.fresh() || !device.owner().equals(owner)) throw TeamDirectory.denied();
+        var device=devices.project(devices.lookup(deviceId,false),owner);
         cli(device);
         var b=bindings.index(owner,directory.scope(tenant),deviceId,null).binding(bindingId);
         if (b==null || !b.deviceId().equals(deviceId) || b.automation()==null) throw TeamDirectory.denied();
@@ -155,7 +154,8 @@ class TeamSeriesAutomation {
     }
 
     private static void cli(Device d) {
-        if (!d.active() || !"CLI".equals(d.meetingSource()) || !d.allowed().containsAll(List.of("LIST","IMPORT")))
+        if (!d.active() || !"CLI".equals(d.meetingSource()) || !d.allowed().contains("LIST")
+                || !d.capabilities().contains("IMPORT"))
             throw TeamDirectory.denied();
     }
 
@@ -180,8 +180,10 @@ class TeamSeriesAutomation {
         check(days>=1 && days<=30 && !criteria.isEmpty() && criteria.length()<=240 && criteria.indexOf(0)<0,
                 "请核对默认期限（1 至 30 天）与验收标准（最多 240 字）");
         if (on && !rule.enabled() && db.queryForObject("""
-                select count(*) from team_device_binding where device_id=? and auto_enabled=true
-                """,Integer.class,deviceId)>=100) throw new RateLimitException("每台电脑最多启用 100 个周期");
+                select count(*) from team_device_binding b join team_member m
+                    on m.tenant_id=b.tenant_id and m.username=? and m.enabled=true and m.version=b.member_version
+                where b.device_id=? and b.auto_enabled=true
+                """,Integer.class,user.actor(),deviceId)>=100) throw new RateLimitException("每台电脑最多启用 100 个周期");
         cancel(db,bindingId);
         db.update("""
                 update team_device_binding set auto_enabled=?,auto_version=auto_version+1,auto_model=?,auto_assign=?,
@@ -216,24 +218,30 @@ class TeamSeriesAutomation {
     public Plan plan(String auth,boolean reporting) {
         var device=devices.authenticate(auth,true);
         var owner=device.owner();
-        if (TeamDevices.personal(owner.tenant()) && device.active())
-            return new Plan(List.of(),List.of(),null,null);
         cli(device);
         try (var actor=ActorContext.bind(owner.actor())) {
-            var scope=directory.scope(owner.tenant());
+            var scopes=new HashMap<String,TeamDirectory.Scope>();
+            var scheduled=new HashSet<String>();
             var now=Instant.now();
             var today=now.atZone(zone).toLocalDate();
             var schedules=db.query("""
-                    select b.id,b.auto_version,b.source_hash,b.auto_since,b.unit_id,b.project_id,
+                    select b.id,b.auto_version,b.match_hash,b.auto_since,b.unit_id,b.project_id,b.tenant_id,
                            b.auto_recover,b.history_done,b.history_round
                     from team_device_binding b join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
-                    where b.tenant_id=? and b.device_id=? and b.binding_scope='SERIES' and b.auto_enabled=true
-                      and p.status='ACTIVE' order by b.id
+                    join team_member m on m.tenant_id=b.tenant_id and m.username=? and m.enabled=true
+                        and m.version=b.member_version
+                    where b.device_id=? and b.binding_scope='SERIES' and b.auto_enabled=true
+                      and p.status='ACTIVE' order by b.last_check asc nulls first,b.id
                     """,(r,i)->{
-                        if (!scope.manages(r.getString(5),r.getString(6))) return null;
+                        var tenant=r.getString("tenant_id");
+                        if (!personal(owner.tenant()) && !owner.tenant().equals(tenant)) return null;
+                        var scope=scopes.computeIfAbsent(tenant,directory::scope);
+                        // Installed clients take one rule per digest. Rotate identical series
+                        // across authorized organizations by oldest scan, never fan out receipts.
+                        if (!scope.manages(r.getString(5),r.getString(6)) || !scheduled.add(r.getString(3))) return null;
                         var rule=new Rule(r.getString(1),r.getInt(2),r.getString(3),r.getTimestamp(4).toInstant());
                         return new Schedule(rule,reporting ? nextDay(r,rule.since(),today) : null);
-                    },owner.tenant(),device.id()).stream().filter(Objects::nonNull).toList();
+                    },owner.actor(),device.id()).stream().filter(Objects::nonNull).limit(100).toList();
             var rules=schedules.stream().map(Schedule::rule).toList();
             if (rules.isEmpty()) return new Plan(List.of(),List.of(),null,null);
             var earliest=rules.stream().map(Rule::since).min(Instant::compareTo).orElseThrow().atZone(zone).toLocalDate();
@@ -276,8 +284,10 @@ class TeamSeriesAutomation {
                     (case when scan_day=? then cast(? as date) else null end) else history_round end,
                   scan_id=null,scan_day=null
                 where device_id=? and scan_id=? and auto_enabled=true and last_check>=?
+                  and exists(select 1 from team_member m where m.username=? and m.tenant_id=team_device_binding.tenant_id
+                      and m.enabled=true and m.version=team_device_binding.member_version)
                 """,check.success(),time(now),check.success()?null:time(now),check.success(),check.success(),
-                today.minusDays(3),today,device.id(),check.scanId(),time(now.minusSeconds(900)));
+                today.minusDays(3),today,device.id(),check.scanId(),time(now.minusSeconds(900)),device.owner().actor());
         if (updated==0) throw new IllegalStateException("本次检查已失效");
     }
 
@@ -291,7 +301,13 @@ class TeamSeriesAutomation {
 
     @Transactional
     public void ready(String auth,Ready ready) {
-        var user=devices.authenticate(auth,false).owner();
+        var credential=devices.authenticate(auth,false);
+        // Resolve the tenant from the server-side binding, not from the helper.
+        var user=db.query("""
+                select tenant_id,member_version from team_device_binding where id=? and device_id=?
+                """,(r,n)->new Owner(r.getString(1),credential.owner().actor(),r.getInt(2),credential.owner().session()),
+                ready.bindingId(),credential.id()).stream().findFirst().orElseThrow(TeamDirectory::denied);
+        devices.project(credential,user);
         String tenant=user.tenant();
         var now=Instant.now();
         check(identifier(ready.meetingId()) && identifier(ready.seriesId())
@@ -306,7 +322,7 @@ class TeamSeriesAutomation {
         // Match the lock order used by manual imports, rule changes and revocation.
         try (var actor=ActorContext.bind(user.actor())) {
             db.queryForObject("select revision from team_tenant where id=? for update",Long.class,tenant);
-            var d=devices.authenticate(auth,true);
+            var d=devices.project(devices.authenticate(auth,true),user);
             cli(d);
             var index=bindings.index(user,directory.scope(tenant),d.id(),item);
             var b=index.binding(ready.bindingId());
@@ -343,10 +359,10 @@ class TeamSeriesAutomation {
             var payload=json.writeValueAsString(new Info("",item,rule.allowModel(),"",b.id()));
             db.update("""
                     insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
-                      send_target,created_at,expires_at,series_binding,series_version,auto_source,auto_held_at)
-                    values(?,?,'IMPORT','QUEUED',?,?,?,?,?,'',?,?,?,?,?,?)
+                      send_target,created_at,expires_at,series_binding,series_version,auto_source,auto_held_at,work_scope,member_version)
+                    values(?,?,'IMPORT','QUEUED',?,?,?,?,?,'',?,?,?,?,?,?,?,?)
                     """,id,d.id(),payload,key,b.projectId(),b.unitId(),version,time(now),time(now.plusSeconds(1800)),
-                    b.id(),rule.version(),key,time(item.heldAt()));
+                    b.id(),rule.version(),key,time(item.heldAt()),tenant,user.member());
             db.update("update team_device_binding set last_job=? where id=?",id,b.id());
             events.emit(tenant,request,"device",id,"SERIES_IMPORT",
                     Map.of("device",d.id(),"binding",b.id(),"version",rule.version(),"allowModel",rule.allowModel(),

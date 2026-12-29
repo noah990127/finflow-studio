@@ -259,7 +259,7 @@ public class EnterpriseAgenda {
         return jdbc.sql("""
                 select m.unit_id,m.project_id,m.id,m.title,m.held_at,j.assigned
                 from team_meeting m join team_device_job j on j.meeting_id=m.id
-                join team_device d on d.id=j.device_id and d.tenant_id=m.tenant_id and d.username=m.host
+                join team_device d on d.id=j.device_id and j.work_scope=m.tenant_id and d.username=m.host
                 where m.tenant_id=? and m.host=? and m.status='DRAFT'
                 and j.kind='IMPORT' and j.state='SUCCEEDED' and j.unit_id=m.unit_id and j.project_id=m.project_id
                 order by m.created_at desc,m.id limit 50

@@ -47,7 +47,8 @@ class TeamDeviceQueue {
         Claim(String state,Lease job,Grants grants) { this(state,job,grants,null); }
     }
     record Work(String id,String kind,String state,String lease,Instant leaseUntil,Instant expiresAt,String project,
-                String unit,int projectVersion,String payload,String target,String resultHash,String ruleId,int ruleVersion) {
+                String unit,int projectVersion,String payload,String target,String resultHash,String ruleId,int ruleVersion,
+                String scope,int member) {
         boolean automatic() { return ruleId!=null; }
     }
     private final TeamDevices devices;
@@ -74,7 +75,7 @@ class TeamDeviceQueue {
         return new Work(r.getString("id"),r.getString("kind"),r.getString("state"),r.getString("lease"),
                 instant(r,"lease_until"),instant(r,"expires_at"),r.getString("project_id"),r.getString("unit_id"),
                 r.getInt("project_version"),r.getString("payload"),r.getString("send_target"),r.getString("result_hash"),
-                r.getString("series_binding"),r.getInt("series_version"));
+                r.getString("series_binding"),r.getInt("series_version"),r.getString("work_scope"),r.getInt("member_version"));
     }
     record MeetingTime(String title,Instant start) {}
     record Listing(String state,List<MeetingTime> items) {}
@@ -86,14 +87,14 @@ class TeamDeviceQueue {
         return db.query("""
                 select j.state,j.listing from team_device_job j join team_device d on j.device_id=d.id
                 where j.id=? and j.device_id=? and j.kind='LIST' and j.expires_at>?
-                  and d.tenant_id is not distinct from ? and d.username=? and d.member_version=? and d.session_version=?
+                  and j.work_scope=? and d.username=? and j.member_version=? and d.session_version=?
                   and d.state='ACTIVE' and d.expires_at>?
                 """,(r,n)->{
             var state=r.getString("state");
             return new Listing(state,"SUCCEEDED".equals(state) ?
                     Arrays.stream(json.readValue(r.getString("listing"),Item[].class))
                             .map(row -> new MeetingTime(row.title(),row.heldAt())).toList() : List.of());
-        },jobId,deviceId,now,storageTenant(tenant),user.actor(),user.member(),user.session(),now)
+        },jobId,deviceId,now,tenant,user.actor(),user.member(),user.session(),now)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
     }
 
@@ -109,9 +110,9 @@ class TeamDeviceQueue {
                   j.listing,j.send_target,j.receipt,j.payload,d.state as device_state,d.expires_at as device_expiry,
                   p.status as project_status from team_device_job j
                 join team_device d on j.device_id=d.id
-                left join team_project p on p.tenant_id=d.tenant_id and p.id=j.project_id
-                where d.tenant_id is not distinct from ? and d.username=?
-                and d.member_version=? and d.session_version=? order by j.created_at desc limit 40
+                left join team_project p on p.tenant_id=j.work_scope and p.id=j.project_id
+                where j.work_scope=? and d.username=?
+                and j.member_version=? and d.session_version=? order by j.created_at desc limit 40
                 """,(r,i)->{
             var expires=instant(r,"expires_at");
             var kind=r.getString("kind");
@@ -127,7 +128,7 @@ class TeamDeviceQueue {
             return new Job(r.getString("id"),device,kind,r.getString("state"),
                     instant(r,"created_at"),expires,blank(info.date()),managed ? project : "",managed ? r.getString("meeting_id") : "",
                     !managed || info.source()==null ? "" : info.source().title(),r.getString("send_target"),items,r.getString("receipt"));
-        },storageTenant(tenant),user.actor(),user.member(),user.session());
+        },tenant,user.actor(),user.member(),user.session());
         return new Panel(list,jobs,index.visible());
     }
 
@@ -205,8 +206,8 @@ class TeamDeviceQueue {
                 source==null ? null : c.bindingId()));
         db.update("""
                 insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
-                  send_target,created_at,expires_at) values(?,?,?,'QUEUED',?,?,?,?,?,?,?,?)
-                """,id,deviceId,c.kind(),payload,sourceKey,project,unit,version,target,time(now),time(now.plusSeconds(ttl)));
+                  send_target,created_at,expires_at,work_scope,member_version) values(?,?,?,'QUEUED',?,?,?,?,?,?,?,?,?,?)
+                """,id,deviceId,c.kind(),payload,sourceKey,project,unit,version,target,time(now),time(now.plusSeconds(ttl)),tenant,user.member());
         if (personal(tenant)) devices.personalEvent(c.requestId(),digest,"QUEUE_"+c.kind(),deviceId,id);
         else events.emit(tenant,c.requestId(),"device",id,"QUEUE_"+c.kind(),
                 Map.of("device",deviceId,"consent",c.consent(),"allowModel",c.allowModel()),List.of());
@@ -214,7 +215,16 @@ class TeamDeviceQueue {
         return id;
     }
 
-    boolean permitted(Device device,Work work) {
+    // The helper supplies a device bearer, never a tenant. Recover the scope
+    // from the locked job and compare the original membership on every lease and receipt.
+    Device authorized(Device physical,Work work) {
+        var pinned=new Owner(work.scope(),physical.owner().actor(),work.member(),physical.owner().session());
+        try {
+            var scoped=devices.project(physical,pinned);
+            return permitted(scoped,work) ? scoped : null;
+        } catch (com.finflow.studio.auth.AccessDeniedException denied) { return null; }
+    }
+    private boolean permitted(Device device,Work work) {
         if (!device.active() || !device.allowed().contains(work.kind())) return false;
         if (!"IMPORT".equals(work.kind())) return true;
         var tenant=device.owner().tenant();
@@ -238,7 +248,8 @@ class TeamDeviceQueue {
         if (personal(tenant)) devices.lock(tenant);
         else events.begin(tenant,key,Map.of("cancel",jobId));
         var user=devices.panelOwner(tenant);
-        var device=db.queryForList("select device_id from team_device_job where id=?",String.class,jobId)
+        var device=db.queryForList("select device_id from team_device_job where id=? and work_scope=? and member_version=?",
+                String.class,jobId,tenant,user.member())
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
         devices.owned(user,device);
         if (db.update("""
@@ -272,6 +283,16 @@ class TeamDeviceQueue {
     public void cleanup() {
         var now=Instant.now();
         recover(now,null);
+        // An offline computer must not keep unexecutable work indefinitely or
+        // exhaust the shared queue after its owner has left an organization.
+        db.update("""
+                update team_device_job set state=case when kind='SEND' and state='RUNNING'
+                    then 'UNCERTAIN' else 'CANCELLED' end,source_hash=null,payload='{}',lease_until=null
+                where state in ('QUEUED','RUNNING') and work_scope<>'personal' and not exists (
+                    select 1 from team_device d join team_member m on m.username=d.username
+                    where d.id=team_device_job.device_id and m.tenant_id=team_device_job.work_scope
+                    and m.enabled=true and m.version=team_device_job.member_version)
+                """);
         db.update("""
                 update team_device_job set listing='[]',payload='{}'
                 where expires_at<=? and state='SUCCEEDED' and (payload<>'{}' or listing<>'[]')
@@ -309,13 +330,17 @@ class TeamDeviceQueue {
                 select * from team_device_job where device_id=? and state in ('QUEUED','RUNNING')
                 order by case when state='RUNNING' then 0 else 1 end,created_at,id limit 12 for update
                 """,(r,i)->work(r),d.id());
-        if (rows.isEmpty() || rows.getFirst().state().equals("RUNNING")) return idle;
+        if (rows.isEmpty()) return idle;
         try (var ignored=ActorContext.bind(d.owner().actor())) {
             for (var w:rows) {
-                if (!permitted(d,w)) {
-                    db.update("update team_device_job set state='CANCELLED',source_hash=null,payload='{}' where id=?",w.id());
+                if (authorized(d,w)==null) {
+                    db.update("""
+                            update team_device_job set state=case when kind='SEND' and state='RUNNING'
+                               then 'UNCERTAIN' else 'CANCELLED' end,source_hash=null,payload='{}',lease_until=null where id=?
+                            """,w.id());
                     continue;
                 }
+                if ("RUNNING".equals(w.state())) return idle;
                 var info=json.readValue(w.payload(),Info.class);
                 var input=switch(w.kind()) {
                     case "LIST" -> Map.of("date",info.date());

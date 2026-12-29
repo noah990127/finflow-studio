@@ -6,9 +6,11 @@ import { get, post, write } from './api'
 import { message } from './formSupport'
 import { dateTime } from './labels'
 import type { Directory } from './types'
-import { personalDesktop, rememberDesktopScope, type DesktopScope } from './desktopScopes'
+import DesktopAccounts from './DesktopAccounts.vue'
+import DesktopBusinessTeam from './DesktopBusinessTeam.vue'
+import { desktopSelection, personalDesktop, type DesktopScope } from './desktopScopes'
 import {
-  desktopChoice, desktopPreferenceKey, operationNames, packageLinks, pairingApproval, pairingRequest, pending, runtimeLabel,
+  bindingCommand, desktopChoice, operationNames, packageLinks, pairingApproval, pairingRequest, pending, runtimeLabel,
   selectedDesktop, sourceLabel, stateNames, usableList, verifyPairing,
   type DesktopGrants, type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
 } from './welink'
@@ -21,14 +23,39 @@ import WeLinkTasks from './WeLinkTasks.vue'
 import { supportedDesktop } from './desktopDiscovery'
 import './forms.css'
 
-const props = defineProps<{ scope: DesktopScope; directory?: Directory; actor: string; projectId?: string; grouped?: boolean; canPair?: boolean }>()
-const emit = defineEmits<{ close: []; meeting: [id: string] }>()
+const props = defineProps<{ scope: DesktopScope; directory?: Directory; actor: string; projectId?: string; requested?: string }>()
+const emit = defineEmits<{ close: []; meeting: [id: string, tenant: string] }>()
 const tenant = props.scope.id
 const origin = location.origin
+const teamWork = ref(tenant === personalDesktop && !!props.requested && props.requested !== personalDesktop)
+const business = shallowRef<DesktopScope>()
+const workScope = computed(() => business.value ?? props.scope)
+const workTenant = computed(() => workScope.value.id)
+const teamState = shallowRef<DesktopState>()
+const teamIssue = ref('')
+const workState = computed(() => teamWork.value ? teamState.value : state.value)
+const workDevice = computed(() => device.value && selectedDesktop(workState.value?.devices ?? [], selected.value))
+const actionKey = computed(() => JSON.stringify([workTenant.value, selected.value, workDevice.value?.grants?.version]))
+// Key the child and callbacks together. Losing membership or changing workspaces
+// invalidates in-flight form interactions even if the same desktop is still online.
+const actions = computed(() => {
+  const current = actionKey.value
+  return {
+    queue: (id: string, command: object) => current === actionKey.value ? queue(id, command) : Promise.resolve(false),
+    bind: (id: string, command: ReturnType<typeof bindingCommand>) =>
+      current === actionKey.value ? bind(id, command) : Promise.resolve(false),
+  }
+})
+const checkingTask = ref(false)
+function toggleTeam() {
+  teamWork.value = !teamWork.value
+  if (!teamWork.value) changeTeam()
+}
 function quickConnect() {
   if (closed) return
   emit('close')
-  window.dispatchEvent(new CustomEvent('studio:connect-desktop', { detail: tenant }))
+  const detail = business.value ? { tenant, business: business.value.id } : tenant
+  window.dispatchEvent(new CustomEvent('studio:connect-desktop', { detail }))
 }
 const packages = shallowRef<ReturnType<typeof packageLinks>>([])
 const releaseIssue = ref('')
@@ -39,7 +66,6 @@ const state = shallowRef<DesktopState>()
 const active = computed(() => state.value?.devices.filter(device => device.state === 'ACTIVE') ?? [])
 const waiting = computed(() => state.value?.devices.filter(device => device.state === 'PENDING') ?? [])
 const revoked = computed(() => state.value?.devices.filter(device => device.state === 'REVOKED') ?? [])
-const preference = desktopPreferenceKey(tenant, props.actor)
 let preferenceKey = ''
 const selected = ref('')
 const device = computed(() => selectedDesktop(active.value, selected.value))
@@ -67,30 +93,31 @@ const readError = ref('')
 const failure = ref('')
 const tasks = ref<InstanceType<typeof WeLinkTasks>>()
 const more = ref(false)
-const history = computed(() => state.value?.jobs.filter(job => !props.projectId || job.kind === 'LIST'
+const history = computed(() => workState.value?.jobs.filter(job => !props.projectId || job.kind === 'LIST'
   || (job.kind === 'IMPORT' && job.projectId === props.projectId)) ?? [])
 const jobs = computed(() => history.value.slice(0, more.value ? undefined : 4))
 let timer: ReturnType<typeof setTimeout>
 let generation = 0
 let closed = false
 
-function restoreSelection() {
-  if (!preferenceKey) return
-  try { selected.value = localStorage.getItem(preferenceKey) ?? '' } catch { /* Manual selection remains available. */ }
-}
-
 function remember(item: DesktopDevice) {
-  rememberDesktopScope(props.actor, tenant)
   selected.value = desktopChoice(item)
   if (!preferenceKey || !selected.value) return
   try { localStorage.setItem(preferenceKey, selected.value) } catch { /* This drawer still retains the choice. */ }
 }
 
+function storageChanged(event: StorageEvent) {
+  if (!preferenceKey || (event.key !== null && event.key !== preferenceKey) || event.newValue === selected.value) return
+  // Never move a pending message, import or permission draft to another computer.
+  selected.value = removing.value = ''
+  checkingTask.value = false
+}
 function choose(event: Event) {
   const id = (event.target as HTMLSelectElement).value
   const item = active.value.find(d => d.id === id)
   if (!item || busy.value) return
   removing.value = ''
+  checkingTask.value = false
   remember(item)
 }
 
@@ -100,7 +127,13 @@ async function load() {
   const marker = ++generation
   loading.value = true
   try {
-    const [result, key] = await Promise.all([get<DesktopState>(tenant, '/devices'), preference])
+    const team = business.value
+    const [result, work] = await Promise.all([
+      get<DesktopState>(tenant, '/devices'),
+      team ? get<DesktopState>(team.id, '/devices').catch(() => undefined) : undefined,
+    ])
+    if (marker !== generation) return
+    const preference = !state.value && await desktopSelection(props.actor, result.devices)
     if (marker !== generation) return
     now.value = Date.now()
     if (pairing.value && (Date.parse(pairing.value.expiresAt) <= now.value ||
@@ -108,9 +141,15 @@ async function load() {
       pairing.value = undefined
       adding.value = false
     }
-    if (!state.value) {
-      preferenceKey = key
-      restoreSelection()
+    if (preference) {
+      preferenceKey = preference.key
+      selected.value = preference.choice
+    }
+    teamState.value = work
+    teamIssue.value = team && !work ? '无法读取该组织的操作，请检查成员权限后刷新。' : ''
+    if (teamIssue.value) {
+      projects.value = undefined
+      managing.value = checkingTask.value = false
     }
     state.value = result
     if (justApproved.value && device.value?.id === justApproved.value.id && device.value.online && device.value.grants
@@ -118,12 +157,9 @@ async function load() {
       justApproved.value = undefined
       quickConnect()
     }
-    if (selected.value && !device.value) {
-      try {
-        if (preferenceKey && localStorage.getItem(preferenceKey) === selected.value) localStorage.removeItem(preferenceKey)
-      } catch { /* Storage can be disabled. */ }
-      selected.value = ''
-    }
+    // Retain the stale hint until explicitly changed. Removing it would let
+    // an older organization preference silently select a different computer.
+    if (selected.value && !device.value) selected.value = ''
     if (!waiting.value.some(d => d.id === checked.value?.id && desktopChoice(d) === desktopChoice(checked.value))) {
       checked.value = undefined
     }
@@ -132,12 +168,13 @@ async function load() {
     if (marker !== generation) return
     readError.value = message(e)
     if ([401, 403, 404].includes((e as { status: number }).status)) {
-      state.value = pairing.value = checked.value = undefined
+      state.value = teamState.value = projects.value = pairing.value = checked.value = undefined
+      managing.value = checkingTask.value = false
     }
   } finally {
     if (marker === generation) {
       loading.value = false
-      const watching = update.value?.updating || device.value?.updateControl === 'COOLDOWN' || pairing.value || waiting.value.length || state.value?.jobs.some(pending) || device.value?.online === false
+      const watching = update.value?.updating || device.value?.updateControl === 'COOLDOWN' || pairing.value || waiting.value.length || workState.value?.jobs.some(pending) || device.value?.online === false
       if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, watching ? 3000 : 12000)
     }
   }
@@ -159,30 +196,40 @@ async function releases() {
 }
 
 // Installing and pairing never needs a directory of the organization's employees.
-// Fetch project permissions only when the current device can import a transcript.
-const needsProjects = computed(() => !props.directory && tenant !== personalDesktop &&
-  !!device.value?.capabilities.includes('IMPORT'))
+// Read projects only for an explicit team operation with meeting-list access.
+const needsProjects = computed(() => !props.directory && !!business.value && !!workDevice.value?.capabilities.includes('LIST'))
 let projectRequest = 0
 async function readProjects() {
   const token = ++projectRequest
   if (!needsProjects.value) return
   projectIssue.value = ''
   try {
-    const result = await get<Directory>(tenant, '/directory')
+    const result = await get<Directory>(workTenant.value, '/directory')
     if (closed || !needsProjects.value || token !== projectRequest) return
-    if (result.tenant.id !== tenant) throw new Error()
+    if (result.tenant.id !== workTenant.value) throw new Error()
     projects.value = result
   } catch {
     if (!closed && needsProjects.value && token === projectRequest) projectIssue.value = '暂时无法核对会议项目，仍可管理电脑。'
   }
 }
-watch(needsProjects, () => {
+function changeTeam(team?: DesktopScope) {
+  if (closed || business.value?.id === team?.id) return
+  generation++
+  projectRequest++
+  projects.value = teamState.value = undefined
+  teamIssue.value = permissionNotice.value = projectIssue.value = ''
+  more.value = managing.value = checkingTask.value = false
+  business.value = team
+  if (!busy.value) void load()
+}
+watch([needsProjects, workTenant], () => {
   projects.value = undefined
   projectIssue.value = ''
   void readProjects()
 })
 onMounted(() => {
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('storage', storageChanged)
   void load()
   void releases()
 })
@@ -191,6 +238,7 @@ onBeforeUnmount(() => {
   generation++
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', visibility)
+  window.removeEventListener('storage', storageChanged)
 })
 
 // Prevent an earlier poll from overwriting a newer authorization or queue change.
@@ -257,18 +305,30 @@ function revoke(id: string) {
   })
 }
 async function queue(id: string, command: object) {
-  if (id !== device.value?.id) return false
-  return mutate(() => write(tenant, path(id) + '/jobs', command))
+  if (id !== workDevice.value?.id || teamIssue.value) return false
+  return mutate(() => write(workTenant.value, path(id) + '/jobs', command))
 }
-async function bind(id: string, command: object) {
-  if (!props.projectId || id !== device.value?.id) return false
-  return mutate(() => write(tenant, path(id) + '/bindings', command))
+async function bind(id: string, command: ReturnType<typeof bindingCommand>) {
+  const directory = props.directory ?? projects.value
+  const context = workTenant.value
+  if (!directory || context === personalDesktop || directory.tenant.id !== context || teamIssue.value ||
+      id !== workDevice.value?.id || (props.projectId && command.projectId !== props.projectId)) return false
+  // Recheck the exact list and project at dispatch. A form from a previous
+  // organization must never submit its reviewed binding under a new context.
+  const current = workDevice.value
+  return mutate(() => {
+    const checked = bindingCommand(current, workState.value?.jobs ?? [], directory, command.listJobId,
+      command.meetingId, command.projectId, command.scope, workState.value?.bindings ?? [])
+    if (command.unitId !== checked.unitId) throw new Error('项目归属已变化，请重新核对。')
+    return write(context, path(id) + '/bindings', checked)
+  })
 }
 function cancel(id: string) {
-  return mutate(() => post(tenant, '/devices/jobs/' + encodeURIComponent(id) + '/cancel', { confirmed: true }))
+  if (!history.value.some(job => job.id === id)) return
+  return mutate(() => post(workTenant.value, '/devices/jobs/' + encodeURIComponent(id) + '/cancel', { confirmed: true }))
 }
 function viewList(job: DesktopJob) {
-  if (job.deviceId !== device.value?.id) return
+  if (job.deviceId !== workDevice.value?.id) return
   tasks.value?.viewList(job.date)
   owner.value?.scrollIntoView({ block: 'start' })
 }
@@ -282,7 +342,7 @@ const managing = ref(false)
 const permissionNotice = ref('')
 function permissionsChanged(remembered: boolean) {
   managing.value = false
-  permissionNotice.value = remembered ? '授权已保存' : '已撤销全部 Agent 授权'
+  permissionNotice.value = remembered ? '本组织授权已保存' : '已撤销本组织的 Agent 授权'
 }
 </script>
 
@@ -290,18 +350,10 @@ function permissionsChanged(remembered: boolean) {
 
     <div class="ux-surface tf-form tf-stack welink-assistant">
       <div ref="owner" class="tf-row tf-between identity">
-        <div>当前账号 · <strong>{{ actor }}</strong><p v-if="!grouped" class="ux-caption">{{ scope.name }}</p></div>
+        <div>当前账号 · <strong>{{ actor }}</strong><p class="ux-caption">{{ scope.name }} · 这台电脑仅供本人使用，配对一次即可在个人和团队工作台使用。</p></div>
         <button class="team-icon" title="刷新助手状态" aria-label="刷新助手状态" :disabled="busy || loading" @click="load(); releases()">
           <RefreshCw :size="16"/>
         </button>
-      </div>
-      <div v-if="!projectId && tenant !== personalDesktop">
-        <button type="button" class="tf-link" :aria-expanded="managing" @click="managing = !managing; permissionNotice = ''">
-          {{ managing ? '收起授权' : '管理 Agent 授权' }}
-        </button>
-        <span v-if="permissionNotice" role="status"> · {{ permissionNotice }}</span>
-        <AgentPermissions v-if="managing" :actor="actor" :key="tenant" :tenant="tenant"
-          :organization="scope.name" @changed="permissionsChanged"/>
       </div>
       <p v-if="readError" class="tf-error" role="alert">
         {{ readError }} <button class="tf-link" :disabled="loading" @click="load">重新读取</button>
@@ -312,8 +364,7 @@ function permissionsChanged(remembered: boolean) {
         <button type="button" class="tf-link" @click="releases">重新获取安装包</button>
       </p>
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
-        <p v-if="canPair === false" class="tf-hint">这台电脑保留原有个人权限。新配对请选择所属组织，个人授权不会自动转给团队。</p>
-        <section v-if="canPair !== false && ((!active.length && !waiting.length) || adding || pairing)" class="tf-stack">
+        <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
           <button v-if="supportedDesktop() && source === 'CLI'" class="tf-btn primary" @click="quickConnect">自动检测并连接本机</button>
           <p>安装一次，会议、消息和本机浏览器共用一次配对。核对指纹时只开启需要的权限。</p>
@@ -352,7 +403,7 @@ function permissionsChanged(remembered: boolean) {
           <p v-else>允许{{ item.capabilities.map(kind => operationNames[kind]).join('、') }}。配对后授权有效期为 90 天，可随时撤销。</p>
           <p v-if="!item.grants && item.targets.length">接收对象 · {{ item.targets.join('、') }}</p>
           <p v-if="!item.meetingSource || item.meetingSource === 'UNKNOWN'" role="alert" class="tf-alert">无法核对会议来源，请拒绝配对并更新桌面助手。</p>
-          <p v-else>请核对这台电脑的助手显示的组织、账号、来源、设备指纹和权限。如有差异，请拒绝配对。</p>
+          <p v-else>请核对这台电脑的助手显示的账号、来源、设备指纹和权限。如有差异，请拒绝配对。</p>
           <code class="fingerprint">{{ item.fingerprint }}</code>
           <template v-if="item.meetingSource === 'CLI' || item.meetingSource === 'EXPORT'">
           <p>核对无误后，在助手中输入 <strong>YES</strong> 授权并开启登录自启，再在此确认配对。助手提示已在后台运行后即可关闭窗口。</p>
@@ -377,7 +428,7 @@ function permissionsChanged(remembered: boolean) {
           </label>
           <div v-if="!device && !adding && !pairing" class="tf-row">
             <p>选择你已配对的电脑，本浏览器会记住选择。操作只交给选定的电脑。</p>
-            <button v-if="canPair !== false" class="tf-btn" @click="addDevice">配对另一台电脑</button>
+            <button class="tf-btn" @click="addDevice">配对另一台电脑</button>
           </div>
         </template>
         <template v-if="device">
@@ -405,7 +456,7 @@ function permissionsChanged(remembered: boolean) {
               <div class="tf-stack">
                 <p>在这台电脑上启动一次新版助手。若助手正在前台运行，请先退出。授权有效期内无需重新配对。</p>
                 <WeLinkInstaller :packages="packages"/>
-                <p>核对组织、账号、设备指纹和权限后，在助手中输入 <strong>YES</strong>。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
+                <p>核对账号、设备指纹和权限后，在助手中输入 <strong>YES</strong>。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
               </div>
             </details>
             <details :key="device.id">
@@ -416,25 +467,48 @@ function permissionsChanged(remembered: boolean) {
                 <p class="ux-caption">授权有效期至 {{ dateTime(device.expiresAt) }}</p>
                 <code class="fingerprint">{{ device.fingerprint }}</code>
                 <template v-if="removing === device.id">
-                  <p>撤销「{{ device.name }}」的授权将取消排队中的操作。已开始发送的消息可能无法撤回，重新连接需再次配对。</p>
+                  <p>撤销「{{ device.name }}」的授权将断开本人所有工作台与这台电脑的连接，取消各组织排队中的操作。已开始发送的消息可能无法撤回，重新连接需再次配对。</p>
                   <div class="tf-row">
                     <button class="tf-btn" @click="removing = ''">取消</button>
                     <button class="tf-btn danger" @click="revoke(device.id)">确认撤销</button>
                   </div>
                 </template>
                 <div v-else class="tf-row">
-                  <button v-if="canPair !== false && !adding && !pairing" class="tf-btn" @click="addDevice">配对另一台电脑</button>
+                  <button v-if="!adding && !pairing" class="tf-btn" @click="addDevice">配对另一台电脑</button>
                   <button class="tf-link danger" @click="removing = device.id">撤销授权</button>
                 </div>
               </div>
             </details>
           </section>
+        </template>
+        <template v-if="tenant === personalDesktop">
+          <button type="button" class="tf-link" :aria-expanded="teamWork"
+            @click="toggleTeam">{{ teamWork ? '返回个人操作' : '团队工作 · 导入会议与管理 Agent 授权' }}</button>
+          <DesktopBusinessTeam v-if="teamWork" :actor="actor" :requested="requested" :disabled="busy" @change="changeTeam"/>
+          <p v-if="teamIssue" role="alert" class="tf-error">{{ teamIssue }}</p>
+        </template>
+        <div v-if="!projectId && workTenant !== personalDesktop && !teamIssue && !readError">
+          <div class="tf-row">
+            <button type="button" class="tf-link" :aria-expanded="managing" @click="managing = !managing; permissionNotice = ''">
+              {{ managing ? '收起授权' : '管理 Agent 授权' }}
+            </button>
+            <button v-if="workDevice?.grants" type="button" class="tf-link" :aria-expanded="checkingTask"
+              @click="checkingTask = !checkingTask">{{ checkingTask ? '收起 WeTask' : '检测 WeTask 授权' }}</button>
+            <span v-if="permissionNotice" role="status">{{ permissionNotice }}</span>
+          </div>
+          <DesktopAccounts v-if="checkingTask && workDevice?.grants" :key="workTenant + ':' + workDevice.id"
+            :device="workDevice" :actor="actor" :quiet="false" :task-only="workScope"/>
+          <AgentPermissions v-if="managing" :actor="actor" :key="workTenant" :tenant="workTenant"
+            :organization="workScope.name" @changed="permissionsChanged"/>
+        </div>
+        <template v-if="workDevice && workState">
           <p v-if="projectIssue" class="tf-error" role="alert">{{ projectIssue }}
             <button type="button" class="tf-link" @click="readProjects">重新读取项目</button>
           </p>
-          <WeLinkTasks v-if="device.capabilities.length" ref="tasks" :key="device.id + (device.grants?.version ?? 0)" :directory="directory ?? projects" :jobs="state.jobs" :device="device" :now="now" :queue="queue"
-            :project-id="projectId" :bindings="state.bindings ?? []" :bind="bind"
-            @refresh="visibility" @meeting="emit('meeting', $event)"/>
+          <WeLinkTasks v-if="workDevice.capabilities.length" ref="tasks" :key="actionKey" :directory="directory ?? projects"
+            :jobs="workState.jobs" :device="workDevice" :now="now" :queue="actions.queue"
+            :project-id="projectId" :bindings="workState.bindings ?? []" :bind="actions.bind"
+            @refresh="visibility" @meeting="emit('meeting', $event, workTenant)"/>
         </template>
         <section v-if="jobs.length" class="tf-stack tf-section">
           <h3 class="ux-section-title">最近操作</h3>
@@ -454,8 +528,8 @@ function permissionsChanged(remembered: boolean) {
             <p v-if="job.receipt">{{ job.receipt }}</p>
             <button v-if="job.state === 'QUEUED'" class="tf-link" @click="cancel(job.id)">取消排队</button>
             <button v-else-if="job.kind === 'IMPORT' && job.state === 'SUCCEEDED' && job.meetingId" class="tf-link"
-              @click="emit('meeting', job.meetingId)">打开草稿</button>
-            <button v-else-if="device && usableList(job, device, now)" class="tf-link" @click="viewList(job)">查看列表</button>
+              @click="emit('meeting', job.meetingId, workTenant)">打开草稿</button>
+            <button v-else-if="workDevice && usableList(job, workDevice, now)" class="tf-link" @click="viewList(job)">查看列表</button>
           </article>
           <button v-if="history.length > 4" class="tf-link" @click="more = !more">{{ more ? '收起' : '查看更多操作' }}</button>
         </section>

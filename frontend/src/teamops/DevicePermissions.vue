@@ -31,6 +31,7 @@ const changed = computed(() => (['meetings', 'send', 'browser'] as const).some(k
 <template>
   <fieldset class="tf-stack grants" @change="emit('change', { ...draft })">
     <legend>这台电脑可以做什么</legend>
+    <p class="ux-caption">这里的设置对你在所有工作台的操作生效。团队资料与 Agent 授权仍按组织隔离。</p>
     <label class="tf-check">
       <input type="checkbox" v-model="draft.meetings"/>
       {{ device.meetingSource === 'CLI' ? '读取 WeLink 会议和转写' : '读取专用文件夹中的会议转写' }}

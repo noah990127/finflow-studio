@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api } from '../api/client'
 import { get } from '../teamops/api'
-import { desktopScopes, personalDesktop, type DesktopScope } from '../teamops/desktopScopes'
+import { desktopTeams, personalDesktop, personalSpace } from '../teamops/desktopScopes'
 import type { DesktopDevice } from '../teamops/welink'
 import { browserActions, browserDevice, browserGrant, changeSystemMode, systemMemory, validSystemRevision,
   type BrowserGrant, type ToolGrant } from '../domain/crewBrowser'
@@ -23,7 +23,6 @@ const draft = computed({
 })
 const device = shallowRef<CrewDevice>()
 const tenant = ref('')
-const offlineTenants = shallowRef<DesktopScope[]>([])
 const library = shallowRef<CrewSystems>()
 const loading = ref(false)
 const editing = ref(false)
@@ -41,7 +40,7 @@ const stale = computed(() => memory.value && (!available.value || draft.value.br
 const selection = computed(() => automatic.value || !manual.value.tools.length ? undefined : !device.value || stale.value ? null : browserGrant({
   tenantId: device.value.tenantId, deviceId: device.value.deviceId, grantVersion: device.value.grantVersion,
   url: manual.value.browserUrl, tools: manual.value.tools, confirmed: true,
-}, props.tenantId) ?? null)
+}, props.tenantId ?? personalDesktop) ?? null)
 const label = computed(() => {
   if (memory.value && library.value) return '已学 ' + library.value.skills.length + ' 项技能'
   if (selection.value === null) return '请补全授权'
@@ -55,13 +54,13 @@ watch(stale, value => { if (value && !loading.value) expanded.value = true })
 watch(() => editing.value || (automatic.value ? stale.value : loading.value), value => emit('busy', value), { immediate: true })
 watch(() => props.tenantId, () => {
   ++generation
+  if (!automatic.value) grant.value = undefined
   device.value = library.value = undefined
   tenant.value = ''
-  offlineTenants.value = []
   loading.value = editing.value = false
   manual.value = { tools: [], browserUrl: '' }
   void check()
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => {
   generation++
   emit('busy', false)
@@ -108,17 +107,6 @@ async function loadLibrary(current: number) {
     if (current === generation) libraryIssue.value = error instanceof Error ? error.message : '暂时无法读取常用系统。'
   } finally { if (current === generation) loading.value = false }
 }
-function manageOffline(event: Event) {
-  if (loading.value || editing.value || device.value || props.tenantId) return
-  const id = (event.target as HTMLSelectElement).value
-  if (!offlineTenants.value.some(org => org.id === id)) return
-  tenant.value = id
-  library.value = undefined
-  libraryIssue.value = ''
-  loading.value = true
-  void loadLibrary(++generation)
-}
-
 async function check() {
   if (loading.value) return
   const current = ++generation
@@ -126,30 +114,24 @@ async function check() {
   loading.value = true
   issue.value = libraryIssue.value = ''
   device.value = library.value = undefined
-  offlineTenants.value = []
   tenant.value = ''
   try {
-    const [visible, probe] = await Promise.allSettled([desktopScopes(), api.desktopBrowser('status')])
+    const target = props.tenantId ?? personalDesktop
+    const [visible, probe] = await Promise.allSettled([
+      target === personalDesktop ? Promise.resolve([personalSpace]) : desktopTeams(),
+      api.desktopBrowser('status'),
+    ])
     if (current !== generation) return
     if (visible.status === 'rejected') throw visible.reason
     const scopes = visible.value
-    // An offline or removed device must never select another catalog by list order.
-    if (props.tenantId) {
-      if (props.tenantId === personalDesktop || !scopes.some(s => s.id === props.tenantId))
-        throw new Error('当前任务的组织授权已变化，请核对账号和所属组织。')
-      tenant.value = props.tenantId
-    } else offlineTenants.value = scopes
+    if (!scopes.some(s => s.id === target)) throw new Error('当前任务的组织授权已变化，请核对账号和所属组织。')
+    tenant.value = target
     if (probe.status === 'rejected') throw probe.reason
     const status = probe.value
-    if (status.mode !== 'desktop' || !status.unified || !status.tenant || !status.paired)
-      throw new Error('请在桌面助手中配对本机并授权浏览器。')
-    if (props.tenantId && props.tenantId !== status.tenant)
-      throw new Error('该浏览器未在当前组织授权。请在桌面助手中核对设备和权限。')
-    if (!scopes.some(s => s.id === status.tenant))
-      throw new Error('无法访问该设备的授权范围，请在桌面助手中重新核对。')
-    tenant.value = status.tenant
+    if (status.mode !== 'desktop' || !status.unified || !status.paired || status.tenant !== personalDesktop)
+      throw new Error('请在桌面助手中核对本机配对和浏览器授权。')
     if (!status.online) throw new Error('本机浏览器离线，请检查桌面助手的连接。')
-    const devices = await get<DesktopDevice[]>(status.tenant, '/devices/summary')
+    const devices = await get<DesktopDevice[]>(target, '/devices/summary')
     if (current !== generation) return
     const found = browserDevice(status, scopes, devices, props.tenantId)
     if (!found) throw new Error('无法核实设备或授权版本，请在本机桌面助手重新授权浏览器。')
@@ -193,12 +175,6 @@ async function check() {
       </p>
       <template v-if="!loading">
         <strong v-if="device">{{ device.organization }} · {{ device.device }}</strong>
-        <label v-else-if="offlineTenants.length">离线管理
-          <select :value="tenant" :disabled="disabled || editing" @change="manageOffline">
-            <option disabled value="">选择范围以查看或移除授权</option>
-            <option v-for="org in offlineTenants" :key="org.id" :value="org.id">{{ org.name }}</option>
-          </select>
-        </label>
         <CrewSystemLibrary v-if="library" :key="tenant" :tenant="tenant" :library="library" :device="device"
           :suggestion="memory ? suggestedPage : draft.browserUrl || suggestedPage" :disabled="disabled"
           @changed="update" @editing="editing = $event" @refresh="check"/>

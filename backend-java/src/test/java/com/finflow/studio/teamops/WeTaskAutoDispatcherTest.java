@@ -124,6 +124,41 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
     @Autowired TeamDevices devices;
     @org.springframework.test.context.bean.override.mockito.MockitoBean WeTaskBrowserReader browser;
 
+    @Test void accountPairedComputerCanOnlyReadMinutesForALiveAuthorizedAssignment() {
+        snapshot(List.of(new Todo("check","B","001","项目","周报","进行中","P2",0,null,7L,
+                "查《星云》会议纪要，整理费用说明。",BOTH)));
+        var item=inbox.requireCurrent(ORG,"B","check",7L);
+        var member=members.list().getFirst();
+        var work=db.queryForObject("select id from team_wetask_auto_job",String.class);
+        var decision=new com.finflow.studio.assistant.WeTaskCrewRouter.Decision(member,"核实","docx",List.of("MINUTES"));
+        db.update("update team_wetask_auto_policy set tools='MINUTES'");
+        research.plan(work,item,decision);
+        db.update("update team_wetask_auto_job set state='GATHERING',planned_tools='MINUTES',member_id=?,member_version=?",
+                member.id(),member.version());
+        String secret=TeamDevices.hash(id()).substring(0,43);
+        var paired=devices.pair(new TeamDevices.Enrol(devices.pairing("personal","CLI").code(),"本机",secret,
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        var disabled=new TeamDevices.Grants(false,false,true,0);
+        devices.approve("personal",paired.deviceId(),paired.fingerprint(),disabled);
+        var original=new TeamDeviceQueue.Claim("ACTIVE",null,disabled);
+        var auth="Bearer "+paired.deviceId()+"."+secret;
+        assertThat(research.minutes(auth,original).job()).isNull();
+        devices.permissions("personal",paired.deviceId(),paired.fingerprint(),new TeamDevices.Grants(true,false,true,1));
+        var lease=research.minutes(auth,original).job();
+        assertThat(lease.kind()).isEqualTo("MINUTES");
+        assertThat(lease.input()).containsExactlyEntriesOf(Map.of("keyword","星云"));
+        assertThat(research.minutes(auth,original).job()).isNull();
+        var result=new TeamDeviceResults.Receipt(lease.id(),lease.lease(),"SUCCESS",
+                new tools.jackson.databind.ObjectMapper().valueToTree(Map.of("text","星云项目费用通过审核")));
+        assertThat(research.minutesReceipt(auth,result)).isTrue();
+        db.update("update team_wetask_auto_job set state='RUNNING'");
+        assertThat(research.inputs(work).values()).singleElement().asString().contains("星云项目费用通过审核");
+        db.update("update team_member set version=version+1 where username='host' and tenant_id=?",ORG);
+        assertThatThrownBy(()->research.minutesReceipt(auth,result)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->research.inputs(work)).isInstanceOf(AccessDeniedException.class);
+        assertThat(devices.authenticate(auth,false).active()).isTrue();
+    }
+
     @Test void rememberedNativeRouteNeedsItsOwnAutomaticGrantAndFreshEvidenceThroughLearning() {
         var current=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
                 "请核对采购费用 23 元和 28 元的合计，查《星云》WeTask 工单。",BOTH);

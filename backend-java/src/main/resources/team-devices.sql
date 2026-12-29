@@ -280,3 +280,55 @@ create table if not exists personal_browser_call (
     output_tokens bigint,
     cached_tokens bigint
 );
+
+-- A computer authenticates an employee. A job/recurring consent authenticates a
+-- business context. Pin existing rows BEFORE detaching their device from the
+-- old organization. Each backfill is restartable and never reassigns new work.
+alter table team_device_job add column if not exists work_scope varchar(64);
+alter table team_device_job add column if not exists member_version integer;
+update team_device_job set
+    work_scope=(select coalesce(d.tenant_id,'personal') from team_device d where d.id=team_device_job.device_id),
+    member_version=(select d.member_version from team_device d where d.id=team_device_job.device_id)
+    where work_scope is null;
+alter table team_device_job alter column work_scope set not null;
+alter table team_device_job alter column member_version set not null;
+create index if not exists idx_device_context_jobs on team_device_job(work_scope,device_id,member_version,created_at);
+
+-- source_hash used to be globally unique per computer. New keys include the
+-- organization. match_hash is the original digest expected by installed helpers.
+alter table team_device_binding add column if not exists match_hash varchar(64);
+alter table team_device_binding add column if not exists member_version integer;
+update team_device_binding set match_hash=source_hash,
+    member_version=(select d.member_version from team_device d where d.id=team_device_binding.device_id)
+    where match_hash is null;
+alter table team_device_binding alter column match_hash set not null;
+alter table team_device_binding alter column member_version set not null;
+create unique index if not exists idx_device_context_binding on team_device_binding(tenant_id,device_id,match_hash);
+
+-- Only the unified helper has explicit global capability grants. Never expand a
+-- retired unscoped client's implicit authority, nor revive a stale membership.
+update team_device set personal_owner=username,tenant_id=null,member_version=0
+where tenant_id is not null and browser_hash is not null and state in ('ACTIVE','PENDING')
+and expires_at>current_timestamp and exists (
+    select 1 from team_member m join user_account a on a.username=m.username
+    where m.tenant_id=team_device.tenant_id and m.username=team_device.username
+    and m.enabled=true and m.version=team_device.member_version
+    and a.enabled=true and a.session_version=team_device.session_version
+);
+create index if not exists idx_device_account on team_device(username,session_version,state);
+
+-- A WeTask check is short-lived, per employee AND organization. Pre-upgrade
+-- status observations expire in the old table and are never reused elsewhere.
+create table if not exists team_wetask_device_account (
+    device_id varchar(36) not null references team_device(id) on delete cascade,
+    tenant_id varchar(64) not null,
+    member_version integer not null,
+    employee_hash varchar(64) not null,
+    state varchar(20) not null check (state in ('CHECKING','CONNECTED','LOGIN_REQUIRED','MISMATCH','UNAVAILABLE')),
+    requested_at timestamp with time zone not null,
+    expires_at timestamp with time zone not null,
+    lease_id varchar(36) unique,
+    lease_until timestamp with time zone,
+    primary key(tenant_id,device_id)
+);
+create index if not exists team_wetask_device_checks on team_wetask_device_account(tenant_id,state,requested_at);

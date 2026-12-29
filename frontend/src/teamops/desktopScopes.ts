@@ -1,28 +1,34 @@
 import type { InjectionKey } from 'vue'
 import { get } from './api'
+import { desktopPreference, type DesktopDevice } from './welink'
 import type { Tenant } from './types'
 
 export type DesktopScope = Pick<Tenant, 'id' | 'name'>
 export const personalDesktop = 'personal'
 export const desktopManagerKey: InjectionKey<(scope?: string) => void> = Symbol('desktop-manager')
 
-// This is a device scope only. Never add a virtual tenant to membership, shared
-// directories, project permissions or the agent's enterprise tool catalog.
-export async function desktopScopes(): Promise<DesktopScope[]> {
+// A physical desktop belongs to the signed-in account. Only business actions
+// (project imports, WeTask, agent access and catalogs) have a team context.
+export const personalSpace: DesktopScope = { id: personalDesktop, name: '个人工作台' }
+
+export async function desktopTeams(): Promise<DesktopScope[]> {
   const teams = await get<Tenant[]>('', '/tenants')
-  const personal = { id: personalDesktop, name: '个人工作台' }
-  if (!teams.length) return [personal]
-  const status = await get<{available: boolean; paired: boolean}>(personalDesktop, '/devices/available')
-  return status.available && status.paired ? [...teams, personal] : teams
+  return teams.filter(t => t.id && t.id !== personalDesktop)
 }
 
-export function recentDesktopScope(actor: string) {
+export function desktopSelection(actor: string, devices: DesktopDevice[]) {
+  return desktopPreference(actor, devices, async () => {
+    const teams = await desktopTeams()
+    return [personalDesktop, ...teams.map(t => t.id)]
+  })
+}
+
+// A stale explicit team must not be replaced silently, even when only one remains.
+export function businessTeam(teams: DesktopScope[], actor: string, requested = '') {
+  if (requested && requested !== personalDesktop) return teams.find(t => t.id === requested)
+  if (teams.length === 1) return teams[0]
   try {
-    return sessionStorage.getItem('studio:last-desktop:' + actor) ||
-      sessionStorage.getItem('teamops:last-team:' + actor) || ''
-  } catch { return '' }
-}
-
-export function rememberDesktopScope(actor: string, scope: string) {
-  try { sessionStorage.setItem('studio:last-desktop:' + actor, scope) } catch { /* Optional display hint only. */ }
+    const previous = sessionStorage.getItem('teamops:last-team:' + actor)
+    return teams.find(t => t.id === previous)
+  } catch { return undefined }
 }
