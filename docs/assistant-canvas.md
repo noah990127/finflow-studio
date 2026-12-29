@@ -10,10 +10,12 @@
 - 写汇报大纲时用标题分层，用 Markdown 表格整理明细，用 Mermaid 代码围栏显示思维导图和流程图。代码按原样显示。图片默认不请求外部地址。画布中的表格和演示大纲是正文的一部分，修改不会重写现有 Excel 公式或 PowerPoint 二进制文件。
 - 点保存或在原文区按 Ctrl/⌘ + S。查看「原文与版本」，第 1 版是打开画布时的原文。可切换到其他序号对照，点「恢复到草稿」后再保存，形成新版本。已有草稿须先保存。多人或多标签页同时修改时，旧版本写入会被拒绝，先比较再合并。未保存的文字只在当前浏览器标签页尽力暂存，关页前请保存。
 - 从 AI 成员起草时选用的个人资料可在「原文与版本」按当时的版本下载。资料被删除或权限失效后，原文可能不再可取。普通文档链接指向当前项目内可以匹配到的文件，界面会标明下载版本。链接不会自动授权模型读取。
+- 核对带有“资料 2”等编号的选区时，在下拉框中对照原资料编号和版本手动选择。资料已有新版时，原件仍可用就能选当时的旧版本。本项目补选的资料仅能用当前版。定位词仅取首处匹配附近约一万字，超过 12,000 字的解析内容需先定位。请使用有辨识度的短语，核对返回的实际片段。模型处理期间如果选中片段发生变化，系统会放弃本次建议。
+- 在「原文与版本」输入版本号并点「查看」，再选择 Word 或 PDF，点「导出第 … 版」。排版服务按标题和段落生成下载文件，限 16,000 字，不追加画布版本，不调用写作模型。复杂 Markdown 表格、代码或图表可能保留为原文。请在交付前打开下载文件核对版式。需要保留完整 Markdown 内容时直接下载原稿。
 
 ## 部署与验证
 
 1. 备份数据库和输出件存储。Java 的 `schema.sql` 新增 `assistant_canvas` 表，关联来源、个人项目、输出件和资料版本。继续使用 `deliverable_resource`、`deliverable_version`、对象存储及已有 `/api/native-documents` 版本接口。删除输出件会级联清理画布关联。
-2. 先部署各 Java 实例，再更新网页。网关允许登录用户访问 `POST /api/assistant/canvases`、`GET /api/assistant/canvases/{id}/evidence`、`POST /api/assistant/canvases/{id}/suggest`，禁止共享缓存。模型使用站点现有的无工具执行配置和每日额度。没有合规纯文本模型时仍可开画布、编辑和存版本。
+2. 先部署各 Java 实例，再更新网页。网关允许登录用户访问 `POST /api/assistant/canvases`、`GET /api/assistant/canvases/{id}/evidence`、`POST /api/assistant/canvases/{id}/suggest` 和 `POST /api/assistant/canvases/{id}/export`，禁止共享缓存。模型使用站点现有的无工具执行配置和每日额度。导出使用已有 Word、PDF 排版服务和执行额度。没有合规纯文本模型时仍可开画布、编辑和存版本。
 3. 在前端目录运行 `node --test tests/assistantCanvas.test.mjs tests/nativeDocument.test.mjs`。在 Java 目录运行 `mvn -Dtest=AssistantCanvasTest test`。双库测试覆盖并发重复打开、角色归属、强制确认、版本冲突、复原和模型地址限制。
 4. 构建后在隔离开发机用真实的本地模型和 Worker 验证。前提为模型接口运行在回环地址的 18493 端口，Worker 在 18494 端口，已有 Playwright Chromium、JDK 21 和 Python 3.11+。从仓库根目录运行 `python3 -B scripts/verify-assistant-canvas.py --worker-port 18494 --model-port 18493`。脚本独立启动 Java 和临时 H2，使用两个临时用户，实际起草、编辑、选择核对资料、保存及恢复版本。可用 `--java`、`--chromium`、`--jar` 和 `--dist` 指定本机构建和运行时路径。

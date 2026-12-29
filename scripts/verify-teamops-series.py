@@ -223,6 +223,29 @@ def verify(page, employee, desktop, key, tenant, project):
     expect(controls.locator(".series-result")).to_contain_text("另有 1 条建议待核对")
     check_layout(page, controls)
     print("PASS verified host line assigned once, live mobile inbox and private minutes", flush=True)
+    recap_path = path.removesuffix("/automation") + "/recap"
+    assert member.get(recap_path).status == 403
+    button(panel, "从 WeLink 选择会议").click()
+    drawer = page.locator(".welink-assistant")
+    future = (datetime.now(UTC) + timedelta(minutes=30)).astimezone(
+        datetime.fromisoformat(PREVIOUS["heldAt"]).tzinfo).isoformat()
+    drawer.get_by_label("会议日期").fill(future[:10])
+    click_post(page, button(drawer, "获取会议列表"), path.split("/bindings/")[0] + "/jobs")
+    upcoming = desktop.claim("LIST")
+    desktop.finish(upcoming, meetings=[dict(PREVIOUS, id="next", heldAt=future)])
+    button(drawer, "刷新助手状态").click()
+    recap = drawer.locator(".source .series-recap")
+    expect(recap).to_contain_text("上场未结 1 项")
+    expect(recap).not_to_contain_text("预算复核")
+    button(recap, "回顾上场行动项").click()
+    expect(recap.locator("article")).to_have_count(1)
+    expect(recap.locator("article a")).to_contain_text("预算复核")
+    assert task_id in recap.locator("article a").get_attribute("href")
+    expect(recap).not_to_contain_text("客户回访")
+    page.keyboard.press("Escape")
+    expect(drawer).not_to_be_visible()
+    print("PASS upcoming series count before opening, task link, no private text or cross-user access", flush=True)
+
     history_path = path.removesuffix("/automation") + "/history"
     assert member.get(history_path).status == 403
     with page.expect_response(lambda r: r.url.endswith(history_path + "?page=1")) as response:

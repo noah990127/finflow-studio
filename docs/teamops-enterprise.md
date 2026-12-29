@@ -31,7 +31,7 @@ Web 是团队共用入口。桌面端可以在支持安装的企业浏览器中�
 
 浏览器通过登录会话访问 `GET /api/teamops/{tenant}/connectors`，返回当前部署启用的服务。对 `/api/teamops/{tenant}/connectors/{provider}/{object}` 先 GET 预览。仅当 canSend 为真，才可 POST 提交本次预览对应的 version、fingerprint、唯一 requestId 和 confirmed=true。内容、接收者、状态、权限或尝试次数变化后须重新预览。相同请求重放不会增加发送次数。
 
-- outlook 的 object 是会议 ID。仅主持人可确认已发布且有正文的版本。sender 取主持人邮箱，recipients 为当前仍有权的全部参会人（不含主持人）。subject 和纯文本 body 取自该版本的标题与六类纪要。不要添加转写原文、录音、独立行动项或附件。纪要正文也可能涉及保密信息，发送前核对所有收件人。
+- outlook 的 object 是会议 ID。仅主持人可确认已发布且有正文的版本。sender 取主持人邮箱，recipients 为当前仍有权的全部参会人（不含主持人）。邮件包括标题、会议时间、版本、六类纪要以及全部收件人共同参与的正式行动项。可显式启用与正文一致的 [纪要 TXT 附件](teamops-meeting-followup.md)。禁止追加转写原文、录音、任务说明和其他文件。纪要正文也可能涉及保密信息，发送前核对所有收件人。
 - wetask 的 object 是团队任务 ID。负责人和项目须有企业映射。自动派出的任务含引用原文，仅授权主持人可确认发布。payload 包含 title、description、criteria、ownerEmployeeId、projectKey、dueAt 和 priority。成功后自动关联外部任务。手动绑定已有编号只建立本地关联，需要内网先核实对应关系。
 - 两个方向独立确认。队列只存元数据与摘要。内网进程以专用 Bearer 凭据访问 `/internal/teamops/{tenant}/{provider}`。POST `/claim` 重新检查批准者、版本和内容。无作业返回空 job，变化的审批作废。有效租约 120 秒。外部唯一键使用 job.idempotencyKey，不依赖浏览器审批摘要。
 - POST `/receipt` 传 id、lease、outcome。明确成功 SENT 必须附 externalId。明确未执行可回 FAILED，经新审批后重试。超时或结果不明回 UNCERTAIN。租约过期同样转待核对，禁止盲重试。GET `/uncertain` 分页取出后按外部唯一键查证，再 POST `/reconcile` 回 SENT 或 FAILED。未知仍保持待核对。已发出且已被上游接受的内容不能通过本地撤权收回。

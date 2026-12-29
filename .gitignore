@@ -40,6 +40,7 @@ docs/*
 !docs/browser-execution-recovery.md
 !docs/teamops*.md
 !docs/workbench-quickstart.md
+!docs/personal-evidence.md
 !docs/crew-runtime.md
 !docs/crew-tools.md
 

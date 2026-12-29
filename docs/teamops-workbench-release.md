@@ -1,6 +1,6 @@
 # 个人与团队工作台 · 验收记录与内网交接
 
-> 以下为功能基线的历史验收记录。当前分支的范围、未完成项及升级注意事项请先看[逐项复核](teamops-workbench-readiness.md)。此前评分不等同于全场景验收通过。
+> 以下为功能基线的历史验收记录。当前分支的范围、未完成项及升级注意事项请先看[逐项复核](teamops-workbench-readiness.md)和[第二轮验收记录](teamops-workbench-round2.md)。此前评分不等同于全场景验收通过。
 
 适用分支为 `codex/teamops`。本次审计从 `0242061` 开始。对外系统继续使用工号 SSO、仓外适配器和员工电脑上的标准桌面助手。个人项目、审批记录及团队任务有各自的访问范围。
 
@@ -77,7 +77,7 @@
 
 1. 核对工作树与本地适配备份，获取 `origin/codex/teamops`，记录提交号。保留工号 SSO、现有仓外覆盖配置、标准桌面助手配对、企业证书和密钥。禁止硬重置覆盖内网改动。停发新批次，排空运行中作业并核对外部在途请求，备份数据库、成果存储和配置。
 2. 按[生产部署](teamops-production.md)构建前后端、Worker 和仓外桥接器。Worker 应安装项目锁定范围内的依赖，特别是 PyAV 14 至 18、tesserocr 和中文简体、英文训练数据。默认查找 `/usr/share/tesseract-ocr/5/tessdata`，非默认路径设 `TESSDATA_PREFIX`。离线部署把 `WHISPER_MODEL` 指向获批的本地 faster-whisper 模型目录。复用站点模型，检查批处理上下文、输出额度、超时和任务限流。运行 `python3 -I scripts/check_welink_boundary.py`。
-3. 先部署全部 Worker。单个新版 Java 实例执行数据库升级，核对 `schema.sql` 的 `assistant_canvas`，`team-decisions.sql` 的 `team_agent_delivery`、`team_agent_exchange.ack_hash`、`team_flow_draft` 和 `team_flow_edition`，以及 `team-devices.sql` 的每场会议字段、索引和 AI 成效反馈表。所有 Java 副本切换完成再按[桥接协议](teamops-bridge.md)打包并安装 1.8.1，核对 `python -I -m teamops_bridge contract`。保持已有 `agent_once`、MCP 和回执对账。最后发布 Web 并刷新缓存。无需重新配对或改用其他桌面版本。
+3. 先部署全部 Worker。单个新版 Java 实例执行数据库升级，核对 `schema.sql` 的 `assistant_canvas`，`team-decisions.sql` 的 `team_agent_delivery`、`team_agent_exchange.ack_hash`、`team_flow_draft` 和 `team_flow_edition`，以及 `team-devices.sql` 的每场会议字段、索引和 AI 成效反馈表。所有 Java 副本切换完成再按[桥接协议](teamops-bridge.md)打包并安装本轮 1.9.0，按[最新升级步骤](teamops-workbench-agent.md)核对附件开关和数据库增量，核对 `python -I -m teamops_bridge contract`。保持已有 `agent_once`、MCP 和回执对账。最后发布 Web 并刷新缓存。无需重新配对或改用其他桌面版本。
 4. 应用网关保持同源认证与禁止共享缓存。核对 `/api/assistant/daily`、`/api/assistant/memory`、`/api/assistant/canvases`、会话下的 `crew-runs` 和文件版本下载。核对 `/api/teamops` 下的 `inbox/search`、`my-wetask-inbox`、`my-workflows`、`my-agent-receipts` 及取消子路径、组织下的 `today/follow-up`、`impact` 和设备绑定历史。内网桥接路由与员工浏览器隔离。员工 WeLink CLI 和个人浏览器只在已配对员工电脑运行，离线不走服务端回退。
 5. 使用至少两组织、三个执行人、一个管理者和两台员工电脑。先用受控测试项目以及批准的收件人。导入一份中文截图、一段授权会议录音、PDF、PPTX 与两张表格。检查解析位置、工作台模型、组织隔离、偏好删除、后台关页恢复、画布选区修订、数字漂移提示、恢复旧版。再用 50 份可核验资料，逐一比对文件版本、摘要覆盖和最后一份。现场记录首次使用所需步骤、等待和误操作。
 6. 个人流程提交共享，验证作者不能自审，负责人从站内通知审核，其他成员填参复用、复制、检索并核对版本。撤回或撤销成员权限后，旧页、旧链接、检索回调必须拒绝。把已公开的团队规范与真实文档库分开验证，未接入的内容禁止伪造。配合 `docs/teamops-agent-connections.md` 的授权矩阵核实首次授权、跨对话复用、改设备、撤销和历史隔离。

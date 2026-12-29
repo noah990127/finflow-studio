@@ -19,7 +19,7 @@
 ## 升级与接线
 
 1. 备份当前配置、数据库和适配工程。复用站点模型。核对共享数据库应用新版 `backend-java/src/main/resources/team-decisions.sql`，包括 `team_agent_consent`、`team_agent_exchange.ack_hash`、`team_agent_delivery`、索引和已有的 `team_agent_context`。同时应用 `team-devices.sql` 的周期会议增量。先升级所有 Worker，再升级全部 Java 副本。更新内网 TLS 网关 `deploy/internal/bridge.conf`，重新加载并验证。Web 最后切换。不要将 `/internal/` 暴露给公网或浏览器。
-2. 按[桥接 SDK 构建说明](teamops-bridge.md)将本版本打成独立 wheel，安装到仓外适配工程。运行 `python -m teamops_bridge contract`，确认版本 1.8.1 或兼容版本且 outlook 和 wetask 都列出 `agent_once`。已有消费循环保留，新增独立处理循环。检查代理白名单只允许两个 provider 的 POST `/internal/teamops/{tenant}/{provider}/agent/claim` 和 `/agent/receipt`。WeLink 不能走此接口。
+2. 按[桥接 SDK 构建说明](teamops-bridge.md)将本版本打成独立 wheel，安装到仓外适配工程。运行 `python -m teamops_bridge contract`，确认版本 1.9.0 或兼容版本且 outlook 和 wetask 都列出 `agent_once`。已有消费循环保留，新增独立处理循环。检查代理白名单只允许两个 provider 的 POST `/internal/teamops/{tenant}/{provider}/agent/claim` 和 `/agent/receipt`。WeLink 不能走此接口。
 3. 复用企业配置中每个组织的服务凭证、工号映射和员工个人授权。确认组织启用 `assistant.chat`、`assistant.connections`。项目、纪要和日程还要检查 `project.list_mine`、`meeting.list_mine`。每轮工具预算包括现有工作台调用和新连接调用。配置了连接只说明可以请求，还要实际验证下游处理器在线、权限有效。
 4. 登录后检查 `GET /api/teamops/{tenant}/assistant/connections`。若缺设备，在员工电脑上确认标准助手登录、在线、配对归属、单项授权和目标白名单。按[本机协议](../local-agent/CONNECTOR.md)核查 `X-Databuddy-Minutes: 1` 能力协商、IDENTITY 工号校验、MINUTES 主题查询与 SEND 别名。现有支持这些操作的客户端无需更新。严禁在服务端安装或运行员工 CLI，断线不能回退共享身份。
 
@@ -45,7 +45,13 @@
 - 进入个人首页或团队「今日」，空输入框旁点「操作回执」。按短编号和时间核对，团队入口只显示当前组织。仅收录升级后本人从工作台对话确认的操作。例会自动派单、手动办理、AI 自动委派各有独立记录。在「操作回执」看不到的操作，不能推断为没有执行。
 - 网页请求 `GET /api/teamops/my-agent-receipts`，可传 `tenant` 和上一页返回的 `before` 游标值（响应字段为 `next`）。每页最多 20 条。对仍在排队且标为可取消的操作，可在二次确认后 POST `/api/teamops/my-agent-receipts/{id}/cancel` 并传 `{"confirmed":true}`。领取与取消由数据库裁决。个人 WeTask 待办写入不提供取消。撤销未来授权不会撤回已经发出的请求。
 - 在新对话问“核对我最近的操作回执”。`workspace.search` 的 `RECEIPTS` 来源只返回当前组织、当前授权范围最近 24 小时内最多八项的提交时间、动作、可选进度和状态。可按 MAIL、WETASK、WELINK 过滤，消息限本次授权的设备。模型无法从摘要判断具体收件人或工单，也不能用它代替原操作的成功证明。新回执表只记关联标识、版本、操作、进度、时间与去重摘要，不复制正文和收件地址。
-- 同一卡片重复确认须内容一致。对相同账号、组织、操作、对象及版本、收件人、标题、正文和进度，跨卡片检测重复提交。待核实或仍在处理的记录最多保护 24 小时，成功记录从提交起保护三分钟。文字改变可能生成新请求，仍须在上游按 requestId 去重。网络错误时 SDK 1.8.1 只补传一次相同的写操作回执。服务端可在创建后 24 小时内接收原租约的迟到回执，同一回执重复到达不会再写入。两次都无法确认时，先按上游业务记录核查。
+- 同一卡片重复确认须内容一致。对相同账号、组织、操作、对象及版本、收件人、标题、正文和进度，跨卡片检测重复提交。待核实或仍在处理的写入最多保护 30 天，换会话不会解除保护，成功记录从提交起保护三分钟。文字改变可能生成新请求，仍须在上游按 requestId 去重。网络错误时 SDK 1.9.0 只补传一次相同的写操作回执。结果未决时服务端可在创建后 30 天内接收原租约的迟到写回执，同一回执重复到达不会再写入。两次都无法确认时，先按上游业务记录核查。
+
+### 未决写入的只读对账
+
+SDK 1.9.0 的 `agent_once(identify, execute, remember=save)` 支持在执行 Outlook 或 WeTask 对话写入前将租约交给可信桥接层。保存回调只接收 tenant、provider、employeeId、requestId、lease。必须将其加密写入本组织私有的持久化队列并返回布尔值 True，保存失败则不执行。不要将租约、原文和地址传给模型、上游或日志。原两参数调用仍然兼容，但适配器无本地检查点时，进程中断后无法自行补传。
+
+处理未决记录时调用 `agent_reconcile(checkpoint, identify, lookup)`。按员工验证后，lookup 只按原 requestId 查询，返回相同 requestId、verifiedEmployeeId 和真实 state。SENT 还要给出可核对的 externalId。明确无写入时才允许 FAILED、CONFLICT 或 REVOKED。结果不明返回 None 或 UNCERTAIN，方法返回 False，保持待核对。方法返回 True 后清理本地检查点。同一租约及相同回执可重复提交，终态不可替换，审批失效不允许改用其他身份。可查列表仍为 24 小时，未决摘要按小时清理。30 天到期、身份失效或无法复核时升级人工处置，不能自动重发。个人待办、设备及团队工单各自使用原专用回执协议。
 
 ## 仓外适配协议
 
