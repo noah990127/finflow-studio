@@ -31,6 +31,7 @@ export type SeriesAutomation = SeriesSettings & {
   version: number; enabled: boolean; assignmentAvailable: boolean
   checkedAt?: string; checkFailedAt?: string; historyThrough?: string; reporting?: boolean
   since?: string; lastCheckAt?: string; lastAt?: string; meetingId?: string; assigned: number
+  heldAt?: string; review?: string; pending?: number
   lastState?: '' | 'QUEUED' | 'RUNNING' | 'DRAFT' | 'REVIEW' | 'ASSIGNED' | 'FAILED' | 'CANCELLED' | 'EXPIRED'
 }
 export type MeetingBinding = {
@@ -211,13 +212,22 @@ export function automationCommand(device: DesktopDevice | undefined, binding: Me
     days, criteria: criteria.trim() }
 }
 
-export function seriesResult(rule: SeriesAutomation) {
+export type SeriesReceipt = Pick<SeriesAutomation, 'heldAt' | 'lastAt' | 'lastState' | 'meetingId' | 'assigned' | 'review' | 'pending'>
+export type SeriesHistory = { items: (SeriesReceipt & { attempts: number })[]; more: boolean }
+
+export function seriesResult(rule: SeriesReceipt) {
+  const pending = rule.pending && rule.pending > 0 ? '，另有 ' + rule.pending + ' 条建议待核对' : ''
   switch (rule.lastState) {
     case 'QUEUED': return '排队中'
     case 'RUNNING': return '正在生成纪要'
-    case 'DRAFT': return '纪要已生成'
-    case 'REVIEW': return '纪要已生成，未自动派单，待核对'
-    case 'ASSIGNED': return '已派发 ' + rule.assigned + ' 项任务'
+    case 'DRAFT': return '纪要已生成' + pending
+    case 'REVIEW': {
+      if (rule.review === 'HISTORY') return '历史补查仅生成纪要，未补派任务' + pending
+      if (rule.review === 'UNVERIFIED') return '未核实交办凭证或参会人，纪要待核对'
+      if (rule.review === 'CHECK') return '没有可安全派发的新任务，请核对纪要'
+      return '纪要已生成，未自动派单，待核对'
+    }
+    case 'ASSIGNED': return '已派发 ' + rule.assigned + ' 项任务' + pending
     case 'FAILED': return '处理失败，请检查本机登录和转写权限'
     case 'CANCELLED': return '本场处理已取消'
     case 'EXPIRED': return '本场请求已过期，请核对电脑连接'

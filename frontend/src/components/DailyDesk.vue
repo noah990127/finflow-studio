@@ -1,0 +1,404 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { Layers, Paperclip } from 'lucide-vue-next'
+import { api, request, type FileResource, type Project, type WorkspaceResource } from '../api/client'
+import { evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, type DailyInput, type Preferences } from '../domain/dailyWork'
+import { uploadSelectionError } from '../domain/fileUpload'
+import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
+import { requestId } from '../teamops/api'
+import CrewArtifactList from './CrewArtifactList.vue'
+import CanvasAction from './CanvasAction.vue'
+import PromptLibrary from '../teamops/PromptLibrary.vue'
+const props=defineProps<{actor:string;project?:Project|null;current?:WorkspaceResource;materials:WorkspaceResource[];ensure:()=>Promise<Project>}>()
+const emit=defineEmits<{refresh:[];notice:[string]}>()
+type Entry = RunSummary & {sessionId:string}
+type Memory = {id:string;key:string;scope:string;actorId:string;value:Preferences}
+const key='daily-writing-v1'
+const memory=ref<Memory>(), preferences=ref(readPreferences()), usePrefs=ref(true), loadingPrefs=ref(false)
+const open=ref(false), scene=ref(5), notes=ref(''), review=ref(true), busy=ref(false)
+const issue=ref(''), activity=ref(''), completed=ref(false), preferenceInfo=ref('')
+const files=shallowRef<File[]>([]), input=ref<HTMLInputElement>()
+const selected=ref<WorkSource[]>([])
+const run=shallowRef<CrewRun>(), session=ref(''), history=ref<Entry[]>([])
+const library=ref<InstanceType<typeof PromptLibrary>>()
+const recipe=computed(()=>run.value?.status==='SUCCEEDED'?dailyRecipe(run.value.input,run.value.total):undefined)
+const root=()=>'/api/assistant/sessions/'+encodeURIComponent(session.value)+'/crew-runs'
+const path=computed(()=>root()+'/'+encodeURIComponent(run.value?.id ?? ''))
+const evidence=computed(()=>{
+  const work=run.value?.work
+  return work?.source?[work.source]:work?.batch?.sources ?? []
+})
+const running=computed(()=>history.value.some(r=>r.status==='RUNNING') || open.value && run.value?.status==='RUNNING')
+const eligible=(r:WorkspaceResource)=>r.projectId===props.project?.id && r.resourceType.endsWith('_FILE') && r.status==='READY'
+const options=computed(()=>props.materials.filter(eligible).filter(item=>!selected.value.some(s=>s.id===item.id)))
+const cache = new WeakMap<File,FileResource>()
+let epoch=0, refreshId=0, timer=0, poll=0, destroyed=false
+let pending:{project:string;session:string;body:string;requestId:string}|undefined
+const describe=(e:unknown)=>e instanceof Error?e.message:'未能完成，请重试'
+const title=computed(()=>busy.value?'准备中':running.value?'起草中':completed.value?'查看结果':'场景起草')
+const draftReady=computed(()=>notes.value.trim() || files.value.length || selected.value.length)
+function live(token:number){ return token===epoch && !destroyed }
+function stop(){ window.clearTimeout(timer);window.clearTimeout(poll);refreshId++;epoch++ }
+watch(()=>props.project?.id,(_,previous)=>{
+  if (!previous) return
+  stop()
+  open.value=busy.value=completed.value=false
+  run.value=undefined
+  session.value=notes.value=issue.value=activity.value=''
+  selected.value=[]; files.value=[]; history.value=[]; pending=undefined
+  void sync()
+})
+async function sync(){
+  const project=props.project?.id
+  if (!project || destroyed) return
+  window.clearTimeout(timer)
+  const seq=++refreshId
+  try {
+    const rows=await request<Entry[]>('/api/assistant/daily?projectId='+encodeURIComponent(project))
+    if (seq!==refreshId) return
+    const done=rows.find(r=>r.status!=='RUNNING' && history.value.some(h=>h.id===r.id && h.status==='RUNNING'))
+    if (done) {
+      completed.value=true
+      emit('notice',done.status==='SUCCEEDED'?'起草已完成，可在「查看结果」核对成果。':'起草已结束，请在「查看结果」核对进度。')
+      emit('refresh')
+    }
+    history.value=rows
+  } catch(e) {
+    if (seq===refreshId && open.value) issue.value='暂时无法同步历史。'+describe(e)
+  } finally {
+    if(seq===refreshId && running.value && !document.hidden) timer=window.setTimeout(sync,8000)
+  }
+}
+function visible(){ if(!document.hidden){ void sync(); if(open.value && run.value?.status==='RUNNING') follow(run.value.id,epoch) } }
+onMounted(()=>{ void sync(); document.addEventListener('visibilitychange',visible) })
+onBeforeUnmount(()=>{destroyed=true; stop();document.removeEventListener('visibilitychange',visible)})
+async function loadPreference(token:number){
+  loadingPrefs.value=true
+  try {
+    const list=await request<Memory[]>('/api/assistant/memory',{},8000)
+    if(!live(token)) return
+    memory.value=list.find(v=>v.actorId===props.actor && v.key===key && v.scope==='USER_PREFERENCE')
+    preferences.value=readPreferences(memory.value?.value)
+  } catch { if(live(token)) { memory.value=undefined; preferenceInfo.value='偏好读取失败，本次只按已填写的内容起草。' } }
+  finally {if(live(token)) loadingPrefs.value=false}
+}
+async function save(remove=false) {
+  if(busy.value) return
+  const token=epoch
+  busy.value=true
+  try{
+    if(remove && memory.value){
+      await request('/api/assistant/memory/'+encodeURIComponent(memory.value.id),{method:'DELETE'})
+      if(!live(token)) return
+      memory.value=undefined
+      preferences.value=readPreferences()
+      preferenceInfo.value='以后不再套用此偏好，已生成的历史记录保留。'
+    } else if (!remove) {
+      const value=readPreferences(preferences.value)
+      if(!Object.values(value).some(Boolean)) throw new Error('请填写需要记住的偏好')
+      const saved=await request<Memory>('/api/assistant/memory',{method:'PUT',body:JSON.stringify({key,scope:'USER_PREFERENCE',value})})
+      if(!live(token)) return
+      memory.value=saved
+      preferenceInfo.value='已记住，之后个人场景起草会自动带入。'
+      usePrefs.value=true
+    }
+  } catch(e) {if (live(token)) preferenceInfo.value=describe(e)}
+  finally { if(live(token)) busy.value=false }
+}
+function addSource(resource:WorkspaceResource) {
+  if(!eligible(resource) || selected.value.some(s=>s.id===resource.id)) return
+  if (selected.value.length+files.value.length>=50){issue.value='本次最多整理 50 份资料';return}
+  selected.value.push({id:resource.id,version:resource.currentVersion,name:resource.name})
+}
+function attach(list:File[]) {
+  if(busy.value || !list.length || run.value) return
+  const next=[...files.value,...list]
+  issue.value=uploadSelectionError(next,50)
+  if(next.length+selected.value.length>50) issue.value='本次最多整理 50 份资料，请分批处理。已保留原有选择。'
+  if (issue.value) return
+  files.value=next
+  if(scene.value===5) scene.value=classify(next.map(f=>f.name))
+}
+function selectFiles(){
+  attach(Array.from(input.value?.files ?? []))
+  if(input.value) input.value.value=''
+}
+function prepare(initial?:DailyInput){
+  if(busy.value) return
+  epoch++
+  window.clearTimeout(poll)
+  run.value=undefined
+  issue.value=preferenceInfo.value=activity.value=''
+  if(initial && draftReady.value && !window.confirm('开始此场景会替换未提交的场景内容和附件选择，确认继续？')) {
+    open.value=true
+    void loadPreference(epoch)
+    return
+  }
+  if(initial) {
+    scene.value=initial.scene
+    notes.value=initial.notes ?? ''
+    files.value=[]
+    selected.value=[]
+    if(initial.files) attach(initial.files)
+  } else if(!draftReady.value && props.current && eligible(props.current)){
+    addSource(props.current)
+    scene.value=classify([props.current.name])
+  }
+  preferences.value=readPreferences()
+  usePrefs.value=true
+  open.value=true
+  void loadPreference(epoch)
+  void sync()
+}
+defineExpose({prepare})
+function show(){
+  if (busy.value) {open.value=true;return}
+  if (run.value || running.value || completed.value) {
+    const item=history.value[0]
+    if(item) return inspect(item)
+  }
+  prepare()
+}
+function follow(id:string,token:number) {
+  window.clearTimeout(poll)
+  if(!live(token) || !open.value || document.hidden) return
+  const target=root()+'/'+encodeURIComponent(id)
+  poll=window.setTimeout(async()=>{
+    if(!live(token) || !open.value || busy.value) return
+    try{
+      const value=await request<CrewRun>(target)
+      if(!live(token)) return
+      run.value=value
+      issue.value=''
+      if(value.status!=='RUNNING') {void sync(); emit('refresh'); return}
+    } catch(e) {if(live(token)) issue.value='状态核对失败，请勿重复提交。'+describe(e)}
+    follow(id,token)
+  },3000)
+}
+async function inspect(item:Entry){
+  if(busy.value) return
+  const token=++epoch
+  open.value=busy.value=true
+  issue.value=activity.value=''
+  completed.value=false
+  session.value=item.sessionId
+  run.value=undefined
+  try {
+    const result=await request<CrewRun>(root()+'/'+encodeURIComponent(item.id))
+    if(!live(token)) return
+    run.value=result
+    if(result.status==='RUNNING') follow(item.id,token)
+  } catch(e) {if(live(token)) issue.value=describe(e)}
+  finally {if(live(token)) busy.value=false}
+}
+function abortPreparation(){
+  if(!busy.value || !activity.value || pending) return
+  epoch++
+  busy.value=false
+  activity.value=''
+  issue.value='已停止准备，已上传的资料保留在个人项目。本次未提交模型。'
+}
+async function collect(projectId:string,token:number) {
+  const refs=[...selected.value]
+  const uploaded:{file:File;row:FileResource}[]=[]
+  for (const file of files.value) {
+    if(!live(token)) throw new Error('项目已切换')
+    let row=cache.get(file)
+    if(!row || row.projectId!==projectId) {
+      activity.value='正在上传 '+(uploaded.length+1)+' / '+files.value.length+' · '+file.name
+      row=await api.uploadFile(projectId,file)
+      cache.set(file,row)
+      if(!live(token)) throw new Error('已停止')
+    }
+    uploaded.push({file,row})
+  }
+  if(uploaded.length) emit('refresh')
+  const deadline=Date.now()+600000
+  for(const item of uploaded){
+    const file=item.file,version=item.row.currentVersion
+    let row=await request<FileResource>('/api/files/'+encodeURIComponent(item.row.id))
+    while(row.status==='PROCESSING' && live(token) && Date.now()<deadline) {
+      activity.value='正在解析 '+file.name+'，完成后自动起草'
+      await new Promise(resolve=>window.setTimeout(resolve,1800))
+      if(!live(token)) throw new Error('项目已切换')
+      row=await request<FileResource>('/api/files/'+encodeURIComponent(row.id))
+    }
+    if(!live(token)) throw new Error('已停止')
+    if(row.status!=='READY' || row.currentVersion!==version || row.projectId!==projectId)
+      throw new Error(file.name+' 解析尚未完成、失败或版本发生变化，未发送给模型。请检查项目资料后重试。')
+    refs.push({id:row.id,version,name:row.name})
+  }
+  return refs
+}
+async function start(){
+  if(busy.value || loadingPrefs.value) return
+  const token=epoch
+  busy.value=true
+  issue.value=''
+  try {
+    command()
+    if(!draftReady.value) throw new Error('请添加资料或本次内容。')
+    const project=await props.ensure()
+    if(!live(token)) return
+    const sources=await collect(project.id,token)
+    if(!live(token)) return
+    if(files.value.length) emit('refresh')
+    const data=dailyRequest(scene.value,notes.value,usePrefs.value?preferences.value:readPreferences(),review.value,sources)
+    const body=JSON.stringify(data)
+    activity.value='正在提交起草任务'
+    if(!pending || pending.project!==project.id || pending.body!==body){
+      const created=await api.createSession(project.id,scenes[scene.value].title)
+      if(!live(token)) return
+      pending={session:created.id,body,requestId:requestId(),project:project.id}
+    }
+    session.value=pending.session
+    const result=await request<CrewRun>(root(),{method:'POST',body:JSON.stringify({...data,requestId:pending.requestId})})
+    if(!live(token)) return
+    run.value=result
+    pending=undefined
+    notes.value=''
+    files.value=[]
+    selected.value=[]
+    history.value=[{...result,sessionId:session.value},...history.value.filter(h=>h.id!==result.id)].slice(0,20)
+    if(result.status==='RUNNING') follow(result.id,token)
+    void sync()
+  } catch(e) {if(live(token)) {issue.value=describe(e);emit('refresh');void sync()}}
+  finally {if(live(token)) {busy.value=false;activity.value=''}}
+}
+async function action(name:'cancel'|'retry'){
+  if(busy.value || !run.value) return
+  const token=++epoch
+  busy.value=true
+  issue.value=''
+  try {
+    const result=await request<CrewRun>(path.value+'/'+name,{method:'POST',body:JSON.stringify({requestId:requestId()})})
+    if(!live(token)) return
+    run.value=result
+    void sync()
+  } catch(e) { if(live(token)) issue.value=describe(e) }
+  finally {
+    if(live(token)) {
+      busy.value=false
+      if(run.value?.status==='RUNNING') follow(run.value.id,token)
+    }
+  }
+}
+function template(text:string){
+  if(notes.value.includes(text)) return
+  const next=[notes.value,text].filter(Boolean).join('\n')
+  if(next.length>11000){issue.value='加入后内容过长，请精简。';return}
+  notes.value=next
+}
+function reuse(text:string){
+  if(busy.value || !run.value) return
+  const input=slash(text)
+  prepare(input ?? {scene:5,notes:text})
+}
+function command() {
+  const value=slash(notes.value)
+  if(value){scene.value=value.scene;notes.value=value.notes ?? ''}
+}
+</script>
+
+<template>
+  <button type="button" class="daily-button" :title="title" :aria-label="title" @click="show">
+    <Layers :size="15"/><span>{{title}}</span>
+  </button>
+  <el-dialog v-model="open" append-to-body width="min(680px,96vw)" :title="run ? run.title : '场景起草'"
+    :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" top="6vh">
+    <div class="ux-surface daily" aria-label="个人场景">
+      <template v-if="!run">
+        <fieldset :disabled="busy" @dragover.prevent @drop.prevent.stop="attach(Array.from($event.dataTransfer?.files ?? []))">
+          <div class="pills">
+            <button v-for="(item,i) in scenes" :key="item.code" type="button" :aria-pressed="scene===i" @click="scene=i">{{item.title}}</button>
+          </div>
+          <textarea v-model="notes" aria-label="本次工作内容" rows="4" maxlength="11000" @change="command"
+            placeholder="拖入资料或粘贴工作记录，也可以用 /周报、/会议、/合同、/分析、/方案。"/>
+          <div class="pills">
+            <input ref="input" type="file" hidden multiple @change="selectFiles" accept=".txt,.md,.pptx,.pdf,.docx,.csv,.tsv,.xlsx,.xlsm,.parquet,.png,.jpg,.jpeg,.webp,.mp3,.wav,.mp4,.m4a,.mkv,.mov,.srt,.vtt"/>
+            <button type="button" @click="input?.click()"><Paperclip :size="15"/>添加资料</button>
+            <select v-if="options.length" aria-label="从本项目选择资料" @change="addSource(options[Number(($event.target as HTMLSelectElement).value)]);($event.target as HTMLSelectElement).value=''">
+              <option value="" disabled selected>本项目资料</option>
+              <option v-for="(item,i) in options" :key="item.id" :value="i">{{item.name}} · 第 {{item.currentVersion}} 版</option>
+            </select>
+            <PromptLibrary :actor="actor" :seed="notes" :limit="11000" :disabled="busy" @use="template"/>
+          </div>
+          <button v-for="(file,i) in files" :key="i" type="button" class="file" @click="files=files.filter((_,n)=>n!==i)">{{file.name}} · 移除</button>
+          <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1)">{{file.name}} · 第 {{file.version}} 版 · 移除</button>
+          <p v-if="loadingPrefs" role="status">正在读取个人偏好…</p>
+          <details v-else>
+            <summary>个人写作偏好{{memory ? ' · 已记住' : ''}}</summary>
+            <label><input type="checkbox" v-model="usePrefs"/> 本次使用偏好</label>
+            <label>岗位或读者<input type="text" v-model="preferences.role" maxlength="160" placeholder="研发负责人，向部门主管汇报"/></label>
+            <label>表达与格式<input type="text" v-model="preferences.style" maxlength="160" placeholder="先结论再列数据，用表格展示差距"/></label>
+            <label>避免<input type="text" v-model="preferences.avoid" maxlength="160" placeholder="空话和未经验证的归因"/></label>
+            <div class="pills"><button type="button" @click="save()">记住偏好</button>
+              <button v-if="memory" type="button" @click="save(true)">忘记偏好</button></div>
+            <p role="status">{{preferenceInfo}}</p>
+          </details>
+          <p v-if="files.length || selected.length" class="ux-caption">已选 {{files.length+selected.length}} / 50 份。长资料会分段摘要，额外消耗模型额度。请核对数字与原文。</p>
+          <label><input type="checkbox" v-model="review"/> 独立核查并修订初稿</label>
+          <p class="ux-caption">新资料保存到「{{project?.name || '个人空间'}}」。仅将本次内容、选中资料和启用的偏好交给工作台模型。不会外发或自动交办。</p>
+          <p v-if="files.length" class="ux-caption">准备资料时请保持页面打开。提交后可关窗，随时返回查看进度。</p>
+          <button type="button" class="primary" :disabled="!draftReady || busy || loadingPrefs" @click="start">开始起草</button>
+        </fieldset>
+      </template>
+      <template v-else>
+        <p role="status">{{runStatus[run.status]}} · {{run.completed}} / {{run.total}} {{run.status==='RUNNING'?run.work?.phase:run.status==='SUCCEEDED'?'· 待你确认':''}}</p>
+        <ol>
+          <li v-for="(role,i) in run.crew.roles" :key="role.name">
+            <details v-if="run.outputs[i]" :open="i===run.total-1 && run.status==='SUCCEEDED'"><summary>{{role.name}} · 查看结果</summary><pre><template v-for="(piece,n) in evidenceParts(run.outputs[i],evidence)" :key="n"><a v-if="piece.url" :href="piece.url" title="下载引用版本的原始资料" download>{{piece.part}}</a><template v-else>{{piece.part}}</template></template></pre></details>
+            <span v-else>{{role.name}} · {{stageStatus(run,i)}}</span>
+          </li>
+        </ol>
+        <details><summary>核对原始输入与依据</summary>
+          <pre>{{run.input}}</pre>
+          <p v-if="evidence.length" class="ux-caption">点击资料编号下载当次版本。编号只表示模型引用了这份资料，仍需核对出处。</p>
+          <a v-if="run.work?.source" :href="evidenceParts('资料 1',evidence)[0]?.url" download>资料 1 · 下载第 {{run.work.source.version}} 版</a>
+          <pre v-if="run.work?.sourceText">{{run.work.sourceText}}</pre>
+          <pre v-for="(f,i) in run.work?.batch?.inputs" :key="i"><a :href="evidenceParts('资料 '+(i+1),evidence)[0]?.url" download>资料 {{i+1}} · {{f.name}} 第 {{f.version}} 版</a>{{'\n'+f.text}}</pre>
+          <pre v-if="run.work?.batch?.comparison">{{run.work.batch.comparison}}</pre>
+        </details>
+        <p v-if="run.error" role="alert">{{run.error}}</p>
+        <p v-if="run.status==='RUNNING'">可关窗继续其他工作。结果保留在本项目的「场景起草」。</p>
+        <CrewArtifactList v-if="run.status==='SUCCEEDED'" :path="path" :files="crewArtifacts(run.work)"/>
+        <div class="pills">
+          <CanvasAction v-if="run.status==='SUCCEEDED' && run.outputs.length" :session-id="session" :run-id="run.id"/>
+          <button v-if="recipe" type="button" :disabled="busy" @click="library?.startRecipe(recipe)">存为我的常用流程</button>
+          <PromptLibrary v-if="recipe" ref="library" inline-only :actor="actor" :limit="11000" @use="reuse"/>
+          <button v-if="run.status==='RUNNING'" type="button" :disabled="busy" @click="action('cancel')">停止起草</button>
+          <button v-if="run.status==='FAILED'" type="button" :disabled="busy" @click="action('retry')">从断点重试</button>
+          <button type="button" :disabled="busy" @click="prepare()">开始另一项</button>
+        </div>
+      </template>
+      <button v-if="busy && activity && !pending && !activity.includes('正在提交')" type="button" @click="abortPreparation">停止准备</button>
+      <p v-if="issue" role="alert">{{issue}}</p><p v-if="activity" role="status">{{activity}}</p>
+      <details v-if="history.length"><summary>最近的起草记录 · {{history.length}}</summary>
+        <button type="button" v-for="item in history" :key="item.id" class="file" :disabled="busy" @click="inspect(item)">
+          {{item.title}} · {{runStatus[item.status]}} · {{new Date(item.createdAt).toLocaleString('zh-CN')}}
+        </button>
+      </details>
+    </div>
+  </el-dialog>
+</template>
+
+<style scoped>
+.daily-button,.daily button,.daily select{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #d7e2ee;border-radius:7px;min-height:36px;background:white;color:#234970;cursor:pointer;font:inherit;text-align:left}
+.daily-button{flex:none;white-space:nowrap;font-size:var(--font-body,14px)}
+.daily{max-height:74vh;overflow:auto;overflow-wrap:anywhere;color:var(--text-strong);line-height:1.5;padding:3px}
+.daily,.daily fieldset,.daily details[open]{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.daily fieldset{min-width:0;border:none;margin:0;padding:0}
+.daily .pills{display:flex;flex-wrap:wrap;gap:8px}
+.daily button:disabled{opacity:.55;cursor:default}
+.daily [aria-pressed=true]{background:#eaf3ff;border-color:#2163bf;color:#174b9f}
+.daily textarea,.daily input[type=text]{box-sizing:border-box;width:100%;border:1px solid #b7c9df;border-radius:8px;padding:10px;font:inherit;resize:vertical}
+.daily select{max-width:100%}
+.daily .file{width:100%;white-space:normal;overflow-wrap:anywhere}
+.daily .primary{background:#215fc8;color:white;justify-content:center}
+.daily a{color:#215fc8;text-decoration:underline}.daily summary{cursor:pointer;padding:6px 0;color:#215fc8}
+.daily :focus-visible,.daily-button:focus-visible{outline:2px solid #215fc8;outline-offset:1px}
+.daily p,.daily pre,.daily ol{margin:0}
+.daily pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:280px;overflow:auto;padding:10px;background:#f6f9fc}
+.daily [role=alert]{color:#9a3f16}
+@media(max-width:600px){.daily-button span{display:none}.daily-button{padding:8px}}
+</style>

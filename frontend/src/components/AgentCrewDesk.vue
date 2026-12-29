@@ -10,6 +10,7 @@ import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 import CrewBrowserPermission from './CrewBrowserPermission.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
+import CanvasAction from './CanvasAction.vue'
 import { browserInputLimit, desktopConfirmation, requestsBrowser, suggestedBrowserPage, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
@@ -491,6 +492,8 @@ function append() {
           <template v-if="output">
             <div class="line">
               <h4 class="ux-section-title">最终结果</h4>
+              <CanvasAction v-if="!target && !wetask && !run.work?.target && !run.work?.report && !run.work?.browser && run.status==='SUCCEEDED'"
+                :session-id="sessionId" :run-id="run.id" />
               <button type="button" class="flat" @click="copy"><Copy :size="15"/>复制结果</button>
             </div>
             <p v-if="target && criteria && run.work?.target && !run.work.submitted" class="crew-result criteria">

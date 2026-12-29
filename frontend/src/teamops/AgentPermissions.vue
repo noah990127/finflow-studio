@@ -65,7 +65,7 @@ async function apply(revoke = false) {
     <template v-else>
       <p v-if="prompt && view.remembered" role="status">已有保存的授权，请重新核对选择。</p>
       <strong>{{ prompt ? '允许工作台 Agent 按需使用资料？' : '管理 Agent 授权' }}</strong>
-      <p>仅限本人在「{{ organization }}」的个人和团队对话。工作台模型会收到脱敏问题、当前对话最近四轮和有权查看的工作摘要。</p>
+      <p>仅限本人在「{{ organization }}」的个人和团队对话。工作台模型会收到脱敏问题、当前对话最近四轮和有权查看的工作摘要，包含可见项目已发布的标准与方法节选。不会读取个人流程私稿。</p>
       <div v-if="view.options.length || view.inactive.length" class="choices">
         <label v-for="o in view.options" :key="o.id">
           <input v-model="selected" type="checkbox" :aria-label="o.label" :value="o.id" :disabled="busy || otherDevice(o.id)"/>
@@ -77,7 +77,7 @@ async function apply(revoke = false) {
           {{ labels[id] || '原 WeLink 设备' }}（暂不可用，可取消）
         </label>
       </div>
-      <p class="ux-caption">勾选后可跨项目查询并准备草稿。写入和发送仍需逐项确认。</p>
+      <p class="ux-caption">勾选后可跨项目查询、核对该来源近 24 小时的操作状态并准备草稿。写入和发送仍需逐项确认。</p>
       <label v-if="prompt && !view.remembered"><input v-model="remember" type="checkbox" :disabled="busy"/>记住我的选择</label>
       <p v-if="prompt && !view.remembered && !remember" class="ux-caption">仅本次对话有效，最长 8 小时。</p>
       <p v-if="!prompt" class="ux-caption">{{ view.remembered ? '已记住授权' : '尚未记住授权' }}。保存或撤销后需重新开始对话。撤销不会解绑账号或取消已提交的操作。</p>

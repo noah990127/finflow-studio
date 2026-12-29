@@ -448,6 +448,40 @@ class TeamTaskTest extends TeamDatabaseTest {
             assertThatThrownBy(() -> decisionBrief.validate(bad,"a")).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void todayPaginatesManagedRisksWithoutSamplingTheFirstTwoThousandOrLeakingOtherUnits() {
+        // A later disabled owner must outrank the earlier busy day, even in a large team.
+        var rows=new ArrayList<Object[]>();
+        for (int i=0;i<2011;i++) rows.add(new Object[]{
+                key(),tenant,child,project,"任务"+i,i<2000 ? staff : "departed",manager,
+                java.sql.Timestamp.from(due.plusSeconds(i<2000 ? 0 : i))});
+        db.batchUpdate("""
+                insert into team_task(id,tenant_id,unit_id,project_id,title,owner,reviewer,due_at,source_json,
+                    description,creator,priority,criteria,status,progress,last_note,version,created_at,updated_at)
+                values(?,?,?,?,?,?,?,?,'[]','','default','P2','交付','IN_PROGRESS',0,'',1,current_timestamp,current_timestamp)
+                """,rows);
+        var first=today.today(tenant);
+        assertThat(first.signalsTruncated()).isFalse();
+        assertThat(first.signalCount()).isEqualTo(12);
+        assertThat(first.signals()).hasSize(10).allMatch(s->s.priority()==0);
+        assertThat(first.queue().total()).isEqualTo(11);
+        assertThat(first.queue().items()).hasSize(10).allMatch(s->s.reason().equals("REASSIGN"));
+        var signals=today.followUp(tenant,"SIGNALS",2);
+        assertThat(signals.total()).isEqualTo(12);
+        assertThat(signals.items()).hasSize(2);
+        assertThat(((TeamFollowThrough.Signal)signals.items().getFirst()).title()).isEqualTo("任务2010");
+        assertThat(((TeamFollowThrough.Signal)signals.items().getLast()).reason()).contains("2000 项交付");
+        var queue=today.followUp(tenant,"TASKS",2);
+        assertThat(queue.total()).isEqualTo(11);
+        assertThat(queue.items()).hasSize(1);
+        assertThat(((TeamToday.Focus)queue.items().getFirst()).title()).isEqualTo("任务2010");
+        assertThatThrownBy(()->today.followUp(tenant,"SIGNALS",0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->today.followUp(tenant,"ALL",1)).isInstanceOf(IllegalArgumentException.class);
+        try (var ignored=ActorContext.bind(other)) {
+            assertThat(today.followUp(tenant,"SIGNALS",2).items()).isEmpty();
+            assertThat(today.followUp(tenant,"TASKS",1).items()).isEmpty();
+        }
+    }
+
     @Test void reviewDoesNotSwallowConcurrentUpdatesExposeUnrelatedTasksOrMoveBack() {
         var mark = new TeamToday.Mark(today.today(tenant).revision(),key(),true);
         today.mark(tenant,mark);

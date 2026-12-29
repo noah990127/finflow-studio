@@ -1,7 +1,7 @@
 import { meetingLookup, myWeTaskLookup, workQuestion, teamInvite } from './assistantQuery.ts'
 import { checkedOperation, hideInvitation, protectInvitation, meetingOperationRequest, type MeetingOperation } from './meetingOperation.ts'
 
-export type Source = { kind: 'task'|'project'|'decision'; id: string; title: string; owner: string }
+export type Source = { kind: 'task'|'project'|'decision'|'standard'|'method'; id: string; title: string; owner: string }
 export type Evidence = { label: string; summary: string; sources: Source[] }
 const supported = ['CLAIM','PROGRESS','BLOCK','RESUME','SUBMIT','GUIDANCE','REMIND'] as const
 export type TaskProposal = {
@@ -54,16 +54,25 @@ export type Turn = Reply & { question: string }
 // Keep exact private lookups local. Mixed goals go through the scoped agent.
 const goal = /分析|建议|排序|排个序|优先|排查|盘点|比较|对比|梳理|整理|汇总|总结|评估|拆解|找出|判断|为什么|怎么办|怎么做|原因|结合|起草|汇报|写一|生成|制定|计划|认领|上报|阻塞原因|解除阻塞|更新|进度改|进展改|改为|标为|标记|改成|提交|跟进|催办|提醒|协调|解决|落后|风险|交给|指派|分配|下发|派发|验收|然后|并且|顺便|同时|再帮我|[，,;；].*(?:并|再|给|请|把|帮|接着)|analy[sz]e|prioriti[sz]e|remind|summari[sz]e|update/i
 export function needsConnections(text: string) {
+  const q = text.normalize('NFKC').replace(/\s+/g,'')
+  // A scoped search, an outcome check or an approval request must not be
+  // answered with an unfiltered list of the employee's own items.
+  if (/操作回执|提交回执|发送回执|执行回执|(?:消息|通知|邮件|工单|待办|任务|we[-_]?task|we[-_]?link).*(?:发出去|发出了吗|送达|收到没|成功了|提交了吗|建好了吗|执行结果|是否成功|结果如何|有没有发|发了吗|没发出去|执行失败)/i.test(q)) return true
+  if (/we[-_]?tasks?/i.test(q) && /(?:工单|任务|待办|issues?|tickets?)/i.test(q)
+      && !myWeTaskLookup(q) && !/^(?:请|麻烦)?(?:帮我)?(?:看一下|查看|查一下|查询|看看|列出|显示)?we[-_]?tasks?(?:里|中|上)?的?(?:待办|任务|工单|issues?)(?:有哪些|列表|清单|呢)?[?。!]*$/i.test(q)) return true
   // Leave only ordinary lists on the direct path. A named ticket or subject needs a search.
   if (/(?:we[ -]?task|工单|待办)/i.test(text) &&
       /[A-Za-z][\w.]{0,23}-\d{1,18}\b|[「“《"]|工单号|关键词|主题|相关|包含|关于|搜索|检索|具体内容|详细信息|详情/.test(text)) return true
   return /outlook|邮件|邮箱|we[ -]?link.*(?:通知|发送|发到|转告|消息|纪要)|(?:我有权|跨项目|其他项目|其它项目|未关联|未绑定).*(?:工单|任务)|(?:工单|任务).*(?:结合|对照|查找|提醒|回复|通知|创建|新建)/i.test(text)
 }
 
+function knowledgeQuestion(q:string) {
+  return /(?:团队|项目|组织|公司)(?:里的|的|内的)?(?:已发布的?)?(?:标准|方法|规范|流程|经验|做法)|项目方法库|团队知识库|查(?:询|一下)?(?:标准流程|已发布方法)|(?:team|project) (?:standards?|playbooks?)/i.test(q)
+}
 export function workGoal(text: string) {
   const q = hideInvitation(text).normalize('NFKC').trim()
-  if (q.startsWith('@') || /^(?:不要|别|不用|无需)|(?:帮我)?(?:开发|实现|编写|调试).*(?:代码|接口|功能|程序)|(?:项目文件|工作表|数据表|数据集|附件)/.test(q)) return false
-  if (needsConnections(q)) return true
+  if (q.startsWith('@') || /^(?:不要|别|不用|无需)(?!.*(?:只查|只看|只帮我|仅查询|只核对))|(?:帮我)?(?:开发|实现|编写|调试).*(?:代码|接口|功能|程序)|(?:项目文件|工作表|数据表|数据集|附件)/.test(q)) return false
+  if (needsConnections(q) || knowledgeQuestion(q)) return true
   if (/(?:outlook|邮件|邮箱|we[ -]?link|会议纪要|会议记录|we[ -]?task|工单)/i.test(q)
     && /查|搜|看|读|找|提取|整理|对照|结合|汇总|帮我发|发给|通知|发到|回复|催|创建|新建|分派|转告|写封|发一|发送|跟进|更新|安排|对比|判断|处理|核实|\b(?:send|check|search|find|compare)\b/i.test(q)
     && !/^(?:帮我)?整理会议纪要$/.test(q) && !directQuestion(q)) return true
@@ -85,7 +94,7 @@ export function personalRoute(text: string, active: boolean) {
 
 // Personal connector results always stay out of model history.
 export function directQuestion(text: string) {
-  if (meetingOperationRequest(text) || needsConnections(text) || /会议纪要.*(?:查|搜|提取)|(?:查|搜|提取).*会议纪要/i.test(text)) return false
+  if (knowledgeQuestion(text) || meetingOperationRequest(text) || needsConnections(text) || /会议纪要.*(?:查|搜|提取)|(?:查|搜|提取).*会议纪要/i.test(text)) return false
   const q = text.normalize('NFKC').trim().replace(/\s+/g,'')
   return myWeTaskLookup(text) || /we[-_]?tasks?/i.test(q) && workQuestion(text) && !goal.test(q) || meetingLookup(q) && !goal.test(q) && !/建议|分析|起草|写|结合|比较|冲突|梳理|准备|整理|为什么|如何/.test(q)
     || /^(?:我|团队|我们团队)?(?:有|的|参与的|负责的)?(?:哪些|什么|几个)?项目(?:有哪些)?[?。!呢]*$/.test(q)
@@ -93,7 +102,8 @@ export function directQuestion(text: string) {
 }
 export function contextOf(turns: (Turn | OperationReply)[]) {
   return turns.filter(t => t.type !== 'operation').slice(-4)
-    .map(t => ({ question: hideInvitation(t.question).slice(0,600), answer: t.text.slice(0,1000) }))
+    .map(t => ({ question: hideInvitation(t.question).slice(0,600), answer: t.evidence?.some(item=>item?.sources?.some(s=>s?.kind==='standard'||s?.kind==='method'))
+      ? '此前查阅过项目标准或团队方法。请重新查询可用版本。' : t.text.slice(0,1000) }))
 }
 export async function askAgent(tenant: string, scope: Record<string,string>, question: string, history: Turn[],
   signal: AbortSignal, progress: (label: string) => void, connections: string[] = [], receipts: string[] = [], permissionRevision?: string): Promise<Reply | OperationReply> {

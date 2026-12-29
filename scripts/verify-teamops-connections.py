@@ -52,6 +52,11 @@ class Planner(goals["Decisions"]):
             assert "SEND_MAIL" in verified and "qa@example.org" not in str(body)
             assert "尚未执行" in call("workspace.prepare", action="SEND_WELINK", text="已发出")
             return self.respond(dict(type="completed", content="已核实邮件回执，请核对消息。"), True)
+        if "操作回执" in body["goal"]:
+            summary = call("workspace.search", source="RECEIPTS")
+            assert all(code in summary for code in ("SEND_MAIL", "SENT", "CONFLICT", "SUCCEEDED")), summary
+            assert not any(word in summary for word in ("review-", "qa-team", "qa@example.org", "采购", "mail-001"))
+            return self.respond(dict(type="completed", content="邮件有成功回执，另有工单版本冲突。"), True)
         if "联动" in body["goal"]:
             assert "尚未执行" in call("workspace.prepare", action="SEND_MAIL", subject="采购",
                                      text="复核", after="CONTINUE")
@@ -209,7 +214,26 @@ def verify(server, browser, args, passwords, tenant, tokens):
     assert not errors, errors
     print("PASS review isolation, one conditional WeTask write, conflict, email and local WeLink receipts")
 
+    ledger = "/api/teamops/my-agent-receipts"
+    entries = user.call(ledger)["items"]
+    assert len(entries) == 4 and {r["state"] for r in entries} == {"SENT", "SUCCEEDED", "CONFLICT"}
+    assert all(s not in str(entries) for s in ("qa@example.org", "outside-id", "采购", "mail-001", "qa-team"))
+    assert not admin.call(ledger)["items"]
     page.set_viewport_size(dict(width=1280, height=840))
+    button(page, "操作回执").click()
+    receipts = page.get_by_role("dialog", name="我的操作回执")
+    expect(receipts.locator("article")).to_have_count(4)
+    expect(receipts).to_contain_text("65%")
+    expect(receipts).to_contain_text("记录已变更")
+    web["fits"](page)
+    page.keyboard.press("Escape")
+    expect(receipts).not_to_be_visible()
+    button(chat, "新对话").click()
+    prompt.fill("核对我的操作回执，哪些操作有问题")
+    prompt.press("Enter")
+    expect(chat.locator(".reply")).to_contain_text("版本冲突", timeout=10000)
+    assert not mail.call("/claim", {}) and not remote.call("/claim", {})
+    print("PASS Agent receipt lookup is read-only and excludes addresses, content and external identifiers", flush=True)
     button(chat, "新对话").click()
     prompt.fill("帮我联动两个系统，先发邮件，成功后再通知 WeLink 群")
     prompt.press("Enter")
@@ -253,8 +277,33 @@ def verify(server, browser, args, passwords, tenant, tokens):
     other_prompt.press("Enter")
     old_chat = other.get_by_role("region", name="团队 Agent 对话")
     expect(old_chat.locator(".external")).to_have_count(1, timeout=15000)
+    # Replanning the same send in another tab must not create another job.
+    old_chat.get_by_label("收件邮箱").fill("qa@example.org")
+    button(old_chat, "确认发送邮件").click()
+    expect(old_chat).to_contain_text("未重复提交")
+    assert not mail.call("/claim", {})
+    old_chat.get_by_label("收件邮箱").fill("other@example.org")
+    button(old_chat, "确认发送邮件").click()
+    expect(old_chat).to_contain_text("已提交")
+    pending = user.call(ledger)["items"][0]
+    assert pending["cancellable"]
+    admin.call(ledger + "/" + pending["id"] + "/cancel", dict(confirmed=True), expect=403)
     page.bring_to_front()
     page.set_viewport_size(dict(width=360, height=840))
+    button(start, "操作回执").click()
+    expect(receipts.locator("article")).to_have_count(7)
+    web["fits"](page)
+    button(receipts, "取消排队").click()
+    button(receipts, "确认取消").click()
+    expect(receipts).to_contain_text("已取消")
+    assert not mail.call("/claim", {})
+    page.keyboard.press("Escape")
+    expect(receipts).not_to_be_visible()
+    button(old_chat, "新对话").click()
+    other_prompt.fill("帮我联动两个系统，先发邮件，成功后再通知 WeLink 群")
+    other_prompt.press("Enter")
+    expect(old_chat.locator(".external")).to_have_count(1)
+    print("PASS private 24h receipts, duplicate prevention, 360/1280, cross-tab cancellation before claim", flush=True)
     button(chat, "管理授权").click()
     web["fits"](page)
     expect(chat.get_by_label("Outlook 邮件摘要", exact=True)).to_be_checked()
@@ -283,6 +332,11 @@ def verify(server, browser, args, passwords, tenant, tokens):
     user.call(path, dict(confirmed=True, revision=saved["revision"], mode="REMEMBER",
                          selected=saved["active"], catalog=saved["catalog"]), expect=403)
     page.reload()
+    button(page, "操作回执").click()
+    expect(receipts.locator("article")).to_have_count(7)
+    expect(receipts).to_contain_text("已取消")
+    page.keyboard.press("Escape")
+    expect(receipts).not_to_be_visible()
     prompt.fill(ask)
     prompt.press("Enter")
     expect(button(chat, "允许并继续")).to_be_visible()

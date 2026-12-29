@@ -21,6 +21,7 @@ import BrowserTaskHandoff from './BrowserTaskHandoff.vue'
 import BrowserAgentTasks from './BrowserAgentTasks.vue'
 import AssistantRichText from './AssistantRichText.vue'
 import AgentMessage from './AgentMessage.vue'
+import CanvasAction from './CanvasAction.vue'
 import AgentComposer from './AgentComposer.vue'
 import AgentCrewDesk from './AgentCrewDesk.vue'
 import AgentConversation from './AgentConversation.vue'
@@ -411,6 +412,8 @@ onBeforeUnmount(() => {
             <AssistantRichText v-for="message in earlierAssistant(turn)" :key="message.id" :content="message.content" />
           </details>
           <AssistantRichText :content="lastAssistant(turn)!.content" />
+          <CanvasAction v-if="!shared && project && assistant.sessionProjectId===project.id"
+            :session-id="assistant.sessionId" :message-id="lastAssistant(turn)!.id" />
           <BrowserAgentTasks :session-id="assistant.sessionId || ''" :items="historicalBrowserTasks(turn)" @open-viewer="emit('openBrowserView', $event)" />
         </AgentMessage>
       </section>
@@ -447,6 +450,9 @@ onBeforeUnmount(() => {
           </section>
 
           <AssistantRichText v-if="assistant.assistantMessage && assistant.run?.status === 'SUCCEEDED' && assistant.run.result?.workStatus !== 'DELEGATED'" class="assistant-final-answer"  :content="workflowReceipt?.message || assistant.assistantMessage" />
+          <CanvasAction v-if="!shared && project && assistant.sessionProjectId===project.id && !workflowReceipt && assistant.assistantMessage
+            && assistant.run?.status==='SUCCEEDED' && assistant.run.result?.workStatus!=='DELEGATED'"
+            :session-id="assistant.sessionId" :answer-run-id="assistant.run.id" />
           <div v-if="assistant.error" class="assistant-error"><AlertCircle :size="15" /><span>{{ businessError(assistant.error) }}</span><details><summary>问题详情</summary><pre>{{ assistant.error }}</pre></details></div>
 
 

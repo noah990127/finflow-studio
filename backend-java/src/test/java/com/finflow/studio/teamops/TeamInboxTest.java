@@ -21,6 +21,7 @@ import static com.finflow.studio.teamops.TaskModels.*;
 import static com.finflow.studio.teamops.TeamOrgService.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
@@ -78,6 +79,27 @@ class TeamInboxTest extends TeamDatabaseTest {
             create(second,"","",staff,"default",List.of(),soon,true);
         }
         var cookie = new Cookie(AuthController.COOKIE_NAME, tokens.issue(staff));
+        var search="/api/teamops/inbox/search";
+        String body="""
+                {"keyword":"南区","filter":"ALL","page":1,"size":1,"decisionPage":1}
+                """;
+        mvc.perform(post(search).cookie(cookie).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.counts.ALL").value(1))
+                .andExpect(jsonPath("$.allCounts.ALL").value(2)).andExpect(jsonPath("$.items[0].tenantId").value(second));
+        mvc.perform(post(search).cookie(cookie).contentType("application/json").content(body.replace("南区","无权查看")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        mvc.perform(post(search).cookie(cookie).contentType("application/json").content(body.replace("南区","%")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(0));
+        mvc.perform(post(search).cookie(cookie).contentType("application/json").content(body.replace("南区","x".repeat(101))))
+                .andExpect(status().isBadRequest());
+        try (var ignored=ActorContext.bind(staff)) {
+            var page=inbox.search("ALL",1,1,1,"","北区").orElseThrow();
+            assertThat(inbox.search("ALL",1,1,1,page.revision(),"南区").orElseThrow().items())
+                    .extracting(TeamInbox.Item::tenantId).containsExactly(second);
+            assertThat(inbox.search("ALL",2,1,1,page.revision(),"项目回顾").orElseThrow().items())
+                    .extracting(TeamInbox.Item::tenantId).containsExactly(second);
+        }
         mvc.perform(get("/api/teamops/inbox").cookie(cookie).param("countsOnly","true").param("decisionPage","1"))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.total").value(2)).andExpect(jsonPath("$.counts.ALL").value(2))

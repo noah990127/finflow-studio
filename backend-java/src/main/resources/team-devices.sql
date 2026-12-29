@@ -111,6 +111,11 @@ alter table team_device_job add column if not exists series_version integer defa
 alter table team_device_job add column if not exists auto_source varchar(64);
 alter table team_device_job add column if not exists auto_result varchar(16);
 alter table team_device_job add column if not exists assigned integer default 0 not null;
+-- A redacted, occurrence-level receipt survives cleanup of the private import payload.
+alter table team_device_job add column if not exists auto_held_at timestamp with time zone;
+alter table team_device_job add column if not exists auto_review varchar(16);
+alter table team_device_job add column if not exists auto_pending integer;
+create index if not exists team_series_history on team_device_job(series_binding,created_at);
 create index if not exists team_series_attempt on team_device_job(auto_source,created_at);
 create index if not exists team_series_binding_jobs on team_device_job(series_binding,state);
 
@@ -157,3 +162,17 @@ create table if not exists team_crew_skill (
     unique (tenant_id,username,signature),
     foreign key (tenant_id,username) references team_crew_catalog(tenant_id,username) on delete cascade
 );
+
+-- Voluntary, versioned comparisons on accepted team tasks. No drafts, ratings or free text.
+create table if not exists team_impact_sample (
+    tenant_id varchar(64) not null, task_id varchar(64) not null,
+    owner_id varchar(64) not null, version integer not null check (version > 0),
+    workflow varchar(24), manual_minutes integer, assisted_minutes integer, changes varchar(16),
+    sampled_at timestamp with time zone not null,
+    primary key(tenant_id,task_id),
+    foreign key(tenant_id,task_id) references team_task(tenant_id,id) on delete cascade,
+    check (manual_minutes between 1 and 10080),
+    check (assisted_minutes between 0 and 10080)
+);
+create index if not exists team_impact_recent on team_impact_sample(tenant_id,sampled_at);
+create index if not exists team_impact_submissions on team_event(tenant_id,kind,action,created_at);

@@ -10,6 +10,7 @@ import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory } from './types'
 import { explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
+import ImpactPanel from './ImpactPanel.vue'
 
 const props = defineProps<{ directory: Directory; actor: string; revision: number }>()
 const emit = defineEmits<{ open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
@@ -18,6 +19,35 @@ const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
 const agenda = shallowRef<Agenda>()
 const expanded = ref(false)
+const kind = ref<'SIGNALS'|'TASKS'>('TASKS')
+const followPage = ref(1)
+const followRetry = ref(0)
+const followError = ref('')
+type FollowItem = Digest['queue']['items'][number] | NonNullable<Digest['signals']>[number]
+type FollowPage = { total: number; items: FollowItem[] }
+const current = shallowRef<FollowPage>()
+function selectQueue(next: 'SIGNALS'|'TASKS') {
+  expanded.value = true
+  kind.value = next
+  followPage.value = 1
+}
+watch([digest, expanded, kind, followPage, followRetry], async ([data, visible, selected, number], _, cancel) => {
+  current.value = undefined
+  followError.value = ''
+  if (!data || !visible) return
+  const first = selected === 'TASKS' ? data.queue : { items:data.signals ?? [], total:data.signalCount ?? 0 }
+  if (selected === 'SIGNALS' && !first.total) return selectQueue('TASKS')
+  if (number <= 1) { current.value = first; return }
+  if (number > Math.ceil(first.total / 10)) { followPage.value = Math.max(1, Math.ceil(first.total / 10)); return }
+  let stale = false
+  cancel(() => { stale = true })
+  try {
+    const result = await get<FollowPage>(tenant, '/today/follow-up', { kind:selected, page:number })
+    if (stale) return
+    if (!result.items.length) { followPage.value = 1; retry.value++; return }
+    current.value = result
+  } catch (e) { if (!stale) followError.value = message(e) }
+})
 const error = ref('')
 const agendaIssue = ref('')
 const retry = ref(0)
@@ -49,6 +79,8 @@ const page = ref(1)
 const marking = ref(false)
 const reviewIssue = ref('')
 const reviewOpen = ref(false)
+const readThrough = ref(0)
+const remainingChanges = computed(() => Math.max(0, (changes.value?.total ?? 0) - readThrough.value * 20))
 watch([() => props.revision, retry], async (_, __, invalidate) => {
   let stale = false
   invalidate(() => { stale = true })
@@ -63,7 +95,10 @@ watch([() => props.revision, retry], async (_, __, invalidate) => {
     digest.value = data
     error.value = ''
     // A scope change must also invalidate any open review, including later pages.
-    if (reviewOpen.value && review.value?.revision !== data.revision) void loadChanges(page.value)
+    if (reviewOpen.value && !marking.value) {
+      if (review.value?.since !== data.since) startReview()
+      else if (review.value?.revision !== data.revision && data.since >= 0) void loadChanges(page.value)
+    }
   } catch (e) {
     if (!stale) {
       digest.value = undefined
@@ -75,6 +110,7 @@ watch([() => props.revision, retry], async (_, __, invalidate) => {
 
 let request = 0
 function startReview() {
+  readThrough.value = 1
   review.value = digest.value
   changes.value = digest.value?.changes
   page.value = 1
@@ -87,10 +123,17 @@ async function loadChanges(p: number) {
   if (!snapshot || snapshot.since < 0) return
   const seq = ++request
   changes.value = undefined
+  reviewIssue.value = ''
   try {
     const rows = await get<Changes>(tenant, '/today/changes', { since: snapshot.since, until: snapshot.revision, page: p })
     if (request !== seq) return
     if (p > 1 && !rows.items.length) return void loadChanges(1)
+    if (rows.total !== snapshot.changes.total && p > 1) return void loadChanges(1)
+    if (rows.total !== snapshot.changes.total) {
+      review.value = {...snapshot, changes:rows}
+      readThrough.value = 1
+    }
+    if (p === readThrough.value + 1) readThrough.value = p
     page.value = p
     changes.value = rows
     reviewIssue.value = ''
@@ -99,7 +142,7 @@ async function loadChanges(p: number) {
   }
 }
 async function mark() {
-  if (!review.value || marking.value) return
+  if (!review.value || marking.value || !changes.value || remainingChanges.value) return
   marking.value = true
   try {
     await write(tenant, '/today/checkpoint', { revision: review.value.revision, confirmed: true })
@@ -116,7 +159,7 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else-if="expanded" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="expanded && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
       <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
       <button v-else class="team-link" @click="emit('decisions')">决策记录</button>
@@ -133,7 +176,7 @@ async function mark() {
     </div>
     <div class="facts" v-if="agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
-      <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="expanded = true">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
+      <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="expanded && digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
       <button v-if="digest.queue.risks" class="warn" @click="emit('drill','DELEGATED_RISK')">交办有风险 {{ digest.queue.risks }}</button>
       <span v-if="expanded && digest.objectives.activeCount">
@@ -144,21 +187,28 @@ async function mark() {
     </div>
     <div v-if="expanded" class="briefing">
       <div>
-        <template v-if="digest.signalCount || digest.signalsTruncated">
-          <p v-if="digest.signalsTruncated" class="ux-caption">本次仅核对最早到期的 2,000 项，完整清单请看下方的团队任务。</p>
-          <h3 class="ux-section-title">需协调 · {{ digest.signalCount }}</h3>
-          <p class="ux-caption">逾期及未来 14 天到期的工作，优先展示 10 条。忙闲和工作量仅用于协调。</p>
-          <button v-for="s in digest.signals" :key="s.id" class="row" @click="emit('open',s.id)">
-            <span>{{ s.title }} · {{ names.person(s.owner) }}</span><small>{{ s.reason }}</small>
+        <div class="queue-switch" role="group" aria-label="跟进范围">
+          <button type="button" :aria-pressed="kind==='TASKS'" @click="selectQueue('TASKS')">优先跟进 {{ digest.queue.total }}</button>
+          <button v-if="digest.signalCount" type="button" :aria-pressed="kind==='SIGNALS'" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}</button>
+        </div>
+        <p v-if="kind==='SIGNALS'" class="ux-caption">已逾期或 14 天内到期的工作，按协调原因和期限排序。忙闲和工作量仅供协调。</p>
+        <p v-else class="ux-caption">优先处理协调与审批，再看执行和交办风险。</p>
+        <p v-if="followError" role="alert" class="team-alert">{{ followError }} <button class="team-link" @click="followRetry++">重试</button></p>
+        <p v-else-if="!current" role="status">正在读取跟进事项…</p>
+        <div v-else class="follow-items">
+          <button v-for="t in current.items" :key="t.id" class="row" @click="emit('open', t.id)">
+            <template v-if="'status' in t">
+              <span>{{ explain(t) }} · {{ t.title }}</span>
+              <small class="ux-caption">{{ t.priority }} · {{ t.owner === actor ? '我' : names.person(t.owner) }} · {{ statusLabels[t.status] }} · {{ dateTime(t.dueAt) }}</small>
+            </template>
+            <template v-else>
+              <span>{{ t.title }} · {{ names.person(t.owner) }}</span>
+              <small class="ux-caption warn">{{ t.reason }}</small>
+            </template>
           </button>
-        </template>
-        <h3 class="ux-section-title">优先跟进</h3>
-        <p class="ux-caption">先看协调与审批，再看执行和交办风险。组内按优先级、期限排列，最多 10 项。</p>
-        <button v-for="t in digest.queue.items" :key="t.id" class="row" @click="emit('open', t.id)">
-          <span>{{ explain(t) }} · {{ t.title }}</span>
-          <small class="ux-caption">{{ t.priority }} · {{ t.owner === actor ? '我' : names.person(t.owner) }} · {{ statusLabels[t.status] }} · {{ dateTime(t.dueAt) }}</small>
-        </button>
-        <p v-if="!digest.queue.items.length">暂无需优先跟进的任务。</p>
+          <p v-if="!current.items.length">暂无需优先跟进的任务。</p>
+          <TeamPager :page="followPage" :size="10" :total="current.total" @change="followPage = $event"/>
+        </div>
         <button class="team-link" @click="emit('drill','MY_NEXT')">我能认领或推进的任务</button>
       </div>
       <div>
@@ -178,6 +228,8 @@ async function mark() {
           <small class="ux-caption">{{ Date.parse(o.dueAt) <= Date.parse(digest.asOf) ? '已到期，待补报' : '待填报' }} · {{ o.reporter ? names.person(o.reporter) : '项目管理者' }} · {{ dateTime(o.dueAt) }} 截止</small>
         </button>
         <button type="button" class="team-link" @click="emit('project','')">查看项目目标</button>
+        <ImpactPanel v-if="canLead(directory)" :tenant="tenant" :actor="actor"
+          :scope-key="JSON.stringify([directory.tenant.role, directory.managedUnits, directory.managedProjects])"/>
         <h3 class="ux-section-title"><CalendarClock :size="16"/>会议准备</h3>
         <button v-if="calendar" class="row" @click="follow(calendar.action)">
           <span>{{ calendar.action.label }} · {{ calendar.action.title }}</span>
@@ -200,7 +252,8 @@ async function mark() {
             <small class="ux-caption">{{ c.actor === '@teamops' ? '系统' : names.person(c.actor) }} · {{ dateTime(c.at) }}</small>
           </button>
           <TeamPager :page="page" :size="20" :total="changes.total" @change="loadChanges"/>
-          <button class="team-btn primary" :disabled="marking" @click="mark">{{ review.lastReview ? '已回顾全部 ' + changes.total + ' 项，继续跟踪' : '开始跟踪' }}</button>
+          <p v-if="remainingChanges" role="status">还有 {{ remainingChanges }} 项变化，请继续查看后再标记已回顾。</p>
+          <button v-else class="team-btn primary" :disabled="marking" @click="mark">{{ review.lastReview ? '已回顾全部 ' + changes.total + ' 项，继续跟踪' : '开始跟踪' }}</button>
         </template>
       </div>
     </el-drawer>
@@ -237,6 +290,11 @@ h2 svg { color: #c47717; }
 .briefing { margin-top: 8px; padding: 16px 0 6px; border-top: 1px solid var(--line); display: grid; gap: 24px; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .briefing h3:not(:first-child) { margin-top: 16px; }
 .briefing p, .review p { line-height: 1.5; margin: 8px 0; }
+.queue-switch { display:flex; flex-wrap:wrap; gap:6px; }
+.queue-switch button { border:0; background:none; border-radius:8px; padding:6px 10px; color:var(--text-muted); }
+.queue-switch button[aria-pressed="true"] { background:#eef5ff; color:#215fc8; font-weight:600; }
+.briefing > div, .follow-items { min-width:0; }
+.follow-items :deep(.team-pagination), .review :deep(.team-pagination) { flex-wrap:wrap; padding:10px 0; }
 .row { display: grid; width: 100%; padding-block: 9px; border-bottom: 1px solid var(--line); gap: 3px; }
 .row > * { min-width: 0; }
 .review .primary { margin-top: 16px; }

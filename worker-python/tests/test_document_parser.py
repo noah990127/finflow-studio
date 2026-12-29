@@ -20,6 +20,21 @@ def test_screenshot_is_valid_resource_without_invented_ocr(tmp_path: Path) -> No
     assert parsed.warnings
 
 
+def test_local_screenshot_evidence(tmp_path: Path) -> None:
+    import os
+    from PIL import ImageDraw, ImageFont
+    pytest.importorskip("tesserocr")
+    if not (Path(os.getenv("TESSDATA_PREFIX", "/usr/share/tesseract-ocr/5/tessdata")) / "eng.traineddata").is_file():
+        pytest.skip("Local OCR language not installed")
+    image = Image.new("RGB", (720, 112), "white")
+    ImageDraw.Draw(image).text((18, 15), "REPORT 8042", fill="black", font=ImageFont.load_default(size=60))
+    path = tmp_path / "report.png"
+    image.save(path)
+    parsed = parse_document(path, path.name, "image/png")
+    assert any("8042" in chunk.text and chunk.location["ocr"] for chunk in parsed.chunks)
+    assert "OCR" in parsed.warnings[0]
+
+
 def test_invalid_image_is_not_accepted(tmp_path: Path) -> None:
     path = tmp_path / "invalid.png"
     path.write_bytes(b"not an image")
@@ -159,3 +174,24 @@ def test_whisper_decodes_pcm_recording_without_downloading_a_model(tmp_path: Pat
     samples = decode_audio(str(recording), sampling_rate=16000)
     assert len(samples) == 16000
     assert samples[0] == pytest.approx(1024 / 32768)
+
+
+def test_chinese_screenshot_keeps_amount_and_page(tmp_path: Path) -> None:
+    import os
+    from PIL import ImageDraw, ImageFont
+
+    pytest.importorskip("tesserocr")
+    data = Path(os.getenv("TESSDATA_PREFIX", "/usr/share/tesseract-ocr/5/tessdata"))
+    font = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+    if not font.is_file() or not (data / "chi_sim.traineddata").is_file():
+        pytest.skip("Requires the Worker image's Chinese font and OCR data")
+    image = Image.new("RGB", (860, 160), "white")
+    ImageDraw.Draw(image).text((20, 20), "项目预算 8042 元", fill="black",
+                               font=ImageFont.truetype(str(font), size=64, index=2))
+    path = tmp_path / "budget.png"
+    image.save(path)
+    parsed = parse_document(path, path.name, "image/png")
+    chunk, = parsed.chunks
+    assert "预算8042" in "".join(chunk.text.split())
+    assert chunk.location["page"] == 1 and chunk.location["ocr"]
+    assert "OCR" in parsed.warnings[0]

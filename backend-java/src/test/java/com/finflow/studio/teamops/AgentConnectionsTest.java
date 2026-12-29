@@ -26,6 +26,7 @@ class AgentConnectionsTest extends TeamDatabaseTest {
     @Autowired TeamAgent agent;
     @Autowired AgentConnections connections;
     @Autowired AgentExchange exchange;
+    @Autowired AgentDeliveries deliveries;
     @Autowired WeTaskInbox inbox;
     @Autowired JdbcTemplate db;
     private ActorContext.Scope login;
@@ -56,6 +57,7 @@ class AgentConnectionsTest extends TeamDatabaseTest {
         db.update("delete from team_agent_consent where tenant_id=?",ORG);
         db.update("delete from team_agent_policy where tenant_id=?",ORG);
         db.update("delete from team_agent_exchange where tenant_id=?",ORG);
+        db.update("delete from team_agent_delivery where tenant_id=?",ORG);
     }
 
     TeamAgent.Turn turn(String... choices) {
@@ -224,6 +226,109 @@ class AgentConnectionsTest extends TeamDatabaseTest {
         assertThat(connections.status(ORG,card.id()).state()).isEqualTo("UNCERTAIN");
         assertThat(connections.confirm(ORG,card.id(),approval).state()).isEqualTo("UNCERTAIN");
         assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+    }
+
+    @Test void independentChatsRaceAndCancellationCannotUndoAClaim() throws Exception {
+        var scope=connections.scope(ORG,List.of("outlook"));
+        var plan=connections.invoke(ORG,new AgentConnections.State(scope,List.of(),List.of(),""),"workspace.prepare",
+                Map.of("action","SEND_MAIL","subject","核对","text","请核对"));
+        var input=new AgentConnections.Approval(true,"qa@example.org","核对","确认内容",null);
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);
+            var attempts=new ArrayList<Callable<String>>();
+            for(int i=0;i<2;i++) {
+                var id=connections.publish(ORG,plan.state()).getFirst().id();
+                attempts.add(()->{
+                    try (var ignored=ActorContext.bind("host")) {
+                        gate.await(10,TimeUnit.SECONDS);
+                        return connections.confirm(ORG,id,input).state();
+                    } catch (IllegalStateException duplicate) {
+                        assertThat(duplicate).hasMessageContaining("未重复提交");
+                        return "DUPLICATE";
+                    }
+                });
+            }
+            var results=pool.invokeAll(attempts);
+            assertThat(List.of(results.get(0).get(),results.get(1).get())).containsExactlyInAnyOrder("QUEUED","DUPLICATE");
+            var entries=deliveries.list(ORG,"").items();
+            assertThat(entries).hasSize(1);
+            var cancel=pool.submit(()->{
+                try (var ignored=ActorContext.bind("host")) {
+                    gate.await(10,TimeUnit.SECONDS);
+                    return deliveries.cancel(entries.getFirst().id(),new AgentDeliveries.Cancel(true)).state();
+                } catch (IllegalStateException claimed) {
+                    assertThat(claimed).hasMessageContaining("无法取消");
+                    return "LEASED";
+                }
+            });
+            gate.await(10,TimeUnit.SECONDS);
+            var claimed=exchange.claim(ORG,"outlook",Map.of());
+            String expected=claimed.isEmpty()?"CANCELLED":"LEASED";
+            assertThat(cancel.get(10,TimeUnit.SECONDS)).isEqualTo(expected);
+            assertThat(deliveries.list(ORG,"").items().getFirst().state()).isEqualTo(expected);
+            assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+        }
+    }
+
+    @Test void privateLedgerSurvivesContextExpiryAndDeduplicatesAcrossCards() {
+        var scope=connections.scope(ORG,List.of("outlook"));
+        var plan=connections.invoke(ORG,new AgentConnections.State(scope,List.of(),List.of(),""),"workspace.prepare",
+                Map.of("action","SEND_MAIL","subject","采购","text","请查收"));
+        String first=connections.publish(ORG,plan.state()).getFirst().id();
+        String second=connections.publish(ORG,plan.state()).getFirst().id();
+        var input=new AgentConnections.Approval(true,"qa@example.org","主题","最终正文",null);
+        assertThat(deliveries.list("","").items()).isEmpty();
+        connections.confirm(ORG,first,input);
+        var entry=deliveries.list(ORG,"").items().getFirst();
+        assertThat(entry.cancellable()).isTrue();
+        String summary=connections.invoke(ORG,plan.state(),"workspace.search",Map.of("source","RECEIPTS","input","MAIL")).summary();
+        assertThat(summary).contains("SEND_MAIL","QUEUED").doesNotContain(first,second,"qa@example.org","主题","采购","最终正文");
+        assertThatThrownBy(()->connections.invoke(ORG,plan.state(),"workspace.search",Map.of("source","RECEIPTS","input","WETASK")))
+                .isInstanceOf(AccessDeniedException.class);
+        var other=new AgentConnections.State(connections.scope(ORG,List.of("wetask")),List.of(),List.of(),"");
+        assertThat(connections.invoke(ORG,other,"workspace.search",Map.of("source","RECEIPTS")).summary())
+                .doesNotContain("SEND_MAIL");
+        assertThat(entry.toString()).doesNotContain("qa@example.org","主题","最终正文","采购");
+        assertThatThrownBy(()->connections.confirm(ORG,first,
+                new AgentConnections.Approval(true,"other@example.org","主题","最终正文",null)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->connections.confirm(ORG,second,input)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->deliveries.cancel(first,new AgentDeliveries.Cancel(false))).isInstanceOf(AccessDeniedException.class);
+        assertThat(deliveries.cancel(first,new AgentDeliveries.Cancel(true)).state()).isEqualTo("CANCELLED");
+        assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+        assertThat(deliveries.cancel(first,new AgentDeliveries.Cancel(true)).state()).isEqualTo("CANCELLED");
+        connections.confirm(ORG,second,input);
+        String lease=(String)exchange.claim(ORG,"outlook",Map.of()).get("lease");
+        assertThatThrownBy(()->deliveries.cancel(second,new AgentDeliveries.Cancel(true))).isInstanceOf(IllegalStateException.class);
+        db.update("delete from team_agent_context where run_id in (?,?)",first,second);
+        db.update("update team_agent_exchange set deadline=current_timestamp-interval '1' minute where lease=?",lease);
+        assertThat(deliveries.list("","").items()).extracting(AgentDeliveries.Item::state)
+                .containsExactlyInAnyOrder("CANCELLED","UNCERTAIN");
+        var ack=new AgentExchange.Receipt(lease,"SENT","001",null,"mail-ref");
+        assertThat(exchange.receipt(ORG,"outlook",ack)).containsEntry("accepted",true);
+        assertThat(exchange.receipt(ORG,"outlook",ack)).containsEntry("accepted",true);
+        assertThatThrownBy(()->exchange.receipt(ORG,"outlook",new AgentExchange.Receipt(lease,"SENT","001",null,"changed")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(deliveries.list("","").items()).extracting(AgentDeliveries.Item::state)
+                .containsExactlyInAnyOrder("CANCELLED","SENT");
+        db.update("update team_member set version=version+1 where tenant_id=?",ORG);
+        assertThat(deliveries.list(ORG,"").items()).isEmpty();
+    }
+
+    @Test void privateLedgerPaginatesTiedTimestampsAndExpires() {
+        var plan=new AgentConnections.Plan(new AgentConnections.Ref("SEND_WELINK","","",0,"",List.of()),
+                "SEND_WELINK","","",null,false);
+        for(int i=0;i<23;i++) deliveries.record(ORG,"review-"+uuid(),uuid(),uuid(),plan,null);
+        db.update("update team_agent_delivery set created_at=current_timestamp where tenant_id=?",ORG);
+        var first=deliveries.list("","");
+        assertThat(first.items()).hasSize(20);
+        var remaining=deliveries.list("",first.next());
+        assertThat(remaining.items()).hasSize(3).doesNotContainAnyElementsOf(first.items());
+        assertThat(remaining.next()).isEmpty();
+        db.update("update team_agent_delivery set created_at=current_timestamp-interval '2' day where tenant_id=?",ORG);
+        assertThat(deliveries.list("","").items()).isEmpty();
+        deliveries.expire();
+        assertThat(db.queryForList("select card_id from team_agent_delivery where tenant_id=?",ORG)).isEmpty();
     }
 
     @Test void verifiedReceiptCannotBeReplacedByClaimedSuccessOrAChangedGrant() {

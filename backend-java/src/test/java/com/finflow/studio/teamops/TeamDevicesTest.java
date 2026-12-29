@@ -548,6 +548,38 @@ class TeamDevicesTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void historyKeepsBackfillsDistinctAndCollapsesRetriesWithoutExposingSources() {
+        var c=pair();
+        var id=enableSeries(c);
+        var later=Instant.now().minusSeconds(120).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var earlier=later.minusSeconds(300);
+        series.ready(c.auth(),finished(id,later));
+        var lease=queue.claim(c.auth()).job();
+        results.submit(c.auth(),response(lease,Map.of("text","主持人：员工跟进报价复核。")));
+        series.ready(c.auth(),finished(id,earlier));
+        var failed=queue.claim(c.auth()).job();
+        results.submit(c.auth(),new TeamDeviceResults.Receipt(failed.id(),failed.lease(),"FAILED",json.readTree("{}")));
+        var receipt=series.history(tenant,c.id(),id,1);
+        assertThat(receipt.more()).isFalse();
+        assertThat(receipt.items()).extracting(TeamSeriesAutomation.Result::lastState).containsExactly("DRAFT","FAILED");
+        assertThat(receipt.items().getFirst().pending()).isOne();
+        assertThat(json.writeValueAsString(receipt)).doesNotContain("报价","mtg-1","Series-1",c.auth());
+        db.update("update team_device_job set created_at=? where id=?",time(Instant.now().minusSeconds(200)),failed.id());
+        series.ready(c.auth(),finished(id,earlier));
+        var retry=series.history(tenant,c.id(),id,1);
+        assertThat(retry.items()).hasSize(2);
+        assertThat(retry.items().getLast().attempts()).isEqualTo(2);
+        assertThat(retry.items().getLast().heldAt()).isEqualTo(earlier);
+        assertThat(retry.items().getLast().lastState()).isEqualTo("QUEUED");
+        assertThat(series.history(tenant,c.id(),id,2).items()).isEmpty();
+        assertThatThrownBy(()->series.history(tenant,c.id(),id,0)).isInstanceOf(IllegalArgumentException.class);
+        try(var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->series.history(tenant,c.id(),id,1)).isInstanceOf(AccessDeniedException.class);
+        }
+        devices.revoke(tenant,c.id());
+        assertThatThrownBy(()->series.history(tenant,c.id(),id,1)).isInstanceOf(AccessDeniedException.class);
+    }
+
     @Test void cancellingAutomaticImportPreventsTheNextPollFromResubmittingIt() {
         var c=pair();
         var id=enableSeries(c);

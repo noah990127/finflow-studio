@@ -26,10 +26,11 @@ export interface InboxItem extends TaskRef {
 }
 export type PersonalDecision = DecisionSummary & { tenantId: string; tenantName: string }
 export interface InboxPage {
-  decisions?: { total: number; items: PersonalDecision[] }
+  decisions?: { total: number; allTotal?: number; items: PersonalDecision[] }
   items: InboxItem[]
   total: number
   counts: Record<Filter, number>
+  allCounts?: Record<Filter, number>
   asOf: string
   revision: string
 }

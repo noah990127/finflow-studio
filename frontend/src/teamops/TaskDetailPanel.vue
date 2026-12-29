@@ -13,6 +13,7 @@ import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidenceFiles, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
 import TaskDelegation from './TaskDelegation.vue'
+import ImpactSample from './ImpactSample.vue'
 import { showSource } from './taskComposer'
 import ConnectorAction from './ConnectorAction.vue'
 import ExecutionAid from './ExecutionAid.vue'
@@ -20,7 +21,7 @@ import StagePanel from './StagePanel.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
 import { useAutomaticWeTask } from './useWeTaskWorkspace'
-import { actionCue, deliveryBlock, memberActions, openDraft, progressLine, reviewedText, saveDraft, taskActions, type ActionDraft } from './taskActionDraft'
+import { actionCue, colleagueAction, deliveryBlock, handoffAction, handoffDraft, handoffRefs, memberActions, openDraft, progressLine, reviewedText, saveDraft, taskActions, type ActionDraft } from './taskActionDraft'
 import './forms.css'
 
 const props = defineProps<{
@@ -70,6 +71,46 @@ const receipt = ref<{ version: number; message: string }>()
 const latest = ref<TaskDetail>()
 const action = ref('')
 const form = ref(newAction(0))
+const colleague = computed(() => colleagueAction(actions.value))
+const handoff = computed(() => task.value && handoffAction(action.value,task.value))
+const sharedHandoff = computed(() => {
+  const item = history.value.find(h => ['APPROVE_TRANSFER','ASSIGN','HANDOVER'].includes(h.action))
+  return item?.note?.trim() ? item : undefined
+})
+const proposed = ref('')
+const candidates = computed(() => {
+  const t = task.value
+  return !t || action.value !== 'REQUEST_TRANSFER' ? [] : memberOptions(inScope(props.directory,t.unitId,t.projectId)
+    .filter(m => m.username !== t.owner && m.username !== t.reviewer))
+})
+function suggestPerson() {
+  const person = candidates.value.find(p => p.value === proposed.value)
+  if (!person || busy.value || latest.value) return
+  const text = '建议接手人　' + person.label
+  const previous = form.value.note.trim()
+  const joined = previous ? previous + '\n' + text : text
+  if (joined.length > 2000) { comment.value = '请精简摘要后再添加接手建议。'; return }
+  form.value.note = joined
+  proposed.value = ''
+  comment.value = ''
+}
+const inspecting = ref<number>()
+function backToSummary() {
+  const target = content.value?.querySelector<HTMLElement>('textarea[aria-label="交接摘要"],.confirmed-handoff summary')
+  target?.focus({preventScroll:true})
+  target?.scrollIntoView({block:'center'})
+  inspecting.value = undefined
+}
+async function inspect(version:number) {
+  const idx = history.value.findIndex(h => h.version === version)
+  if (idx < 0) return
+  inspecting.value = version
+  activityLimit.value = Math.max(activityLimit.value,idx + 1)
+  await nextTick()
+  const row = content.value?.querySelector<HTMLElement>('[data-history-version="' + version + '"]')
+  row?.focus({preventScroll:true})
+  row?.scrollIntoView({block:'center'})
+}
 const editedProgress = ref(false)
 const report = computed(() => progressLine(form.value.note, form.value.nextStep))
 const rechecked = ref(false)
@@ -171,7 +212,8 @@ async function load() {
 }
 
 function stopEditing() {
-  action.value = comment.value = ''
+  inspecting.value = undefined
+  action.value = comment.value = proposed.value = ''
   receipt.value = undefined
   drafts.clear()
   editedProgress.value = personalEvidence.value = rechecked.value = false
@@ -208,12 +250,14 @@ function begin(id: string) {
   }
   const draft = openDraft(id, task.value.progress, drafts, history.value, props.actor)
   action.value = id
+  inspecting.value = undefined
   rechecked.value = false
   attachmentNote = ''
   personalEvidence.value = draft.personalEvidence && !!props.personalProjectId
   output.value = undefined
   comment.value = ''
   form.value = draft.fields
+  if (handoffAction(id,task.value)) form.value.note = handoffDraft(id,task.value,history.value)
   if (id === 'HANDOVER') {
     form.value.reviewer = reviewers.value.some(m => m.value === task.value?.reviewer) ? task.value.reviewer : ''
     form.value.collaborators = task.value.collaborators.filter(id => collaborators.value.some(m => m.value === id))
@@ -314,6 +358,9 @@ function historyLabel(entry: Activity) {
           <span v-for="risk in task.risks" :key="risk" class="tf-chip warn">{{ riskLabels[risk] || risk }}</span>
           <span v-if="task.plannedStartAt" class="tf-meta">计划开始 {{ dateTime(task.plannedStartAt) }}</span>
           <span class="tf-meta tf-row"><CalendarClock :size="14" />{{ task.dueAt ? dateTime(task.dueAt) + ' 截止' : '尚无期限' }}</span>
+          <button v-if="!action && colleague" class="tf-link" type="button" :disabled="busy || !!failure"
+            :title="colleague === 'HANDOVER' ? '选择协作人，核对后才会变更权限' : '建议接手人，提交后由管理者决定'"
+            @click="begin(colleague)">@同事 · {{ colleague === 'HANDOVER' ? '邀请协作' : '申请转派' }}</button>
           <TaskDelegation v-if="!action && task.owner === actor && !['DRAFT','PENDING_CONFIRMATION'].includes(task.status)"
             :key="JSON.stringify([actor, tenant, task.id])" :actor="actor" :tenant="tenant" :task="task"
             :revision="revision" :project-id="personalProjectId" :disabled="busy || !!failure" :delivery-block="block"
@@ -327,6 +374,16 @@ function historyLabel(entry: Activity) {
         <p v-if="task.description && task.description !== task.title && task.description !== source?.text" class="tf-pre">{{ task.description }}</p>
         <p v-if="task.criteria && !pending" class="tf-hint tf-pre"><strong>验收标准</strong>　{{ task.criteria }}</p>
         <p v-if="returned && returned.reason" class="tf-alert tf-pre"><strong>退回意见</strong>　{{ returned.reason }}</p>
+        <details v-if="sharedHandoff && !action" :key="sharedHandoff.version" :open="task.status === 'PENDING_CLAIM'"
+          class="tf-card handoff confirmed-handoff" aria-label="最近交接摘要">
+          <summary>交接摘要 · {{ actorName(sharedHandoff.actor) }} · v{{ sharedHandoff.version }}</summary>
+          <p class="tf-pre">{{ sharedHandoff.note }}</p>
+          <div class="tf-row">
+            <button v-for="v in handoffRefs(sharedHandoff.note,history)" :key="v" class="tf-link" type="button"
+              @click="inspect(v)">核对 v{{ v }}</button>
+          </div>
+          <p class="ux-caption">交接时的记录，当前进展以最新活动为准。</p>
+        </details>
         <div v-if="detail?.parent || detail?.dependencies?.length" class="tf-row tf-meta">
           <button v-if="detail.parent" class="tf-link" @click="emit('open', detail.parent.id)">父任务 · {{ detail.parent.title }}</button>
           <button v-for="dep in detail.dependencies" :key="dep.id" class="tf-link" @click="emit('open', dep.id)">
@@ -364,6 +421,10 @@ function historyLabel(entry: Activity) {
           </div>
           <progress :value="task.progress" max="100" aria-label="人工进度" />
           <p v-if="transfer" class="tf-alert tf-pre">转派申请待审批 · {{ transfer.reason }}</p>
+          <details v-if="transfer && transfer.note && !action" class="handoff">
+            <summary>申请人交接摘要 · v{{ transfer.version }}</summary>
+            <p class="tf-pre">{{ transfer.note }}</p>
+          </details>
           <p v-if="task.delegatedReview" class="tf-hint">受 {{ accountLabel(task.reviewer) }} 委托，可代理验收或退回。操作将记录你的身份。</p>
           <p v-if="task.risks.includes('TEAM_INACTIVE')" class="tf-alert">请先通过「交接验收与协作」更换已停用的验收人或移除无效协作人。</p>
           <p v-if="task.risks.includes('OWNER_INACTIVE')" class="tf-alert">负责人已停用。改派后保留原有进度与记录，新负责人需要重新认领。</p>
@@ -385,7 +446,7 @@ function historyLabel(entry: Activity) {
               :href="evidenceLink(pending.evidenceUrl)">查看本次交付物<ArrowUpRight :size="14" /></a>
             <p v-else-if="pending.noEvidenceReason" class="tf-meta">无需交付物 · {{ pending.noEvidenceReason }}</p>
           </section>
-          <p v-else-if="task.lastNote && (!returned || returned.reason !== task.lastNote)" class="tf-pre">{{ task.lastNote }}</p>
+          <p v-else-if="task.lastNote && task.lastNote !== sharedHandoff?.note && (!returned || returned.reason !== task.lastNote)" class="tf-pre">{{ task.lastNote }}</p>
           <p v-if="progress?.nextStep" class="tf-meta tf-pre"><strong>下一步</strong>　{{ progress.nextStep }}</p>
           <p v-if="progress?.eta" class="tf-meta">预计完成 · {{ dateTime(progress.eta) }}</p>
           <div v-if="guidance" class="tf-hint">
@@ -423,6 +484,7 @@ function historyLabel(entry: Activity) {
           </div>
         </template>
         <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION','CANCELLED'].includes(task.status)">
+          <ImpactSample v-if="task.status === 'ACCEPTED' && task.owner === actor" :key="tenant + '/' + task.id" :tenant="tenant" :task-id="task.id"/>
           <ExecutionAid v-if="task.owner === actor || task.reviewer === actor" :tenant="tenant" :task="task" :revision="revision"/>
           <StagePanel :task="task" :directory="directory" :actor="actor" :revision="revision" @changed="emit('saved', task.id)"/>
         </template>
@@ -475,6 +537,23 @@ function historyLabel(entry: Activity) {
           <label v-if="needsReason(action, task.owner)" class="tf-field"><span>{{ action === 'BLOCK' ? '遇到什么困难，需要谁协助？' : '原因' }}</span>
             <textarea v-model="form.reason" rows="2" maxlength="2000" />
           </label>
+          <section v-if="handoff" class="tf-stack" aria-label="准备交接">
+            <div v-if="action === 'REQUEST_TRANSFER' && candidates.length" class="tf-field">
+              <span>建议接手人（可选）</span>
+              <el-select-v2 v-model="proposed" :options="candidates" filterable clearable :disabled="busy || !!latest"
+                aria-label="建议接手人" placeholder="选择同事后添加到摘要" />
+              <button v-if="proposed" type="button" class="tf-link" :disabled="busy || !!latest" @click="suggestPerson">将建议写入摘要</button>
+            </div>
+            <label class="tf-field"><span>交接摘要（可修改或清空）</span>
+              <textarea v-model="form.note" aria-label="交接摘要" rows="6" maxlength="2000" :disabled="busy || !!latest"
+                placeholder="交代已确认的结论、尚待解决的问题和下一步" />
+            </label>
+            <p class="ux-caption">仅摘录本任务记录，省略号表示截断。提交后任务可见者可读，清空后仍保留原活动。请先核对内容与可见范围。</p>
+            <div v-if="form.note" class="tf-row">
+              <button v-for="v in handoffRefs(form.note,history)" :key="v" class="tf-link" type="button"
+                @click="inspect(v)">核对 v{{ v }}</button>
+            </div>
+          </section>
           <label v-if="showNote" class="tf-field">
             <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : action === 'GUIDANCE' ? '协调意见' : '处理意见（可选）' }}</span>
             <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '例如，已完成 65%，下一步：核对余额' : action === 'GUIDANCE' ? '写明决定、可用资源或下一步安排。负责人会收到通知。' : ''"
@@ -538,18 +617,20 @@ function historyLabel(entry: Activity) {
         <section class="tf-section tf-stack">
           <div class="tf-row tf-between"><h3>活动记录</h3><small class="tf-meta">{{ names.person(task.creator) }} 创建</small></div>
           <ol class="task-log">
-            <li v-for="h in history.slice(0, activityLimit)" :key="h.version">
+            <li v-for="h in history.slice(0, activityLimit)" :key="h.version" tabindex="-1" :data-history-version="h.version">
               <CircleCheck :size="16" :color="h.action === 'ACCEPT' ? '#13805e' : '#859cb5'" />
               <div>
                 <div class="tf-row tf-between">
                   <strong>{{ actorName(h.actor) }} · {{ historyLabel(h) }}{{ h.action === 'PROGRESS' ? ' ' + h.progress + '%' : '' }}</strong>
-                  <time class="tf-meta">{{ dateTime(h.createdAt) }}</time>
+                  <time class="tf-meta">v{{ h.version }} · {{ dateTime(h.createdAt) }}</time>
                 </div>
                 <details v-if="h.criteria != null && ['DRAFT','SAVE_DRAFT'].includes(h.action)">
                   <summary>当时的安排</summary>
                   <p class="tf-meta">负责人 {{ names.person(h.owner) }} · 开始 {{ dateTime(h.plannedStartAt) }} · 截止 {{ dateTime(h.dueAt) }}</p>
                   <p class="tf-pre">验收标准 · {{ h.criteria || '待补充' }}</p>
                 </details>
+                <p v-if="h.action === 'CONFIRM' && h.criteria" class="tf-pre">验收标准 · {{ h.criteria }}</p>
+                <button v-if="inspecting === h.version" type="button" class="tf-link" @click="backToSummary">返回交接摘要</button>
                 <p v-if="h.reason" class="tf-pre">{{ h.reason }}</p>
                 <p v-if="h.note && h.note !== h.reason" class="tf-pre">{{ h.note }}</p>
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
@@ -573,6 +654,8 @@ function historyLabel(entry: Activity) {
 </template>
 
 <style scoped>
+.task-log li:focus { outline: 2px solid #215fc8; outline-offset: 2px; }
+.handoff .tf-pre { margin:8px 0; }
 .tf-form .task-actions .tf-btn { padding-inline: 10px; }
 .tf-form :is(.quick-progress, .task-actions) .tf-btn[aria-pressed="true"] { color: var(--el-color-primary); border-color: currentColor; background: var(--surface-hover); }
 .tf-form .quick-progress .tf-btn { padding-inline: 10px; }

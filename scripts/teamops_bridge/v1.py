@@ -137,7 +137,15 @@ class Adapter:
         except Exception:
             # Neither connector exceptions, unverified data nor raw provider responses leave the adapter.
             pass
-        _check(http.request("agent/receipt", response) == {"accepted": True})
+        # An interrupted write acknowledgement is safe to repeat with the exact
+        # same lease and body. Never replay claim, identify or execute.
+        try:
+            accepted = http.request("agent/receipt", response)
+        except BridgeError as error:
+            if job.get("operation") == "SEARCH" or error.status not in (None, 500, 502, 503, 504):
+                raise
+            accepted = http.request("agent/receipt", response)
+        _check(accepted == {"accepted": True})
         return True
 
     def workspace_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:

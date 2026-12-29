@@ -96,3 +96,42 @@ create table if not exists team_agent_consent (
     primary key (tenant_id,username),
     foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
 );
+
+-- Private operational metadata only. Payload and recipients stay out of the ledger.
+create table if not exists team_agent_delivery (
+    card_id varchar(64) primary key, tenant_id varchar(64) not null, username varchar(64) not null,
+    member_version integer not null, session_version integer not null,
+    source varchar(24) not null, operation varchar(24) not null, progress integer,
+    job_id varchar(36) not null, fingerprint varchar(64) not null,
+    created_at timestamp with time zone not null,
+    foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_delivery_owner on team_agent_delivery(username,created_at,card_id);
+create index if not exists team_delivery_match on team_agent_delivery(tenant_id,username,fingerprint,created_at);
+create index if not exists team_delivery_expiry on team_agent_delivery(created_at);
+alter table team_agent_exchange add column if not exists ack_hash varchar(64);
+create index if not exists team_exchange_ack on team_agent_exchange(ack_hash);
+create index if not exists team_exchange_lease on team_agent_exchange(lease);
+
+-- A reviewed edition is a frozen extract. Its life cycle is independent of the
+-- author's private drafts, files, chat, tool permissions and company identity.
+create table if not exists team_flow_edition (
+    id varchar(36) primary key, tenant_id varchar(64) not null, project_id varchar(64) not null,
+    draft_id varchar(36) not null, draft_version integer not null, version integer not null,
+    title varchar(100) not null, instructions text not null, author varchar(64) not null,
+    state varchar(16) not null check(state in ('PENDING','PUBLISHED','SUPERSEDED','RETURNED','WITHDRAWN')),
+    created_at timestamp with time zone not null, reviewer varchar(64), reviewed_at timestamp with time zone,
+    feedback varchar(500) not null default '', uses bigint not null default 0, forks bigint not null default 0,
+    foreign key (tenant_id,project_id) references team_project(tenant_id,id),
+    unique(tenant_id,project_id,draft_id,version)
+);
+create index if not exists team_flow_library on team_flow_edition(tenant_id,project_id,state,created_at);
+create index if not exists team_flow_author on team_flow_edition(tenant_id,author,created_at);
+
+create table if not exists team_flow_draft (
+    id varchar(36) primary key, username varchar(64) not null references user_account(username) on delete cascade,
+    title varchar(100) not null, instructions text not null, version integer not null,
+    origin varchar(36) references team_flow_edition(id), updated_at timestamp with time zone not null,
+    deleted boolean not null default false
+);
+create index if not exists team_flow_mine on team_flow_draft(username,deleted,updated_at);

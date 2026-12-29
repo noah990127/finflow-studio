@@ -442,9 +442,10 @@ class TaskQuery {
                 rs.getLong(7) + (old == null ? 0 : old.formal()),rs.getLong(8) + (old == null ? 0 : old.progressSum())));
     }
 
-    TeamToday.Queue focus(TeamDirectory.Scope scope, Instant asOf) {
+    TeamToday.Queue focus(TeamDirectory.Scope scope, Instant asOf, int page) {
         var sel = authorized(scope);
         var f = filters(sel,asOf);
+        sel.args.put("offset",(page-1L)*10);
         var ranked = new StringBuilder("case ");
         var order = List.of("NEEDS_HELP","MY_APPROVAL","MY_REVIEW","STAGE_REVIEW","REASSIGN",
                 "MY_RESPONSE","MY_NEXT","WAITING_REPLY","DELEGATED_RISK","OVERDUE");
@@ -465,7 +466,7 @@ class TaskQuery {
                 + " from team_task t" + sel.where + " and " + OPEN + """
                 ) ranked where category<99 or delegated=1
                 order by case when category<5 then 0 when category=99 then 2 else 1 end,
-                    priority,due_at nulls last,category,id limit 10
+                    priority,due_at nulls last,category,id limit 10 offset :offset
                 """,sel.args,(rs,i) -> {
             if (i == 0) for (String key : List.of("total","assigned","risks")) counts.put(key,rs.getLong(key));
             int rank = rs.getInt("category");
@@ -507,13 +508,32 @@ class TaskQuery {
     }
 
     // Restrict diagnostics to work the caller can coordinate. Do not reveal a private prerequisite.
-    TeamFollowThrough.Signals signals(TeamDirectory.Scope scope, Instant now) {
-        if (scope.managedProjects().isEmpty() && scope.managedUnits().isEmpty()) return new TeamFollowThrough.Signals(List.of(),false);
+    TeamToday.FollowUp<TeamFollowThrough.Signal> signals(TeamDirectory.Scope scope, Instant now, int page) {
+        if (!scope.leader() && scope.managedProjects().isEmpty() && scope.managedUnits().isEmpty())
+            return new TeamToday.FollowUp<>(List.of(),0);
         var s=authorized(scope);
         s.args.put("clock",Timestamp.from(now));
         s.args.put("horizon",Timestamp.from(now.plus(java.time.Duration.ofDays(14))));
+        // Rank in the database before paging. A disabled owner in row 2001 must
+        // surface ahead of a crowded delivery day in row 1. Count only managed work.
+        s.args.put("offset",(page-1L)*10);
+        var zone=policy.zone();
+        String localDay="cast(t.due_at at time zone :zone as date)";
+        if (zone.normalized() instanceof java.time.ZoneOffset offset) {
+            // PostgreSQL and Java use opposite signs for textual fixed offsets.
+            localDay="cast((t.due_at at time zone 'UTC') + :seconds * interval '1' second as date)";
+            s.args.put("seconds",offset.getTotalSeconds());
+        } else s.args.put("zone",zone.getId());
+        var total=new long[1];
         var rows=db.query("""
-                select t.id,t.title,t.owner,t.due_at,t.progress,
+                select candidates.*,count(*) over() as signal_count from (
+                  select ranked.*,count(*) over(partition by owner,due_day) as deliveries,
+                         row_number() over(partition by owner,due_day,urgency order by due_at,id) as sequence_no
+                  from (
+                    select facts.*,case when not active then 0 when stalled then 1 when absent then 2
+                                   when progress-verified>=30 then 3 else 4 end as urgency
+                    from (
+                select t.id,t.title,t.owner,t.due_at,t.progress,%s as due_day,
                   exists(select 1 from team_availability w where w.tenant_id=t.tenant_id and w.username=t.owner
                     and w.state<>'AVAILABLE' and w.starts_at<=t.due_at and w.ends_at>:clock
                     and (w.starts_at<=:clock or w.ends_at>t.due_at)) as absent,
@@ -524,15 +544,27 @@ class TaskQuery {
                     where v.tenant_id=t.tenant_id and v.task_id=t.id) as verified,
                   exists(select 1 from team_member m join user_account a on a.username=m.username
                     where m.tenant_id=t.tenant_id and m.username=t.owner and m.enabled=true and a.enabled=true) as active
-                from (select t.* from team_task t
-                """ +s.where+" and ("+s.manage+") and "+OPEN+
-                " and t.status<>'SUBMITTED' and t.owner<>'' and t.due_at<=:horizon"+
-                " order by t.due_at,t.id limit 2001) t order by t.due_at,t.id",s.args,
-                (r,i)->new TeamFollowThrough.Check(r.getString(1),r.getString(2),r.getString(3),
-                        r.getTimestamp(4).toInstant(),r.getInt(5),r.getBoolean(6),r.getBoolean(7),
-                        r.getObject(8,Integer.class),r.getBoolean(9)));
-        return new TeamFollowThrough.Signals(TeamFollowThrough.prioritize(
-                rows.subList(0,Math.min(2000,rows.size())),policy.zone()),rows.size()>2000);
+                from team_task t
+                """.formatted(localDay)+s.where+" and ("+s.manage+") and "+OPEN+"""
+                and t.status<>'SUBMITTED' and t.owner<>'' and t.due_at<=:horizon
+                    ) facts
+                  ) ranked
+                ) candidates
+                where urgency<4 or (deliveries>=3 and sequence_no=1)
+                order by urgency,due_at,id limit 10 offset :offset
+                """,s.args,(r,i)->{
+            total[0]=r.getLong("signal_count");
+            int priority=r.getInt("urgency");
+            String reason=switch (priority) {
+                case 0 -> "负责人已停用，需重新指派";
+                case 1 -> "前置阻塞或期限冲突，需协调顺序";
+                case 2 -> "负责人忙闲安排冲突，需检查接手人";
+                case 3 -> "自报 "+r.getInt("progress")+"%，阶段已核验 "+r.getInt("verified")+"%，请核对依据";
+                default -> "同日有 "+r.getLong("deliveries")+" 项交付，需核对资源";
+            };
+            return new TeamFollowThrough.Signal(r.getString("id"),r.getString("title"),r.getString("owner"),reason,priority);
+        });
+        return new TeamToday.FollowUp<>(rows,total[0]);
     }
 
     Map<String,List<Instant>> bookings(TeamDirectory.Scope scope, Instant from, Instant to) {

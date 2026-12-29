@@ -5,16 +5,19 @@ import { fillGoal, firstProjectName, suggestions, tabular, type PersonalStartReq
 import { request, type FileResource, type WorkspaceResource } from '../api/client'
 
 import { personalRoute } from '../teamops/teamAgent'
+import PromptLibrary from '../teamops/PromptLibrary.vue'
+import { classify, scenes, slash, type DailyInput } from '../domain/dailyWork'
+import AgentReceipts from '../teamops/AgentReceipts.vue'
 import { teamInvite, workFollowup } from '../teamops/assistantQuery'
 
 const PersonalAnswer = defineAsyncComponent(() => import('../teamops/PersonalAnswer.vue'))
 const props = defineProps<{
-  actor?: string
+  actor?: string; seed?: string
   first?: boolean; projectCreated?: boolean; busy?: boolean; problem?: string
   hasDraft?: boolean; materials?: WorkspaceResource[]
 }>()
 const goal = defineModel<string>({ default: '' })
-const emit = defineEmits<{ start: [request: PersonalStartRequest]; refresh: [] }>()
+const emit = defineEmits<{ daily: [value:DailyInput]; start: [request: PersonalStartRequest]; refresh: [] }>()
 const recent = computed(() => props.materials?.slice(0, 3) ?? [])
 const pending = computed(() => recent.value.find(file => file.status === 'PROCESSING'))
 // Parsing continues after an upload is accepted. Observe just one file until the list needs a refresh.
@@ -66,8 +69,21 @@ function closeRead() {
   question.value = filter.value = scope.value = ''
 }
 watch(() => props.actor, closeRead)
+function quick(index:number, files?:File[]){
+  if(props.busy || working.value || active.value) return
+  const notes=goal.value.trim()
+  emit('daily',{scene:index,notes:slash(notes)?.notes ?? (suggestions.some(s=>s.text===notes)?'':notes),files})
+}
+function dropped(e:DragEvent){
+  const files=Array.from(e.dataTransfer?.files??[])
+  if(!files.length) return
+  const current=suggestions.findIndex(s=>s.text===goal.value)
+  quick(slash(goal.value)?.scene ?? (current===0?0:current===2?1:classify(files.map(f=>f.name))),files)
+}
 function prepare() {
   if (working.value) return
+  const command=slash(goal.value)
+  if(command && !active.value) return quick(command.scene)
   if (route.value === 'project') {
     closeRead()
     emit('start', { goal: goal.value.trim() })
@@ -91,7 +107,10 @@ function answered(n: number, result = '') {
 
 function choose(text: string) {
   if (props.busy) return
-  if (!props.first) return emit('start', { goal: text })
+  if (!props.first) {
+    if(props.hasDraft) return emit('daily',{scene:5,notes:text})
+    return emit('start', { goal: text })
+  }
   const next = fillGoal(goal.value, text)
   if (next.length > limit) return
   goal.value = next
@@ -100,7 +119,7 @@ function choose(text: string) {
 </script>
 
 <template>
-  <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy">
+  <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent @drop.prevent.stop="dropped">
     <header>
       <h2 v-if="first" class="ux-section-title">想完成什么？</h2>
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
@@ -117,16 +136,20 @@ function choose(text: string) {
         @click="choose(item.text)">
         <component :is="icons[i]" :size="16" aria-hidden="true"/>{{ append ? '追加' : '' }}{{ item.label }}
       </button>
+      <button v-for="item in scenes.slice(2)" :key="item.code" type="button" :disabled="busy || working" @click="quick(scenes.indexOf(item))">{{item.title}}</button>
     </div>
+    <p v-if="!hasDraft && !active" class="ux-caption">拖入文档、截图、表格或录音即可整理。也可以用 /周报、/会议 等指令。</p>
     <div class="actions">
       <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
         @click="prepare">
-        {{ busy ? '正在准备…' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
+        {{ busy ? '正在准备…' : !active && slash(goal) ? '打开场景' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
       </button>
       <input ref="filesInput" hidden type="file" multiple accept=".csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg" @change="filesSelected"/>
       <button v-if="!active" class="upload" type="button" :disabled="busy" title="选择文件并上传到当前个人项目" @click="filesInput?.click()">
         <Paperclip :size="16"/>{{ first ? '先添加资料' : '添加资料' }}
       </button>
+      <PromptLibrary v-if="actor && !active" :actor="actor" :seed="goal || seed || ''" :limit="limit" :disabled="busy || working" @use="choose"/>
+      <AgentReceipts v-if="actor" :actor="actor"/>
     </div>
     <PersonalAnswer v-if="question && actor" ref="panel" :goal="active" @locked="working = $event" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
       :question="question" @selected="scope = $event" @answered="answered" @close="closeRead" />

@@ -204,6 +204,50 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void dailyWritingHasFourPersistedStagesAndOwnerOnlyHistory() throws Exception {
+        try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
+            doc.createParagraph().createRun().setText("起草结果");
+            doc.write(bytes);
+            var actor=user();
+            var other=user();
+            try (var account=ActorContext.bind(actor)) {
+                var project=projects.create("日常资料","").id();
+                var session=assistant.createSession(project,"写周报").id();
+                var daily=app.getBean(DailyWork.class);
+                var selected=List.of("daily-evidence","daily-draft","daily-check","daily-revise")
+                        .stream().map(s->new Member(s,1)).toList();
+                var work=new CrewJobs.Request(null,null);
+                var invalid=new Start(selected.subList(1,4),"坏顺序",key(),work);
+                assertThatThrownBy(()->runs.submit(session,invalid.requestId(),invalid,null))
+                        .isInstanceOf(IllegalArgumentException.class);
+                var input=new Start(selected,"本周工作，独立核查后修订。",key(),work);
+                AtomicInteger stages=new AtomicInteger();
+                AtomicBoolean truncated=new AtomicBoolean();
+                doAnswer(i->{
+                    if(stages.get()==1 && truncated.compareAndSet(false,true)) throw new WorkerClient.OutputLimit();
+                    return Map.of("content","起草结果"+stages.incrementAndGet());
+                }).when(worker).fixedWorkModelStreaming(any(),any());
+                doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of())).when(worker)
+                        .generateDeliverableArtifact(eq("docx"),any());
+                var id=runs.submit(session,input.requestId(),input,null).id();
+                await().pollInSameThread().atMost(java.time.Duration.ofSeconds(25)).until(()->!"RUNNING".equals(runs.get(session,id).status()));
+                var done=runs.get(session,id);
+                assertThat(done.status()).describedAs(done.error()).isEqualTo("SUCCEEDED");
+                assertThat(done.outputs()).containsExactly("起草结果1","起草结果2","起草结果3","起草结果4");
+                assertThat(truncated).isTrue();
+                assertThat(done.work().log()).anyMatch(entry->entry.contains("丢弃残稿"));
+                assertThat(done.work().submitted()).isFalse();
+                assertThat(done.work().artifacts()).hasSize(1);
+                assertThat(runs.submit(session,input.requestId(),input,null).id()).isEqualTo(id);
+                assertThat(daily.history(project).getBody()).extracting(DailyWork.Item::id).containsExactly(id);
+                try(var someone=ActorContext.bind(other)){
+                    assertThat(daily.history(project).getBody()).isEmpty();
+                    assertThatThrownBy(()->runs.get(session,id)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+                }
+            }
+        }
+    }
+
     @Test void expiredRenderCannotSubmitLateOrForkAResumedCheckpoint() throws Exception {
         try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
             doc.createParagraph().createRun().setText("审核记录");

@@ -55,12 +55,14 @@ public class AgentConnections {
     private final EnterprisePolicy policy;
     private final AgentDesktopNotes desktopNotes;
     private final AgentExchange exchange;
+    private final AgentDeliveries deliveries;
     private final JdbcTemplate db;
     private final ObjectMapper json;
 
     AgentConnections(WeTaskInbox inbox,WeTaskProjects projects,WeTaskPersonalActions personal,TeamMeetings meetings,
                      TeamDeviceQueue queue,TeamDevices devices,TeamGovernance governance,TeamDirectory directory,
-                     EnterprisePolicy policy,AgentExchange exchange,JdbcTemplate db,ObjectMapper json,AgentDesktopNotes desktopNotes,AgentPermissions permissions) {
+                     EnterprisePolicy policy,AgentExchange exchange,JdbcTemplate db,ObjectMapper json,AgentDesktopNotes desktopNotes,AgentPermissions permissions,AgentDeliveries deliveries) {
+        this.deliveries=deliveries;
         this.permissions=permissions;
         this.desktopNotes=desktopNotes;
         this.inbox=inbox; this.projects=projects; this.personal=personal; this.meetings=meetings;
@@ -206,11 +208,17 @@ public class AgentConnections {
         return List.copyOf(names);
     }
 
+    private static List<String> readable(Scope grant) {
+        var sources=new ArrayList<>(grant.sources().stream().filter(s->!"MESSAGE".equals(s)).toList());
+        if (!actions(grant).isEmpty()) sources.add("RECEIPTS");
+        return sources;
+    }
+
     static List<Map<String,Object>> catalog(Scope grant) {
         var out=new ArrayList<Map<String,Object>>();
-        var sources=grant.sources().stream().filter(s->!"MESSAGE".equals(s)).toList();
+        var sources=readable(grant);
         if (!sources.isEmpty()) out.add(tool(READ,
-                "按目标组合本人授权来源。TODOS 本人未关联待办，PROJECTS 本人项目，ISSUES 搜索有权限的工单，MINUTES 已发布纪要，MAIL 本人邮件，WELINK 本机会议，DESKTOP_NOTES 检索本人电脑 WeLink 已发布会议纪要，需提供 2 至 64 字的主题。input 为主题关键词，MAIL/ISSUES 必填，WELINK 必填 YYYY-MM-DD。只用简短主题，不得传递其他来源的私密正文。",
+                "按目标组合本人授权来源。RECEIPTS 核对本人近24小时工作台对话操作状态，input 留空或填 MAIL、WETASK、WELINK。TODOS 本人未关联待办，PROJECTS 本人项目，ISSUES 搜索有权限的工单，MINUTES 已发布纪要，MAIL 本人邮件，WELINK 本机会议，DESKTOP_NOTES 检索本人电脑 WeLink 已发布会议纪要，需提供 2 至 64 字的主题。input 为主题关键词，MAIL/ISSUES 必填，WELINK 必填 YYYY-MM-DD。只用简短主题，不得传递其他来源的私密正文。",
                 Map.of("source",Map.of("type","string","enum",sources),"input",Map.of("type","string","maxLength",100)),"source"));
         var actions=actions(grant);
         if (!actions.isEmpty()) out.add(tool(PROPOSE,
@@ -237,7 +245,7 @@ public class AgentConnections {
             if (READ.equals(tool)) {
                 if (!Set.of("source","input").containsAll(args.keySet())) throw denied();
                 String source=field(args,"source",16),query=field(args,"input",100);
-                if (!state.scope().sources().contains(source) || query.matches("(?s).*[@:/\\\\\\p{Cntrl}].*")) throw denied();
+                if (!readable(state.scope()).contains(source) || query.matches("(?s).*[@:/\\\\\\p{Cntrl}].*")) throw denied();
                 summary=read(tenant,state.scope(),source,query,refs);
             } else if (PROPOSE.equals(tool)) {
                 var plan=proposal(state.scope(),refs,args);
@@ -312,6 +320,7 @@ public class AgentConnections {
         String scope=source+" · 仅限当前登录人的授权范围";
         String unavailable=source+" 暂无可核验回执，不能据此判断没有记录。请检查连接、授权及适配器状态。";
         switch (source) {
+            case "RECEIPTS" -> { return deliveries.summary(tenant,grant,query); }
             case "MINUTES" -> {
                 scope+=" · 最多三场";
                 for (var m:meetings.confirmedForCrew(tenant,query,true)) lines.add(excerpt(tenant,m.text()));
@@ -421,8 +430,12 @@ public class AgentConnections {
         if (!c.confirmed()) throw denied();
         permissions.lock(tenant);
         var s=saved(tenant,id,true);
-        if (!s.receipt().isEmpty()) return status(tenant,id);
         var p=s.plan();
+        String fingerprint=deliveries.fingerprint(tenant,p,c);
+        if (!s.receipt().isEmpty()) {
+            deliveries.checkReplay(tenant,id,fingerprint);
+            return status(tenant,id);
+        }
         var ref=p.ref();
         String action=p.action(),actor=ActorContext.current(),receipt;
         String target=Objects.toString(c.target(),"").strip(),subject=Objects.toString(c.subject(),"").strip();
@@ -434,6 +447,7 @@ public class AgentConnections {
                 || action.startsWith("SEND_")!=!target.isEmpty()
                 || ("PROGRESS".equals(action)?c.progress()==null || c.progress()<0 || c.progress()>100:c.progress()!=null))
             throw new IllegalArgumentException("请核对目标、标题、正文和实际进度");
+        deliveries.checkDuplicate(tenant,fingerprint);
         switch (ref.source()) {
             case "TODOS" -> {
                 inbox.requireCurrent(tenant,ref.project(),ref.key(),ref.version());
@@ -451,6 +465,7 @@ public class AgentConnections {
             }
             default -> throw denied();
         }
+        deliveries.record(tenant,id,receipt,fingerprint,p,c.progress());
         db.update("update team_agent_context set state_json=?, expires_at=? where run_id=?",
                 json.writeValueAsString(new Saved(s.scope(),new Plan(ref,action,"","",c.progress(),p.resume()),receipt)),Timestamp.from(Instant.now().plusSeconds(900)),id);
         return new Status("QUEUED");

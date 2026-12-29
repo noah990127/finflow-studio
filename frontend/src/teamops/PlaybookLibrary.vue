@@ -7,6 +7,7 @@ import { message } from './formSupport'
 import { dateTime, namesOf } from './labels'
 import { canDocument, cycleTime, firstPassRate, playbookStates, playbookSeed, reuseText, type MethodOutcomes, type Playbook, type PlaybookAction, type PlaybookTask } from './playbooks'
 import PlaybookEditor from './PlaybookEditor.vue'
+import PromptLibrary from './PromptLibrary.vue'
 import type { Directory, Task, TaskPage } from './types'
 import './forms.css'
 
@@ -151,6 +152,7 @@ async function act(item: Playbook, action: PlaybookAction) {
     <template v-else>
       <header class="tf-row tf-between">
         <h2 class="ux-section-title"><BookOpen :size="18"/> {{ view === 'SOURCES' ? '已验收任务' : '项目经验' }}</h2>
+        <PromptLibrary v-if="view !== 'SOURCES'" :actor="actor" :tenant="tenant" :disabled="busy"/>
         <button v-if="view !== 'SOURCES'" class="tf-btn primary" @click="view = 'SOURCES'"><Plus :size="16"/>从任务整理</button>
         <button v-else class="tf-link" @click="view = 'LIBRARY'"><ArrowLeft :size="16"/> 返回方法库</button>
       </header>

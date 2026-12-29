@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AgentExternal from './AgentExternal.vue'
+import PromptLibrary from './PromptLibrary.vue'
 import AgentPermissions from './AgentPermissions.vue'
 import { onPermissionChange, releaseOnce, type PermissionView } from './agentPermissions'
 import { askAgent, type Source, type Turn } from './teamAgent'
@@ -13,6 +14,7 @@ import type { Directory } from './types'
 
 const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean }>()
 const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [quiet?: boolean]; device: []; changed: [] }>()
+const standards = ref<InstanceType<typeof PromptLibrary>>()
 const names = computed(() => namesOf(props.directory))
 const history = shallowRef<(Turn & { turnId: number })[]>([])
 let sequence = 0
@@ -23,7 +25,11 @@ function delivered(turnId:number,id:string) {
   const last = history.value.at(-1)
   if (last?.turnId !== turnId || confirmed.has(id) || !last.external?.some(c=>c.id===id)) return
   confirmed.add(id)
-  if (!resume.value || waiting.value || active || meeting.value || saving.value || !enabled.value ||
+  continueGoal()
+}
+function continueGoal() {
+  const last = history.value.at(-1)
+  if (!last?.external?.length || !resume.value || waiting.value || active || meeting.value || saving.value || !enabled.value ||
       last.proposals?.length || !last.external.some(c=>c.resume) || !last.external.every(c=>confirmed.has(c.id))) return
   waiting.value = '请核对刚收到的回执，按原目标继续剩余步骤。'
   void send()
@@ -37,6 +43,7 @@ const reviewing = computed(() => saving.value || !!meeting.value && !receipt.val
 function savingChanged(value: boolean) {
   saving.value = value
   emit('busy',reviewing.value)
+  if (!value) continueGoal()
 }
 const viewport = ref<HTMLElement>()
 const waiting = ref('')
@@ -73,6 +80,7 @@ function readable(summary: string) {
     .replace(/(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/g,'$1 $2')
 }
 function link(s: Source) {
+  if (s.kind==='method') return '#/team?' + new URLSearchParams({tenant:props.directory.tenant.id, project:s.owner})
   return '#/team?' + new URLSearchParams({tenant: props.directory.tenant.id, [s.kind]:s.id})
 }
 function stop() {
@@ -176,6 +184,7 @@ defineExpose({ reset, submit, stop })
 
 <template>
   <section v-if="waiting || history.length || meeting || notice || managing" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
+    <PromptLibrary ref="standards" inline-only :tenant="directory.tenant.id" :actor="actor"/>
     <header>
       <strong>{{ personal ? directory.tenant.name + ' · 我的工作' : '团队助手' }}</strong>
       <span class="ux-caption">记录仅本页 · 提交前确认</span>
@@ -210,6 +219,7 @@ defineExpose({ reset, submit, stop })
               <button v-if="s.kind === 'task'" type="button" class="team-link" @click="emit('open',s.id)">
                 {{ s.title }} · {{ names.person(s.owner) }}
               </button>
+              <button v-else-if="s.kind==='standard'" type="button" class="team-link" @click="standards?.showStandard(s.id)">{{ s.title }}</button>
               <a v-else :href="link(s)" class="team-link">{{ s.title }}</a>
             </template>
           </div>

@@ -204,8 +204,10 @@ public class AgentCrewRuns {
             if (members == null || members.isEmpty() || members.size() > 5)
                 throw new IllegalArgumentException("请选择 1 至 5 位 AI 成员");
             var ids = new HashSet<String>();
-            var roles = new ArrayList<AgentCrewCatalog.Role>();
-            for (var ref : members) {
+            var roles = new ArrayList<>(DailyWork.resolve(members,work));
+            if (roles.isEmpty() && work!=null && work.batch()!=null && work.batch().sources().size()>4)
+                throw new IllegalArgumentException("超过 4 份资料请使用个人场景起草");
+            if (roles.isEmpty()) for (var ref : members) {
                 if (ref == null || ref.id() == null || !ids.add(ref.id()))
                     throw new IllegalArgumentException("请检查所选的 AI 成员，不能重复选择");
                 roles.add(catalog.require(ref.id(),ref.version()).roles().getFirst());
@@ -276,7 +278,7 @@ public class AgentCrewRuns {
                 }
                 if (run.work()!=null && run.work().browser()!=null)
                     message="本次本机委派未完成。请核对原网站、本机助手和授权，结果不明时不要重复提交。";
-                if (e instanceof CrewArtifacts.MaterialLimit || e instanceof com.finflow.studio.teamops.CrewDesktop.StepFailure
+                if (e instanceof WorkerClient.OutputLimit || e instanceof CrewArtifacts.MaterialLimit || e instanceof DailyEvidence.Invalid || e instanceof com.finflow.studio.teamops.CrewDesktop.StepFailure
                         || e instanceof com.finflow.studio.teamops.CrewDesktop.GoalFailure)
                     message=e.getMessage();
                 if (e instanceof CrewWorkExecutor.MissingToolResult)

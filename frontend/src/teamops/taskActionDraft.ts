@@ -105,3 +105,75 @@ export function reviewedText(action: string, current: Task, latest: Task, fields
   if (action === 'PROGRESS') draft.nextStep = fields.nextStep
   return draft
 }
+
+// Only task-visible facts may enter a handoff. No description, transcript, uploaded files,
+// evidence URLs, AI runs, unsubmitted form fields or access to a previous private project.
+export function handoffAction(action:string,task:Task) {
+  return task.actions.includes(action) && (['REQUEST_TRANSFER','APPROVE_TRANSFER','HANDOVER'].includes(action)
+    || (action==='ASSIGN' && !!task.owner))
+}
+
+function excerpt(value:string|undefined,limit:number) {
+  const text=(value??'')
+    .replace(/(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[已略去链接或邮箱]')
+    .replace(/(?:密码|口令|令牌|密钥|password|token|authorization|cookie)\s*[:：=][^\r\n]*/gi,'[已略去敏感字段]')
+    .replace(/[\s\u0000-\u001f]+/g,' ').trim()
+  if (text.length<=limit) return text
+  return text.slice(0,limit-1).replace(/[\uD800-\uDBFF]$/,'')+'…'
+}
+
+// Deterministic extracts, never inferred acceptance or an instruction to approve.
+// Use only the current tenure, and ignore resolved blockers and outdated next steps.
+export function handoffDraft(action:string,task:Task,history:Activity[]) {
+  if (!handoffAction(action,task)) return ''
+  const events=history.filter(a=>a.version<=task.version).sort((a,b)=>b.version-a.version)
+  const start=events.find(a=>['ASSIGN','APPROVE_TRANSFER'].includes(a.action))?.version??0
+  const request=action==='APPROVE_TRANSFER' && task.transferPending
+    ? events.find(a=>a.action==='REQUEST_TRANSFER' && a.version>start) : undefined
+  const since=request?.version??start
+  const current=events.filter(a=>a.version>since)
+  const progress=current.find(a=>a.action==='PROGRESS')
+  const submitted=current.find(a=>a.action==='SUBMIT')
+  const revision=current.find(a=>a.action==='RETURN')
+  const block=task.status==='BLOCKED' ? events.find(a=>a.action==='BLOCK' && a.version>start) : undefined
+  const guidance=block && current.find(a=>a.action==='GUIDANCE' && a.version>block.version)
+  const lines:string[]=[]
+  const add=(version:number,label:string,value?:string,limit=240)=>{
+    const clean=excerpt(value,limit)
+    if (clean) lines.push('〔v'+version+'〕'+label+'　'+clean)
+  }
+  // Keep the requester's reviewed handoff. Never regenerate facts they omitted
+  // before the request. Later progress remains visible to the approver.
+  if (request) {
+    if (request.note?.trim()) {
+      const changed=current.some(a=>['PROGRESS','BLOCK','GUIDANCE','RETURN','SUBMIT','RESUME'].includes(a.action))
+      if (!changed) return request.note
+      add(request.version,'申请人交接',request.note,720)
+    }
+  } else {
+    const confirmed=events.find(a=>a.action==='CONFIRM' && a.criteria===task.criteria)
+    add(confirmed?.version??task.version,'验收标准',task.criteria,350)
+  }
+  if (progress && (!submitted || progress.version>submitted.version)) {
+    add(progress.version,'已报进展'+(progress.progress!=null?' '+progress.progress+'%':''),progress.note,340)
+    if (!revision || progress.version>revision.version) add(progress.version,'原定下一步',progress.nextStep)
+  }
+  if (block && block.version>since) add(block.version,'待协调',block.reason)
+  if (guidance) add(guidance.version,'协调意见',guidance.note)
+  const resumed=current.find(a=>a.action==='RESUME')
+  if (request && resumed && !block) add(resumed.version,'阻塞状态','已解除')
+  if (revision && (!submitted || revision.version>submitted.version)) add(revision.version,'最近退回意见',revision.reason)
+  if (submitted && task.status==='SUBMITTED') add(submitted.version,'待验收',submitted.note)
+  return lines.join('\n').slice(0,2000).replace(/[\uD800-\uDBFF]$/,'')
+}
+
+// Only jump to activity rows already returned by the authorized task endpoint.
+export function handoffRefs(text:string,history:Activity[]) {
+  const allowed=new Set(history.filter(h=>['CONFIRM','PROGRESS','RETURN','SUBMIT','BLOCK','GUIDANCE','RESUME','REQUEST_TRANSFER']
+    .includes(h.action)).map(h=>h.version))
+  return [...new Set(Array.from(text.matchAll(/〔v(\d{1,12})〕/g),m=>Number(m[1])).filter(v=>allowed.has(v)))].slice(0,12)
+}
+
+export function colleagueAction(actions:string[]) {
+  return ['HANDOVER','REQUEST_TRANSFER'].find(key=>actions.includes(key))
+}

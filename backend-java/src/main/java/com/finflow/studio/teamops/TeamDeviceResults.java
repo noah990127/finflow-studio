@@ -62,13 +62,26 @@ class TeamDeviceResults {
                     if (w.automatic()) {
                         var rule=series.current(device,w);
                         int assigned=0;
-                        if (rule.autoAssign() && task.proof()!=null) {
-                            String tenant=device.owner().tenant();
+                        String tenant=device.owner().tenant();
+                        var suggestions=meetings.deviceSuggestions(tenant,meetingId);
+                        boolean recent=series.recent(task.request().heldAt(),Instant.now());
+                        if (rule.autoAssign() && recent && task.proof()!=null) {
                             assigned=assignments.routeSeries(tenant,meetings.detail(tenant,meetingId),task.request().text(),
                                     task.proof().lines(),task.proof().speakers(),zone,rule.days(),rule.criteria(),rule.version(),rule.since());
                         }
-                        db.update("update team_device_job set auto_result=?,assigned=? where id=?",
-                                assigned>0 ? "ASSIGNED" : rule.autoAssign() ? "REVIEW" : "DRAFT",assigned,w.id());
+                        // Count the original suggestions still needing review by segment, not
+                        // suggestions minus assignments. Model suggestions can differ from the original.
+                        var issued=assigned==0 ? Set.<String>of() : new HashSet<>(db.queryForList(
+                                "select segment_id from team_task where tenant_id=? and meeting_id=?",
+                                String.class,tenant,meetingId));
+                        long pending=suggestions.stream().map(TeamIntake.Suggestion::segmentId)
+                                .distinct().filter(id->!issued.contains(id)).count();
+                        String review=!rule.autoAssign() ? "" : !recent ? "HISTORY"
+                                : task.proof()==null ? "UNVERIFIED" : assigned==0 ? "CHECK" : "";
+                        db.update("""
+                                update team_device_job set auto_result=?,assigned=?,auto_review=?,auto_pending=? where id=?
+                                """,assigned>0 ? "ASSIGNED" : rule.autoAssign() ? "REVIEW" : "DRAFT",
+                                assigned,review,pending,w.id());
                     }
                     finish(w,"SUCCEEDED",digest,"[]","",meetingId);
                 });

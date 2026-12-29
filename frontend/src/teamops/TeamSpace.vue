@@ -347,7 +347,7 @@ function subtask(parent: Task) {
         <button class="team-icon" type="button" aria-label="桌面助手" title="桌面助手" aria-haspopup="dialog" @click="assistant = true">
           <Laptop :size="17"/>
         </button>
-        <TeamNotices :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
+        <TeamNotices :actor="account" :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
           @meeting="meeting" @decision="decide" @org="navigate('org')" @brief="briefProject = $event"
           @progress="navigate('tasks', { projectId: $event }, 'WEEK')" @risk="navigate('tasks', { projectId: $event }, 'RISK')" @project="navigate('projects'); projectId = $event"/>
       </div>

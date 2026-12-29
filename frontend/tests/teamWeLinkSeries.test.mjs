@@ -78,3 +78,10 @@ test('reject invalid defaults and present trustworthy progress without claiming 
   }
   assert.equal(seriesResult(enabled), '')
 })
+
+test('series receipts distinguish pending suggestions from confirmed assignments and late recovery', () => {
+  assert.equal(seriesResult({ lastState: 'ASSIGNED', assigned: 1, pending: 2 }), '已派发 1 项任务，另有 2 条建议待核对')
+  assert.match(seriesResult({ lastState: 'REVIEW', review: 'UNVERIFIED' }), /未核实/)
+  assert.match(seriesResult({ lastState: 'REVIEW', review: 'HISTORY', pending: 3 }), /未补派任务，另有 3 条建议待核对/)
+  assert.match(seriesResult({ lastState: 'REVIEW', review: 'CHECK' }), /核对纪要/)
+})

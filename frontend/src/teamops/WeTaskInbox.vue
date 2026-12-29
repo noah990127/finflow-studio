@@ -10,7 +10,7 @@ import { workKey } from './weTaskWork'
 const WeTaskDetail = defineAsyncComponent(() => import('./WeTaskDetail.vue'))
 
 const props = defineProps<{
-  projectId?: string; data?: WeTaskInboxPage; loading: boolean; failed: boolean; page: number; compact: boolean; reviewOnly: boolean
+  projectId?: string; data?: WeTaskInboxPage; loading: boolean; failed: boolean; page: number; compact: boolean; reviewOnly: boolean; searching?: boolean
 }>()
 const emit = defineEmits<{ change: [page: number]; filter: [only: boolean]; refresh: []; reload: []; recheck: [] }>()
 const heading = ref<HTMLHeadingElement>()
@@ -49,7 +49,7 @@ async function copy(id: string) {
 <template>
   <section class="wetask-inbox ux-surface" aria-label="WeTask 待办">
     <header>
-      <h2 ref="heading" tabindex="-1" class="ux-section-title">WeTask 待办<template v-if="data"> · {{ data.allTotal ?? data.total }}</template></h2>
+      <h2 ref="heading" tabindex="-1" class="ux-section-title">WeTask 待办<template v-if="data"> · {{ data.matching ?? data.allTotal ?? data.total }}</template></h2>
       <button type="button" v-if="data && (data.reviews || reviewOnly)" class="team-link review-filter"
         :aria-pressed="reviewOnly" :disabled="loading" @click="emit('filter', !reviewOnly)">
         {{ reviewOnly ? '查看全部待办' : '成果待审核 · ' + data.reviews }}
@@ -63,8 +63,10 @@ async function copy(id: string) {
       <p v-for="s in errors" :key="s.tenantId" role="alert" class="team-alert">{{ s.tenantName }} · {{ sourceIssue(s.state) }}</p>
       <WeTaskAutomatic :sources="data.sources" :loading="loading" @recheck="emit('recheck')"/>
       <p v-if="checking" role="status">正在同步 WeTask 待办…</p>
-      <p v-if="reviewOnly" role="status">{{ data.total ? '仅显示待审核成果 · ' + data.total + ' 项' : '暂无待审核成果。' }}</p>
-      <p v-else-if="!checking && !data.total && !errors.length" role="status">暂无其他 WeTask 待办。</p>
+      <p v-if="reviewOnly && data.total" role="status">仅显示待审核成果 · {{ data.total }} 项</p>
+      <p v-else-if="!checking && !data.total && !errors.length" role="status">
+        {{ reviewOnly ? '暂无待审核成果。' : searching ? '没有匹配的其他 WeTask 待办。' : '暂无其他 WeTask 待办。' }}
+      </p>
       <p v-else-if="data.total" class="ux-caption">已在团队待办中的任务不会重复显示。</p>
       <article v-for="item in items" :key="workKey(item)">
         <small class="ux-caption">{{ [item.tenantName, item.projectName || item.projectKey].filter(Boolean).join(' / ') }}</small>

@@ -8,6 +8,7 @@ import MeetingAnswer from './MeetingAnswer.vue'
 import { followup, meetingLookup, teamInvite, workFollowup } from './assistantQuery'
 import TeamPublications from './TeamPublications.vue'
 import { get, post } from './api'
+import AgentReceipts from './AgentReceipts.vue'
 import AgentConversation from './AgentConversation.vue'
 import { offerPersonalDraft } from './agentHandoff'
 import { directQuestion, workGoal } from './teamAgent'
@@ -213,6 +214,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <input ref="editor" @focus="dismissed = false" @input="dismissed = false" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
           :aria-describedby="draft ? 'draft-scope' : undefined"
           :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '说说目标，比如找出逾期任务并提醒负责人' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
+        <AgentReceipts v-if="!prompt.length" compact :tenant="directory.tenant.id" :actor="actor"/>
         <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
           <X :size="15"/>
         </button>

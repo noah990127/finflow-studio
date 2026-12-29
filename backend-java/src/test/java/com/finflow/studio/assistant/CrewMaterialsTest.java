@@ -17,6 +17,35 @@ import static org.assertj.core.api.Assertions.*;
 class CrewMaterialsTest {
     private final Source a=new Source("a",1), b=new Source("b",2);
 
+    @Test void largeIntakeResumesByFileAndNeverUsesAPartialSnapshotAsComplete() {
+        var refs=java.util.stream.IntStream.range(0,50).mapToObj(i->new Source("file-"+i,i+1)).toList();
+        var partial=new Batch(refs,List.of(new Input("one",1,"hash","partial")),"");
+        assertThatThrownBy(()->partial.addInputs(new LinkedHashMap<>())).isInstanceOf(IllegalStateException.class);
+        var mapper=new JsonMapper();
+        assertThat(mapper.readValue(mapper.writeValueAsString(partial),Batch.class)).isEqualTo(partial);
+        var all=refs.stream().map(r->new Input("private",r.version(),"hash","fact "+r.version())).toList();
+        var fields=new LinkedHashMap<String,String>();
+        new Batch(refs,all,"").addInputs(fields);
+        assertThat(fields).hasSize(50).containsEntry("资料 50 · 第 50 版","fact 50");
+        var excess=new java.util.ArrayList<>(refs);
+        excess.add(new Source("another",1));
+        assertThatThrownBy(()->new Batch(excess,List.of(),"")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void summariesCoverTheLastPieceAndRejectUnboundedOrEmptyEvidence() {
+        var seen=new StringBuilder();
+        String original="甲".repeat(9999)+"📎"+"乙".repeat(12600)+"结论";
+        String output=DailyEvidence.fit(original,480,(text,max)->{
+            seen.append(text);
+            assertThat(Character.isLowSurrogate(text.charAt(0))).isFalse();
+            return text.endsWith("结论")?"结论":"前文";
+        });
+        assertThat(seen.toString()).isEqualTo(original);
+        assertThat(output).contains("分段摘要","结论").hasSizeLessThanOrEqualTo(480);
+        assertThatThrownBy(()->DailyEvidence.fit(original,480,(s,n)->"")).isInstanceOf(DailyEvidence.Invalid.class);
+        assertThatThrownBy(()->DailyEvidence.fit(original,480,(s,n)->s)).isInstanceOf(DailyEvidence.Invalid.class);
+    }
+
     @Test void explicitVersionedRequestOrLegacySingleFileNeverBoth() {
         var json=new JsonMapper();
         assertThat(json.writeValueAsString(new CrewJobs.Request(a,null))).doesNotContain("sources","report");

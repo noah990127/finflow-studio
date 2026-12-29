@@ -90,8 +90,8 @@ public class TeamNotices {
         try {
             var visible = new ArrayList<Item>(1);
             scan(directory.scope(tenant), noticeId, true, visible::addAll);
-            // Decisions, coordination replies and private meeting appointments stay in-app.
-            return visible.size() == 1 && !"decision".equals(visible.getFirst().kind())
+            // Decisions, workflow reviews, coordination replies and private meeting appointments stay in-app.
+            return visible.size() == 1 && !Set.of("decision","workflow").contains(visible.getFirst().kind())
                     && !SUBSCRIPTIONS.contains(visible.getFirst().action())
                     && !Set.of("GUIDANCE","DEPUTY").contains(visible.getFirst().action());
         } catch (AccessDeniedException denied) {
@@ -107,13 +107,15 @@ public class TeamNotices {
             var sql = """
                     select n.id,n.created_at,n.read_at,e.actor,e.kind,e.aggregate_id,e.action,e.request_id,
                            case when e.kind='notice' then e.details end as summary,
-                           coalesce(t.title,m.title,p.name,d.question,'') as resource_title
+                           f.project_id as flow_project, f.author as flow_author, f.state as flow_state,
+                           coalesce(t.title,m.title,p.name,d.question,f.title,'') as resource_title
                     from team_notice n
                     join team_event e on e.tenant_id=n.tenant_id and e.id=n.event_id
                     left join team_task t on e.kind='task' and e.tenant_id=t.tenant_id and e.aggregate_id=t.id
                     left join team_meeting m on e.kind='meeting' and e.tenant_id=m.tenant_id and e.aggregate_id=m.id
                     left join team_project p on e.kind in ('project','notice') and e.tenant_id=p.tenant_id and e.aggregate_id=p.id
                     left join team_decision d on e.kind='decision' and e.tenant_id=d.tenant_id and e.aggregate_id=d.id
+                    left join team_flow_edition f on e.kind='workflow' and e.tenant_id=f.tenant_id and e.aggregate_id=f.id
                     where n.tenant_id=:tenant and n.recipient=:actor
                     """ + (id != null ? " and n.id=:id" : "") + (unreadOnly ? " and n.read_at is null" : "")
                     + (last == null ? "" : " and (n.created_at<:time or (n.created_at=:time and n.id<:last))")
@@ -123,6 +125,15 @@ public class TeamNotices {
             if (last != null) query.param("time", last.createdAt()).param("last", last.id());
             var rows = query.query((r, i) -> {
                 String kind = r.getString("kind"), action = r.getString("action"), resource = r.getString("resource_title");
+                // Stale requests disappear as soon as any reviewer resolves them. The
+                // approval outcome remains private to its author while still in the project.
+                if ("workflow".equals(kind)) {
+                    var project=r.getString("flow_project");
+                    boolean visible=project!=null && ("SUBMIT".equals(action)
+                            ? "PENDING".equals(r.getString("flow_state")) && scope.managedProjects().contains(project)
+                            : scope.actor().equals(r.getString("flow_author")) && scope.inProject(project));
+                    if (!visible) kind="hidden";
+                }
                 String label = title(kind,action,resource);
                 if ("notice".equals(kind) && SUBSCRIPTIONS.contains(action)) {
                     var summary = json.readTree(r.getString("summary"));
@@ -154,6 +165,7 @@ public class TeamNotices {
                 case "decision" -> decisionAccess.contains(row.aggregateId());
                 case "project" -> SUBSCRIPTIONS.contains(row.action())
                         ? scope.managedProjects().contains(row.aggregateId()) : scope.inProject(row.aggregateId());
+                case "workflow" -> true;
                 case "member" -> scope.actor().equals(row.aggregateId());
                 default -> false;
             }).toList();
@@ -168,6 +180,12 @@ public class TeamNotices {
         var label = switch (kind) {
             case "project" -> action.equals("MILESTONE_OVERDUE") ? "项目里程碑已逾期" : "项目成员或计划已更新";
             case "member" -> "你的组织信息已更新";
+            case "workflow" -> switch (action) {
+                case "SUBMIT" -> "流程待审核";
+                case "APPROVE" -> "流程已发布";
+                case "RETURN" -> "流程已退回";
+                default -> "流程已撤回";
+            };
             case "meeting" -> switch (action) {
                 case "DEPUTY" -> "已受托协管会议";
                 case "CORRECT" -> "会议纪要已更正";

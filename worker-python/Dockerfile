@@ -6,7 +6,7 @@ RUN if [ -n "$DEBIAN_MIRROR" ]; then \
       sed -i "s|http://deb.debian.org|$DEBIAN_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends \
-    curl fonts-noto-cjk fonts-wqy-zenhei libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils \
+    curl tesseract-ocr-chi-sim tesseract-ocr-eng fonts-noto-cjk fonts-wqy-zenhei libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home --home-dir /home/finflow finflow
 COPY pyproject.toml .

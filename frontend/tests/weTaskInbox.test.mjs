@@ -227,6 +227,57 @@ test('disabled installations and older sites perform only the initial check', as
   }
 })
 
+test('a deliberate reopen rechecks a disabled source without adding background polling', async () => {
+  let attempts = 0
+  const feed = useWeTaskInbox(async params => ++attempts === 1 ? { ...external, enabled:false } :
+    { ...external, matching: 1, title:params.keyword })
+  await feed.load()
+  await feed.load(1,false,false,'重查')
+  assert.equal(attempts,1)
+  await feed.open(feed.keyword.value)
+  assert.equal(feed.data.value.enabled,true)
+  assert.equal(feed.data.value.title,'重查')
+  feed.pause()
+})
+
+test('both filtered lists keep their unfiltered counts and matching decisions distinct', () => {
+  const result = { ...team, counts:{ ALL:0 }, allCounts:team.counts, decisions:{ total:0,allTotal:1 } }
+  const remote = { ...external,total:0,matching:0,allTotal:41,reviews:0,allReviews:1 }
+  assert.deepEqual(inboxBadge(result,false,remote,false),{ count:45,hint:'AI 成果待审核 1 项',enabled:true })
+  assert.deepEqual(inboxBadge(result,false,undefined,false),{ count:4,hint:'1 项决策',enabled:false })
+})
+
+test('search removes stale rows immediately, retains failed scope for retry and drops it on reopen', async () => {
+  const queries = []
+  const feed = useWeTaskInbox(async params => {
+    queries.push(params)
+    if (queries.length === 2) throw new Error('connection')
+    return { ...external,matching:41 }
+  })
+  await feed.load()
+  const loading = feed.load(1,false,true,'跨页')
+  assert.equal(feed.data.value,undefined)
+  await loading
+  assert.equal(feed.failed.value,true)
+  await feed.load()
+  assert.equal(queries[2].keyword,'跨页')
+  assert.equal(queries[2].reviewOnly,true)
+  await feed.load(2)
+  assert.equal(queries[3].keyword,'跨页')
+  await feed.open()
+  assert.equal('keyword' in queries[4],false)
+  assert.equal('reviewOnly' in queries[4],false)
+  feed.pause()
+})
+
+test('a legacy endpoint cannot present unfiltered records as search matches', async () => {
+  const feed = useWeTaskInbox(async () => external)
+  await feed.load(1,false,false,'财务')
+  assert.equal(feed.failed.value,true)
+  assert.equal(feed.data.value,undefined)
+  feed.pause()
+})
+
 test('only explicit personal WeTask reads request a private feed in assistant answers', () => {
   for (const q of ['我的 WeTask 待办', '我在 WeTask 里有哪些待办？', '查看我的 WeTask 工单', '我有哪些 WeTask 任务', 'list my WeTask issues']) {
     assert.equal(myWeTaskLookup(q), true, q)

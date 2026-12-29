@@ -153,6 +153,12 @@ class TeamDecisionsTest extends TeamDatabaseTest {
             assertThat(snapshot.decisions().items()).hasSize(5);
             assertThat(json.writeValueAsString(snapshot.decisions())).doesNotContain("一次上线","先试点验证容量");
             assertThat(snapshot.total()).isEqualTo(inbox.list("ALL",1,1,2).total());
+            var filtered=inbox.search("ALL",1,1,2,"","上线节奏").orElseThrow().decisions();
+            assertThat(filtered.total()).isGreaterThanOrEqualTo(6);
+            assertThat(filtered.items()).isNotEmpty();
+            var hidden=inbox.search("ALL",1,1,1,"","先试点验证容量").orElseThrow().decisions();
+            assertThat(hidden.total()).isZero();
+            assertThat(hidden.allTotal()).isEqualTo(snapshot.decisions().total());
         }
     }
 

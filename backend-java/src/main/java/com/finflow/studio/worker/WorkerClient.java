@@ -103,6 +103,11 @@ public class WorkerClient {
     @Value("${finflow.fixed-work.model-transport-seconds:330}")
     private long fixedModelTransportSeconds = 330;
 
+    /** Structured signal from the inference worker. Never recover by matching provider error text. */
+    public static final class OutputLimit extends IllegalStateException {
+        public OutputLimit() { super("模型输出达到上限，未保存不完整结果。请缩小本次范围或调整模型输出额度。"); }
+    }
+
     public Map<String, Object> fixedWorkModelStreaming(Object request, Consumer<Map<String, Object>> progress) {
         var result = new AtomicReference<Map<String, Object>>();
         client.post().uri("/v1/fixed-work/model-execute-stream")
@@ -115,7 +120,10 @@ public class WorkerClient {
                     switch (String.valueOf(event.get("type"))) {
                         case "progress", "model_start", "usage" -> progress.accept(event);
                         case "complete" -> result.set(event);
-                        case "error" -> throw new IllegalStateException(String.valueOf(event.getOrDefault("message", "固定模型执行失败")));
+                        case "error" -> {
+                            if ("output_limit".equals(event.get("category"))) throw new OutputLimit();
+                            throw new IllegalStateException(String.valueOf(event.getOrDefault("message", "固定模型执行失败")));
+                        }
                         default -> { /* heartbeat is transport only */ }
                     }
                 })

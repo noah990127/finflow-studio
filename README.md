@@ -4,6 +4,8 @@
 
 Databuddy 支持个人和团队两种工作方式。在个人工作台，用户提出目标、提供资料并检查成果，Agent 安排业务工序、调用工具和生成文件。团队通过同一条任务协调分工、进展与验收。
 
+需要从多份资料开始时，点个人工作台的「场景起草」。审核初稿可在[成果画布](docs/assistant-canvas.md)直接改写并恢复版本。通过[常用流程](docs/teamops-playbooks.md)提交团队标准、在任务里[交接给同事](docs/teamops-handoff.md)，负责人可在简报查看[AI 成效](docs/teamops-impact.md)。内网升级请阅读[工作台验收记录和部署交接](docs/teamops-workbench-release.md)。
+
 首次使用可按[个人与团队快速上手](docs/workbench-quickstart.md)从一个目标、一份资料或一条待办开始。团队工作台里按 Ctrl/⌘ + K 即可找人、找任务或打开「绑定例会」「我的周报」等操作。
 
 个人助手输入 `@` 选择或自定义 [AI 成员](docs/workbench-quickstart.md#用-ai-成员分工)，勾选「用工具完成」可以核算数据、[交叉核对最多 4 份指定资料](docs/crew-tools.md)、[使用本机浏览器并同时交付 Excel 明细、PPT 汇报等多份成果](docs/teamops-crew-tools.md)。[自主完成网页目标](docs/browser-desktop.md#只说目标)可在员工电脑上根据页面内容规划、搜索、翻页、填写及批量传输文件。单份最高 64 MiB，上传和下载各最多 10 份、各累计 128 MiB。拟稿填入、覆盖、上传和提交由本人在电脑上确认。团队任务负责人可在个人待办或团队任务详情点「委派 AI 成员」，在个人「AI 待处理」里核对成果，提交后由验收人在原任务上判断。AI 执行步数仅本人可见。管理员只需[配置站点模型](docs/teamops-model-configuration.md)并核对团队权限。

@@ -419,6 +419,13 @@ public class TeamMeetings {
 
     private static Set<String> ids(Set<String> ids) { return ids.isEmpty() ? Set.of("-") : ids; }
 
+    // Only the importing host can count these suggestions. Avoid a full task-matching
+    // pass for every automatic draft that did not request assignment.
+    List<Suggestion> deviceSuggestions(String tenant,String id) {
+        return jdbc.sql("select result_json from team_intake_run where tenant_id=? and id=? and actor=?")
+                .params(tenant,id,directory.actor()).query((rs,n)->json.readValue(rs.getString(1),Draft.class).items()).single();
+    }
+
     private Draft loadDraft(String tenant, String id) {
         return jdbc.sql("select result_json from team_intake_run where tenant_id=? and id=?")
                 .params(tenant, id).query((rs,n) -> json.readValue(rs.getString(1), Draft.class)).single();

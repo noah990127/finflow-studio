@@ -32,4 +32,15 @@ public class TeamInboxController {
     ResponseEntity<Map<String,String>> revision() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("revision", inbox.revision()));
     }
+
+    // Keep private search terms out of URLs, proxy access logs and browser history.
+    record Search(String keyword,String filter,int page,int size,int decisionPage,String since) {}
+
+    @PostMapping(value="/search", consumes="application/json")
+    ResponseEntity<TeamInbox.Page> search(@RequestBody Search request) {
+        var data = inbox.search(request.filter(), request.page(), request.size(), request.decisionPage(),
+                request.since(), request.keyword());
+        if (data.isEmpty()) return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data.get());
+    }
 }

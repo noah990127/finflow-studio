@@ -53,7 +53,8 @@ public class WeTaskInbox {
         }
     }
     public record Source(String tenantId,String tenantName,String state,Instant asOf,boolean automatic,int memberCount,List<String> tools,String browserUrl,String grantRevision) {}
-    public record Page(boolean enabled,long total,List<Item> items,List<Source> sources,long reviews,long allTotal) {}
+    public record Page(boolean enabled,long total,List<Item> items,List<Source> sources,long reviews,long allTotal,
+                       long matching,long allReviews) {}
     public record Claim(String leaseId,String employeeId) {}
     public record Todo(String externalId,String projectKey,String employeeId,String projectName,String title,
                        String status,String priority,Integer progress,Instant dueAt,
@@ -99,9 +100,10 @@ public class WeTaskInbox {
     @PostMapping(value=UI, consumes="application/json")
     @Transactional
     public Page inbox(@RequestBody Map<String,Object> body) {
-        require(Set.of("page","size","refresh","tenantId","reviewOnly").containsAll(body.keySet()) &&
+        require(Set.of("page","size","refresh","tenantId","reviewOnly","keyword").containsAll(body.keySet()) &&
                 body.getOrDefault("reviewOnly",false) instanceof Boolean &&
                 body.getOrDefault("refresh",false) instanceof Boolean);
+        String keyword=body.containsKey("keyword") ? TeamInbox.keyword(body.get("keyword")) : "";
         String selected=null;
         if (body.containsKey("tenantId")) {
             require(body.get("tenantId") instanceof String);
@@ -112,7 +114,7 @@ public class WeTaskInbox {
         boolean refresh=Boolean.TRUE.equals(body.get("refresh"));
         if (!ActorContext.isBound()) throw denied();
         String actor=ActorContext.current();
-        if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of(),0,0);
+        if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of(),0,0,0,0);
         // Serialize only this employee's tabs. Do not queue work for inactive users or lock an entire tenant.
         if (db.queryForList("select username from user_account where username=? and enabled=true for update",actor).isEmpty())
             throw denied();
@@ -179,16 +181,28 @@ public class WeTaskInbox {
             var grants=guard.permissions(tenant,actor,auth);
             sources.add(new Source(tenant,member.name(),state,synced,grants.enabled(),memberCount,grants.names(),grants.url(),grants.revision()));
         }
-        if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources,0,0);
+        if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources,0,0,0,0);
         var args=new HashMap<String,Object>(Map.of("actor",actor,"ids",visible,"size",size,"start",(page-1)*size));
         var filter=VISIBLE.formatted(team.visibleTaskKeys(args,activeTenants));
-        var counts=pages.queryForObject("select count(*),count(case when "+REVIEW+" then 1 end) "+filter,args,
-                (r,n)->new long[]{r.getLong(1),r.getLong(2)});
+        String condition="";
+        if (!keyword.isEmpty()) {
+            args.put("term",keyword);
+            condition="""
+                    (position(:term in lower(i.title))>0 or position(:term in lower(i.project_key))>0
+                        or position(:term in lower(i.external_id))>0 or position(:term in lower(i.project_name))>0
+                        or position(:term in lower(t.name))>0)
+                    """;
+        }
+        String matching=condition.isEmpty()?"":",count(case when "+condition+" then 1 end),count(case when "+
+                condition+" and "+REVIEW+" then 1 end)";
+        var counts=pages.queryForObject("select count(*),count(case when "+REVIEW+" then 1 end) "+matching+filter,args,
+                (r,n)->new long[]{r.getLong(1),r.getLong(2),r.getLong(keyword.isEmpty()?1:3),r.getLong(keyword.isEmpty()?2:4)});
+        if (!condition.isEmpty()) filter+=" and "+condition;
         boolean only=Boolean.TRUE.equals(body.get("reviewOnly"));
         if (only) filter+=" and "+REVIEW;
         var items=pages.query(COLUMNS+filter+" order by case when "+REVIEW+" then 0 else 1 end, "+
                 "i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start",args,this::item);
-        return new Page(true,only?counts[1]:counts[0],items,sources,counts[1],counts[0]);
+        return new Page(true,only?counts[3]:counts[2],items,sources,counts[3],counts[0],counts[2],counts[1]);
     }
 
     private static final String REVIEW="(j.state='REVIEW' and j.requirements_hash=i.requirements_hash "+

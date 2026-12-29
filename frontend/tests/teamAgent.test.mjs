@@ -106,3 +106,25 @@ test('external cards accept only server review ids and keep private payloads out
   })
   await askAgent('t',{},'继续',[prior],new AbortController().signal,()=>{},['outlook'],[id])
 })
+
+test('scoped WeTask searches and receipt follow-ups do not become personal project text or unfiltered lists', () => {
+  for (const text of ['看看 WeTask 上陈工负责的任务','查下 WeTask 采购项目的待办','刚才工单提交了吗',
+    '上次那条 WeLink 消息发出去了吗','核对操作回执','不要发送邮件，只核对上次的操作回执']) {
+    assert.equal(directQuestion(text),false,text)
+    assert.equal(personalRoute(text,false),'goal',text)
+  }
+  for (const text of ['我有哪些 WeTask 工单','WeTask 待办','我有哪些 WeTask 项目']) {
+    assert.equal(personalRoute(text,false),'read',text)
+  }
+})
+
+test('mail suggestions only use an explicit single target and receipt uncertainty stays actionable', async () => {
+  const {mailTarget,receiptPhase} = await import('../src/teamops/agentReceipt.ts')
+  assert.equal(mailTarget('邮件发给 qa@example.org'),'qa@example.org')
+  for (const q of ['转述 qa@example.org 的邮件','不要发给 qa@example.org','发给 a@example.org 和 b@example.org','不发给 qa@example.org']) {
+    assert.equal(mailTarget(q),'')
+  }
+  for (const state of ['UNCERTAIN','UNKNOWN','CONFLICT','FAILED','BAD_STATE']) assert.equal(receiptPhase(state),'attention')
+  assert.equal(receiptPhase('VERIFYING'),'pending')
+  assert.equal(receiptPhase('CANCELLED'),'finished')
+})

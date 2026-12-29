@@ -136,6 +136,28 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(len(seen), 1)
             self.assertNotIn("lease", seen[0])
 
+    def test_temporary_failure_only_retries_the_receipt_never_the_write(self):
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"
+        adapter = Adapter(tenant="local", provider="outlook")
+        job = dict(lease="lease-1", requestId="a", employeeId="E1", operation="SEND_MAIL",
+                   payload=dict(subject="进度", text="核对", recipient="qa@example.org"))
+        seen = []
+
+        def execute(request):
+            seen.append(request)
+            return dict(state="SENT", verifiedEmployeeId="E1", externalId="sent-1")
+
+        self.replies.extend([(200, job), (503, {}), (200, {"accepted":True})])
+        self.assertTrue(adapter.agent_once(lambda e: e, execute))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.calls[-2], self.calls[-1])
+        self.replies.extend([(200, dict(job, lease="l2", requestId="b")), (403, {})])
+        with self.assertRaises(BridgeError):
+            adapter.agent_once(lambda e: e, execute)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(len(self.calls), 5)
+
     def test_workspace_scopes_execution_and_reconciles_without_resending(self):
         adapter = Adapter(tenant="local", provider="wetask")
         job = dict(leaseId="l", idempotencyKey="k", employeeId="E1", operation="UPDATE", projectKey="p",

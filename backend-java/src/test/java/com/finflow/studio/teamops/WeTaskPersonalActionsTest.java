@@ -76,6 +76,25 @@ class WeTaskPersonalActionsTest extends TeamDatabaseTest {
 
     @AfterEach void end() { login.close(); }
 
+    @Test void searchMatchesVisibleIdentityAndProjectButNeverPrivateInstructions() {
+        for (var word:List.of("核对","外部项目","ticket-1","TICKET-1","测试")) {
+            var result=inbox.inbox(Map.of("keyword",word));
+            assertThat(result.total()).isOne();
+            assertThat(result.matching()).isOne();
+            assertThat(result.items()).extracting(WeTaskInbox.Item::externalId).containsExactly("ticket-1");
+        }
+        for (var word:List.of("汇报进度","%","_")) {
+            var page=inbox.inbox(Map.of("keyword",word));
+            assertThat(page.items()).isEmpty();
+            assertThat(page.total()).isZero();
+            assertThat(page.allTotal()).isOne();
+        }
+        var review=inbox.inbox(Map.of("keyword","ticket","reviewOnly",true));
+        assertThat(review.total()).isZero();
+        assertThat(review.matching()).isOne();
+        assertThatThrownBy(()->inbox.inbox(Map.of("keyword",List.of("A")))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     private WeTaskPersonalActions.Command command() {
         return new WeTaskPersonalActions.Command(ORG,"A","ticket-1",7L,"SUBMIT",null,"成果备注",id(),true,null,null);
     }

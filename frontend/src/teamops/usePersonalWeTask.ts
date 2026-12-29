@@ -15,6 +15,7 @@ export function usePersonalWeTask(selection?: () => string | undefined, visible?
   }, visible)
   function visibility() {
     if (document.hidden || selection && !selection()) feed.pause()
+    else if (feed.data.value?.enabled === false) void feed.open(feed.keyword.value)
     else void feed.load()
   }
   if (selection) watch(selection, () => { feed.reset(); visibility() })

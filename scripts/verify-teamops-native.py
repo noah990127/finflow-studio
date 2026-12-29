@@ -137,6 +137,38 @@ def verify(browser, dist, port, tenant, project, passwords):
     assert not errors, errors
     print("PASS project review, personally selected method and plan in an unsent Agent draft", flush=True)
 
+    # Managers must be able to reach every pending intervention and must not
+    # accidentally mark unseen changes as read from the first page.
+    a.call(base + "/today/checkpoint", approved(revision=a.call(base + "/today")["revision"]))
+    for index in range(21):
+        item = a.call(base + "/tasks", approved(title=f"资源核对{index} " + "跨部门配合" * 15,
+                      criteria=criteria, owner="alice", reviewer="organizer", projectId=project,
+                      unitId="", dueAt=due, priority="P1"))["task"]
+        item = change(b, item, "CLAIM")
+        change(b, item, "BLOCK", reason="需要协调接手人")
+    lead.set_viewport_size(dict(width=360, height=840))
+    lead.reload()
+    button(today, "查看简报").click()
+    follow = today.locator(".follow-items")
+    expect(follow.locator(".row")).to_have_count(10)
+    assert follow.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    button(follow, "下一页").click()
+    expect(follow.locator(".team-pagination")).to_contain_text("2 / 3")
+    button(follow, "下一页").click()
+    expect(follow.locator(".team-pagination")).to_contain_text("3 / 3")
+    expect(follow).to_contain_text("资源核对")
+    button(today, "需协调 1").click()
+    expect(follow).to_contain_text("同日有 22 项交付")
+    fits(lead)
+    button(today, "新变化 21").click()
+    expect(review).to_contain_text("还有 1 项变化")
+    expect(button(review, "已回顾全部 21 项，继续跟踪")).not_to_be_visible()
+    button(review, "下一页").click()
+    button(review, "已回顾全部 21 项，继续跟踪").click()
+    expect(today).to_contain_text("新变化 0")
+    assert not errors, errors
+    print("PASS manager follow-up paging, capacity signal and guarded multi-page review at 360px", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

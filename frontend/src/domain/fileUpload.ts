@@ -11,9 +11,9 @@ export function formatUploadSize(bytes: number) {
   return `${bytes} B`
 }
 
-export function uploadSelectionError(files: readonly UploadCandidate[]) {
-  if (files.length > MAX_UPLOAD_FILES) {
-    return `一次最多上传 ${MAX_UPLOAD_FILES} 个文件，本次选择了 ${files.length} 个。请分批上传。`
+export function uploadSelectionError(files: readonly UploadCandidate[], maximum = MAX_UPLOAD_FILES) {
+  if (files.length > maximum) {
+    return `一次最多上传 ${maximum} 个文件，本次选择了 ${files.length} 个。请分批上传。`
   }
   const oversized = files.find(file => file.size > MAX_UPLOAD_FILE_BYTES)
   if (oversized) {

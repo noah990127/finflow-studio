@@ -60,6 +60,10 @@ class TeamSeriesDirectivesTest extends TeamDatabaseTest {
             assertThat(assign(tenant,draft(tenant,project,SOURCE,List.of()),SOURCE,List.of(1),since)).isZero();
             var corrected = SOURCE + "\n主持人：刚才这事取消。";
             assertThat(assign(tenant,draft(tenant,project,corrected,people),corrected,List.of(1,3),since)).isZero();
+            var quoted="主持人：转述上次会议原话：\n\n主持人：请陈静跟进接口联调。";
+            assertThat(assign(tenant,draft(tenant,project,quoted,people),quoted,List.of(3),since)).isZero();
+            var paused=SOURCE+"\n主持人：这个任务先暂停。";
+            assertThat(assign(tenant,draft(tenant,project,paused,people),paused,List.of(1,3),since)).isZero();
             var first = draft(tenant,project,SOURCE,people);
             assertThat(assign(tenant,first,SOURCE,List.of(1),Instant.now())).isZero();
             assertThat(assign(tenant,first,SOURCE,List.of(2),since)).isZero();

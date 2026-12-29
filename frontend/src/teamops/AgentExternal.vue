@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { get, post } from './api'
-import { actionLabels, message } from './formSupport'
+import { mailTarget, operationName, receiptStates as states, receiptPhase } from './agentReceipt'
+import { message } from './formSupport'
 import type { ExternalCard } from './teamAgent'
 import './forms.css'
 
@@ -12,9 +13,8 @@ const path = '/assistant/connections/' + encodeURIComponent(card.id)
 const action = card.action
 const mail = action === 'SEND_MAIL'
 const chat = action === 'SEND_WELINK'
-const label = mail ? '发送邮件' : chat ? '发送 WeLink 消息' : action === 'CREATE' ? '新建 WeTask 工单' : 'WeTask · ' + actionLabels[action]
-const emails = props.question.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []
-const target = ref(mail && emails.length === 1 ? emails[0] : chat && card.targets.length === 1 ? card.targets[0] : '')
+const label = operationName(action)
+const target = ref(mail ? mailTarget(props.question) : chat && card.targets.length === 1 ? card.targets[0] : '')
 const subject = ref(card.subject)
 const text = ref(card.text)
 const progress = ref<number | ''>(card.progress ?? '')
@@ -22,25 +22,33 @@ const saving = ref(false)
 const error = ref('')
 const state = ref('')
 const disabled = computed(()=>props.locked || saving.value)
-const states:Record<string,string> = {
-  SKIP:'已跳过，没有提交。', QUEUED:'已提交，等待连接器处理。', LEASED:'正在处理，等待回执。', RUNNING:'正在处理，等待回执。',
-  SENT:'已收到成功回执。', SUCCEEDED:'已收到成功回执。', CONFLICT:'记录已变更，请重新查询。',
-  REVOKED:'授权已变化，请重新核对连接。', EXPIRED:'请求已过期，请核对来源。', FAILED:'执行失败，请核对来源。',
-  UNCERTAIN:'结果待核实，请先检查原系统，避免重复操作。', UNKNOWN:'未能核对结果，请先检查原系统。'
-}
 let closed = false, timer:number|undefined, polls = 0
-onBeforeUnmount(()=>{ closed = true; window.clearTimeout(timer) })
+const checking = ref(false)
+function visibility() {
+  window.clearTimeout(timer)
+  if (!document.hidden && receiptPhase(state.value)==='pending') void check()
+}
+document.addEventListener('visibilitychange', visibility)
+onBeforeUnmount(()=>{
+  closed = true
+  document.removeEventListener('visibilitychange', visibility)
+  window.clearTimeout(timer)
+})
 function update(value:string) {
   if (closed) return
   window.clearTimeout(timer)
   state.value = Object.hasOwn(states,value) ? value : 'UNKNOWN'
   if (['SENT','SUCCEEDED'].includes(value)) emit('changed',card.id)
-  if (['QUEUED','LEASED','RUNNING'].includes(value) && polls++<35)
+  if (!document.hidden && receiptPhase(value)==='pending' && polls++<35)
     timer = window.setTimeout(check,Math.min(7000,1000+polls*350))
 }
 async function check() {
+  if (closed || checking.value || receiptPhase(state.value)==='finished') return
+  window.clearTimeout(timer)
+  checking.value=true
   try { update((await get<{state:string}>(tenant,path)).state) }
   catch { update('UNKNOWN') }
+  finally { checking.value=false }
 }
 async function confirm() {
   if (!props.active || state.value || disabled.value) return
@@ -80,7 +88,8 @@ async function confirm() {
     <template v-if="state">
       <span v-if="target && state!=='SKIP'">{{ target }}</span>
       <p role="status">{{ states[state] }}</p>
-      <button v-if="['UNKNOWN','QUEUED','RUNNING','LEASED','UNCERTAIN'].includes(state)" type="button" class="tf-link" @click="check">核对回执</button>
+      <span v-if="state!=='SKIP'" class="ux-caption">操作回执 · 编号 {{ card.id.slice(7,15) }}</span>
+      <button v-if="receiptPhase(state)==='pending' || ['UNKNOWN','UNCERTAIN'].includes(state)" type="button" class="tf-link" :disabled="checking" @click="check">核对回执</button>
     </template>
     <template v-else>
       <label v-if="mail" class="tf-field">收件邮箱<input type="email" v-model="target" maxlength="254" :disabled="disabled"/></label>

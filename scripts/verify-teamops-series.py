@@ -220,8 +220,23 @@ def verify(page, employee, desktop, key, tenant, project):
     expect(employee.locator("button.inbox-task")).to_have_count(1)
     expect(employee.locator("button.inbox-task")).to_contain_text("预算复核")
     expect(controls.locator(".series-result")).to_contain_text("已派发 1 项任务", timeout=20000)
+    expect(controls.locator(".series-result")).to_contain_text("另有 1 条建议待核对")
     check_layout(page, controls)
     print("PASS verified host line assigned once, live mobile inbox and private minutes", flush=True)
+    history_path = path.removesuffix("/automation") + "/history"
+    assert member.get(history_path).status == 403
+    with page.expect_response(lambda r: r.url.endswith(history_path + "?page=1")) as response:
+        button(controls, "近 30 天处理记录").click()
+    receipts = response.value.json()
+    assert len(receipts["items"]) == 2 and not receipts["more"]
+    assert all(value not in str(receipts) for value in ("预算复核", "客户回访", "库存核对", "attestation", SERIES))
+    history = controls.get_by_role("region", name="周期处理记录")
+    expect(history.locator("article")).to_have_count(2)
+    expect(history).to_contain_text("未核实交办凭证")
+    expect(history).to_contain_text("另有 1 条建议待核对")
+    check_layout(page, controls)
+    button(controls, "收起处理记录").click()
+    print("PASS private per-occurrence history, partial assignment and missing proof, 360/1280", flush=True)
 
     if controls.get_attribute("open") is None:
         summary.click()

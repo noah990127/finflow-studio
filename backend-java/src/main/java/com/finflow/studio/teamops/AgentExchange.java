@@ -24,7 +24,7 @@ public class AgentExchange {
                           String text,Integer progress) {}
     public record Match(String project,String key,long version,String title,String excerpt,List<String> actions) {}
     public record Receipt(String lease,String state,String verifiedEmployeeId,List<Match> items,String externalId) {}
-    private record Job(String id,String actor,String auth,String op,String payload) {}
+    private record Job(String id,String actor,String auth,String op,String payload,String ack) {}
     record Result(String state,List<Match> matches) {}
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -85,7 +85,7 @@ public class AgentExchange {
     private List<Job> jobs(String tenant,String provider,String filter,String value) {
         return db.query("select * from team_agent_exchange where tenant_id=? and provider=? and deadline>current_timestamp and "
                 +filter+" order by created_at,id limit 1 for update skip locked",(r,n)->new Job(r.getString("id"),
-                r.getString("username"),r.getString("identity_hash"),r.getString("operation"),r.getString("payload")),
+                r.getString("username"),r.getString("identity_hash"),r.getString("operation"),r.getString("payload"),null),
                 tenant,provider,value);
     }
 
@@ -118,7 +118,19 @@ public class AgentExchange {
     @Transactional
     @PostMapping("/receipt")
     public Map<String,Boolean> receipt(@PathVariable String tenant,@PathVariable String provider,@RequestBody Receipt r) {
-        var job=jobs(tenant,provider,"state='LEASED' and lease=?",r.lease()).stream().findFirst().orElseThrow(TeamDirectory::denied);
+        if (r.lease()==null || r.lease().length()!=36) throw denied();
+        // Retrying an ACK must never call the provider again. A write can finish
+        // after the claim deadline. Only its original lease can resolve ambiguity.
+        String ack=TeamDevices.hash(json.writeValueAsString(r));
+        var job=db.query("""
+                select id,username,identity_hash,operation,payload,ack_hash from team_agent_exchange
+                where tenant_id=? and provider=? and created_at>?
+                  and ((state='LEASED' and lease=? and (operation<>'SEARCH' or deadline>current_timestamp))
+                    or (operation<>'SEARCH' and ack_hash=?)) for update
+                """,(row,n)->new Job(row.getString("id"),row.getString("username"),row.getString("identity_hash"),
+                        row.getString("operation"),null,row.getString("ack_hash")),
+                tenant,provider,Timestamp.from(Instant.now().minusSeconds(86400)),r.lease(),ack)
+                .stream().findFirst().orElseThrow(TeamDirectory::denied);
         boolean read="SEARCH".equals(job.op());
         if (!(read?Set.of("READY","FAILED","REVOKED"):Set.of("SENT","FAILED","REVOKED","CONFLICT","UNCERTAIN")).contains(r.state()))
             throw denied();
@@ -142,7 +154,9 @@ public class AgentExchange {
             if (!valid(r.externalId(),256)) throw denied();
             result=TeamDevices.hash(r.externalId());
         }
-        db.update("update team_agent_exchange set state=?,result_json=?,lease=null where id=?",r.state(),result,job.id());
+        if (!ack.equals(job.ack()))
+            db.update("update team_agent_exchange set state=?,result_json=?,lease=null,ack_hash=? where id=?",
+                    r.state(),result,read?null:ack,job.id());
         return Map.of("accepted",true);
     }
 

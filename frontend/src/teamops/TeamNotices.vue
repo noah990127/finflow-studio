@@ -5,10 +5,12 @@ import { get, write } from './api'
 import { dateTime, namesOf } from './labels'
 import type { Directory, Notice, NoticePage } from './types'
 import TeamPager from './TeamPager.vue'
+import PromptLibrary from './PromptLibrary.vue'
 
-const props = defineProps<{ tenant: string; directory: Directory; revision: number }>()
+const props = defineProps<{ actor: string; tenant: string; directory: Directory; revision: number }>()
 const emit = defineEmits<{ task: [id: string]; meeting: [id: string]; decision: [id: string]; org: []; project: [id: string]; brief: [id: string]; risk: [id: string]; progress: [id: string] }>()
 const inbox = shallowRef<NoticePage>()
+const flows = ref<InstanceType<typeof PromptLibrary>>()
 const page = ref(1)
 const size = 20
 const open = ref(false)
@@ -46,6 +48,7 @@ async function read(item?: Notice) {
     if (!item || !open.value) return
     open.value = false
     if (item.kind === 'task') emit('task', item.aggregateId)
+    else if (item.kind === 'workflow') flows.value?.showNotice(item.aggregateId,item.action)
     else if (item.kind === 'decision') emit('decision', item.aggregateId)
     else if (item.kind === 'meeting') emit('meeting', item.aggregateId)
     else if (item.kind === 'project' && item.action === 'PROJECT_BRIEF') emit('brief', item.aggregateId)
@@ -69,6 +72,7 @@ onBeforeUnmount(() => { sequence++ })
     <strong v-if="inbox?.unread">{{ inbox.unread > 99 ? '99+' : inbox.unread }}</strong>
     <strong v-else-if="error" title="读取通知失败">!</strong>
   </button>
+  <PromptLibrary ref="flows" :actor="actor" :tenant="tenant" inline-only/>
   <el-drawer v-model="open" title="通知" size="min(430px, 100vw)" append-to-body @open="load">
     <div class="summary">
       <span v-if="inbox" class="team-muted">{{ inbox.unread }} 条未读</span>

@@ -296,6 +296,20 @@ create table if not exists deliverable_resource (
     constraint fk_deliverable_project foreign key (project_id) references project(id)
 );
 
+-- A canvas has one immutable source in the current private project. Deleting
+-- the output removes the lookup too. No copies of prompts or original files.
+create table if not exists assistant_canvas (
+    resource_id varchar(64) primary key references deliverable_resource(id) on delete cascade,
+    project_id varchar(64) not null,
+    session_id varchar(64) not null,
+    owner_id varchar(64) not null,
+    origin_kind varchar(12) not null,
+    origin_id varchar(64) not null,
+    sources_json text not null,
+    created_at timestamp with time zone not null,
+    unique(project_id,session_id,origin_kind,origin_id)
+);
+
 create table if not exists deliverable_version (
     id varchar(64) primary key,
     resource_id varchar(64) not null,

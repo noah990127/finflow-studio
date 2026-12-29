@@ -61,7 +61,7 @@ public class CrewArtifacts {
             validate(sources);
             sources = List.copyOf(sources);
             inputs = List.copyOf(inputs);
-            if (!inputs.isEmpty() && inputs.size()!=sources.size()) throw unavailable();
+            if (inputs.size()>sources.size()) throw unavailable();
             int size = comparison.length();
             for (var item : inputs) {
                 if (item.text().length()>12000) throw new MaterialLimit();
@@ -71,8 +71,8 @@ public class CrewArtifacts {
         }
 
         static void validate(List<Source> sources) {
-            if (sources==null || sources.size()<2 || sources.size()>4)
-                throw new IllegalArgumentException("交叉核对需要 2 到 4 份资料");
+            if (sources==null || sources.size()<2 || sources.size()>DailyEvidence.MAX_FILES)
+                throw new IllegalArgumentException("批量整理需要 2 到 50 份资料");
             var ids = new HashSet<String>();
             for (var source : sources) {
                 if (source==null || source.id()==null || source.id().isBlank() || source.id().length()>64
@@ -82,7 +82,7 @@ public class CrewArtifacts {
         }
 
         void addInputs(Map<String,String> fields) {
-            if (inputs.isEmpty()) throw unavailable();
+            if (inputs.size()!=sources.size()) throw unavailable();
             for (int i=0;i<inputs.size();i++) {
                 var item=inputs.get(i);
                 fields.put("资料 " + (i+1) + " · 第 " + item.version() + " 版",item.text());
@@ -179,10 +179,17 @@ public class CrewArtifacts {
     }
 
     public void verifyBatch(String projectId, Batch batch) {
+        requireProject(projectId);
+        var ids=batch.sources().stream().map(Source::id).toList();
+        if (!java.util.Collections.disjoint(visibility.internalIds(projectId),ids)) throw unavailable();
+        var rows=jdbc.sql(AVAILABLE+" and f.id in (:ids)").param("project",projectId).param("ids",ids)
+                .query((r,n)->new File(new Choice(r.getString(1),r.getInt(2),r.getString(3)),r.getString(4)))
+                .list().stream().collect(java.util.stream.Collectors.toMap(f->f.choice().id(),f->f));
         for (int i=0;i<batch.sources().size();i++) {
             var source=batch.sources().get(i);
-            var file=current(projectId,source);
-            if (!batch.inputs().isEmpty()) {
+            var file=rows.get(source.id());
+            if (file==null || source.version()!=file.choice().version()) throw unavailable();
+            if (i<batch.inputs().size()) {
                 var saved=batch.inputs().get(i);
                 if (saved.version()!=source.version() || !file.checksum().equals(saved.checksum())
                         || !file.choice().name().equals(saved.name())) throw unavailable();
@@ -206,6 +213,11 @@ public class CrewArtifacts {
         var result = new Batch(sources,inputs,CrewTable.compare(tables));
         verifyBatch(projectId,result);
         return result;
+    }
+
+    Input daily(String projectId,Source source,int limit,java.util.function.BiFunction<String,Integer,String> reduce) {
+        var file=content(projectId,source);
+        return new Input(file.name(),source.version(),file.checksum(),DailyEvidence.fit(file.text(),limit,reduce));
     }
 
     public Material read(String projectId, Source source) {
@@ -234,7 +246,7 @@ public class CrewArtifacts {
             for (var chunk : data.path("chunks")) {
                 var location = chunk.path("location");
                 text.append("\n\n");
-                for (var key : List.of("page","sheet","slide","rows")) {
+                for (var key : List.of("page","sheet","slide","rows","start_seconds","end_seconds")) {
                     if (location.has(key)) text.append(key).append(' ').append(location.path(key).asText()).append(' ');
                 }
                 text.append(chunk.path("text").asText());

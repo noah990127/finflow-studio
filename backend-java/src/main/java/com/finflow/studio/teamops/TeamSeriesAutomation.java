@@ -37,7 +37,11 @@ class TeamSeriesAutomation {
     record Status(boolean enabled,int version,boolean allowModel,boolean autoAssign,int days,String criteria,
                   Instant since,Instant lastCheckAt,Instant lastAt,String lastState,String meetingId,
                   int assigned,boolean assignmentAvailable,boolean recover,
-                  Instant checkedAt,Instant checkFailedAt,LocalDate historyThrough,boolean reporting) {}
+                  Instant checkedAt,Instant checkFailedAt,LocalDate historyThrough,boolean reporting,
+                  Instant heldAt,String review,Integer pending) {}
+    record Result(Instant heldAt,Instant lastAt,String lastState,String meetingId,int assigned,
+                  String review,Integer pending,int attempts) {}
+    record History(List<Result> items,boolean more) {}
     record Rule(String id,int version,String seriesHash,Instant since) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Plan(List<Rule> rules,List<String> dates,String scanId,List<String> historyBindings) {}
@@ -82,7 +86,37 @@ class TeamSeriesAutomation {
                 "SUCCEEDED".equals(state) ? blank(row.getString("auto_result")) : state,
                 blank(row.getString("meeting_id")),row.getInt("assigned"),canAssign,row.getBoolean("auto_recover"),
                 stamp(row,"scan_ok"),stamp(row,"scan_failed"),row.getObject("history_done",LocalDate.class),
-                row.getString("scan_id")!=null || row.getTimestamp("scan_ok")!=null || row.getTimestamp("scan_failed")!=null);
+                row.getString("scan_id")!=null || row.getTimestamp("scan_ok")!=null || row.getTimestamp("scan_failed")!=null,
+                stamp(row,"auto_held_at"),row.getString("auto_review"),row.getObject("auto_pending",Integer.class));
+    }
+
+    // Backfill can enqueue an older occurrence after a newer one. Show by actual meeting time,
+    // collapse retries of a given occurrence and never expose an external ID, transcript or proof.
+    @Transactional(readOnly=true)
+    public History history(String tenant,String deviceId,String bindingId,int page) {
+        check(page>=1 && page<=10000,"页码无效");
+        var owner=devices.owner(tenant);
+        var device=devices.lookup(deviceId,false);
+        if (device==null || !device.fresh() || !device.owner().equals(owner)) throw TeamDirectory.denied();
+        cli(device);
+        var b=bindings.index(owner,directory.scope(tenant),deviceId,null).binding(bindingId);
+        if (b==null || !b.deviceId().equals(deviceId) || b.automation()==null) throw TeamDirectory.denied();
+        var rows=db.query("""
+                select * from (
+                    select id,created_at,auto_held_at,state,auto_result,meeting_id,assigned,auto_review,auto_pending,
+                           row_number() over(partition by auto_source order by created_at desc,id desc) as attempt_rank,
+                           count(*) over(partition by auto_source) as attempt_count
+                    from team_device_job
+                    where series_binding=? and device_id=? and project_id=? and unit_id=? and kind='IMPORT'
+                      and auto_source is not null and created_at>=?
+                ) recent where attempt_rank=1
+                order by coalesce(auto_held_at,created_at) desc,id desc limit 11 offset ?
+                """,(r,i)->new Result(stamp(r,"auto_held_at"),stamp(r,"created_at"),
+                        "SUCCEEDED".equals(r.getString("state"))?r.getString("auto_result"):r.getString("state"),
+                        r.getString("meeting_id"),r.getInt("assigned"),r.getString("auto_review"),
+                        r.getObject("auto_pending",Integer.class),r.getInt("attempt_count")),
+                bindingId,deviceId,b.projectId(),b.unitId(),time(Instant.now().minus(Duration.ofDays(30))),(page-1)*10);
+        return new History(rows.stream().limit(10).toList(),rows.size()>10);
     }
 
     static void cancel(JdbcTemplate db,String binding) {
@@ -217,7 +251,7 @@ class TeamSeriesAutomation {
         if (updated==0) throw new IllegalStateException("本次检查已失效");
     }
 
-    private boolean recent(Instant held,Instant now) {
+    boolean recent(Instant held,Instant now) {
         return !held.atZone(zone).toLocalDate().isBefore(now.atZone(zone).toLocalDate().minusDays(2));
     }
 
@@ -279,10 +313,10 @@ class TeamSeriesAutomation {
             var payload=json.writeValueAsString(new Info("",item,rule.allowModel(),"",b.id()));
             db.update("""
                     insert into team_device_job(id,device_id,kind,state,payload,source_hash,project_id,unit_id,project_version,
-                      send_target,created_at,expires_at,series_binding,series_version,auto_source)
-                    values(?,?,'IMPORT','QUEUED',?,?,?,?,?,'',?,?,?,?,?)
+                      send_target,created_at,expires_at,series_binding,series_version,auto_source,auto_held_at)
+                    values(?,?,'IMPORT','QUEUED',?,?,?,?,?,'',?,?,?,?,?,?)
                     """,id,d.id(),payload,key,b.projectId(),b.unitId(),version,time(now),time(now.plusSeconds(1800)),
-                    b.id(),rule.version(),key);
+                    b.id(),rule.version(),key,time(item.heldAt()));
             db.update("update team_device_binding set last_job=? where id=?",id,b.id());
             events.emit(tenant,request,"device",id,"SERIES_IMPORT",
                     Map.of("device",d.id(),"binding",b.id(),"version",rule.version(),"allowModel",rule.allowModel(),

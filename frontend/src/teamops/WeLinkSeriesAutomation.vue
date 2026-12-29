@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { write } from './api'
+import { get, write } from './api'
 import { message } from './formSupport'
 import { dateTime } from './labels'
 import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import {
   automationCommand, seriesDraft, seriesGrant, seriesResult,
-  type DesktopDevice, type MeetingBinding, type SeriesSettings,
+  type DesktopDevice, type MeetingBinding, type SeriesSettings, type SeriesHistory,
 } from './welink'
 
 const props = defineProps<{
@@ -35,6 +35,39 @@ watch(() => [props.binding.id, rule.value?.version, rule.value?.assignmentAvaila
   if (current?.version !== awaitingVersion.value) awaitingVersion.value = undefined
   issue.value = ''
 }, { immediate: true })
+
+const historyOpen = ref(false)
+const historyPage = ref(1)
+const history = ref<SeriesHistory>()
+const historyIssue = ref('')
+const reading = ref(false)
+let sequence = 0
+function closeHistory() {
+  sequence++
+  reading.value = historyOpen.value = false
+  history.value = undefined
+}
+watch(() => [props.tenant, props.binding.id, props.binding.deviceId, rule.value?.version].join('/'), closeHistory)
+watch(() => [rule.value?.lastAt, rule.value?.lastState].join('/'), () => {
+  if (historyOpen.value) void readHistory(historyPage.value)
+})
+async function readHistory(page: number) {
+  const n = ++sequence
+  const item = props.binding
+  const path = '/devices/' + encodeURIComponent(item.deviceId) + '/bindings/' + encodeURIComponent(item.id)
+  historyPage.value = page
+  historyOpen.value = reading.value = true
+  historyIssue.value = ''
+  history.value = undefined
+  try {
+    const result = await get<SeriesHistory>(props.tenant, path + '/history', { page })
+    if (n === sequence) history.value = result
+  } catch (error) {
+    if (n === sequence) historyIssue.value = message(error)
+  } finally {
+    if (n === sequence) reading.value = false
+  }
+}
 
 async function save(enabled: boolean) {
   if (locked.value || !draft.value || !rule.value) return
@@ -69,9 +102,36 @@ async function save(enabled: boolean) {
       </p>
       <div v-if="seriesResult(rule)" class="tf-row series-result" role="status">
         <span>{{ seriesResult(rule) }}</span>
-        <span v-if="rule.lastAt" class="ux-caption">{{ dateTime(rule.lastAt) }}</span>
+        <span v-if="rule.lastAt" class="ux-caption">{{ rule.heldAt ? '开会时间' : '处理时间' }} {{ dateTime(rule.heldAt || rule.lastAt) }}</span>
         <button v-if="rule.meetingId" class="tf-link" type="button" :disabled="locked"
           @click="emit('meeting', rule.meetingId)">打开纪要</button>
+      </div>
+      <div v-if="rule.lastState">
+        <button class="tf-link" type="button" :aria-expanded="historyOpen" @click="historyOpen ? closeHistory() : readHistory(1)">
+          {{ historyOpen ? '收起处理记录' : '近 30 天处理记录' }}
+        </button>
+        <section v-if="historyOpen" class="series-history tf-stack" aria-label="周期处理记录">
+          <p v-if="reading" role="status">正在读取处理记录…</p>
+          <p v-else-if="historyIssue" role="alert" class="tf-error">{{ historyIssue }}</p>
+          <template v-else-if="history">
+            <p v-if="!history.items.length">本页没有处理记录。</p>
+            <article v-for="(row, i) in history.items" :key="i">
+              <p class="ux-caption">{{ row.heldAt ? '开会时间' : '处理时间' }} {{ dateTime(row.heldAt || row.lastAt) }}
+                <span v-if="row.attempts > 1"> · 第 {{ row.attempts }} 次处理</span>
+              </p>
+              <div class="tf-row">
+                <span>{{ seriesResult(row) }}</span>
+                <button v-if="row.meetingId" type="button" class="tf-link" :disabled="locked"
+                  @click="emit('meeting', row.meetingId)">查看本场纪要</button>
+              </div>
+            </article>
+          </template>
+          <div class="tf-row">
+            <button v-if="historyPage > 1" type="button" class="tf-link" :disabled="reading" @click="readHistory(historyPage - 1)">上一页</button>
+            <button v-if="history?.more" type="button" class="tf-link" :disabled="reading" @click="readHistory(historyPage + 1)">下一页</button>
+            <button type="button" class="tf-link" :disabled="reading" @click="readHistory(historyPage)">刷新记录</button>
+          </div>
+        </section>
       </div>
       <template v-if="rule.enabled">
         <p class="ux-caption">
@@ -125,6 +185,8 @@ async function save(enabled: boolean) {
 </template>
 
 <style scoped>
+.series-history { overflow-wrap: anywhere; min-width: 0; max-height: 360px; overflow-y: auto; }
+.series-history article { border-bottom: 1px solid var(--el-border-color-lighter); padding: 8px 0; }
 .series-automation { min-width: 0; flex-basis: 100%; }
 .series-automation > summary { line-height: 1.5; padding-block: 7px; min-height: 36px; }
 .series-automation .tf-chip { display: inline-block; margin-inline-start: 4px; }

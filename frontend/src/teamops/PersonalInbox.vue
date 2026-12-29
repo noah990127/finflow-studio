@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChevronRight, CircleAlert, RefreshCw, SlidersHorizontal } from 'lucide-vue-next'
+import { ChevronRight, CircleAlert, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
 import type { WorkspaceResource } from '../api/client'
-import { get, clearWrites } from './api'
+import { get, post, clearWrites } from './api'
 import { pollDelay } from './polling'
 import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
@@ -10,6 +10,7 @@ import { filters, inboxFilters, inboxKey, inboxStep, nextInboxTask, personalDest
   type Filter, type InboxItem, type InboxPage, type TaskRef } from './personal'
 import { inboxBadge } from './weTaskInbox'
 import { usePersonalWeTask } from './usePersonalWeTask'
+import AgentReceipts from './AgentReceipts.vue'
 import WeTaskInbox from './WeTaskInbox.vue'
 import type { Directory, Task } from './types'
 import TeamPager from './TeamPager.vue'
@@ -29,6 +30,7 @@ const page = ref(1), size = 15
 const filter = ref<Filter>('ALL')
 const loadedFilter = ref<Filter>('ALL')
 const open = ref(false), issue = ref(''), loading = ref(false)
+const searchText = ref(''), keyword = ref('')
 const target = shallowRef<TaskRef>(), directory = shallowRef<Directory>(), parent = shallowRef<Task>()
 const detailIssue = ref(''), revision = ref(0)
 let timer: ReturnType<typeof setTimeout>
@@ -41,9 +43,12 @@ const showDecisions = computed(() => decisionTotal.value > 0 && filter.value !==
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
 const pending = computed(() => taskTotal.value + decisionTotal.value)
 const { data: weTask, failed: weTaskFailed, page: weTaskPage, reviewOnly, loading: weTaskLoading,
-  load: loadWeTask } = usePersonalWeTask(undefined, () => open.value)
+  load: loadWeTask, open: openWeTask } = usePersonalWeTask(undefined, () => open.value)
+const combined = ref(false)
 watch([result, issue, weTask, weTaskFailed], () => {
+  if (weTask.value || weTaskFailed.value) combined.value = !!weTask.value?.enabled || weTaskFailed.value
   if (open.value && !result.value && !issue.value) return
+  if (!weTask.value && weTaskLoading.value) return
   const badge = inboxBadge(result.value, !!issue.value, weTask.value, weTaskFailed.value)
   emit('count', badge.count, badge.hint, badge.enabled)
 })
@@ -70,10 +75,13 @@ async function refresh(force = false) {
     // dependencies than the list. A change to the selected view always fetches its own page.
     const selected = open.value ? filter.value : 'ALL'
     const since = force || issue.value || detailIssue.value || waitingForSave.value ? '' : previous ?? ''
-    const data = await get<InboxPage | undefined>('', '/inbox', {
-      ...(open.value ? { page: page.value, size, filter: selected, decisionPage: decisionPage.value } : { countsOnly: 'true' }),
-      watch: target.value || decision.value ? 'false' : 'true', since,
-    })
+    const view = { page: page.value, size, filter: selected, decisionPage: decisionPage.value }
+    const data = open.value && keyword.value
+      ? await post<InboxPage | undefined>('', '/inbox/search', { ...view, keyword:keyword.value, since })
+      : await get<InboxPage | undefined>('', '/inbox', {
+        ...(open.value ? view : { countsOnly: 'true' }),
+        watch: target.value || decision.value ? 'false' : 'true', since,
+      })
     if (round !== generation || !data) return
     result.value = data
     loadedFilter.value = selected
@@ -111,6 +119,7 @@ async function refresh(force = false) {
 
 function changePage(value: number) {
   page.value = value
+  result.value = undefined
   void refresh(true)
 }
 function selectFilter(value: Filter) {
@@ -121,8 +130,27 @@ function selectFilter(value: Filter) {
 }
 function changeDecisions(value: number) {
   decisionPage.value = value
+  result.value = undefined
   void refresh(true)
 }
+function search(value: string) {
+  // Searching resets both pagination cursors. Badge counts remain global to the
+  // employee while all actions continue to target the original scoped item.
+  keyword.value = searchText.value = value.trim()
+  decisionPage.value = 1
+  filter.value = 'ALL'
+  expanded.value = false
+  changePage(1)
+  void loadWeTask(1, false, false, keyword.value)
+}
+watch(open, visible => {
+  if (visible) return
+  searchText.value = ''
+  if (!keyword.value) return
+  keyword.value = ''
+  void refresh(true)
+  void loadWeTask(1, false, false, '')
+})
 function show() {
   decisionPage.value = 1
   open.value = true
@@ -131,7 +159,7 @@ function show() {
   filter.value = 'ALL'
   result.value = undefined
   changePage(1)
-  void loadWeTask(1, false, false)
+  void openWeTask()
 }
 function dismiss() {
   ++selection
@@ -207,14 +235,23 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 </script>
 
 <template>
-  <el-drawer v-model="open" class="tf-drawer" append-to-body :title="weTask?.enabled || weTaskFailed ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
+  <el-drawer v-model="open" class="tf-drawer" append-to-body :title="combined ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
+      <form class="find" role="search" aria-label="搜索个人待办" @submit.prevent="search(searchText)">
+        <input v-model="searchText" type="search" maxlength="100" autocomplete="off" aria-label="待办关键词"
+          placeholder="搜索任务、决策、项目或工单号" @keydown.esc.stop.prevent="search('')"/>
+        <button class="team-link" type="submit" aria-label="搜索待办" title="搜索待办"><Search :size="18"/></button>
+        <button v-if="keyword" class="team-link" type="button" @click="search('')">清除</button>
+      </form>
+      <p v-if="keyword" class="ux-caption matches" role="status">正在查看「{{ keyword }}」的匹配结果</p>
       <WeTaskInbox v-if="open && (weTask?.enabled || weTaskFailed || weTaskLoading)" :project-id="projectId" :data="weTask" :page="weTaskPage"
         :loading="weTaskLoading" :failed="weTaskFailed" :compact="!result || !!pending"
+        :searching="!!keyword"
         :review-only="reviewOnly" @filter="loadWeTask(1, false, $event)" @recheck="loadWeTask()"
         @change="loadWeTask($event)" @refresh="loadWeTask(1, true)" @reload="loadWeTask(weTaskPage, true)"/>
       <header>
         <span>{{ issue ? '团队待办同步中断' : result ? (weTask?.enabled ? '团队任务 ' : '任务 ') + taskTotal + (decisionTotal ? ' · 待处理决策 ' + decisionTotal : '') : '团队待办' }}</span>
+        <AgentReceipts v-if="open" compact :actor="account"/>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
       <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
@@ -245,6 +282,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
           <p>当前筛选下没有任务。</p>
           <button class="team-link" @click="selectFilter('ALL')">查看全部任务</button>
         </template>
+        <p v-else-if="keyword">没有匹配的团队任务或待处理决策。</p>
         <p v-else-if="weTask?.enabled || weTaskFailed">暂无团队任务或待处理决策。</p>
         <p v-else>暂时没有待办。新分派的任务会自动出现在这里。</p>
       </div>
@@ -298,6 +336,11 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 </template>
 
 <style scoped>
+.find { display:flex; align-items:center; gap:4px; padding:2px 6px 2px 10px; border:1px solid var(--line); border-radius:8px; margin-bottom:12px; }
+.find:focus-within { outline:2px solid var(--el-color-primary); outline-offset:1px; }
+.find input { min-width:0; flex:1; border:none; padding:4px 0; outline:none; }
+.find button { min-width:36px; justify-content:center; }
+.matches { overflow-wrap:anywhere; margin:0 0 12px; }
 .inbox { color: #556782; }
 .inbox :is(button, summary):focus-visible { position: relative; outline: 2px solid #215fc8; outline-offset: 2px; z-index: 1; }
 .inbox .team-link { min-height: 36px; }

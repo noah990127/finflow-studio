@@ -106,7 +106,7 @@ class TeamDeviceBindings {
         var entries=new LinkedHashMap<Key,Link>();
         db.query("""
                 select b.*,p.status,d.meeting_source,j.state as last_state,j.meeting_id,j.assigned,
-                       j.created_at as job_at,j.auto_result from team_device_binding b
+                       j.created_at as job_at,j.auto_result,j.auto_review,j.auto_pending,j.auto_held_at from team_device_binding b
                 join team_device d on d.tenant_id=b.tenant_id and d.id=b.device_id
                 join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
                 left join team_device_job j on j.id=b.last_job and j.device_id=b.device_id and j.series_binding=b.id

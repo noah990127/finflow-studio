@@ -47,6 +47,7 @@
 | `GET` 根路径 | 返回 `devices`、`jobs` 和本人可见的 `bindings`。空绑定列表省略。每条绑定包含 `id`、`deviceId`、`projectId`、`unitId`、`scope`、`title`、`heldAt`、`createdAt`。周期绑定显示最初选中的那场会议的标题和时间 |
 | `POST /{deviceId}/jobs` 查询 | 传 `kind: "LIST"` 和 `date`（YYYY-MM-DD），返回操作 `id`。从上述 GET 结果找到对应的成功操作，在 `meetings` 中选择会议 |
 | `POST /{deviceId}/bindings` | 传 `listJobId`、`meetingId`、`projectId`、`unitId` 和 `scope`。本次用 `OCCURRENCE`，整个周期用 `SERIES`。服务端从这台设备尚未过期的成功列表读取会议及周期编号，返回绑定 `id` |
+| `GET /{deviceId}/bindings/{bindingId}/history?page=1` | 仅本人在设备会议授权和项目管理权限有效时可读。近 30 天处理记录每页 10 场，每场只显示最近一次处理结果和本绑定内的尝试次数，按会议开始时间倒序排列。旧记录缺少会议时间时显示处理时间 |
 | `POST /{deviceId}/bindings/{bindingId}/automation` | 发送 `requestId`、`confirmed: true`、当前 `version`、`enabled`、`allowModel`、`autoAssign`、`recover`（默认关闭，开启后延长补查至 30 天）和 `days`（1 至 30）、`criteria`（最多 240 字）。自动派单需配置签名公钥。成功后重新读取绑定的 `automation` 版本和最近状态 |
 | `POST /{deviceId}/bindings/{bindingId}/remove` | 只需请求编号和确认字段，成功返回 `{"ok":true}` |
 | `POST /{deviceId}/jobs` 导入 | 传 `kind: "IMPORT"`、`listJobId`、`meetingId`、`projectId`、`unitId`、`consent: true` 和 `allowModel`。已绑定时还须传当前生效的 `bindingId`，项目与部门必须匹配。返回操作 `id` |
@@ -80,6 +81,7 @@ Linux 需支持 XDG 自动启动，若设置了 `XDG_CONFIG_HOME`，两处 `~/.c
 
 - `POST /device/teamops/series` 仅接收空对象。已授权的 CLI 设备取得周期摘要、版本、生效时间和待查日期。桌面助手在本地筛选，约每 3 分钟在空闲时检查。旧助手仍使用三日窗口。新版请求头带 `X-Databuddy-Series: 2`，取得一次性 `scanId`。状态中 `lastCheckAt` 表示领取计划，`checkedAt` 表示完成本轮检查，`checkFailedAt` 表示最近一次未恢复的失败。用户另行勾选延长补查后，每轮最多额外查询一个日期。第四个日期仅匹配 `historyBindings` 中获授权的周期，按日期递进至前三天，每天重新补查迟到的转写。超出三日的会议仅生成私人草稿。
 - `POST /device/teamops/series/checked` 只发送本次 `scanId` 和布尔值 `success`。助手查完列表并报告就绪场次才确认。失败、换设备、重放、重新授权、超过 15 分钟或领取新计划后，旧回执不能推进补查。没有回执的场次在下一轮重查。这个接口不上传会议清单、转写或错误详情。成功检查和后续 IMPORT 导入结果分别展示。
+- 在周期绑定的「会后自动处理」展开「近 30 天处理记录」，查看单场结果、打开对应纪要。结果中的 `pending` 是导入完成时未关联任务的建议条数，后续人工处理进度请打开纪要核实。主持人转述旧指令、存在撤回或无法核实发言时保留人工核对。记录只含工作台纪要编号、时间、状态和数量，不返回正文、外部会议编号或签名。旧版应用升级需应用最新 `team-devices.sql`，原记录没有的建议数量和原因不会推测补齐。
 - `POST /device/teamops/series/ready` 只上报选中的就绪场次元数据。后端再次检查归属、授权、时间、单次例外及重复，再排入原有 IMPORT 队列。领取、回执和写入前校验有效版本。取消过的自动导入不会因下次扫描而重建，同一用户跨设备去重。失败或过期可在补查范围内重试，含首次最多入队三次，间隔至少 3 分钟。人工处理仍可用。
 - `POST /device/teamops/status` 携带设备凭据和 `{}` 检查授权，不领取工作或刷新心跳。开启自启需要返回 `ACTIVE`。`PENDING` 时等待网页确认。
 - `POST /device/teamops/claim` 领取任务并更新心跳。后台助手提交 `{"mode":"LOGIN"}`，前台和旧版助手提交 `{}`。网页从在线设备的 `runtimeMode` 显示「登录自启」或「手动启动」（`LOGIN` 或 `MANUAL`）。该字段仅反映连接方式，无法证明系统允许下次登录自启。

@@ -43,9 +43,9 @@ export type WeTaskItem = Pick<WeTaskSource, 'tenantId' | 'tenantName'> & {
 }
 export type WeTaskInboxPage = {
   enabled: boolean; total: number; items: WeTaskItem[]; sources: WeTaskSource[]
-  reviews?: number; allTotal?: number
+  reviews?: number; allTotal?: number; matching?: number; allReviews?: number
 }
-type Read = (params: { page: number; size: number; refresh: boolean; reviewOnly?: true }) => Promise<WeTaskInboxPage>
+type Read = (params: { page: number; size: number; refresh: boolean; reviewOnly?: true; keyword?: string }) => Promise<WeTaskInboxPage>
 export const weTaskPageSize = 20
 
 export function weTaskHref(value: string) {
@@ -70,11 +70,14 @@ export function sourceIssue(state: WeTaskSource['state']) {
 export function inboxBadge(team: InboxPage | undefined, teamFailed: boolean, remote: WeTaskInboxPage | undefined, remoteFailed: boolean) {
   const enabled = !!remote?.enabled || remoteFailed
   const extra = remote?.enabled ? remote.allTotal ?? remote.total : 0
-  const total = (teamFailed ? 0 : (team?.counts.ALL ?? 0) + (team?.decisions?.total ?? 0)) + extra
+  const counts = team?.allCounts ?? team?.counts
+  const decisions = team?.decisions?.allTotal ?? team?.decisions?.total ?? 0
+  const reviews = remote?.allReviews ?? remote?.reviews
+  const total = (teamFailed ? 0 : (counts?.ALL ?? 0) + decisions) + extra
   const hint = teamFailed ? '团队待办待重试'
     : remoteFailed || remote?.sources.some(s => sourceIssue(s.state)) ? 'WeTask 待重试'
-      : remote?.enabled && remote.reviews ? 'AI 成果待审核 ' + remote.reviews + ' 项'
-      : (team && inboxHint(team)) || (extra ? 'WeTask ' + extra + ' 项'
+      : remote?.enabled && reviews ? 'AI 成果待审核 ' + reviews + ' 项'
+      : (counts && inboxHint({ counts, decisions:{ total:decisions,items:[] } })) || (extra ? 'WeTask ' + extra + ' 项'
         : remote?.sources.some(s => s.state === 'CHECKING') ? 'WeTask 同步中' : '')
   return { count: teamFailed && !total ? null : total, hint, enabled }
 }
@@ -85,6 +88,7 @@ export function useWeTaskInbox(read: Read, visible: () => boolean = () => true) 
   const data = shallowRef<WeTaskInboxPage>()
   const page = ref(1)
   const reviewOnly = ref(false)
+  const keyword = ref('')
   const loading = ref(false)
   const failed = ref(false)
   let timer: ReturnType<typeof setTimeout>
@@ -102,18 +106,38 @@ export function useWeTaskInbox(read: Read, visible: () => boolean = () => true) 
     failed.value = false
     page.value = 1
     reviewOnly.value = false
+    keyword.value = ''
   }
 
-  async function load(next = page.value, refresh = false, only = reviewOnly.value) {
-    if (data.value?.enabled === false) return
+  // Retry a previously disabled connector on a deliberate drawer open, never
+  // in background loops on deployments which have no WeTask endpoint.
+  function open(term = '') {
+    reset()
+    return load(1,false,false,term)
+  }
+
+  async function load(next = page.value, refresh = false, only = reviewOnly.value, term = keyword.value) {
+    if (data.value?.enabled === false && !refresh) {
+      keyword.value = term
+      return
+    }
     clearTimeout(timer)
     const token = ++epoch
+    if (term !== keyword.value || next !== page.value || only !== reviewOnly.value) {
+      data.value = undefined
+      failed.value = false
+      keyword.value = term
+      page.value = next
+      reviewOnly.value = only
+    }
     loading.value = true
     try {
-      const result = await read({ page: next, size: weTaskPageSize, refresh, ...(only && { reviewOnly: true as const }) })
+      const result = await read({ page: next, size: weTaskPageSize, refresh, ...(only && { reviewOnly: true as const }),
+        ...(term && { keyword:term }) })
       if (epoch !== token) return
+      if (term && result.enabled && result.matching === undefined) throw new Error('当前版本不支持搜索')
       const last = Math.max(1, Math.ceil(result.total / weTaskPageSize))
-      if (result.enabled && next > last) return load(last, false, only)
+      if (result.enabled && next > last) return load(last, false, only, term)
       page.value = next
       reviewOnly.value = only
       data.value = result
@@ -138,7 +162,7 @@ export function useWeTaskInbox(read: Read, visible: () => boolean = () => true) 
     }
   }
 
-  return { data, page, reviewOnly, loading, failed, load, pause, reset }
+  return { data, page, reviewOnly, keyword, loading, failed, load, open, pause, reset }
 }
 
 export function automationBusy(auto?: WeTaskAutomation) {

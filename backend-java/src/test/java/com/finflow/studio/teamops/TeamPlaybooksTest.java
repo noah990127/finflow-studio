@@ -107,6 +107,14 @@ class TeamPlaybooksTest extends TeamDatabaseTest {
         try (var user = ActorContext.bind(reader)) {
             assertThat(books.list(tenant,project,"LIBRARY","计量",1).getBody().items()).hasSize(1);
             assertThat(books.list(tenant,project,"LIBRARY","%",1).getBody().items()).isEmpty();
+            var knowledge=books.knowledge(tenant,project,"汇总");
+            assertThat(knowledge.items()).hasSize(1);
+            var source=knowledge.items().getFirst();
+            assertThat(source.kind()).isEqualTo("method");
+            assertThat(source.project()).isEqualTo("改版");
+            assertThat(source.version()).isOne();
+            assertThat(source.excerpt()).contains("差异全部解释");
+            assertThat(json.writeValueAsString(knowledge)).doesNotContain("个人提交段落","原始任务",task.id);
             var readable = entries("LIBRARY").getFirst();
             assertThat(readable.taskId()).isEmpty();
             assertThat(json.writeValueAsString(readable)).doesNotContain("原始任务","个人提交段落","原检查要求","内部原始说明");
@@ -136,6 +144,7 @@ class TeamPlaybooksTest extends TeamDatabaseTest {
                 java.sql.Timestamp.from(Instant.now().minusSeconds(1)),tenant,v3.id());
         assertThat(entries("LIBRARY")).isEmpty();
         assertThatThrownBy(() -> books.act(tenant,v3.id(),action(v3,"AGENT"))).isInstanceOf(IllegalStateException.class);
+        assertThat(books.knowledge(tenant,project,"汇总").items()).isEmpty();
         var v4 = books.submit(tenant,proposal(3,true)).getBody();
         books.act(tenant,v4.id(),action(v4,"WITHDRAW"));
         assertThat(entries("LIBRARY")).isEmpty();

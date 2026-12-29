@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +13,7 @@ from pypdf import PdfReader
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.oxml.ns import qn
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .config import settings
 from .models import ParsedChunk, ParsedDocument
@@ -32,8 +33,7 @@ def parse_document(path: Path, file_name: str, media_type: str) -> ParsedDocumen
     if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
         with Image.open(path) as image:
             image.verify()
-        located = []
-        warnings.append("图片已保存，未进行文字识别")
+        located, warnings = _screenshot(path)
     elif suffix == ".pdf" or media_type == "application/pdf":
         located, warnings = _parse_pdf(path)
     elif suffix == ".docx":
@@ -211,6 +211,38 @@ def _parse_delimited(path: Path, tsv: bool) -> Tuple[List[LocatedText], List[str
                 break
             rows.append("\t".join(row))
     return [LocatedText("\n".join(rows), {"type": "table", "rows": "1:%d" % len(rows)})], warnings
+
+
+def _screenshot(path: Path) -> Tuple[List[LocatedText], List[str]]:
+    """OCR on the worker only. Strip metadata and never hand a file path to the parser."""
+    try:
+        from tesserocr import PyTessBaseAPI, PSM
+    except (ImportError, OSError):
+        return [], ["图片已保存，未安装本地 OCR。请管理员安装 tesserocr 与中英文语言包后重新解析。"]
+    data = Path(os.getenv("TESSDATA_PREFIX", "/usr/share/tesseract-ocr/5/tessdata"))
+    languages = [lang for lang in ("chi_sim", "eng") if (data / (lang + ".traineddata")).is_file()]
+    if not languages:
+        return [], ["图片已保存，未找到本地 OCR 语言包，请检查 TESSDATA_PREFIX 后重新解析。"]
+    with Image.open(path) as original:
+        if original.width * original.height > 20_000_000:
+            return [], ["图片已保存，超过 2000 万像素。请裁剪后重新识别。"]
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+        white = Image.new("RGB", image.size, "white")
+        white.paste(image, mask=image.getchannel("A"))
+    try:
+        with PyTessBaseAPI(path=str(data), lang="+".join(languages), psm=PSM.SINGLE_BLOCK) as engine:
+            engine.SetImage(white)
+            if not engine.Recognize(timeout=45000):
+                return [], ["图片已保存，本地 OCR 未识别到文字或超时。请裁剪后重试。"]
+            text = engine.GetUTF8Text().strip()
+    except (RuntimeError, OSError):
+        return [], ["图片已保存，无法完成 OCR。请检查本地语言包，或裁剪后重试。"]
+    if not text:
+        return [], ["未识别到可用文字，请上传清晰截图或补充文字。"]
+    warnings = ["文字来自截图 OCR，请以原图核对姓名、编号和数字。"]
+    if len(languages) != 2:
+        warnings.append("部分 OCR 语言包缺失，识别结果可能不完整。")
+    return [LocatedText(text, {"type": "image", "page": 1, "ocr": True})], warnings
 
 
 def _read_text(path: Path) -> str:

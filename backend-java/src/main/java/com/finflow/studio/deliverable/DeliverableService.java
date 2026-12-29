@@ -76,6 +76,17 @@ public class DeliverableService {
         return new Rendered(request,format,payload,generated.content());
     }
 
+    /** Only server-resolved private assistant outputs use this path. No generic
+     * document generation or worker invocation is needed for the first version. */
+    @Transactional
+    public Response createCanvas(String projectId,String title,String content) {
+        byte[] bytes=content.getBytes(StandardCharsets.UTF_8);
+        if (content.isBlank() || bytes.length>2*1024*1024 || content.indexOf(0)>=0)
+            throw new IllegalArgumentException("画布需要 2 MiB 以内的有效文字");
+        var request=new CreateRequest(projectId,null,title,"","markdown",null,false,null,List.of());
+        return saveRendered(new Rendered(request,"markdown",Map.of("renderer","assistant_canvas"),bytes));
+    }
+
     @Transactional
     public Response saveRendered(Rendered rendered) {
         var request = rendered.request;
@@ -245,6 +256,8 @@ public class DeliverableService {
     @Transactional
     public Response rerender(String id) {
         var current = get(id);
+        if ("markdown".equals(current.format()))
+            throw new IllegalArgumentException("请打开画布直接编辑，或在版本记录恢复原文");
         var sourceSpec = jdbc.sql("""
                         select source_spec_json from deliverable_version
                         where resource_id = :id and version_number = :version
@@ -458,8 +471,9 @@ public class DeliverableService {
     private BlobStore.StoredObject store(String projectId, String resourceId, int version, String title, String format, byte[] bytes) {
         var safeTitle = title.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fff]", "_");
         if (safeTitle.length() > 180) safeTitle = safeTitle.substring(0, 180);
-        var key = projectId + "/deliverables/" + resourceId + "/v" + version + "/" + safeTitle + "." +
-                (format.equals("mermaid") ? "mmd" : format.equals("financial_report") ? "json" : format.equals("html_slides") ? "html" : format);
+        if (format.equals("markdown") && safeTitle.toLowerCase(Locale.ROOT).endsWith(".md"))
+            safeTitle=safeTitle.substring(0,safeTitle.length()-3);
+        var key = projectId + "/deliverables/" + resourceId + "/v" + version + "/" + safeTitle + "." + extensionFor(format);
         return blobStore.putBytes(key, bytes, maxFileBytes);
     }
 
@@ -471,6 +485,7 @@ public class DeliverableService {
 
     private String extensionFor(String format) {
         return switch (format) {
+            case "markdown" -> "md";
             case "mermaid" -> "mmd";
             case "financial_report" -> "json";
             case "html_slides" -> "html";

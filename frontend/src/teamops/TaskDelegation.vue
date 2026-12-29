@@ -153,8 +153,8 @@ async function show(view: 'new' | 'latest' | 'history') {
   </button>
   <span v-else-if="latest?.attentionDismissed && latest.id === dismissed" class="ux-caption" role="status">已移除提醒，保留委派记录</span>
   <button v-if="allowed && latest?.status !== 'RUNNING'" class="tf-link" type="button"
-    :disabled="disabled || opening" aria-label="委派 AI 成员" @click="show('new')">
-    <Bot v-if="!latest" :size="16"/>{{ opening ? '正在打开…' : '委派 AI 成员' }}
+    :disabled="disabled || opening" aria-label="委派 AI 成员" title="选择 AI 成员，确认后开始协作" @click="show('new')">
+    <Bot v-if="!latest" :size="16"/>{{ opening ? '正在打开…' : '@AI 成员' }}
   </button>
   <button v-if="latest" class="tf-link" type="button" aria-label="AI 成员委派记录"
     title="AI 成员委派记录" :disabled="disabled || opening" @click="show('history')">

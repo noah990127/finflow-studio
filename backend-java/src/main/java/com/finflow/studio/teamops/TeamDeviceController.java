@@ -95,6 +95,11 @@ class TeamDeviceController {
     Map<String,String> bind(@PathVariable String tenant,@PathVariable String id,@RequestBody TeamDeviceBindings.Bind body) {
         return Map.of("id",bindings.bind(tenant,id,body));
     }
+    @GetMapping("/{id}/bindings/{bindingId}/history")
+    TeamSeriesAutomation.History history(@PathVariable String tenant,@PathVariable String id,
+                                         @PathVariable String bindingId,@RequestParam(defaultValue="1") int page) {
+        return series.history(tenant,id,bindingId,page);
+    }
     @PostMapping(value="/{id}/bindings/{bindingId}/automation",consumes="application/json")
     Map<String,Boolean> automate(@PathVariable String tenant,@PathVariable String id,@PathVariable String bindingId,
                                  @RequestBody TeamSeriesAutomation.Edit body) {

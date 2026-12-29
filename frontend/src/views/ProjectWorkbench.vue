@@ -16,6 +16,7 @@ import ProjectLibrary from '../components/ProjectLibrary.vue'
 import LibraryEntryView from '../components/LibraryEntryView.vue'
 import { readableName, type CatalogEntry } from '../domain/resourceCatalog'
 import AssistantPanel from '../components/AssistantPanel.vue'
+import DailyDesk from '../components/DailyDesk.vue'
 import PersonalStart from '../components/PersonalStart.vue'
 import { availableMaterials, firstProjectName, materialPrompt, rememberProject, type PersonalStartRequest } from '../domain/personalStart'
 import BrowserLiveView from '../components/BrowserLiveView.vue'
@@ -335,6 +336,19 @@ async function openPersonalDraft() {
   if (assistant.input === fromTeam.value.trim() && !personalIssue.value) draftReview.value = false
 }
 const openingDraft = ref(false), personalIssue = ref('')
+const daily=ref<InstanceType<typeof DailyDesk>>()
+async function dailyProject() {
+  if (disposed || sharedActive.value || sharedRouteLoading.value || props.loading || props.error || openingDraft.value)
+    throw new Error('请先返回个人项目')
+  openingDraft.value=true
+  try {
+    const target=props.project ?? await projectStore.create(firstProjectName)
+    await nextTick()
+    if (disposed || props.project?.id!==target.id || sharedActive.value) throw new Error('项目已切换，请重新核对')
+    projectManagerOpen.value=navigationOpen.value=focusMode.value=false
+    return target
+  } finally { openingDraft.value=false }
+}
 const hasPersonalDraft = computed(() => assistant.sessionProjectId === props.project?.id && !!assistant.input.trim())
 const starterMaterials = computed(() => availableMaterials(props.project?.id ?? '', workspace.value?.resources ?? [], internalFiles.value, true))
 
@@ -1020,7 +1034,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     :close-on-press-escape="!openingDraft" @close="draftReview = false; fromTeam = ''">
     <div class="personal-draft ux-surface">
       <p>仅带入你输入的问题。{{ project ? '在「' + project.name + '」准备草稿' : '将创建个人空间' }}，手动发送后才会执行。可在个人助手中选择 AI 成员或添加资料。</p>
-      <textarea v-model="fromTeam" aria-label="来自团队工作台的问题" rows="5" class="team-input" maxlength="2000" :disabled="openingDraft"/>
+      <textarea v-model="fromTeam" aria-label="来自团队工作台的问题" rows="5" class="team-input" maxlength="12000" :disabled="openingDraft"/>
       <p v-if="hasPersonalDraft && !openingDraft" role="alert">个人助手已有草稿，请先复制问题，再回到草稿中追加。</p>
       <p v-if="personalIssue || error" role="alert">{{ personalIssue || error }}</p>
       <button class="team-btn primary" type="button" :disabled="loading || openingDraft || hasPersonalDraft || !fromTeam.trim() || !!error"
@@ -1096,6 +1110,8 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
+        <DailyDesk v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="daily" :actor="account" :project="project" :current="activeTab?.resource"
+          :materials="starterMaterials" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
         <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
@@ -1120,7 +1136,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
           <template #start>
-            <PersonalStart v-if="!projectManagerOpen" :key="project.id" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
+            <PersonalStart v-if="!projectManagerOpen" :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
               :has-draft="hasPersonalDraft" :materials="starterMaterials" @start="preparePersonal" @refresh="loadWorkspace()"/>
           </template>
         </AgentWorkOverview>
@@ -1195,7 +1211,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="error" role="alert">{{ error }} <button type="button" class="text-button" @click="projectStore.initialize(account)">重试</button></p>
          <PersonalStart v-else-if="!sharedActive && !sharedRouteLoading && (!projectStore.projects.length || firstProject === project?.id)"
-            v-model="firstGoal" first :actor="account" :project-created="!!firstProject" :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
+            v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)" :project-created="!!firstProject" :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
          <p v-else-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
          <div v-else class="project-list">
           <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ item.id === project?.id && !sharedActive ? '当前项目' : '打开项目' }}</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>

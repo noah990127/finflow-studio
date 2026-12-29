@@ -6,16 +6,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import java.time.*;
 import java.util.*;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/teamops/{tenant}/execution")
 @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
 public class TeamFollowThrough {
-    record Check(String id,String title,String owner,Instant due,int progress,boolean absent,
-                 boolean stalled,Integer verified,boolean active) {}
     public record Signal(String id,String title,String owner,String reason,int priority) {}
-    record Signals(List<Signal> items,boolean truncated) {}
     public record Item(String id,String title,String owner,Instant dueAt,String status,int progress,Integer verified,
                        int revisions,boolean late) {}
     public record Trail(String id,String projectId,String goal,Instant dueAt,String objectiveId,String method,
@@ -26,25 +22,6 @@ public class TeamFollowThrough {
     public TeamFollowThrough(TeamDirectory directory,JdbcClient db) {
         this.directory=directory;
         this.db=db;
-    }
-
-    static List<Signal> prioritize(List<Check> rows,ZoneId zone) {
-        record Slot(String owner, LocalDate day) {}
-        var due=rows.stream().collect(Collectors.groupingBy(c->new Slot(c.owner,c.due.atZone(zone).toLocalDate()),Collectors.counting()));
-        var result=new ArrayList<Signal>();
-        var seen=new HashSet<Slot>();
-        for (var r:rows) {
-            var slot=new Slot(r.owner,r.due.atZone(zone).toLocalDate());
-            if (!r.active) result.add(new Signal(r.id,r.title,r.owner,"负责人已停用，需重新指派",0));
-            else if (r.stalled) result.add(new Signal(r.id,r.title,r.owner,"前置阻塞或期限冲突，需协调顺序",1));
-            else if (r.absent) result.add(new Signal(r.id,r.title,r.owner,"负责人忙闲安排冲突，需检查接手人",2));
-            else if (r.verified!=null && r.progress-r.verified>=30)
-                result.add(new Signal(r.id,r.title,r.owner,"自报 "+r.progress+"%，阶段已核验 "+r.verified+"%，请核对依据",3));
-            else if (due.get(slot)>=3 && seen.add(slot))
-                result.add(new Signal(r.id,r.title,r.owner,"同日有 "+due.get(slot)+" 项交付，需核对资源",4));
-        }
-        result.sort(Comparator.comparingInt(Signal::priority));
-        return result;
     }
 
     @GetMapping("/tracking")

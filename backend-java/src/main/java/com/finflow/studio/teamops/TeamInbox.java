@@ -25,7 +25,7 @@ public class TeamInbox {
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
                        String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
-                       TeamDecisions.PersonalPage decisions) {}
+                       TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts) {}
     private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations,
                               long directoryRevision, boolean hasDeputy, boolean hasDecisions, boolean otherRoles) {}
 
@@ -339,6 +339,22 @@ public class TeamInbox {
 
     public Optional<Page> read(String filter, int page, int size, int decisionPage, boolean countsOnly,
                                boolean watch, String since) {
+        return read(filter,page,size,decisionPage,countsOnly,watch,since,"");
+    }
+
+    static String keyword(Object value) {
+        if (!(value instanceof String text) || text.isBlank() || text.length() > 100 ||
+                text.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("请输入 1 到 100 个字符的待办关键词");
+        return text.strip().toLowerCase(Locale.ROOT);
+    }
+
+    public Optional<Page> search(String filter,int page,int size,int decisionPage,String since,String keyword) {
+        return read(filter,page,size,decisionPage,false,false,since,keyword(keyword));
+    }
+
+    private Optional<Page> read(String filter, int page, int size, int decisionPage, boolean countsOnly,
+                                boolean watch, String since, String keyword) {
         if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("每页应为 1 至 100 条，页码从 1 开始");
         Filter selected;
         try { selected = Filter.valueOf(blank(filter)); }
@@ -355,12 +371,15 @@ public class TeamInbox {
         boolean ownerOnly = !extra && !deputy;
         var revision = watch && ownerOnly && !runs && !decisionsPossible
                 ? personalRevision(actor,memberships,now,tenants) : revision(actor,memberships,now);
+        if (!keyword.isEmpty())
+            revision = digest(new StringBuilder(revision).append('/').append(selected).append('/').append(page)
+                    .append('/').append(size).append('/').append(decisionPage).append('/').append(keyword));
         if (revision.equals(since)) return Optional.empty();
         var counts = new LinkedHashMap<String,Long>();
         for (var f : Filter.values()) counts.put(f.name(), 0L);
-        var pending = decisionsPossible ? decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage)
-                : new TeamDecisions.PersonalPage(0,List.of());
-        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending));
+        var pending = decisionsPossible ? decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage, keyword)
+                : new TeamDecisions.PersonalPage(0,List.of(),0);
+        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending,null));
 
         var args = new HashMap<String,Object>();
         args.put("actor", actor);
@@ -372,6 +391,19 @@ public class TeamInbox {
         var limit = today.plusDays(1L + policy.dueDays()).atStartOfDay(policy.zone());
         args.put("dueLimit", Timestamp.from(limit.toInstant()));
         var where = responsibilities(memberships,args,extra,deputy,runs);
+        // Resolve the whole authorized queue before matching, including linked WeTask
+        // ids hidden from the separate WeTask feed. The outer badge stays unfiltered.
+        var allCounts = keyword.isEmpty() ? null : new LinkedHashMap<String,Long>();
+        if (allCounts != null) {
+            totals(where,args,allCounts);
+            args.put("term",keyword);
+            where += """
+                    and (position(:term in lower(t.title))>0 or position(:term in lower(o.name))>0
+                      or position(:term in lower(p.name))>0 or position(:term in lower(u.name))>0
+                      or exists(select 1 from team_connector_link l where l.tenant_id=t.tenant_id and l.task_id=t.id
+                              and (position(:term in lower(l.external_id))>0 or position(:term in lower(l.project_key))>0)))
+                    """;
+        }
         args.put("size",size);
         args.put("offset",(page - 1L) * size);
         // One indexed pass returns the most common page and every badge. The window sees
@@ -384,15 +416,19 @@ public class TeamInbox {
                 }
                 return item(rs);
             });
-            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending));
+            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending,allCounts));
         }
+        totals(where,args,counts);
+        long total = counts.get(selected.name());
+        List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
+                db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
+        return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts));
+    }
+
+    private void totals(String where,Map<String,Object> args,Map<String,Long> counts) {
         db.query("select " + TOTALS + " " + where, args, rs -> {
             int i = 1;
             for (var f : Filter.values()) counts.put(f.name(), rs.getLong(i++));
         });
-        long total = counts.get(selected.name());
-        List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
-                db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
-        return Optional.of(new Page(rows,total,counts,now,revision,pending));
     }
 }

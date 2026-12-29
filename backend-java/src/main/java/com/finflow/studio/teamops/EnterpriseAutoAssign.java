@@ -43,7 +43,7 @@ public class EnterpriseAutoAssign {
     // A later correction can refer to an earlier instruction without naming the original assignee.
     // Keep the meeting in review when the target of a withdrawal cannot be determined safely.
     private static final Pattern CORRECTION = Pattern.compile(
-            "撤回|收回刚|作废|作罢|算了|取消|刚才.{0,15}(?:错|变更)|先不做|先放一放|换人|换成|改由|改请|改让|改为|改成|另行安排|不要再|不用(?:了|再|跟进|做)|先别|别跟进|不[再用]负责|不跟进|不做了|说错了");
+            "撤回|收回刚|收回这|先暂停|这件事暂停|这个任务暂停|这项暂停|暂不执行|暂不安排|作废|作罢|算了|取消|刚才.{0,15}(?:错|变更)|先不做|先放一放|换人|换成|改由|改请|改让|改为|改成|另行安排|不要再|不用(?:了|再|跟进|做)|先别|别跟进|不[再用]负责|不跟进|不做了|说错了");
     private static final Pattern AMBIGUOUS_TIME = Pattern.compile(
             "(?:本|这|下|上)周|周[一二三四五六日天末内]|礼拜|星期|月|季度|年底|今[天日早晚上]|明[天日早晚]|昨天|后天|日内|天内|下班|[半一两二三四五六七八九十0-9][点时天日周]|上午|下午|中午|晚上|截止|期限|[0-9]{1,2}[-/:：][0-9]");
     // A second action may be directed at a name outside this team or at an ambiguous nickname.
@@ -226,6 +226,10 @@ public class EnterpriseAutoAssign {
             if (item == null || unavailable.contains(item.owner()) || meeting.matches.containsKey(segment.id())
                     || !attendees.contains(item.owner()) || item.owner().equals(meeting.host)
                     || !PRIORITIES.contains(item.priority()) || !explicit(segment.text(),item.owner(),people,guest)) continue;
+            // Verified voices can quote instructions from a report. A speaker tag can
+            // absorb the colon, so also check the previous nonblank source line.
+            if (RELAY.matcher(raw[line-1]).find() || i>0 &&
+                    RELAY.matcher(raw[lines.get(i-1)-1]).find()) continue;
             if (guest && (REPORTED.matcher(segment.text()).find()
                     || (i>0 && REPORTED.matcher(parsed.segments().get(i-1).text()).find()))) continue;
             if (guest && (verifiedSpeaker.equals(item.owner()) || !grants.mapped(tenant,item.owner()))) continue;

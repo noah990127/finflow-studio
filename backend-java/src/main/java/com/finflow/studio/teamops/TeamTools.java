@@ -65,6 +65,18 @@ public class TeamTools {
     );
 
     public Map<String,Object> invoke(String tenant, String name, Map<String,Object> args, String key) {
+        return invoke(tenant,name,args,key,false);
+    }
+
+    Object knowledge(String tenant,Map<String,Object> args) {
+        return invoke(tenant,"playbook.search",args,"",true).get("data");
+    }
+
+    void verifyKnowledge(TeamDirectory.Scope scope,String project,List<TeamAgent.Evidence> evidence) {
+        playbooks.verifyKnowledge(scope,project,evidence);
+    }
+
+    private Map<String,Object> invoke(String tenant,String name,Map<String,Object> args,String key,boolean agent) {
         if (clean(tenant).isEmpty()) throw new AccessDeniedException("请先选择组织");
         directory.scope(tenant);
         Tool tool = TOOLS.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow(TeamDirectory::denied);
@@ -85,7 +97,7 @@ public class TeamTools {
                             (String) args.getOrDefault("id",""),project,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));
                     case "project.list_mine" -> analysis.brief(tenant,"我有哪些项目",unit,project,"",true);
                     case "project.get_objective_risks" -> objectives.risks(tenant);
-                    case "playbook.search" -> playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
+                    case "playbook.search" -> agent ? playbooks.knowledge(tenant,project,q) : playbooks.list(tenant,project,"LIBRARY",q,(int) args.getOrDefault("page",1)).getBody();
                     case "task.get" -> tasks.detail(tenant,(String) args.get("id"));
                     case "task.search" -> tasks.list(tenant,unit,project,owner,(String) args.getOrDefault("filter","ALL"),
                             q,mine,(int) args.getOrDefault("page",1),(int) args.getOrDefault("size",20));

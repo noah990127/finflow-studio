@@ -45,7 +45,7 @@ public class TeamPlaybooks {
               and t.version=b.task_version and t.project_id=b.project_id and t.status='ACCEPTED'
             where b.tenant_id=:tenant
             """;
-    private static final Pattern PRIVATE = Pattern.compile(
+    static final Pattern PRIVATE = Pattern.compile(
             "(?i)https?://|www[.]|[\\w.+-]+@[\\w.-]+[.]\\w+|(?<!\\d)1[3-9]\\d{9}(?!\\d)|"
             + "(?:密码|口令|密钥|令牌|password|secret|api[_-]?key|token|cookie|authorization)\\s*[:=：]|"
             + "Bearer\\s+\\S+|-----BEGIN .{0,20}PRIVATE KEY-----|机密|禁止分享");
@@ -131,6 +131,77 @@ public class TeamPlaybooks {
         var items = db.sql("select * from team_playbook where tenant_id=:tenant and id in (:ids) order by created_at desc,id")
                 .param("tenant",tenant).param("ids",pageItems.stream().map(Match::id).toList()).query(rows(visible,now)).list();
         return privateResponse(new Page(items,matches.size()>PAGE,outcomes(scope,items)));
+    }
+
+    // Narrow agent projection. Never query personal drafts, review notes, files or source task text.
+    record Reference(String kind,String id,String projectId,String project,String title,int version,String excerpt) {}
+    record Knowledge(List<Reference> items,boolean more) {}
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Knowledge knowledge(String tenant,String project,String keyword) {
+        var scope=directory.scope(tenant);
+        if (!project.isEmpty() && !scope.inProject(project)) throw denied();
+        if (scope.visibleProjects().isEmpty()) return new Knowledge(List.of(),false);
+        var args=new HashMap<String,Object>();
+        args.put("tenant",tenant);
+        args.put("ids",project.isEmpty()?scope.visibleProjects():Set.of(project));
+        args.put("now",Timestamp.from(Instant.now()));
+        String term=text(keyword,120,"关键词").toLowerCase(Locale.ROOT);
+        args.put("term",term);
+        var flows=db.sql("""
+                select b.id,b.project_id,p.name,b.title,b.version,b.instructions
+                from team_flow_edition b join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
+                where b.tenant_id=:tenant and b.project_id in (:ids) and b.state='PUBLISHED'
+                  and position(:term in lower(b.title || ' ' || b.instructions))>0
+                order by case when position(:term in lower(b.title))>0 then 0 else 1 end,
+                         b.reviewed_at desc,b.id limit 4
+                """).params(args).query((r,i)->new Reference("standard",r.getString(1),r.getString(2),r.getString(3),
+                        r.getString(4),r.getInt(5),r.getString(6))).list();
+        var methods=db.sql("""
+                select b.id,b.project_id,(select p.name from team_project p
+                    where p.tenant_id=b.tenant_id and p.id=b.project_id),b.title,b.version,
+                    b.scenario,b.steps,b.checks,b.pitfalls
+                """+FROM+"""
+                 and b.project_id in (:ids) and b.state='PUBLISHED' and b.expires_at>:now
+                 and position(:term in lower(b.title || ' ' || b.scenario || ' ' || b.steps || ' ' || b.checks || ' ' || b.pitfalls))>0
+                order by case when position(:term in lower(b.title))>0 then 0 else 1 end,
+                         b.reviewed_at desc,b.id limit 4
+                """).params(args).query((r,i)->new Reference("method",r.getString(1),r.getString(2),r.getString(3),
+                        r.getString(4),r.getInt(5),"适用 "+r.getString(6)+" 步骤 "+r.getString(7)
+                        +" 核对 "+r.getString(8)+" 风险 "+r.getString(9))).list();
+        var result=new ArrayList<Reference>();
+        for (var group:List.of(flows,methods)) for (var item:group.stream().limit(3).toList()) {
+            String excerpt=item.excerpt();
+            if (excerpt.length()>450) {
+                int hit=term.isEmpty()?-1:excerpt.toLowerCase(Locale.ROOT).indexOf(term);
+                int start=Math.max(0,Math.min(hit-120,excerpt.length()-450));
+                excerpt=(start>0?"…":"")+excerpt.substring(start,start+450)+(start+450<excerpt.length()?"…":"");
+            }
+            result.add(new Reference(item.kind(),item.id(),item.projectId(),item.project(),item.title(),item.version(),excerpt));
+        }
+        return new Knowledge(result,flows.size()>3 || methods.size()>3);
+    }
+
+    // Recheck immutable references before sending a callback or releasing a completed answer.
+    void verifyKnowledge(Scope scope,String project,List<TeamAgent.Evidence> evidence) {
+        var flows=new HashSet<String>();
+        var methods=new HashSet<String>();
+        for (var section:evidence) for (var ref:section.sources()) {
+            if ("standard".equals(ref.kind())) flows.add(ref.id());
+            if ("method".equals(ref.kind())) methods.add(ref.id());
+        }
+        if (flows.isEmpty() && methods.isEmpty()) return;
+        var projects=project.isEmpty()?scope.visibleProjects():Set.of(project);
+        if (projects.isEmpty() || !scope.visibleProjects().containsAll(projects)) throw denied();
+        if (!flows.isEmpty() && db.sql("""
+                select count(*) from team_flow_edition where tenant_id=:tenant and project_id in (:projects)
+                  and id in (:ids) and state='PUBLISHED'
+                """).param("tenant",scope.tenant()).param("projects",projects).param("ids",flows).query(Long.class).single()!=flows.size())
+            throw denied();
+        if (!methods.isEmpty() && db.sql("select count(*) "+FROM+"""
+                 and b.project_id in (:projects) and b.id in (:ids) and b.state='PUBLISHED' and b.expires_at>current_timestamp
+                """).param("tenant",scope.tenant()).param("projects",projects).param("ids",methods).query(Long.class).single()!=methods.size())
+            throw denied();
     }
 
     // Aggregate only the current page of managed editions. CONFIRM excludes drafts (even

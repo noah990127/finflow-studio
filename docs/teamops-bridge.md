@@ -2,7 +2,7 @@
 
 企业适配器保存在 Studio 工作树之外。把 `scripts/teamops_bridge/` 打成独立 wheel，安装到该适配器自己的 Python 环境中。常规接入和群配对仅依赖 Python 3.11+ 标准库。可选的聊天片段转交还需 `cryptography`。Java 端先按[企业接入说明](teamops-enterprise.md)配置租户、授权、员工和项目映射，并为内网 Agent 开通工作台的 HTTPS 地址。
 
-对话中的跨系统查询和操作使用 1.8.0 新增的 `Adapter.agent_once`。参阅[内网适配与验证任务](teamops-agent-connections.md)。已有个人待办、项目读取、设备协议继续可用。
+对话中的跨系统查询和操作使用 1.8.0 新增的 `Adapter.agent_once`。1.8.1 在写操作回执传输中断或收到 500、502、503、504 时，只补传一次原回执。不会重复执行企业操作。请先升级全部 Java 实例，再切换 SDK。参阅[内网适配与验证任务](teamops-agent-connections.md)。已有个人待办、项目读取、设备协议继续可用。
 
 按任务读取纪要、邮件、工单或网页的接入和验证见 [AI 成员资料查询与成果交付](teamops-crew-tools.md)。
 
@@ -33,7 +33,7 @@ python3 -m venv "$BRIDGE_VENV"
 
 仅复制源码和构建定义，避免旧 build 或 egg-info 文件混入新 wheel。安装后检查 contract，确认 WeTask 的 methods 包含 `check_account_once` 和 `list_projects_once`，不能只核对版本号。Windows 使用虚拟环境下的 `Scripts\python.exe`。需要聊天转交时另外从获批软件源安装 `cryptography`。请勿使用可编辑安装、长期引用源码路径或直接编辑已安装包。内网的 WeTask MCP、Outlook、受信 WeLink 事件服务分别保留自己的程序、依赖、凭证、上游游标与幂等记录。员工电脑的 WeLink CLI 仍按[本地助手协议](teamops-welink-cli-intranet.md)运行，服务端不启动员工 CLI。
 
-`contract` 离线返回本包的 `protocol`、`version`、各服务的 `methods`、事件类型及必选和可选字段、外发任务字段、各服务的 `payloadFields` 和回执状态。该命令不读企业配置或领取任务。当前协议为 `teamops-bridge/v1`，包版本为 `1.8.0`，继续支持 WeTask 专用的 [list_projects_once 本人项目查询](teamops-wetask-projects.md)。升级时先在新环境确认协议、依赖字段与能力，执行 `status` 和真实场景验收。协议不匹配应停止切换。保留旧版 wheel、虚拟环境与配置，切换时停止旧实例并核对在途回执，避免同时运行两个上游同步器。服务端数据库回退仍按[部署说明](teamops-production.md)进行。
+`contract` 离线返回本包的 `protocol`、`version`、各服务的 `methods`、事件类型及必选和可选字段、外发任务字段、各服务的 `payloadFields` 和回执状态。该命令不读企业配置或领取任务。当前协议为 `teamops-bridge/v1`，包版本为 `1.8.1`，继续支持 WeTask 专用的 [list_projects_once 本人项目查询](teamops-wetask-projects.md)。升级时先在新环境确认协议、依赖字段与能力，执行 `status` 和真实场景验收。协议不匹配应停止切换。保留旧版 wheel、虚拟环境与配置，切换时停止旧实例并核对在途回执，避免同时运行两个上游同步器。服务端数据库回退仍按[部署说明](teamops-production.md)进行。
 
 ## 内网程序如何迁移
 
