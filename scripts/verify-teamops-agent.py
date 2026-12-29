@@ -36,6 +36,7 @@ def verify(port, browser, args, passwords):
     allow = button(area, "允许并继续")
     expect(allow).to_be_visible()
     assert posts == []
+    area.get_by_label("记住我的选择").uncheck()
     allow.click()
     expect(area.get_by_role("status")).to_be_visible()
     expect(area.locator("article")).to_have_count(1, timeout=400000)
@@ -96,7 +97,8 @@ def verify(port, browser, args, passwords):
         from http.client import HTTPConnection
         from contextlib import closing
         with closing(HTTPConnection("127.0.0.1", port, timeout=630)) as conn:
-            request = dict(question="请用任务检索工具读取当前未完成的工作，回复工作标题。", history=[], consent=True)
+            request = dict(question="请用任务检索工具读取当前未完成的工作，回复工作标题。", history=[], consent=True,
+                           permissionRevision=posts[-1]["permissionRevision"])
             conn.request("POST", base + "/assistant", json.dumps(request), user.headers)
             res = conn.getresponse()
             assert res.status == 200

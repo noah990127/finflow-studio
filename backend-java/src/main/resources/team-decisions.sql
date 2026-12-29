@@ -86,3 +86,13 @@ create table if not exists team_agent_exchange (
 );
 create index if not exists team_agent_exchange_next on team_agent_exchange(tenant_id,provider,state,created_at);
 create index if not exists team_agent_exchange_expiry on team_agent_exchange(deadline);
+
+-- A revoked row retains its revision so an older tab cannot restore a previous grant.
+create table if not exists team_agent_consent (
+    tenant_id varchar(64) not null, username varchar(64) not null,
+    revision varchar(36) not null, principal_hash varchar(64) not null,
+    remembered boolean not null, grants_json text not null,
+    updated_at timestamp with time zone not null,
+    primary key (tenant_id,username),
+    foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);

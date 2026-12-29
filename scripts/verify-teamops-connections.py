@@ -132,11 +132,30 @@ def verify(server, browser, args, passwords, tenant, tokens):
     prompt = page.get_by_label("查询团队进展", exact=True)
     chat = page.get_by_role("region", name="团队 Agent 对话")
     ask = "结合我的 WeTask 工单、WeLink 会议和邮件，更新采购进度并通知相关人员"
+    path = base + "/assistant/connections/permissions"
+    initial = user.call(path)
+
+    def denied_turn(**kwargs):
+        result = page.request.post(base + "/assistant", headers={"Accept": "application/x-ndjson, application/json"},
+                                   data=dict(question=ask, history=[], consent=True, **kwargs))
+        assert result.status == 403, result.status
+
+    denied_turn()
+    denied_turn(permissionRevision=initial["revision"])
     prompt.fill(ask)
     prompt.press("Enter")
-    button(chat, "允许并继续").click()
+    expect(chat.get_by_label("记住我的选择")).to_be_checked()
+    chat.get_by_label("记住我的选择").uncheck()
+    with page.expect_response(lambda r: r.url.endswith(path) and r.request.method == "POST") as approval:
+        button(chat, "允许并继续").click()
+    once = approval.value.json()["revision"]
     expect(chat.locator(".reply")).to_contain_text("未授权")
-    button(chat, "新对话").click()
+    assert not user.call(path)["remembered"]
+    denied_turn(permissionRevision=once, connections=["wetask"])
+    with page.expect_response(lambda r: r.url.endswith(path + "/release")) as released:
+        button(chat, "新对话").click()
+    assert released.value.ok
+    denied_turn(permissionRevision=once)
     prompt.fill(ask)
     prompt.press("Enter")
     for option in ["WeTask 项目与工单", "Outlook 邮件摘要", "WeLink · 验收电脑"]:
@@ -156,11 +175,11 @@ def verify(server, browser, args, passwords, tenant, tokens):
     cards.nth(0).get_by_role("spinbutton").fill("65")
     button(cards.nth(0), "确认WeTask · 更新进展").click()
     expect(cards.nth(0).get_by_role("status")).to_contain_text("已提交")
-    path = "/api/" + writes[0]
+    confirmation_path = "/api/" + writes[0]
     change = dict(confirmed=True, progress=65, text="已复核")
-    admin.call(path, change, expect=403)
-    user.call(path, dict(change, confirmed=False), expect=403)
-    assert user.call(path, change)["state"] == "QUEUED"
+    admin.call(confirmation_path, change, expect=403)
+    user.call(confirmation_path, dict(change, confirmed=False), expect=403)
+    assert user.call(confirmation_path, change)["state"] == "QUEUED"
     job = todo.call("/actions/claim", {})
     assert job["expectedVersion"] == 1 and job["progress"] == 65 and not todo.call("/actions/claim", {})
     todo.call("/actions/receipt", dict(leaseId=job["leaseId"], outcome="SENT", verifiedEmployeeId="E2",
@@ -194,9 +213,8 @@ def verify(server, browser, args, passwords, tenant, tokens):
     button(chat, "新对话").click()
     prompt.fill("帮我联动两个系统，先发邮件，成功后再通知 WeLink 群")
     prompt.press("Enter")
-    for option in ["Outlook 邮件摘要", "WeLink · 验收电脑"]:
-        chat.get_by_label(option, exact=True).check()
-    button(chat, "允许并继续").click()
+    saved = user.call(path)
+    assert saved["remembered"] and len(saved["active"]) == 3 and not admin.call(path)["remembered"]
     expect(cards).to_have_count(1)
     cards.get_by_label("收件邮箱").fill("qa@example.org")
     button(cards, "确认发送邮件").click()
@@ -215,9 +233,7 @@ def verify(server, browser, args, passwords, tenant, tokens):
     start = page.locator(".project-manager-panel")
     start.get_by_label("个人工作目标", exact=True).fill("在 WeTask 的审计项目里新建工单，跟进采购")
     button(start, "交给工作台 Agent").click()
-    chat.get_by_label("WeTask 项目与工单", exact=True).check()
-    button(chat, "允许并继续").click()
-    expect(cards).to_have_count(1)
+    expect(cards).to_have_count(1, timeout=20000)
     expect(cards).to_contain_text("审计项目")
     assert not remote.call("/claim", {})
     button(cards, "确认新建 WeTask 工单").click()
@@ -228,7 +244,51 @@ def verify(server, browser, args, passwords, tenant, tokens):
     remote.call("/receipt", dict(lease=job["lease"], state="SENT", verifiedEmployeeId="E2", externalId="new-001"))
     expect(cards).to_contain_text("成功回执")
     assert not user.call("/api/projects") and not errors
-    print("PASS personal first-login delegated project lookup and WeTask creation, no private project required")
+    print("PASS personal and team reuse across new conversations, delegated project lookup and WeTask creation")
+    other = page.context.new_page()
+    other.on("pageerror", lambda error: errors.append(str(error)))
+    other.goto("/#/team?tenant=" + tenant)
+    other_prompt = other.get_by_label("查询团队进展", exact=True)
+    other_prompt.fill("帮我联动两个系统，先发邮件，成功后再通知 WeLink 群")
+    other_prompt.press("Enter")
+    old_chat = other.get_by_role("region", name="团队 Agent 对话")
+    expect(old_chat.locator(".external")).to_have_count(1, timeout=15000)
+    page.bring_to_front()
+    page.set_viewport_size(dict(width=360, height=840))
+    button(chat, "管理授权").click()
+    web["fits"](page)
+    expect(chat.get_by_label("Outlook 邮件摘要", exact=True)).to_be_checked()
+    chat.get_by_label("Outlook 邮件摘要", exact=True).uncheck()
+    button(chat, "保存授权").click()
+    expect(chat).to_contain_text("授权已保存")
+    expect(cards).to_have_count(0)
+    expect(old_chat).to_contain_text("授权已在其他位置更改")
+    expect(old_chat.locator(".external")).to_have_count(0)
+    assert not mail.call("/claim", {})
+    other.close()
+    limited = user.call(path)
+    assert "outlook" not in limited["active"] and len(limited["active"]) == 2
+    page.set_viewport_size(dict(width=1280, height=840))
+    page.goto("/#/team?tenant=" + tenant)
+    page.reload()
+    button(page, "桌面助手").first.click()
+    drawer = page.get_by_role("dialog", name="桌面助手")
+    button(drawer, "管理 Agent 授权").click()
+    expect(drawer.get_by_label("Outlook 邮件摘要", exact=True)).not_to_be_checked()
+    expect(drawer.get_by_label("WeTask 项目与工单", exact=True)).to_be_checked()
+    button(drawer, "撤销全部授权").click()
+    expect(drawer).to_contain_text("已撤销全部")
+    revoked = user.call(path)
+    assert not revoked["remembered"] and not revoked["active"]
+    user.call(path, dict(confirmed=True, revision=saved["revision"], mode="REMEMBER",
+                         selected=saved["active"], catalog=saved["catalog"]), expect=403)
+    page.reload()
+    prompt.fill(ask)
+    prompt.press("Enter")
+    expect(button(chat, "允许并继续")).to_be_visible()
+    expect(chat.get_by_label("WeTask 项目与工单", exact=True)).not_to_be_checked()
+    assert not errors, errors
+    print("PASS per-connection removal, mobile management, cross-tab invalidation, reload, revocation outside chat and stale-tab rejection")
 
 
 def main():

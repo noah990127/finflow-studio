@@ -53,11 +53,129 @@ class AgentConnectionsTest extends TeamDatabaseTest {
     }
     @AfterEach void close() {
         login.close();
+        db.update("delete from team_agent_consent where tenant_id=?",ORG);
+        db.update("delete from team_agent_policy where tenant_id=?",ORG);
         db.update("delete from team_agent_exchange where tenant_id=?",ORG);
     }
 
     TeamAgent.Turn turn(String... choices) {
         return agent.new Turn(ORG,new TeamAgent.Request("核对采购",List.of(),"","","",true,true,null,List.of(choices)));
+    }
+
+    AgentPermissions.View save(AgentPermissions.View old,String mode,String... selected) {
+        return connections.change(ORG,new AgentPermissions.Change(true,old.revision(),mode,List.of(selected),old.catalog()));
+    }
+
+    @Test void savedScopeIsACeilingAndRevokeInvalidatesTurnsAndCardsEvenAfterRegrant() {
+        var first=connections.permissions(ORG);
+        assertThat(first.remembered()).isFalse();
+        var before=turn();
+        var saved=save(first,"REMEMBER","outlook");
+        assertThat(saved.remembered()).isTrue();
+        assertThat(connections.permissions(ORG).active()).containsExactly("outlook");
+        assertThatThrownBy(()->before.answer("旧的模型结果")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->save(first,"REMEMBER","wetask")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->turn("wetask")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->connections.scope(ORG,List.of("wetask"),saved.revision())).isInstanceOf(AccessDeniedException.class);
+        var scope=connections.scope(ORG,saved.active(),saved.revision());
+        var proposal=connections.invoke(ORG,new AgentConnections.State(scope,List.of(),List.of(),""),
+                "workspace.prepare",Map.of("action","SEND_MAIL","subject","核对","text","请核对"));
+        var card=connections.publish(ORG,proposal.state()).getFirst();
+        var ongoing=agent.new Turn(ORG,new TeamAgent.Request("查邮件",List.of(),"","","",true,true,null,
+                saved.active(),null,saved.revision()));
+        String run="team-"+uuid(), token=uuid();
+        ongoing.register(run,token);
+        exchange.enqueue(ORG,"host","outlook","SEARCH",new AgentExchange.Payload("采购",null,null,0,null,null,null,null));
+        var revoked=save(saved,"REVOKE");
+        assertThat(revoked.remembered()).isFalse();
+        assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+        assertThatThrownBy(()->agent.call(run,token,Map.of("tool","workspace.search","arguments",
+                Map.of("source","MAIL","input","采购")))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->ongoing.answer("旧回答")).isInstanceOf(AccessDeniedException.class);
+        var restored=save(revoked,"REMEMBER","outlook");
+        assertThat(restored.revision()).isNotEqualTo(saved.revision());
+        assertThatThrownBy(()->connections.confirm(ORG,card.id(),
+                new AgentConnections.Approval(true,"qa@example.org","核对","正文",null))).isInstanceOf(AccessDeniedException.class);
+        assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+    }
+
+    @Test void rememberModelOnlyAndResetOnMembershipChange() {
+        var first=connections.permissions(ORG);
+        assertThatThrownBy(()->connections.change(ORG,new AgentPermissions.Change(false,first.revision(),"REMEMBER",
+                List.of("wetask"),first.catalog()))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->save(first,"REMEMBER","device/stale/1")).isInstanceOf(AccessDeniedException.class);
+        var saved=save(first,"REMEMBER");
+        assertThat(saved.remembered()).isTrue();
+        assertThat(saved.active()).isEmpty();
+        assertThatThrownBy(()->connections.scope(ORG,List.of("notes"),saved.revision())).isInstanceOf(AccessDeniedException.class);
+        var scope=connections.scope(ORG,List.of(),saved.revision());
+        connections.verify(ORG,scope);
+        db.update("update team_member set version=version+1 where tenant_id=?",ORG);
+        assertThat(connections.permissions(ORG).remembered()).isFalse();
+        assertThatThrownBy(()->connections.verify(ORG,scope)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void policyChangesCannotExpandSavedSourcesAndOfflineGrantsCanBeRemoved() {
+        db.update("""
+                insert into team_agent_policy(tenant_id,agent,enabled,daily_limit,version)
+                values(?,'project.list_mine',false,10,1)
+                """,ORG);
+        var saved=save(connections.permissions(ORG),"REMEMBER","wetask","notes");
+        assertThat(saved.active()).containsExactly("wetask","notes");
+        db.update("update team_agent_policy set enabled=true where tenant_id=?",ORG);
+        var expanded=connections.permissions(ORG);
+        assertThat(expanded.active()).containsExactly("notes");
+        assertThat(expanded.changed()).containsExactly("wetask");
+        assertThatThrownBy(()->connections.scope(ORG,saved.active(),saved.revision())).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->save(saved,"REMEMBER","wetask")).isInstanceOf(AccessDeniedException.class);
+        db.update("update team_agent_policy set agent='assistant.connections',enabled=false where tenant_id=?",ORG);
+        var paused=connections.permissions(ORG);
+        assertThat(paused.active()).isEmpty();
+        assertThat(paused.inactive()).containsExactly("wetask","notes");
+        save(paused,"REMEMBER","notes");
+        db.update("update team_agent_policy set enabled=true where tenant_id=?",ORG);
+        assertThat(connections.permissions(ORG).active()).containsExactly("notes");
+        assertThat(connections.permissions(ORG).changed()).isEmpty();
+    }
+
+    @Test void lookupAloneDoesNotAuthorizeAChatAndTemporarySelectionsAreBoundToOneTurnSeries() {
+        var first=connections.permissions(ORG);
+        assertThatThrownBy(()->connections.requireChatConsent(ORG,null)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->connections.requireChatConsent(ORG,first.revision())).isInstanceOf(AccessDeniedException.class);
+        var once=save(first,"ONCE","outlook");
+        assertThat(once.remembered()).isFalse();
+        assertThat(connections.permissions(ORG)).isEqualTo(first);
+        connections.requireChatConsent(ORG,once.revision());
+        var scope=connections.scope(ORG,once.active(),once.revision());
+        assertThat(scope.sources()).containsExactly("MAIL");
+        assertThatThrownBy(()->connections.scope(ORG,List.of("notes"),once.revision())).isInstanceOf(AccessDeniedException.class);
+        var other=save(first,"ONCE","notes");
+        connections.release(ORG,Map.of("revision",once.revision()));
+        assertThatThrownBy(()->connections.verify(ORG,scope)).isInstanceOf(AccessDeniedException.class);
+        connections.requireChatConsent(ORG,other.revision());
+        var expired=save(first,"ONCE");
+        db.update("update team_agent_context set expires_at=current_timestamp where run_id=?",expired.revision());
+        assertThatThrownBy(()->connections.requireChatConsent(ORG,expired.revision())).isInstanceOf(AccessDeniedException.class);
+        var revoke=save(first,"REVOKE");
+        assertThatThrownBy(()->connections.requireChatConsent(ORG,other.revision())).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->connections.requireChatConsent(ORG,revoke.revision())).isInstanceOf(AccessDeniedException.class);
+        var saved=save(revoke,"REMEMBER","notes");
+        connections.requireChatConsent(ORG,saved.revision());
+        assertThatThrownBy(()->save(saved,"ONCE","outlook")).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void simultaneousEditsCanOnlySaveOnce() throws Exception {
+        var initial=connections.permissions(ORG);
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            Callable<Boolean> act=()->{
+                try (var ignored=ActorContext.bind("host")) {
+                    save(initial,"REMEMBER","notes");
+                    return true;
+                } catch (AccessDeniedException stale) { return false; }
+            };
+            var results=pool.invokeAll(List.of(act,act));
+            assertThat(List.of(results.get(0).get(),results.get(1).get())).containsExactlyInAnyOrder(true,false);
+        }
     }
 
     @Test void explicitGrantAndScopedGatewayAreRequired() {

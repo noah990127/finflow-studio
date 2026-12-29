@@ -24,8 +24,8 @@ public class AgentConnections {
     static final String READ="workspace.search", PROPOSE="workspace.prepare";
     static final Set<String> TOOLS=Set.of(READ,PROPOSE);
     record Option(String id,String label,List<String> sources) {}
-    record Scope(List<String> selected,List<String> sources,String identity) {
-        static final Scope NONE=new Scope(List.of(),List.of(),"");
+    record Scope(List<String> selected,List<String> sources,String identity,String revision) {
+        static final Scope NONE=new Scope(List.of(),List.of(),"",null);
         String device() { return selected.stream().filter(x->x.startsWith("device/")).findFirst().orElseThrow(TeamDirectory::denied).split("/")[1]; }
     }
     record Ref(String source,String project,String key,long version,String label,List<String> actions) {}
@@ -43,6 +43,7 @@ public class AgentConnections {
     record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String target,
                     String subject,String text,@JsonDeserialize(using=EnterpriseAgenda.HostLine.class) Integer progress) {}
     record Status(String state) {}
+    private final AgentPermissions permissions;
     private final WeTaskInbox inbox;
     private final WeTaskProjects projects;
     private final WeTaskPersonalActions personal;
@@ -59,7 +60,8 @@ public class AgentConnections {
 
     AgentConnections(WeTaskInbox inbox,WeTaskProjects projects,WeTaskPersonalActions personal,TeamMeetings meetings,
                      TeamDeviceQueue queue,TeamDevices devices,TeamGovernance governance,TeamDirectory directory,
-                     EnterprisePolicy policy,AgentExchange exchange,JdbcTemplate db,ObjectMapper json,AgentDesktopNotes desktopNotes) {
+                     EnterprisePolicy policy,AgentExchange exchange,JdbcTemplate db,ObjectMapper json,AgentDesktopNotes desktopNotes,AgentPermissions permissions) {
+        this.permissions=permissions;
         this.desktopNotes=desktopNotes;
         this.inbox=inbox; this.projects=projects; this.personal=personal; this.meetings=meetings;
         this.queue=queue; this.devices=devices; this.governance=governance; this.directory=directory;
@@ -100,14 +102,59 @@ public class AgentConnections {
         catch (AccessDeniedException missing) { return false; }
     }
 
+    private AgentPermissions.Current current(String tenant) {
+        return permissions.current(tenant,identity(tenant,ActorContext.current(),List.of()));
+    }
+
+    private List<AgentPermissions.Grant> grants(String tenant,AgentPermissions.Current current,List<Option> options) {
+        return options.stream().map(o->new AgentPermissions.Grant(o.id(),o.sources(),
+                connectorIdentity(tenant,ActorContext.current(),current.principal(),List.of(o.id())))).toList();
+    }
+
+    @GetMapping("/permissions")
+    public AgentPermissions.View permissions(@PathVariable String tenant) {
+        var current=current(tenant);
+        var options=options(tenant);
+        return permissions.view(current,options,grants(tenant,current,options));
+    }
+
+    @PostMapping(value="/permissions",consumes="application/json")
+    @Transactional
+    public AgentPermissions.View change(@PathVariable String tenant,@RequestBody AgentPermissions.Change change) {
+        permissions.lock(tenant);
+        var current=current(tenant);
+        if (!"REVOKE".equals(change.mode())) governance.requireEnabled(tenant,TeamGovernance.CHAT);
+        var options=options(tenant);
+        var live=grants(tenant,current,options);
+        return permissions.view(permissions.change(tenant,change,current,live),options,live);
+    }
+
+    @PostMapping(value="/permissions/release",consumes="application/json")
+    @Transactional
+    public Status release(@PathVariable String tenant,@RequestBody Map<String,String> body) {
+        permissions.lock(tenant);
+        permissions.release(tenant,body.get("revision"));
+        return new Status("RELEASED");
+    }
+
+    void requireChatConsent(String tenant,String revision) {
+        if (revision==null || !permissions.resolve(tenant,current(tenant),revision).remembered()) throw denied();
+    }
+
     Scope scope(String tenant,List<String> selected) {
-        if (selected==null || selected.isEmpty()) return Scope.NONE;
+        return scope(tenant,selected,null);
+    }
+
+    Scope scope(String tenant,List<String> selected,String revision) {
+        var current=permissions.resolve(tenant,current(tenant),revision);
+        if (selected==null || selected.isEmpty())
+            return new Scope(List.of(),List.of(),current.principal(),current.revision());
         if (selected.size()>4 || selected.stream().anyMatch(Objects::isNull) ||
                 selected.stream().filter(s->s.startsWith("device/")).count()>1) throw denied();
         var options=options(tenant).stream().filter(o->selected.contains(o.id())).toList();
-        if (options.size()!=selected.size()) throw denied();
+        if (options.size()!=selected.size() || !grants(tenant,current,options).stream().allMatch(current::permits)) throw denied();
         return new Scope(selected,options.stream().flatMap(o->o.sources().stream()).sorted().toList(),
-                identity(tenant,ActorContext.current(),selected));
+                connectorIdentity(tenant,ActorContext.current(),current.principal(),selected),current.revision());
     }
 
     private String identity(String tenant,String actor,List<String> selected) {
@@ -116,13 +163,29 @@ public class AgentConnections {
                  where m.tenant_id=? and m.username=? and m.enabled=true and u.enabled=true
                 """,(r,n)->hash(tenant+"\n"+actor+"\n"+r.getLong(1)+"\n"+r.getLong(2)),tenant,actor)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
+        return connectorIdentity(tenant,actor,identity,selected);
+    }
+
+    private String connectorIdentity(String tenant,String actor,String identity,List<String> selected) {
         if (selected.contains("wetask") || selected.contains("outlook"))
             identity=hash(identity+"\n"+policy.employeeId(tenant,actor));
         return identity;
     }
 
+    void verifyRevision(String tenant,Scope grant) {
+        permissions.resolve(tenant,current(tenant),grant.revision());
+    }
+
+    private <T> T dispatch(String tenant,Scope grant,Supplier<T> submit) {
+        return permissions.dispatch(tenant,()->{
+            verifyRevision(tenant,grant);
+            return submit.get();
+        });
+    }
+
     void verify(String tenant,Scope grant) {
-        if (!grant.selected().isEmpty() && !grant.equals(scope(tenant,grant.selected()))) throw denied();
+        if (grant.selected().isEmpty()) verifyRevision(tenant,grant);
+        else if (!grant.equals(scope(tenant,grant.selected(),grant.revision()))) throw denied();
     }
 
     private static Map<String,Object> tool(String name,String hint,Map<String,Object> properties,String required) {
@@ -254,7 +317,7 @@ public class AgentConnections {
                 for (var m:meetings.confirmedForCrew(tenant,query,true)) lines.add(excerpt(tenant,m.text()));
             }
             case "TODOS" -> {
-                var page=waitFor(()->inbox.inbox(Map.of("tenantId",tenant,"size",8)),
+                var page=waitFor(()->dispatch(tenant,grant,()->inbox.inbox(Map.of("tenantId",tenant,"size",8))),
                         r->!r.sources().isEmpty() && "CHECKING".equals(r.sources().getFirst().state()));
                 if (page.sources().size()!=1 || !"READY".equals(page.sources().getFirst().state())) return unavailable;
                 scope+=" · 未关联待办共 "+page.total()+" 项，当前最多列八项";
@@ -268,7 +331,7 @@ public class AgentConnections {
                 }
             }
             case "PROJECTS" -> {
-                var start=projects.begin(tenant,Map.of());
+                var start=dispatch(tenant,grant,()->projects.begin(tenant,Map.of()));
                 if (start.id().isEmpty()) return unavailable;
                 var result=waitFor(()->projects.read(tenant,start.id()),r->"CHECKING".equals(r.state()));
                 if (!Set.of("READY","PARTIAL").contains(result.state())) return unavailable;
@@ -280,15 +343,15 @@ public class AgentConnections {
                 }
             }
             case "DESKTOP_NOTES" -> {
-                String id=desktopNotes.request(tenant,grant.device(),query);
+                String id=dispatch(tenant,grant,()->desktopNotes.request(tenant,grant.device(),query));
                 var result=waitFor(()->desktopNotes.answer(tenant,grant.device(),id),r->Set.of("QUEUED","LEASED").contains(r.state()));
                 if (!"READY".equals(result.state())) return unavailable;
                 lines.add(excerpt(tenant,result.excerpt()));
             }
             case "WELINK" -> {
                 try { LocalDate.parse(query); } catch (DateTimeException e) { return "请提供 YYYY-MM-DD 日期。"; }
-                String job=queue.submit(tenant,grant.device(),new TeamDeviceQueue.Command(uuid(),true,"LIST",query,
-                        null,null,null,null,false,false,null,null,null));
+                String job=dispatch(tenant,grant,()->queue.submit(tenant,grant.device(),new TeamDeviceQueue.Command(uuid(),true,"LIST",query,
+                        null,null,null,null,false,false,null,null,null)));
                 var result=waitFor(()->queue.listing(tenant,grant.device(),job),r->Set.of("QUEUED","RUNNING").contains(r.state()));
                 if (!"SUCCEEDED".equals(result.state())) return unavailable;
                 scope+=" · "+query+" 共 "+result.items().size()+" 场，最多十六场";
@@ -299,7 +362,8 @@ public class AgentConnections {
                 if (query.isBlank() || query.matches("(?i)全部|所有|全部邮件|所有邮件|all|[?*%]+")) return "请提供具体主题关键词。";
                 String provider=source.equals("MAIL")?"outlook":"wetask";
                 String actor=ActorContext.current();
-                var id=exchange.enqueue(tenant,actor,provider,"SEARCH",new AgentExchange.Payload(query,null,null,0,null,null,null,null));
+                var id=dispatch(tenant,grant,()->exchange.enqueue(tenant,actor,provider,"SEARCH",
+                        new AgentExchange.Payload(query,null,null,0,null,null,null,null)));
                 var result=waitFor(()->exchange.result(tenant,actor,provider,id),r->Set.of("QUEUED","LEASED").contains(r.state()));
                 if (!"READY".equals(result.state())) return unavailable;
                 scope+=" · 最多八条匹配摘要";
@@ -355,6 +419,7 @@ public class AgentConnections {
     @Transactional
     public Status confirm(@PathVariable String tenant,@PathVariable String id,@RequestBody Approval c) {
         if (!c.confirmed()) throw denied();
+        permissions.lock(tenant);
         var s=saved(tenant,id,true);
         if (!s.receipt().isEmpty()) return status(tenant,id);
         var p=s.plan();

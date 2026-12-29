@@ -28,7 +28,12 @@ import static com.finflow.studio.teamops.TaskRules.*;
 public class TeamAgent {
     public record Exchange(String question, String answer) {}
     public record Request(String question, List<Exchange> history, String projectId, String unitId, String owner,
-                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent,String continuation,List<String> connections,List<String> receipts) {
+                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent,String continuation,List<String> connections,List<String> receipts,
+                          String permissionRevision) {
+        public Request(String q,List<Exchange> h,String project,String unit,String owner,Boolean mine,boolean consent,
+                       String continuation,List<String> connections,List<String> receipts) {
+            this(q,h,project,unit,owner,mine,consent,continuation,connections,receipts,null);
+        }
         public Request(String q,List<Exchange> h,String project,String unit,String owner,Boolean mine,boolean consent,
                        String continuation,List<String> connections) {
             this(q,h,project,unit,owner,mine,consent,continuation,connections,null);
@@ -113,6 +118,7 @@ public class TeamAgent {
     @PostMapping(consumes="application/json",produces="application/x-ndjson")
     void chat(@PathVariable String tenant, @RequestBody Request request, HttpServletResponse response) throws IOException {
         if (!request.consent()) throw TeamDirectory.denied();
+        connections.requireChatConsent(tenant,request.permissionRevision());
         var session = new Turn(tenant,request);
         response.setHeader("Cache-Control","private, no-store");
         response.setHeader("X-Accel-Buffering","no");
@@ -307,8 +313,8 @@ public class TeamAgent {
                     allowed.removeAll(List.of(Action.PROJECTS,Action.MEETINGS));
             }
             allowed.remove(Action.CONNECTED);
-            if (!callback && r.connections()!=null && !r.connections().isEmpty())
-                external=new AgentConnections.State(connections.scope(tenant,r.connections()),List.of(),List.of(),"");
+            if (!callback)
+                external=new AgentConnections.State(connections.scope(tenant,r.connections(),r.permissionRevision()),List.of(),List.of(),"");
             var paused=governance.paused(tenant);
             allowed.removeIf(action -> paused.contains(action.policy()));
             if (!callback) {
@@ -328,7 +334,8 @@ public class TeamAgent {
                     inputs.add(text(h.answer(),1000,"上文"));
                 }
             }
-            authorize();
+            // A callback is checked by restore() against the original server snapshot.
+            if (!callback) authorize();
         }
 
         private Identity identity() {
@@ -340,6 +347,7 @@ public class TeamAgent {
         }
 
         private void authorize() {
+            connections.verifyRevision(tenant,external.scope());
             if (!identity.equals(identity()) || !scope.equals(directory.scope(tenant))) throw TeamDirectory.denied();
             governance.requireEnabled(tenant,TeamGovernance.CHAT);
             for (var used:called) governance.requireEnabled(tenant,used.action().policy());
@@ -357,9 +365,9 @@ public class TeamAgent {
         // usable gateway token. It grants no access and is swept by the run TTL job.
         private String referenceScope() {
             // A phrase like “我的任务” narrows this turn's lookup. Follow-ups need
-            // not repeat it. Only a change to the actual UI filters invalidates the
-            // reference, and resolved() still checks this turn's filters on use.
-            return TeamDevices.hash(json.writeValueAsString(List.of(access(),project,unit,owner,Boolean.TRUE.equals(request.mine()))));
+            // not repeat it. Changes to the filters or consent epoch invalidate
+            // references. resolved() also checks this turn's filters on use.
+            return TeamDevices.hash(json.writeValueAsString(List.of(access(),project,unit,owner,Boolean.TRUE.equals(request.mine()),Objects.toString(external.scope().revision(),""))));
         }
 
         private List<String> references(String id) {

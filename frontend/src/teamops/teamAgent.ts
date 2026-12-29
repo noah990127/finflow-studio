@@ -96,15 +96,16 @@ export function contextOf(turns: (Turn | OperationReply)[]) {
     .map(t => ({ question: hideInvitation(t.question).slice(0,600), answer: t.text.slice(0,1000) }))
 }
 export async function askAgent(tenant: string, scope: Record<string,string>, question: string, history: Turn[],
-  signal: AbortSignal, progress: (label: string) => void, connections: string[] = [], receipts: string[] = []): Promise<Reply | OperationReply> {
+  signal: AbortSignal, progress: (label: string) => void, connections: string[] = [], receipts: string[] = [], permissionRevision?: string): Promise<Reply | OperationReply> {
   const { unitId, projectId, owner, mine } = scope
   const continuation = history.at(-1)?.continuation
   const res = await fetch('/api/teamops/' + encodeURIComponent(tenant) + '/assistant', {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type':'application/json', Accept:'application/x-ndjson, application/json' },
-    body: JSON.stringify({ question: await protectInvitation(question), history:contextOf(history), continuation, connections, receipts, projectId, unitId, owner, mine:mine==='true', consent:true }),
+    body: JSON.stringify({ question: await protectInvitation(question), history:contextOf(history), continuation, connections, receipts, permissionRevision, projectId, unitId, owner, mine:mine==='true', consent:true }),
     signal: AbortSignal.any([signal,AbortSignal.timeout(1_380_000)]),
   })
   if (res.status === 401) window.dispatchEvent(new Event('finflow:unauthorized'))
+  if (res.status === 403) throw new Error('权限或连接已变化，请开始新对话或管理授权。')
   if (!res.ok || !res.body) throw new Error('无法开始对话，请检查当前组织和权限。')
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''

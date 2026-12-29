@@ -117,7 +117,6 @@ def verify(port, browser, args, passwords, server):
     goal = start.get_by_label("个人工作目标", exact=True)
     goal.fill("帮我更新我的任务进度，核对销售数据已完成60%")
     button(start, "交给工作台 Agent").click()
-    button(area, "允许并继续").click()
     expect(area.locator(".proposal")).to_be_visible()
     expect(goal).to_have_value("")
     assert posts[-1]["mine"] and not posts[-1]["history"]
@@ -133,7 +132,7 @@ def verify(port, browser, args, passwords, server):
     prompt = page.get_by_label("向 Agent 发送消息", exact=True)
     expect(prompt).to_have_value("整理我的调研结论")
     session = page.get_by_label("历史对话", exact=True).input_value()
-    ask("帮我更新我的任务进度，核对销售数据已完成60%", True)
+    ask("帮我更新我的任务进度，核对销售数据已完成60%")
     assert posts[-1]["mine"] and not posts[-1]["history"]
     button(area, "跳过").click()
     expect(area.locator(".proposal")).to_contain_text("已跳过")

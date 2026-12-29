@@ -31,8 +31,13 @@ def desktop(port, user, devices):
 
 
 def chat(user, path, request):
+    permissions = path + "/connections/permissions"
+    view = user.call(permissions)
+    once = user.call(permissions, dict(confirmed=True, mode="ONCE", revision=view["revision"],
+                                       selected=[], catalog=view["catalog"]))
     with closing(HTTPConnection("127.0.0.1", user.port, timeout=15)) as conn:
-        conn.request("POST", path, json.dumps(dict(request, history=[], consent=True)), user.headers)
+        conn.request("POST", path, json.dumps(dict(request, history=[], consent=True,
+                                                    permissionRevision=once["revision"])), user.headers)
         response = conn.getresponse()
         assert response.status == 200 and response.headers.get_content_type() == "application/x-ndjson"
         events = [json.loads(line) for line in response if line.strip()]

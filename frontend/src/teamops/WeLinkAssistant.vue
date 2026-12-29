@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import AgentPermissions from './AgentPermissions.vue'
 import { Copy, Laptop, RefreshCw } from 'lucide-vue-next'
 import { get, post, write } from './api'
 import { message } from './formSupport'
@@ -234,6 +235,12 @@ async function addDevice() {
   await nextTick()
   owner.value?.scrollIntoView({ block: 'start' })
 }
+const managing = ref(false)
+const permissionNotice = ref('')
+function permissionsChanged(remembered: boolean) {
+  managing.value = false
+  permissionNotice.value = remembered ? '授权已保存' : '已撤销全部 Agent 授权'
+}
 </script>
 
 <template>
@@ -245,6 +252,14 @@ async function addDevice() {
         <button class="team-icon" title="刷新助手状态" aria-label="刷新助手状态" :disabled="busy || loading" @click="load">
           <RefreshCw :size="16"/>
         </button>
+      </div>
+      <div v-if="!projectId">
+        <button type="button" class="tf-link" :aria-expanded="managing" @click="managing = !managing; permissionNotice = ''">
+          {{ managing ? '收起授权' : '管理 Agent 授权' }}
+        </button>
+        <span v-if="permissionNotice" role="status"> · {{ permissionNotice }}</span>
+        <AgentPermissions v-if="managing" :actor="actor" :key="directory.tenant.id" :tenant="directory.tenant.id"
+          :organization="directory.tenant.name" @changed="permissionsChanged"/>
       </div>
       <p v-if="readError" class="tf-error" role="alert">
         {{ readError }} <button class="tf-link" :disabled="loading" @click="load">重新读取</button>

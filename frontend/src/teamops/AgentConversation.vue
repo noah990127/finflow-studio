@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AgentExternal from './AgentExternal.vue'
-import { get } from './api'
-import { askAgent, type ConnectionOption, type Source, type Turn } from './teamAgent'
+import AgentPermissions from './AgentPermissions.vue'
+import { onPermissionChange, releaseOnce, type PermissionView } from './agentPermissions'
+import { askAgent, type Source, type Turn } from './teamAgent'
 import { actionLabels } from './formSupport'
 import AgentTaskProposal from './AgentTaskProposal.vue'
 import MeetingOperation from './MeetingOperation.vue'
@@ -10,7 +11,7 @@ import { hideInvitation, meetingOperationRequest, type MeetingOperation as Opera
 import { namesOf, statusLabels, riskLabels } from './labels'
 import type { Directory } from './types'
 
-const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean }>()
+const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean }>()
 const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [quiet?: boolean]; device: []; changed: [] }>()
 const names = computed(() => namesOf(props.directory))
 const history = shallowRef<(Turn & { turnId: number })[]>([])
@@ -43,24 +44,29 @@ const progress = ref('')
 const issue = ref('')
 const enabled = ref(false)
 const selected = ref<string[]>([])
-const options = ref<ConnectionOption[]>([])
-const loading = ref(false)
-const unavailable = ref(false)
-let lookup = 0
-async function loadOptions() {
-  const n = ++lookup
-  loading.value = true
-  unavailable.value = false
-  try {
-    const rows = await get<ConnectionOption[]>(props.directory.tenant.id,'/assistant/connections')
-    if (lookup === n) options.value = rows
-  } catch { if (lookup === n) unavailable.value = true }
-  finally { if (lookup === n) loading.value = false }
+const revision = ref('')
+let grantedTenant = ''
+const managing = ref(false)
+const notice = ref('')
+function ready(view: PermissionView) {
+  grantedTenant = props.directory.tenant.id
+  revision.value = view.revision
+  selected.value = view.active
+  if (view.inactive.length || view.changed.length) notice.value = '部分连接离线或授权范围已变化，本次已跳过。可在「管理授权」中查看。'
+  enabled.value = true
+  void send()
 }
-function disabledDevice(id: string) {
-  return id.startsWith('device/') && selected.value.some(k=>k.startsWith('device/') && k!==id)
+function changed(remembered: boolean) {
+  reset()
+  notice.value = remembered ? '授权已保存，可以开始新对话。' : '已撤销全部 Agent 授权。下次使用时会重新询问。'
+  emit('focus',true)
 }
-watch(waiting, value => { if (value && !enabled.value && !options.value.length) void loadOptions() })
+onBeforeUnmount(onPermissionChange(event => {
+  if (event.tenant !== props.directory.tenant.id || event.revision === revision.value ||
+      !(enabled.value || managing.value || waiting.value)) return
+  reset()
+  notice.value = '授权已在其他位置更改，请重新发起对话。'
+}))
 let active: AbortController | undefined
 function readable(summary: string) {
   return summary.replace(/\b([A-Z_]{3,})\b/g, value => statusLabels[value] || riskLabels[value] || actionLabels[value] || value)
@@ -76,27 +82,32 @@ function stop() {
   progress.value = ''
 }
 function reset() {
+  releaseOnce(grantedTenant,revision.value)
   saving.value = false
   meeting.value = undefined
   receipt.value = undefined
   stop()
   enabled.value = false
-  lookup++
-  loading.value = unavailable.value = false
+  revision.value = notice.value = ''
+  managing.value = false
   selected.value = []
-  options.value = []
   waiting.value = issue.value = ''
   confirmed.clear()
   resume.value = true
   history.value = []
 }
-watch(() => [props.directory.tenant.id,props.scope],reset,{deep:true})
-onBeforeUnmount(stop)
+watch(() => [props.actor,props.directory.tenant.id,props.scope],reset,{deep:true})
+onBeforeUnmount(() => {
+  releaseOnce(grantedTenant,revision.value)
+  stop()
+})
 function reveal() {
   void nextTick(() => { if (viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight })
 }
 function submit(text: string, previous = '') {
   if (reviewing.value) return
+  notice.value = ''
+  managing.value = false
   meeting.value = undefined
   receipt.value = undefined
   stop()
@@ -146,7 +157,7 @@ async function send() {
   progress.value = '正在连接团队助手'
   try {
     const result = await askAgent(props.directory.tenant.id, props.scope, question, history.value, ctl.signal,
-      label => { if (!ctl.signal.aborted) progress.value = label }, selected.value, [...confirmed])
+      label => { if (!ctl.signal.aborted) progress.value = label }, selected.value, [...confirmed], revision.value)
     if (ctl.signal.aborted) return
     if (result.type === 'operation') return review(question, result.operation)
     confirmed.clear()
@@ -164,12 +175,16 @@ defineExpose({ reset, submit, stop })
 </script>
 
 <template>
-  <section v-if="waiting || history.length || meeting" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
+  <section v-if="waiting || history.length || meeting || notice || managing" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
     <header>
       <strong>{{ personal ? directory.tenant.name + ' · 我的工作' : '团队助手' }}</strong>
-      <span class="ux-caption">仅本页 · 提交前由本人确认</span>
+      <span class="ux-caption">记录仅本页 · 提交前确认</span>
+      <button v-if="enabled || notice || managing" type="button" class="team-link" :aria-expanded="managing"
+        @click="managing = !managing">{{ managing ? '收起授权' : '管理授权' }}</button>
       <button type="button" class="team-link" :disabled="reviewing" @click="reset(); emit('focus')">新对话</button>
     </header>
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <AgentPermissions v-if="managing" :actor="actor" :tenant="directory.tenant.id" :organization="directory.tenant.name" @changed="changed"/>
     <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
       <article v-for="(turn, i) in history" :key="turn.turnId">
         <p class="question">{{ turn.question }}</p>
@@ -217,17 +232,7 @@ defineExpose({ reset, submit, stop })
       <summary>查看已确认的内容</summary>
       <p v-for="(line, index) in receipt.summary" :key="index">{{ line }}</p>
     </details>
-    <p v-if="waiting && !enabled">允许工作台 Agent 使用当前团队的资料？会将脱敏后的问题、最近四轮对话和可见工作摘要交给工作台模型。个人会话不会带入。</p>
-    <section v-if="waiting && !enabled" class="permissions">
-      <span v-if="loading" role="status">核对可用连接…</span>
-      <span v-else-if="unavailable">暂时无法核对连接。<button class="team-link" type="button" @click="loadOptions">重试</button></span>
-      <template v-else-if="options.length">
-        <strong>本次对话可按需使用</strong>
-        <label v-for="o in options" :key="o.id"><input v-model="selected" type="checkbox" :aria-label="o.label" :value="o.id"
-          :disabled="disabledDevice(o.id)"/>{{ o.label }}{{ o.id.startsWith('device/') ? '（'+o.sources.map(s=>({MESSAGE:'消息草稿',WELINK:'日程',DESKTOP_NOTES:'纪要'}[s])).join('、')+'）' : '' }}</label>
-        <p class="ux-caption">所选连接按本人权限查询，可跨项目。脱敏摘要会交给模型，写入或发送前逐项核对。新对话清除选择。</p>
-      </template>
-    </section>
+    <AgentPermissions v-if="waiting && !enabled" :actor="actor" prompt :tenant="directory.tenant.id" :organization="directory.tenant.name" @ready="ready"/>
     <p v-if="issue" role="alert" class="team-alert">{{ issue }}</p>
     <footer v-if="waiting">
       <template v-if="progress">
@@ -235,7 +240,7 @@ defineExpose({ reset, submit, stop })
         <button class="team-link" type="button" @click="stop(); issue='已停止等待，正在进行的模型调用可能仍会计费。'">停止</button>
       </template>
       <template v-else>
-        <button class="team-link" type="button" :disabled="loading" @click="send">{{ enabled ? '重试' : '允许并继续' }}</button>
+        <button v-if="enabled" class="team-link" type="button" @click="send">重试</button>
         <button v-if="!personal" class="team-link" type="button" @click="direct">仅直接查询</button>
         <button v-if="!personal" class="team-link" type="button" @click="emit('personal',waiting)">转到个人 Agent 处理</button>
       </template>
@@ -245,9 +250,6 @@ defineExpose({ reset, submit, stop })
 
 <style scoped>
 .resume { display:flex; align-items:center; gap:6px; min-height:40px }
-.permissions { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin:10px 0 }
-.permissions label { display:flex; align-items:center; gap:6px; min-height:34px; overflow-wrap:anywhere }
-.permissions p { width:100%; margin:0 }
 .conversation { padding: 16px; margin-top:12px; overflow-wrap:anywhere; min-width:0; }
 header, footer { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; }
 header button { margin-left:auto; }

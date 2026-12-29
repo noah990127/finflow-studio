@@ -120,7 +120,7 @@ function go(entry:string, id?:string) {
     <p v-if="issue" role="alert">{{ issue }}</p>
     <p v-else-if="busy">正在查询…</p>
     <p v-else-if="!teams.length">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
-    <AgentConversation v-if="workspace" ref="agent" :key="workspace.tenant.id" :directory="workspace"
+    <AgentConversation :actor="actor" v-if="workspace" ref="agent" :key="workspace.tenant.id" :directory="workspace"
       :scope="scope" personal :can-create="false" @open="go('task',$event)" @device="go('device')"
       @busy="lock" @focus="emit('updated')" @changed="emit('updated')"/>
     <template v-else-if="answer">

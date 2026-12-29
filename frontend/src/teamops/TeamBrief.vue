@@ -245,7 +245,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <TeamPublications ref="publications" :directory="directory" :revision="revision" :project-id="scope.projectId"/>
       </div>
     </div>
-    <AgentConversation ref="agent" :directory="directory" :scope="scope" :can-create="canCreate"
+    <AgentConversation :actor="actor" ref="agent" :directory="directory" :scope="scope" :can-create="canCreate"
       @device="emit('shortcut',{action:'device'})" @changed="emit('changed')"
       @focus="editor?.focus(); dismissed = !!$event" @personal="offerPersonalDraft(actor,$event)" @busy="running = $event" @open="emit('open',$event)"
       @draft="emit('create',$event,draftScope(directory,$event,scope))" @direct="run($event,true)"/>
