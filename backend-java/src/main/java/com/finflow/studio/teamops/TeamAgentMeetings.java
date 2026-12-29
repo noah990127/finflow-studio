@@ -131,8 +131,7 @@ class TeamAgentMeetings {
             String kind=intent!=null?intent.kind():turn!=null?turn.kind():suggestion;
             if (kind==null) return empty("NONE","");
             if (turn!=null && !turn.kind().equals(kind)) throw denied();
-            var effective=intent!=null ? intent : new TeamAgentMeetingIntent(kind,
-                    kind.equals("BIND") || kind.equals("UNBIND")?"":"SERIES","","",null,false,false);
+            var effective=intent!=null ? intent : TeamAgentMeetingIntent.suggestion(question,kind);
             var expires=turn==null?until():turn.expires();
             if (turn==null) {
                 db.update("""

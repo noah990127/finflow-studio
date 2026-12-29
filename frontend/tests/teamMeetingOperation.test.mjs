@@ -1,8 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkedOperation, meetingOperationRequest, prepareMeeting } from '../src/teamops/meetingOperation.ts'
+import { checkedOperation, hideInvitation, protectInvitation, meetingOperationRequest, prepareMeeting } from '../src/teamops/meetingOperation.ts'
 import { askAgent, contextOf, directQuestion } from '../src/teamops/teamAgent.ts'
 import { meetingLookup } from '../src/teamops/assistantQuery.ts'
+
+test('meeting links are equality hints only and can never become consent or a query delimiter', async () => {
+  const { createHash } = await import('node:crypto')
+  const url = 'https://meeting.internal/#/join?meetingId=weekly-1&password=secret&token=wetask'
+  const q = '帮我把（' + url + '）这个周期会议绑定到数据组件开发团队这个项目上，然后每次开完会就发纪要和下发对应任务'
+  assert.equal(meetingOperationRequest(q), true)
+  assert.equal(meetingOperationRequest('把研发周会归入星云项目里，每次会后自动整理纪要和下发任务'), true)
+  assert.equal(directQuestion(q), false)
+  assert.equal(meetingOperationRequest('不要' + q), false)
+  assert.equal(meetingOperationRequest('帮我把https://git.internal/repo绑定到星云项目'), false)
+  assert.equal(await protectInvitation('分析 https://git.internal/repo'), '分析 https://git.internal/repo')
+  assert.ok(!(await protectInvitation('把会议号：123456789关联到星云项目')).includes('123456789'))
+  const hash = s => createHash('sha256').update(s).digest('hex')
+  const safe = await protectInvitation(q)
+  assert.equal(safe, q.replace(url,'〔会议链接/'+hash('JOIN\n'+url)+'/'+hash('SERIES\nweekly-1')+'〕'))
+  assert.equal(hideInvitation(safe), hideInvitation(q))
+  assert.ok(!JSON.stringify(contextOf([{type:'answer',question:q,text:'x'}])).includes('secret'))
+  assert.ok(!(await protectInvitation(q + '，' + url)).includes('secret'))
+})
 
 const question = '把今天的研发周会绑定到星云项目并开启会后自动处理'
 const filters = { unitId:'east', projectId:'orbit', owner:'alice', mine:'true' }

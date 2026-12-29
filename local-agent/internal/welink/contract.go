@@ -2,7 +2,9 @@ package welink
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -222,10 +224,22 @@ func result(r request, raw []byte) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Manual list responses contain only the original metadata fields.
-		list := listing{Meetings: make([]meeting, 0, len(items))}
+		// The private adapter may know the exact invitation for an opaque link.
+		// Never open the link or include its password or URL in a receipt.
+		type row struct {
+			meeting
+			JoinHash string `json:"joinHash,omitempty"`
+		}
+		list := struct {
+			Meetings []row `json:"meetings"`
+		}{Meetings: make([]row, 0, len(items))}
 		for _, item := range items {
-			list.Meetings = append(list.Meetings, item.meeting)
+			entry := row{meeting: item.meeting}
+			if link := strings.TrimSpace(item.JoinURL); singleLine(link, 2000) {
+				digest := sha256.Sum256([]byte("JOIN\n" + link))
+				entry.JoinHash = hex.EncodeToString(digest[:])
+			}
+			list.Meetings = append(list.Meetings, entry)
 		}
 		return json.Marshal(list)
 	case "MINUTES":

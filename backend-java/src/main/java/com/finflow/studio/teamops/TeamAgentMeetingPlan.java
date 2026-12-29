@@ -48,7 +48,9 @@ class TeamAgentMeetingPlan {
         Plan ask(String message) { return stop("CHOOSE",message); }
         TeamAgentBinding.Choice choice() { return choice; }
         Card card(String id,String preview,Instant expires) {
-            return new Card(state,message,intent.kind(),intent.title(),scope,date,device,project,selected,
+            String feedback=intent.sendRequested() && state.equals("CHOOSE")
+                    ? message+" 纪要外发需会后另行确认正文和接收对象。" : message;
+            return new Card(state,feedback,intent.kind(),intent.title(),scope,date,device,project,selected,
                     devices,projects,choices,model,assign,available,preview,expires,List.copyOf(summary),id);
         }
     }
@@ -102,6 +104,11 @@ class TeamAgentMeetingPlan {
         if (projects.isEmpty()) return plan.stop("BLOCKED","当前范围没有你可管理的启用项目，请检查项目归属和筛选。");
         plan.projects=projects.stream().map(x->new Option(x.id(),x.name()+(x.team().isEmpty()?"":" · "+x.team()))).toList();
         var project=match(projects,Project::id,p.chosenProjectId(),Project::name,intent.project());
+        if (intent.project().isEmpty() && blank(p.chosenProjectId()).isEmpty() && projects.size()>1) {
+            String question=normalized(TeamMeetingReference.redact(p.question()));
+            var mentioned=projects.stream().filter(x->question.contains(normalized(x.name()))).toList();
+            if (mentioned.size()==1) project=mentioned.getFirst();
+        }
         if (project!=null) plan.project=project.id();
         var panel=queue.panel(tenant);
         var eligible=panel.devices().stream().filter(d->"ACTIVE".equals(d.state()) && "CLI".equals(d.meetingSource())
@@ -115,6 +122,26 @@ class TeamAgentMeetingPlan {
         if (project==null && (!blank(p.chosenProjectId()).isEmpty() || !intent.project().isEmpty()))
             return plan.ask("项目名称不唯一或不在当前范围，请核对项目。");
         var sources=new ArrayList<Source>();
+        var ref=intent.reference();
+        String referencedBinding=ref==null || ref.identifier()==null ? "" : db.queryForList("""
+                select id from team_device_binding where device_id=? and binding_scope='SERIES' and source_hash=?
+                """,String.class,device.id(),ref.identifier()).stream().findFirst().orElse("");
+        // A series binding outlives LIST receipts. Reuse an exact verified series when
+        // enabling automation, without requiring another occurrence on today's calendar.
+        boolean initial=p.date()==null && intent.date()==null;
+        if (bind && enable && project!=null && (initial || !blank(p.choiceId()).isEmpty()) && !Boolean.TRUE.equals(p.load())) {
+            String targetId=project.id();
+            var prior=panel.bindings().stream().filter(b->device.id().equals(b.deviceId())
+                    && targetId.equals(b.projectId()) && "SERIES".equals(b.scope())
+                    && (ref!=null?referencedBinding.equals(b.id()):!intent.title().isBlank() && normalized(b.title()).equals(normalized(intent.title())))).toList();
+            if (prior.size()==1 && (blank(p.choiceId()).isEmpty() || hash(prior.getFirst().id()).equals(p.choiceId()))) {
+                var b=prior.getFirst();
+                plan.selected=hash(b.id());
+                var label=describe(b.title(),b.heldAt(),true);
+                plan.choices=List.of(new Candidate(plan.selected,label,true));
+                return finish(plan,new Source(plan.selected,b.title(),label,true,"",null,b),device,project,panel,p);
+            }
+        }
         if (bind) {
             var job=listing(panel,device,plan,p);
             if (job==null || Boolean.TRUE.equals(p.load()) && !"QUEUED".equals(job.state()) && !"RUNNING".equals(job.state())) {
@@ -127,7 +154,11 @@ class TeamAgentMeetingPlan {
                 return plan.stop("WAITING","正在等本人电脑返回会议列表，请保持桌面助手在线。");
             if (!"SUCCEEDED".equals(job.state())) return plan.ask("查询没有完成，请检查本机 WeLink 登录后重新查询。");
             var seen=new HashSet<String>();
-            for (var item:job.meetings()) {
+            var items=new ArrayList<>(job.meetings());
+            // If the link points to the second occurrence, keep that occurrence as
+            // the representative of the series before deduplicating it.
+            if (ref!=null) items.sort(Comparator.comparing(item->!ref.matches(item)));
+            for (var item:items) {
                 boolean series=item.seriesId()!=null;
                 if ("SERIES".equals(plan.scope) && (!series || !seen.add(item.seriesId()))) continue;
                 String key=hash(job.id()+"\n"+item.id());
@@ -147,7 +178,14 @@ class TeamAgentMeetingPlan {
         if (sources.isEmpty()) return plan.ask(bind?"当天没有匹配的会议，请换一天查询。周期绑定需要 WeLink 返回系列编号。":
                 "当前范围没有符合条件的绑定，请核对项目或先绑定例会。");
         plan.choices=sources.stream().map(s->new Candidate(s.id(),s.label(),s.series())).toList();
-        var source=match(sources,Source::id,p.choiceId(),Source::title,intent.title());
+        Source source;
+        if (ref!=null && blank(p.choiceId()).isEmpty()) {
+            var exact=sources.stream().filter(s->s.item()!=null?ref.matches(s.item()):referencedBinding.equals(s.binding().id())).toList();
+            if (exact.size()!=1) return plan.ask(exact.isEmpty()?
+                    "未能从链接或会议号核实场次。请选择下方会议，或换到开会当天查询。项目和会后设置已保留。":
+                    "该链接对应多场会议，请选择要处理的场次。");
+            source=exact.getFirst();
+        } else source=match(sources,Source::id,p.choiceId(),Source::title,intent.title());
         if (source==null) return plan.ask("请从本人电脑已核实的会议中选择一项。");
         plan.selected=source.id();
         if (!bind) {
@@ -168,7 +206,13 @@ class TeamAgentMeetingPlan {
     private TeamDeviceQueue.Job listing(TeamDeviceQueue.Panel panel,Summary device,Plan plan,Prepare p) {
         var jobs=panel.jobs().stream().filter(j->j.deviceId().equals(device.id()) && j.kind().equals("LIST")
                 && j.expiresAt().isAfter(Instant.now())).toList();
-        if (p.date()==null && plan.intent.date()==null && !plan.intent.title().isEmpty()
+        if (p.date()==null && plan.intent.date()==null && plan.intent.reference()!=null && !Boolean.TRUE.equals(p.load())) {
+            for (var j:jobs) if ("SUCCEEDED".equals(j.state()) && j.meetings().stream().anyMatch(m->
+                    (!"SERIES".equals(plan.scope) || m.seriesId()!=null) && plan.intent.reference().matches(m))) {
+                plan.date=LocalDate.parse(j.date());
+                break;
+            }
+        } else if (p.date()==null && plan.intent.date()==null && !plan.intent.title().isEmpty()
                 && "SERIES".equals(plan.scope) && !Boolean.TRUE.equals(p.load())) {
             for (var j:jobs) if ("SUCCEEDED".equals(j.state()) && j.meetings().stream().anyMatch(m->
                     m.seriesId()!=null && normalized(m.title()).equals(normalized(plan.intent.title())))) {
@@ -202,6 +246,7 @@ class TeamAgentMeetingPlan {
                 action="ENABLE";
             }
         }
+        if (existing!=null && action.equals("BIND_ENABLE")) action="ENABLE";
         boolean enable=action.equals("ENABLE") || action.equals("BIND_ENABLE");
         var rule=existing==null?null:existing.automation();
         if (action.equals("PAUSE") && (rule==null || !rule.enabled())) return plan.ask("该周期已暂停自动处理。");
@@ -225,6 +270,7 @@ class TeamAgentMeetingPlan {
         if (enable) {
             plan.summary.add((existing==null?"绑定并开启":"使用已有绑定开启")+"自动处理。仅处理授权后召开的会议，单独绑定的场次除外。");
             plan.summary.add("确认已获转写处理授权。本机自动导入并生成私密纪要草稿，发布仍需确认。补查 "+(plan.choice.recover()?30:3)+" 天。");
+            if (plan.intent.sendRequested()) plan.summary.add("你还要求发送纪要。此规则不自动外发，全文和接收对象需在会后另行确认。");
             plan.summary.add(plan.model?"允许组织模型整理纪要。":"不授权组织模型整理纪要。");
             plan.summary.add(plan.assign?"自动派发经签名核验的明确交办，已启用 WeTask 联动的项目会自动建单。默认期限 "+
                     plan.choice.days()+" 天，验收标准为「"+plan.choice.criteria()+"」。":"只生成行动项，不自动派发任务。");

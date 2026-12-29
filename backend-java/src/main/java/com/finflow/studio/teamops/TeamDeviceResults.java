@@ -169,14 +169,16 @@ class TeamDeviceResults {
         for (var row:rows) {
             String id=field(row,"id",128), title=field(row,"title",200);
             String series=row.has("seriesId") ? field(row,"seriesId",128) : null;
-            check((series==null ? row.size()==3 : row.size()==4 && identifier(series))
+            String join=row.has("joinHash")?field(row,"joinHash",64):null;
+            check(row.size()==3+(series==null?0:1)+(join==null?0:1)
+                    && (series==null || identifier(series)) && (join==null || join.matches("[0-9a-f]{64}"))
                     && identifier(id) && ids.add(id) && title.chars().noneMatch(Character::isISOControl),
                     "请检查会议编号与标题");
             try {
                 var held=OffsetDateTime.parse(field(row,"heldAt",50));
                 // The exporting machine may be in another time zone.
                 check(Math.abs(held.toLocalDate().toEpochDay()-date.toEpochDay())<=1,"会议时间与所选日期不符");
-                result.add(new Item(id,title,held.toInstant(),series));
+                result.add(new Item(id,title,held.toInstant(),series,join));
             } catch (DateTimeException ex) { throw new IllegalArgumentException("请检查会议时间"); }
         }
         return json.writeValueAsString(result);

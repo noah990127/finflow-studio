@@ -30,7 +30,10 @@ class TeamDeviceQueue {
         Command { consent=Boolean.TRUE.equals(consent); allowModel=Boolean.TRUE.equals(allowModel); }
     }
     record Order(String deviceId,Command command) {}
-    record Item(String id,String title,Instant heldAt,@JsonInclude(JsonInclude.Include.NON_NULL) String seriesId) {}
+    record Item(String id,String title,Instant heldAt,@JsonInclude(JsonInclude.Include.NON_NULL) String seriesId,
+                @JsonInclude(JsonInclude.Include.NON_NULL) String joinHash) {
+        Item(String id,String title,Instant heldAt,String seriesId) { this(id,title,heldAt,seriesId,null); }
+    }
     record Info(String date,Item source,boolean allowModel,String text,String bindingId) {}
     record Job(String id,String deviceId,String kind,String state,Instant createdAt,Instant expiresAt,
                String date,String projectId,String meetingId,String title,String target,

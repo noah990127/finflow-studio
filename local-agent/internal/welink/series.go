@@ -12,6 +12,7 @@ import (
 // trusted indicators that a meeting has ended or its transcript is final.
 type cliMeeting struct {
 	meeting
+	JoinURL         string  `json:"joinUrl,omitempty"`
 	EndedAt         *string `json:"endedAt,omitempty"`
 	TranscriptReady bool    `json:"transcriptReady,omitempty"`
 }

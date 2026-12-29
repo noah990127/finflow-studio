@@ -79,6 +79,37 @@ class TeamAgentMeetingsTest extends TeamDatabaseTest {
     }
     Map<String,Object> approve(Card c) { return Map.of("previewId",c.previewId(),"confirmed",true); }
 
+    @Test void linksResolveOnlyAgainstVerifiedDesktopDataAndPreserveRequestedActions() {
+        var q="帮我把（https://inside/j/provider-visit-1?pwd=do-not-log）这个周期会议绑定到星云这个项目上，然后每次开完会就发纪要和下发对应任务";
+        var first=listed(q,2);
+        assertThat(first.choiceId()).isNotEmpty();
+        assertThat(first.chosenProjectId()).isEqualTo(project);
+        assertThat(first.autoAssign()).isTrue();
+        assertThat(first.message()).contains("签名");
+        assertThat(first.previewId()).isEmpty();
+        var review=meetings.prepare(tenant,new Prepare(q,project,"","",false,device,first.date(),project,first.choiceId(),
+                first.scope(),false,false,null,first.requestId()));
+        assertThat(review.state()).isEqualTo("READY");
+        assertThat(review.summary().toString()).contains("不自动外发","不自动派发").doesNotContain("inside","do-not-log");
+        assertThat(queue.panel(tenant).bindings()).isEmpty();
+        meetings.confirm(tenant,approve(review));
+        var again=prepare("把https://inside/?seriesId=provider-weekly-1这个周期会议绑定到星云项目，并开启自动纪要");
+        assertThat(again.message()).contains("无需重复开启");
+        assertThat(again.previewId()).isEmpty();
+        assertThat(queue.panel(tenant).bindings()).hasSize(1);
+    }
+
+    @Test void unknownLinkDoesNotGuessEvenWithOnlyOneCandidate() {
+        var q="把https://inside/abc?pwd=private这个周期会议绑定到星云项目";
+        var choice=listed(q,1);
+        assertThat(choice.state()).isEqualTo("CHOOSE");
+        assertThat(choice.choiceId()).isEmpty();
+        assertThat(choice.message()).contains("会议号");
+        assertThat(json.writeValueAsString(choice)).doesNotContain("private","inside");
+        var ready=meetings.prepare(tenant,select(q,choice,choice.choices().getFirst().id(),null));
+        assertThat(ready.state()).isEqualTo("READY");
+    }
+
     @Test void userSelectionIsPinnedAndOnlyCurrentPreviewCanRun() {
         var ambiguous=listed(REQUEST,2);
         assertThat(ambiguous.state()).isEqualTo("CHOOSE");
@@ -150,6 +181,18 @@ class TeamAgentMeetingsTest extends TeamDatabaseTest {
         assertThat(queue.panel(tenant).bindings()).hasSize(1);
         assertThat(db.queryForList("select action from team_event where tenant_id=? and action in ('MEETING_BOUND','SERIES_ENABLED')",
                 String.class,tenant)).containsExactlyInAnyOrder("MEETING_BOUND","SERIES_ENABLED");
+    }
+
+    @Test void modelMayInterpretARecurringGoalWithoutExactVerbsButCannotPreauthorizeIt() {
+        var goal=request("以后把https://inside/j/weekly?pwd=private这场会的跟进项都落实到人，算在星云项目里");
+        assertThat(prepare(goal.question()).state()).isEqualTo("NONE");
+        assertThat(agent.new Turn(tenant,goal).catalog()).anyMatch(tool->TOOL.equals(tool.get("id")));
+        var proposal=meetings.propose(tenant,Prepare.from(goal),"BIND_ENABLE");
+        assertThat(proposal.state()).isEqualTo("CHOOSE");
+        assertThat(proposal.autoAssign() || proposal.allowModel()).isFalse();
+        assertThat(proposal.previewId()).isEmpty();
+        assertThat(queue.panel(tenant).jobs()).isEmpty();
+        assertThat(json.writeValueAsString(proposal)).doesNotContain("private","weekly");
     }
 
     @Test void suggestionsAreTerminalAndCannotReadTheDesktopOrGrantConsent() {

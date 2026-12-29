@@ -161,6 +161,21 @@ def verify_ui(browser, dist, port, password, tenant, project, user, peer):
     assert not user.call(devices).get("bindings") and not peer.call("/series", {})["rules"]
     print("PASS browser LIST, automatic refresh, cancel without writes and 1280/360px layout")
 
+    # Invitation contains a query delimiter, service name and secret. None should reach Java.
+    invitation = "https://meet.example/j/fixture-series?password=sensitive-value&token=wetask"
+    sentence = f"帮我把（{invitation}）这个周期会议绑定到验收项目这个项目上，然后每次开完会就发纪要和下发对应任务"
+    pick = command(sentence, "CHOOSE", "BIND_ENABLE")
+    assert pick["autoAssign"] and pick["choiceId"] and pick["chosenProjectId"] == project
+    assert not pick["assignmentAvailable"] and not pick["previewId"]
+    expect(card).to_contain_text("可信")
+    with page.expect_response(lambda r: r.url.endswith("/assistant/meetings/prepare")) as edit:
+        card.get_by_role("checkbox", name="自动派发已核验的明确交办").uncheck()
+    assert "sensitive-value" not in edit.value.request.post_data and "fixture-series" not in edit.value.request.post_data
+    expect(card).to_contain_text("不自动外发")
+    expect(web["button"](card, "确认绑定并开启")).to_be_enabled()
+    decide("取消", "cancel")
+    assert not user.call(devices).get("bindings")
+    print("PASS private invitation, project resolution, recurring goals, no unauthorized assignment or delivery")
     command(question, "READY", "BIND_ENABLE")
     saved = decide("确认绑定并开启")
     page.get_by_text("查看已确认的内容", exact=True).click()
@@ -183,6 +198,12 @@ def verify_ui(browser, dist, port, password, tenant, project, user, peer):
     assert not errors and not any(path in posts for path in ("assistant", "brief", "jobs"))
     assert not peer.call("/claim", {}).get("job") and user.call(base + "/tasks")["total"] == 0
     print("PASS browser confirmation, binding, activation, pause, resume and removal without model access")
+    # A routing hint is not authoritative. If preparation cannot classify it,
+    # ask for model consent rather than asking the user to memorize a command.
+    command("把研发周会绑定到验收项目，往后由这个项目负责落实每次会上提的跟进项", "NONE", "")
+    expect(web["button"](page, "允许并继续")).to_be_visible()
+    assert "assistant" not in posts and not peer.call("/claim", {}).get("job")
+    print("PASS unresolved operation returns to consent-aware workspace Agent")
 
 
 def main():

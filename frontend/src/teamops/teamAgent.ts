@@ -1,5 +1,5 @@
 import { meetingLookup } from './assistantQuery.ts'
-import { checkedOperation, meetingOperationRequest, type MeetingOperation } from './meetingOperation.ts'
+import { checkedOperation, hideInvitation, protectInvitation, meetingOperationRequest, type MeetingOperation } from './meetingOperation.ts'
 
 export type Source = { kind: 'task'|'project'|'decision'; id: string; title: string; owner: string }
 export type Evidence = { label: string; summary: string; sources: Source[] }
@@ -17,14 +17,14 @@ export function directQuestion(text: string) {
 }
 export function contextOf(turns: (Turn | OperationReply)[]) {
   return turns.filter(t => t.type !== 'operation').slice(-4)
-    .map(t => ({ question: t.question.slice(0,600), answer: t.text.slice(0,1000) }))
+    .map(t => ({ question: hideInvitation(t.question).slice(0,600), answer: t.text.slice(0,1000) }))
 }
 export async function askAgent(tenant: string, scope: Record<string,string>, question: string, history: Turn[],
   signal: AbortSignal, progress: (label: string) => void): Promise<Reply | OperationReply> {
   const { unitId, projectId, owner, mine } = scope
   const res = await fetch('/api/teamops/' + encodeURIComponent(tenant) + '/assistant', {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type':'application/json', Accept:'application/x-ndjson, application/json' },
-    body: JSON.stringify({ question, history:contextOf(history), projectId, unitId, owner, mine:mine==='true', consent:true }),
+    body: JSON.stringify({ question: await protectInvitation(question), history:contextOf(history), projectId, unitId, owner, mine:mine==='true', consent:true }),
     signal: AbortSignal.any([signal,AbortSignal.timeout(1_380_000)]),
   })
   if (res.status === 401) window.dispatchEvent(new Event('finflow:unauthorized'))

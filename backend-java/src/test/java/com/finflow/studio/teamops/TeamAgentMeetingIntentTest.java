@@ -42,6 +42,32 @@ class TeamAgentMeetingIntentTest {
                 new TeamAgentMeetingIntent("BIND","","","A",now.toLocalDate().plusDays(1),false,false));
     }
 
+    @Test void compositeGoalsAndInvitationDataAreSeparated() {
+        for (var ref:List.of("（会议链接）","（https://meeting.example/j/123456789?pwd=pause&token=x）",
+                "https://meet.example/#/join?conferenceID=123456789&secret=abc", "会议号：123456789")) {
+            var intent=parse("帮我把"+ref+"这个周期会议绑定到数据组件开发团队这个项目上，然后每次开完会就发纪要和下发对应任务。");
+            assertThat(intent).as(ref).isNotNull();
+            assertThat(intent.kind()).isEqualTo("BIND_ENABLE");
+            assertThat(intent.scope()).isEqualTo("SERIES");
+            assertThat(intent.project()).isEqualTo("数据组件开发团队");
+            assertThat(intent.title()).isEmpty();
+            assertThat(intent.reference()).isNotNull();
+            assertThat(intent.sendRequested() && intent.autoAssign()).isTrue();
+            assertThat(intent.allowModel()).isFalse();
+            assertThat(intent.toString()).doesNotContain("secret","pwd","123456789");
+        }
+        var reverse=parse("把研发周会挂到星云项目里，以后每次会后自动分配任务并生成会议纪要");
+        assertThat(reverse.kind()).isEqualTo("BIND_ENABLE");
+        assertThat(reverse.project()).isEqualTo("星云");
+        assertThat(reverse.autoAssign()).isTrue();
+        assertThat(reverse.sendRequested()).isFalse();
+        assertThat(parse("把研发周会绑定到星云项目，然后每次开完会就发纪要")).extracting(
+                TeamAgentMeetingIntent::autoAssign,TeamAgentMeetingIntent::sendRequested).containsExactly(false,true);
+        assertThat(parse("把研发周会绑定到星云项目，但不要自动下发任务")).isNull();
+        assertThat(parse("把https://internal/j/1和https://internal/j/2的周期会议绑定到项目")).isNull();
+        assertThat(parse("如何把这个周期会议绑定到星云项目，然后每次开完会就发纪要")).isNull();
+    }
+
     @Test void separateAutomationAssignmentAndModelHints() {
         assertThat(parse("把周一的研发周会绑定到星云项目并开启自动纪要")).isEqualTo(
                 new TeamAgentMeetingIntent("BIND_ENABLE","SERIES","研发周会","星云",LocalDate.of(2026,12,28),false,false));

@@ -291,7 +291,7 @@ public class TeamAgent {
                     }
                     case DETAIL,STAGES -> "input 为本轮任务结果中的任务序号字符串，如 1";
                     case SEARCH,METHODS -> "input 为查询关键词";
-                    case MANAGE -> "仅在用户明确要求操作时发起本人确认卡。BIND 绑定会议，BIND_ENABLE 绑定并开启会后自动处理，ENABLE 开启，PAUSE 暂停，UNBIND 解绑。不能确认、不能执行或读取私有会议。";
+                    case MANAGE -> "按目标理解同义表达，用户明确要求操作时才发起本人确认卡。把周期会归到项目并要求每次会后整理纪要或下发任务属于 BIND_ENABLE。纪要外发须另行确认，不能承诺自动发送。BIND 绑定会议，BIND_ENABLE 绑定并开启会后自动处理，ENABLE 开启，PAUSE 暂停，UNBIND 解绑。不能确认、不能执行或读取私有会议。";
                     case MEETINGS -> "input 为今天、明天、本周或下周。仅工作台时间，不提供转写或本机日历";
                     default -> "无需参数";
                 };
@@ -348,7 +348,7 @@ public class TeamAgent {
             if (!agent.site().scopedGateway() || !slots.tryAcquire()) throw new IllegalStateException("工作台助手暂不可用");
             String id="team-"+TeamDevices.uuid(),token=TeamDevices.uuid()+TeamDevices.uuid();
             try (var run=governance.start(tenant,TeamGovernance.CHAT,"workspace=TEAM")) {
-                var context=mask(inputs);
+                var context=mask(inputs.stream().map(TeamMeetingReference::redact).toList());
                 var history=new ArrayList<Map<String,String>>();
                 for (int i=2;i<=context.size();i++) history.add(Map.of("role",i%2==0?"user":"assistant","content",context.get(""+i)));
                 var initial=TeamAnalysis.initialTaskFilter(inputs.getFirst());

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { askAgent, type Source, type Turn } from './teamAgent'
 import MeetingOperation from './MeetingOperation.vue'
-import { meetingOperationRequest, type MeetingOperation as Operation } from './meetingOperation'
+import { hideInvitation, meetingOperationRequest, type MeetingOperation as Operation } from './meetingOperation'
 import { namesOf, statusLabels, riskLabels } from './labels'
 import type { Directory } from './types'
 
@@ -64,6 +64,18 @@ function review(question: string, initial?: Operation) {
   emit('busy',true)
   reveal()
 }
+// A routing hint can be wrong. Resume the normal consent-aware agent pipeline
+// without running the hint again, and never add device receipts to history.
+function interpret() {
+  const current = meeting.value
+  if (!current) return
+  if (current.initial) return finish('请补充要处理的会议和项目。本次没有修改任何设置。')
+  meeting.value = undefined
+  waiting.value = current.question
+  emit('busy',false)
+  if (enabled.value) void send()
+  reveal()
+}
 function finish(message: string, summary?: string[]) {
   receipt.value = {message, summary}
   emit('busy',false)
@@ -88,7 +100,7 @@ async function send() {
       label => { if (!ctl.signal.aborted) progress.value = label })
     if (ctl.signal.aborted) return
     if (result.type === 'operation') return review(question, result.operation)
-    history.value = [...history.value.slice(-9), { ...result, question }]
+    history.value = [...history.value.slice(-9), { ...result, question: hideInvitation(question) }]
     waiting.value = ''
     reveal()
   } catch (e) {
@@ -132,11 +144,11 @@ defineExpose({ reset, submit, stop })
         </footer>
         <span v-if="turn.type === 'ask'" class="ux-caption">在上方继续补充即可</span>
       </article>
-      <p v-if="waiting" class="question">{{ waiting }}</p>
-      <p v-if="meeting" class="question">{{ meeting.question }}</p>
+      <p v-if="waiting" class="question">{{ hideInvitation(waiting) }}</p>
+      <p v-if="meeting" class="question">{{ hideInvitation(meeting.question) }}</p>
     </div>
     <MeetingOperation v-if="meeting && !receipt" :tenant="directory.tenant.id" :question="meeting.question"
-      :filters="scope" :initial="meeting.initial" @device="emit('device')" @finished="finish"/>
+      :filters="scope" :initial="meeting.initial" @unresolved="interpret" @device="emit('device')" @finished="finish"/>
     <p v-if="receipt" role="status">{{ receipt.message }}</p>
     <details v-if="receipt?.summary">
       <summary>查看已确认的内容</summary>

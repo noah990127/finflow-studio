@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { post } from './api'
 import { message } from './formSupport'
-import { bindsMeeting, checkedOperation, enablesAutomation, prepareMeeting,
+import { bindsMeeting, checkedOperation, enablesAutomation, prepareMeeting, protectInvitation,
   type MeetingChange, type MeetingOperation } from './meetingOperation'
 import './forms.css'
 
 const props = defineProps<{ tenant: string; question: string; filters: Record<string,string>; initial?: MeetingOperation }>()
-const emit = defineEmits<{ device: []; finished: [message: string, summary?: string[]] }>()
+const emit = defineEmits<{ unresolved: []; device: []; finished: [message: string, summary?: string[]] }>()
 const endpoint = '/assistant/meetings/'
 const tenant = props.tenant
 const plan = shallowRef<MeetingOperation>()
@@ -23,12 +23,16 @@ const expired = ref(false)
 const cancelFailed = ref(false)
 let timer: ReturnType<typeof setTimeout>
 let closed = false
+const question = protectInvitation(props.question)
 let polls = 0
 let retry: MeetingChange = {}
 
 function display(result: MeetingOperation) {
   plan.value = checkedOperation(result)
-  if (result.state === 'NONE') return finish(result.message || '没能识别这项会议操作。可以输入“绑定例会”或“暂停研发周会的会后自动处理”。')
+  if (result.state === 'NONE') {
+    closed = true
+    return emit('unresolved')
+  }
   if (result.state === 'WAITING') {
     if (++polls > 24) issue.value = '电脑还未返回会议列表，请核对桌面助手后重试。'
     else timer = setTimeout(() => prepare(), 1500)
@@ -48,7 +52,8 @@ async function prepare(change: MeetingChange = {}) {
   issue.value = ''
   retry = change
   try {
-    const body = prepareMeeting(props.question, props.filters, plan.value, change)
+    const body = prepareMeeting(await question, props.filters, plan.value, change)
+    if (closed) return
     const result = await post<MeetingOperation>(tenant, endpoint + 'prepare', body)
     if (!closed) {
       display(result)

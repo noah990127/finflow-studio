@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.*;
 })
 class TeamAgentBindingTest extends TeamDatabaseTest {
     @Autowired TeamAgentBinding agent;
+    @Autowired TeamAgentMeetings meetings;
     @Autowired TeamDevices devices;
     @Autowired TeamDeviceBindings bindings;
     @Autowired TeamDeviceQueue queue;
@@ -66,7 +67,7 @@ class TeamAgentBindingTest extends TeamDatabaseTest {
         var lease=queue.claim(auth).job();
         results.submit(auth,new TeamDeviceResults.Receipt(listing,lease.lease(),"SUCCESS",
                 json.valueToTree(Map.of("meetings",List.of(
-                        Map.of("id","one","title","项目周会","heldAt","2026-03-20T09:00:00+08:00","seriesId","weekly"),
+                        Map.of("id","one","title","项目周会","heldAt","2026-03-20T09:00:00+08:00","seriesId","weekly","joinHash",hash("JOIN\nhttps://corp/opaque?ticket=secret")),
                         Map.of("id","two","title","评审","heldAt","2026-03-20T10:00:00+08:00"))))));
     }
     @AfterEach void close() { actor.close(); }
@@ -92,6 +93,29 @@ class TeamAgentBindingTest extends TeamDatabaseTest {
                 select action from team_event where tenant_id=? and action in
                 ('MEETING_BOUND','SERIES_ENABLED','SERIES_PAUSED','MEETING_UNBOUND','')
                 """,String.class,tenant);
+    }
+
+    @Test void opaqueLinkResolvesAcrossDatesAndEnablesOnlyConfirmedAssignments() {
+        var destination=project("数据组件开发团队");
+        var question="帮我把（https://corp/opaque?ticket=secret）这个周期会议绑定到数据组件开发团队这个项目上，然后每次开完会就发纪要和下发对应任务";
+        var input=new TeamAgent.Request(question,List.of(),"","","",false,true);
+        var card=meetings.prepare(tenant,TeamAgentMeetings.Prepare.from(input));
+        assertThat(card.state()).isEqualTo("READY");
+        assertThat(card.date().toString()).isEqualTo("2026-03-20");
+        assertThat(card.chosenProjectId()).isEqualTo(destination);
+        assertThat(card.autoAssign()).isTrue();
+        assertThat(card.allowModel()).isFalse();
+        assertThat(card.summary().toString()).contains("不自动外发","自动派发");
+        assertThat(json.writeValueAsString(queue.panel(tenant))).doesNotContain("joinHash","secret");
+        assertThat(queue.panel(tenant).bindings()).isEmpty();
+        var confirm=Map.<String,Object>of("previewId",card.previewId(),"confirmed",true);
+        meetings.confirm(tenant,confirm);
+        meetings.confirm(tenant,confirm);
+        assertThat(queue.panel(tenant).bindings()).hasSize(1);
+        assertThat(queue.panel(tenant).bindings().getFirst().projectId()).isEqualTo(destination);
+        assertThat(rule().enabled() && rule().autoAssign()).isTrue();
+        assertThat(rule().allowModel()).isFalse();
+        assertThat(queue.panel(tenant).jobs()).hasSize(1);
     }
 
     @Test void seriesOptInsAreIndependentAndRoutineScansDoNotInvalidatePause() {

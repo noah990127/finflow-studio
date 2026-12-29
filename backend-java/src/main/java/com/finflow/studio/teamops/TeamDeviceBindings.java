@@ -25,7 +25,8 @@ class TeamDeviceBindings {
                    @JsonInclude(JsonInclude.Include.NON_NULL) TeamSeriesAutomation.Status automation) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Listed(String id,String title,Instant heldAt,String seriesId,String bindingId,
-                  String seriesBindingId,Boolean bindingUnavailable) {}
+                  String seriesBindingId,Boolean bindingUnavailable,
+                  @com.fasterxml.jackson.annotation.JsonIgnore String joinHash) {}
 
     private record Key(String deviceId,String hash) {}
     private record Link(Binding binding,boolean available) {}
@@ -57,7 +58,7 @@ class TeamDeviceBindings {
         Listed describe(String device,Item item) {
             var link=effective(device,item);
             return new Listed(item.id(),item.title(),item.heldAt(),item.seriesId(),visibleId(link),
-                    visibleId(entries.get(new Key(device,series(item)))),link!=null && !link.available() ? true : null);
+                    visibleId(entries.get(new Key(device,series(item)))),link!=null && !link.available() ? true : null,item.joinHash());
         }
         boolean permits(String device,Item item,String expectedId,String project,String unit) {
             var link=effective(device,item);
