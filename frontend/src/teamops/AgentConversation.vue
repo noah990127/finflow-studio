@@ -1,19 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { askAgent, type Source, type Turn } from './teamAgent'
+import { actionLabels } from './formSupport'
+import AgentTaskProposal from './AgentTaskProposal.vue'
 import MeetingOperation from './MeetingOperation.vue'
 import { hideInvitation, meetingOperationRequest, type MeetingOperation as Operation } from './meetingOperation'
 import { namesOf, statusLabels, riskLabels } from './labels'
 import type { Directory } from './types'
 
-const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean }>()
+const props = defineProps<{ directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean }>()
 const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [quiet?: boolean]; device: []; changed: [] }>()
 const names = computed(() => namesOf(props.directory))
-const history = shallowRef<Turn[]>([])
+const history = shallowRef<(Turn & { turnId: number })[]>([])
+let sequence = 0
 // Private desktop choices and receipts are never model turns, evidence or draft material.
 const meeting = shallowRef<{question: string; initial?: Operation}>()
 const receipt = shallowRef<{ message: string; summary?: string[] }>()
-const reviewing = computed(() => !!meeting.value && !receipt.value)
+const saving = ref(false)
+const reviewing = computed(() => saving.value || !!meeting.value && !receipt.value)
+function savingChanged(value: boolean) {
+  saving.value = value
+  emit('busy',reviewing.value)
+}
 const viewport = ref<HTMLElement>()
 const waiting = ref('')
 const progress = ref('')
@@ -21,7 +29,7 @@ const issue = ref('')
 const enabled = ref(false)
 let active: AbortController | undefined
 function readable(summary: string) {
-  return summary.replace(/\b([A-Z_]{3,})\b/g, value => statusLabels[value] || riskLabels[value] || value)
+  return summary.replace(/\b([A-Z_]{3,})\b/g, value => statusLabels[value] || riskLabels[value] || actionLabels[value] || value)
     .replace(/(\d{4}-\d\d-\d\d)T(\d\d:\d\d)/g,'$1 $2')
 }
 function link(s: Source) {
@@ -34,6 +42,7 @@ function stop() {
   progress.value = ''
 }
 function reset() {
+  saving.value = false
   meeting.value = undefined
   receipt.value = undefined
   stop()
@@ -52,7 +61,7 @@ function submit(text: string, previous = '') {
   receipt.value = undefined
   stop()
   if (meetingOperationRequest(text)) return review(text)
-  if (previous) history.value = [{type:'answer', question:previous, text:'此前直接查询，需重新查询最新数据。', evidence:[]}]
+  if (previous) history.value = [{turnId:++sequence, type:'answer', question:previous, text:'此前直接查询，需重新查询最新数据。', evidence:[]}]
   waiting.value = text
   issue.value = ''
   if (enabled.value) void send()
@@ -100,7 +109,7 @@ async function send() {
       label => { if (!ctl.signal.aborted) progress.value = label })
     if (ctl.signal.aborted) return
     if (result.type === 'operation') return review(question, result.operation)
-    history.value = [...history.value.slice(-9), { ...result, question: hideInvitation(question) }]
+    history.value = [...history.value.slice(-9), { ...result, turnId:++sequence, question: hideInvitation(question) }]
     waiting.value = ''
     reveal()
   } catch (e) {
@@ -115,14 +124,20 @@ defineExpose({ reset, submit, stop })
 <template>
   <section v-if="waiting || history.length || meeting" class="conversation team-box ux-surface" aria-label="团队 Agent 对话">
     <header>
-      <strong>团队助手</strong>
-      <span class="ux-caption">仅本页 · 会议操作需本人确认</span>
+      <strong>{{ personal ? directory.tenant.name + ' · 我的工作' : '团队助手' }}</strong>
+      <span class="ux-caption">仅本页 · 提交前由本人确认</span>
       <button type="button" class="team-link" :disabled="reviewing" @click="reset(); emit('focus')">新对话</button>
     </header>
     <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
-      <article v-for="(turn, i) in history" :key="i">
+      <article v-for="(turn, i) in history" :key="turn.turnId">
         <p class="question">{{ turn.question }}</p>
         <p class="reply">{{ turn.text }}</p>
+        <div v-if="turn.proposals?.length && i === history.length-1" v-show="!waiting && !meeting">
+          <strong>请逐项核对，以任务回执为准</strong>
+          <AgentTaskProposal v-for="card in turn.proposals" :key="card.taskId + ':' + card.version"
+            :tenant="directory.tenant.id" :card="card" :owner="names.person(card.owner)" :locked="saving"
+            @busy="savingChanged" @changed="emit('changed')" @open="emit('open',$event)"/>
+        </div>
         <details v-if="turn.evidence.length">
           <summary>查看依据 · {{ turn.evidence.map(e=>e.label).join('、') }}</summary>
           <div v-for="(item,n) in turn.evidence" :key="n" class="source">
@@ -137,7 +152,7 @@ defineExpose({ reset, submit, stop })
           </div>
         </details>
         <p v-else class="ux-caption">本轮未读取团队记录，涉及实际进展的内容尚未核实。</p>
-        <footer v-if="i === history.length-1 && !waiting && !meeting">
+        <footer v-if="!personal && !turn.proposals?.length && i === history.length-1 && !waiting && !meeting">
           <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
             @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
           <button class="team-link" type="button" title="仅带入你输入的问题，不包含团队数据和回答" @click="emit('personal',turn.question)">转到个人 Agent 处理</button>
@@ -163,8 +178,8 @@ defineExpose({ reset, submit, stop })
       </template>
       <template v-else>
         <button class="team-link" type="button" @click="send">{{ enabled ? '重试' : '允许并继续' }}</button>
-        <button class="team-link" type="button" @click="direct">仅直接查询</button>
-        <button class="team-link" type="button" @click="emit('personal',waiting)">转到个人 Agent 处理</button>
+        <button v-if="!personal" class="team-link" type="button" @click="direct">仅直接查询</button>
+        <button v-if="!personal" class="team-link" type="button" @click="emit('personal',waiting)">转到个人 Agent 处理</button>
       </template>
     </footer>
   </section>
@@ -174,6 +189,7 @@ defineExpose({ reset, submit, stop })
 .conversation { padding: 16px; margin-top:12px; overflow-wrap:anywhere; min-width:0; }
 header, footer { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; }
 header button { margin-left:auto; }
+.team-link { color:#215fc8; background:none; border:0; cursor:pointer; padding:0; overflow-wrap:anywhere }
 .turns { max-height:min(54vh,620px); overflow:auto; scrollbar-gutter:stable; }
 article { padding:8px 0; }
 p { white-space:pre-wrap; margin:8px 0; }

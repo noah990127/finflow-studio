@@ -107,10 +107,33 @@ def verify(port, browser, args, passwords):
             assert any(s["id"] == item["id"] for e in event["evidence"] for s in e["sources"]), "Missing real tool receipt"
             assert item["title"] in event["text"], "Answer must use the retrieved record"
         print("PASS native MCP lookup without task prefetch", flush=True)
-    assert not errors, errors
     rows = user.call(base + "/tasks")
     assert rows["total"] == 1 and rows["items"][0]["version"] == item["version"]
     print("PASS contextual writing, clear, general conversation, human draft review without task writes", flush=True)
+    if args.require_task_proposal:
+        employee = web["workbench"](browser, f"http://127.0.0.1:{port}", args.dist.resolve(),
+                                    "alice", passwords[1], 1280, errors)
+        employee.goto("/#/team?tenant=" + tenant)
+        composer = employee.get_by_label("查询团队进展", exact=True)
+        chat = employee.get_by_role("region", name="团队 Agent 对话")
+        composer.fill("我手头有哪些还没有认领的任务？请带上任务编号和标题。")
+        composer.press("Enter")
+        button(chat, "允许并继续").click()
+        expect(chat.locator("article")).to_have_count(1, timeout=650000)
+        expect(chat.locator("details")).to_contain_text(item["title"])
+        composer.fill("第一项我来做，帮我认领一下。")
+        composer.press("Enter")
+        card = chat.locator(".proposal")
+        expect(card).to_have_count(1, timeout=650000)
+        expect(card).to_contain_text(item["title"])
+        expect(button(card, "确认认领任务")).to_be_enabled()
+        path = base + "/tasks/" + item["id"]
+        assert user.call(path)["task"]["version"] == item["version"]
+        button(card, "确认认领任务").click()
+        expect(card).to_contain_text("已提交")
+        assert user.call(path)["task"]["status"] == "IN_PROGRESS"
+        print("PASS model-selected action after a natural follow-up and explicit confirmation", flush=True)
+    assert not errors, errors
 
 
 def main():
@@ -123,6 +146,8 @@ def main():
     parser.add_argument("--model-worker-port", required=True, type=int)
     parser.add_argument("--require-tool-call", action="store_true",
                         help="Additionally require a genuine model-selected MCP lookup without prefetch")
+    parser.add_argument("--require-task-proposal", action="store_true",
+                        help="Require a real model to turn a follow-up into a verifiable claim on the isolated task")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run without -O")

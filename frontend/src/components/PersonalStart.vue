@@ -4,7 +4,8 @@ import { ArrowRight, ChartColumn, ClipboardList, FileText, MessageSquare, Paperc
 import { fillGoal, firstProjectName, suggestions, tabular, type PersonalStartRequest } from '../domain/personalStart'
 import { request, type FileResource, type WorkspaceResource } from '../api/client'
 
-import { teamInvite, workQuestion, workFollowup } from '../teamops/assistantQuery'
+import { personalRoute } from '../teamops/teamAgent'
+import { teamInvite, workFollowup } from '../teamops/assistantQuery'
 
 const PersonalAnswer = defineAsyncComponent(() => import('../teamops/PersonalAnswer.vue'))
 const props = defineProps<{
@@ -53,27 +54,39 @@ const turn = ref(0)
 const question = ref('')
 const scope = ref('')
 const filter = ref('')
-const read = computed(() => {
-  if (!props.first || !props.actor) return ''
-  const q = workFollowup(goal.value.trim(), filter.value === 'MEETINGS', filter.value === 'WETASK_PROJECTS')
-  return workQuestion(q) && !teamInvite(q) ? q : ''
-})
+const active = ref(false)
+const working = ref(false)
+const panel = ref<InstanceType<typeof PersonalAnswer>>()
+let pendingGoal = ''
+const query = computed(() => workFollowup(goal.value.trim(), filter.value === 'MEETINGS', filter.value === 'WETASK_PROJECTS'))
+const route = computed(() => !props.first || !props.actor || teamInvite(query.value)
+  ? 'project' : personalRoute(query.value, active.value))
 function closeRead() {
+  active.value = working.value = false
   question.value = filter.value = scope.value = ''
 }
 watch(() => props.actor, closeRead)
 function prepare() {
-  if (!read.value) {
+  if (working.value) return
+  if (route.value === 'project') {
     closeRead()
     emit('start', { goal: goal.value.trim() })
     return
   }
-  question.value = read.value
+  if (active.value && route.value === 'goal') {
+    if (panel.value?.submit(query.value)) pendingGoal = goal.value
+    return
+  }
+  pendingGoal = goal.value
+  question.value = query.value
+  active.value = route.value === 'goal'
   filter.value = ''
   turn.value++
 }
 function answered(n: number, result = '') {
-  if (turn.value === n) filter.value = result
+  if (turn.value !== n) return
+  filter.value = result
+  if (active.value && pendingGoal === goal.value) goal.value = ''
 }
 
 function choose(text: string) {
@@ -91,13 +104,14 @@ function choose(text: string) {
     <header>
       <h2 v-if="first" class="ux-section-title">想完成什么？</h2>
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
-      <p v-if="read">直接查询本人有权查看的内容，不会创建个人项目或写入对话。</p>
+      <p v-if="route === 'goal' || active">用你所在团队的资料处理，提交前由你核对。无需创建个人项目。</p>
+      <p v-else-if="route === 'read'">直接查询本人有权查看的内容，不会创建个人项目或写入对话。</p>
       <p v-else-if="first">{{ projectCreated ? '个人项目已创建。' : '准备草稿或上传文件会创建个人项目「' + firstProjectName + '」。' }}草稿可再编辑，点发送后助手才开始处理。</p>
       <p v-else>{{ hasDraft ? '草稿已留在当前对话中，确认内容后再发送。' : '直接告诉助手你想要的结果，或选择一种写法。发送前可修改。' }}</p>
     </header>
     <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="3"
-      :disabled="busy" placeholder="问今天有哪些会议、我的 WeTask 项目，或描述想完成的工作"/>
-    <div v-if="!hasDraft" class="choices">
+      :disabled="busy" :placeholder="active ? '继续补充要求' : '问今天有哪些会议、我的 WeTask 项目，或描述想完成的工作'"/>
+    <div v-if="!hasDraft && !active" class="choices">
       <button v-for="(item, i) in suggestions" :key="item.label" type="button"
         :disabled="busy || (!!append && (goal.includes(item.text) || fillGoal(goal, item.text).length > limit))"
         @click="choose(item.text)">
@@ -105,16 +119,16 @@ function choose(text: string) {
       </button>
     </div>
     <div class="actions">
-      <button class="go" type="button" :disabled="busy || (first && !goal.trim())"
+      <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
         @click="prepare">
-        {{ busy ? '正在准备…' : read ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
+        {{ busy ? '正在准备…' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
       </button>
       <input ref="filesInput" hidden type="file" multiple accept=".csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg" @change="filesSelected"/>
-      <button class="upload" type="button" :disabled="busy" title="选择文件并上传到当前个人项目" @click="filesInput?.click()">
+      <button v-if="!active" class="upload" type="button" :disabled="busy" title="选择文件并上传到当前个人项目" @click="filesInput?.click()">
         <Paperclip :size="16"/>{{ first ? '先添加资料' : '添加资料' }}
       </button>
     </div>
-    <PersonalAnswer v-if="question && actor" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
+    <PersonalAnswer v-if="question && actor" ref="panel" :goal="active" @locked="working = $event" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
       :question="question" @selected="scope = $event" @answered="answered" @close="closeRead" />
     <p v-if="problem" role="alert">{{ problem }}</p>
     <div v-if="recent.length" class="materials" aria-live="polite">

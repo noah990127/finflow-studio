@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import AgentConversation from './AgentConversation.vue'
+import { hideInvitation } from './meetingOperation'
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { get, post } from './api'
 import EmployeeEnrollment from './EmployeeEnrollment.vue'
 import { meetingLookup, myWeTaskLookup, teamInvite } from './assistantQuery'
@@ -9,10 +11,26 @@ import MeetingAnswer from './MeetingAnswer.vue'
 import WeTaskInbox from './WeTaskInbox.vue'
 import { usePersonalWeTask } from './usePersonalWeTask'
 
-const props = defineProps<{ actor: string; turn: number; question: string; preferred: string; projectId?: string }>()
-const emit = defineEmits<{ close: []; answered: [turn: number, filter?: string]; selected: [tenant: string]; updated: [] }>()
+const props = defineProps<{ actor: string; turn: number; question: string; preferred: string; projectId?: string; goal?: boolean }>()
+const emit = defineEmits<{ close: []; locked: [value:boolean]; answered: [turn: number, filter?: string]; selected: [tenant: string]; updated: [] }>()
+const agent = ref<InstanceType<typeof AgentConversation>>()
+const workspace = shallowRef<Directory>()
+const scope = { mine:'true' }
+const locked = ref(false)
+function lock(value:boolean) {
+  locked.value = value
+  emit('locked',value)
+  emit('updated')
+}
+function submit(text:string) {
+  if (!agent.value || locked.value || busy.value) return false
+  agent.value.submit(text)
+  void nextTick(() => { if (!closed) emit('answered', props.turn) })
+  return true
+}
+defineExpose({ submit })
 const enrollment = shallowRef<Directory>()
-const seed = teamInvite(props.question)
+const seed = props.goal ? '' : teamInvite(props.question)
 const info = ref('')
 function closeForm(saved: boolean) {
   enrollment.value = undefined
@@ -28,7 +46,7 @@ const issue = ref('')
 const busy = ref(true)
 let closed = false
 let sequence = 0
-onBeforeUnmount(() => { closed = true; sequence++ })
+onBeforeUnmount(() => { closed = true; sequence++; lock(false) })
 
 async function ask() {
   const turn = ++sequence
@@ -40,6 +58,16 @@ async function ask() {
   emit('selected',tenant.value)
   busy.value = true
   try {
+    if (props.goal) {
+      const data = await get<Directory>(tenant.value,'/directory')
+      if (closed || turn !== sequence) return
+      workspace.value = data
+      await nextTick()
+      if (closed || turn !== sequence) return
+      agent.value?.submit(props.question)
+      emit('answered',props.turn)
+      return
+    }
     if (seed) {
       if (!teams.value.some(t => t.id === tenant.value && t.role === 'ADMIN'))
         throw new Error('仅组织管理员可以按工号添加成员。')
@@ -77,12 +105,12 @@ function go(entry:string, id?:string) {
 <template>
   <section class="personal-answer ux-surface" aria-label="个人工作查询" aria-live="polite">
     <header>
-      <strong>{{ question }}</strong>
+      <strong>{{ goal ? '我的工作 · 仅本人查看' : hideInvitation(question) }}</strong>
       <button type="button" @click="emit('close')">关闭</button>
     </header>
-    <div class="ux-caption">仅本人查看 · 不写入项目对话</div>
-    <label v-if="teams.length > 1">查询组织
-      <select v-model="tenant" @change="ask">
+    <div class="ux-caption">{{ goal ? '可继续补充要求，关闭后退出这段工作对话。' : '仅本人查看 · 不写入项目对话' }}</div>
+    <label v-if="teams.length > 1 && !workspace">工作所属团队
+      <select v-model="tenant" :disabled="busy || locked" @change="ask">
         <option disabled value="">请选择</option>
         <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
       </select>
@@ -92,6 +120,9 @@ function go(entry:string, id?:string) {
     <p v-if="issue" role="alert">{{ issue }}</p>
     <p v-else-if="busy">正在查询…</p>
     <p v-else-if="!teams.length">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
+    <AgentConversation v-if="workspace" ref="agent" :key="workspace.tenant.id" :directory="workspace"
+      :scope="scope" personal :can-create="false" @open="go('task',$event)" @device="go('device')"
+      @busy="lock" @focus="emit('updated')" @changed="emit('updated')"/>
     <template v-else-if="answer">
       <MeetingAnswer v-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
         :live="meetingLookup(question)" @meetings="go('meetings')" @device="go('device')"/>

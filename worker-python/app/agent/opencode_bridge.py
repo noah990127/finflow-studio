@@ -10,18 +10,20 @@ from pathlib import Path
 import httpx
 
 
+TEAM_TASK_TOOL = "task.prepare_action"
+TEAM_TASK_ACTIONS = ("CLAIM", "PROGRESS", "BLOCK", "RESUME", "SUBMIT", "GUIDANCE", "REMIND")
 TEAM_MEETING_TOOL = "meeting.prepare_management"
 TEAM_MEETING_ACTIONS = ("BIND", "BIND_ENABLE", "ENABLE", "PAUSE", "UNBIND")
 
 
 def allowed_team_tool(tool, mode, risk):
-    if tool == TEAM_MEETING_TOOL:
+    if tool in {TEAM_MEETING_TOOL, TEAM_TASK_TOOL}:
         return mode == "PROPOSE" and risk == "CONFIRM_REQUIRED"
     return mode == "READ" and risk == "READ_ONLY"
 
 
 def team_functions(capabilities):
-    """Only typed reads and an explicit, non-executing meeting proposal are available."""
+    """Only typed reads and non-executing proposals are available."""
     functions = {}
     for item in capabilities:
         name = item["id"].replace(".", "_")
@@ -74,6 +76,18 @@ class GatewayBridge:
             if item["id"] == TEAM_MEETING_TOOL and (
                     set(arguments) != {"input"} or arguments["input"] not in TEAM_MEETING_ACTIONS):
                 raise ValueError("Only a meeting operation category can be proposed")
+            if item["id"] == TEAM_TASK_TOOL:
+                index, action = arguments.get("input"), arguments.get("action")
+                if (not isinstance(index, str) or not index.isascii() or not index.isdigit()
+                        or not 1 <= len(index) <= 2 or index.startswith("0") or action not in TEAM_TASK_ACTIONS
+                        or set(arguments) - {"input", "action", "note", "progress", "nextStep"}
+                        or any(not isinstance(arguments.get(k, ""), str) or len(arguments.get(k, "")) > limit
+                               for k, limit in (("note", 1200), ("nextStep", 400)))
+                        or ("progress" in arguments and (type(arguments["progress"]) is not int
+                            or not 0 <= arguments["progress"] <= 100))
+                        or (action != "PROGRESS" and ("progress" in arguments or arguments.get("nextStep")))
+                        or (action in ("CLAIM", "RESUME", "REMIND") and arguments.get("note"))):
+                    raise ValueError("Invalid task proposal")
             name, arguments = "execute", {"tool": item["id"], "arguments": arguments}
         # Skill discovery is local to the run's trusted skill snapshot. Support both
         # the direct MCP tool and the catalog/execute path used for platform tools.

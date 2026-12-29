@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { personalRoute } from '../teamops/teamAgent'
 import PersonalAnswer from '../teamops/PersonalAnswer.vue'
-import { workQuestion, meetingLookup, workFollowup } from '../teamops/assistantQuery'
+import { meetingLookup, workFollowup } from '../teamops/assistantQuery'
 import RunTokenUsage from "./RunTokenUsage.vue"
 import { useDraft } from '../composables/useDraft'
 import { toRef } from 'vue'
@@ -165,7 +166,8 @@ const rememberBrowserAuthorization = ref(true)
 const hasBrowserAuthorization = computed(() => pendingApprovalSteps.value.some(step => ['browser.open', 'browser.commit', 'browser.delegate'].includes(step.tool)))
 const hasDomainAuthorization = computed(() => pendingApprovalSteps.value.some(step => step.tool === 'browser.delegate'))
 watch(() => assistant.plan?.planHash, () => { rememberBrowserAuthorization.value = true })
-const controlsLocked = computed(() => assistant.busy || waitingConfirmation.value
+const working = ref(false)
+const controlsLocked = computed(() => working.value || assistant.busy || waitingConfirmation.value
   || ['QUEUED', 'RUNNING'].includes(assistant.run?.status ?? ''))
 const displayedExecutionMode = computed(() => running.value || waitingConfirmation.value
   ? assistant.activeExecutionMode || assistant.executionMode
@@ -255,6 +257,8 @@ function insertPrompt(text: string) {
   focusShared()
 }
 // Workspace-only reads must not become project messages or be forwarded to a project model.
+const personalPanel = ref<InstanceType<typeof PersonalAnswer>>()
+const goal = ref(false)
 const personal = ref('')
 const preferredTeam = ref('')
 const personalTurn = ref(0)
@@ -272,7 +276,15 @@ function send() {
   const text = assistant.input.trim()
   if (!text) return
   const query = workFollowup(text,meetingLookup(personal.value), !!personal.value && projectFollowup)
-  if (!props.shared && !assistant.selection && !assistant.busy && !waitingConfirmation.value && workQuestion(query)) {
+  const privateTurn = !props.shared && !assistant.selection && !assistant.busy && !waitingConfirmation.value
+  const active = !!personal.value && goal.value
+  const route = privateTurn ? personalRoute(query, active) : 'project'
+  if (route === 'goal' && active) {
+    if (personalPanel.value?.submit(text)) pendingQuestion = text
+    return
+  }
+  if (route !== 'project') {
+    goal.value = route === 'goal'
     projectFollowup = false
     personal.value = query
     personalTurn.value++
@@ -443,7 +455,7 @@ onBeforeUnmount(() => {
           </div>
       <BrowserAgentTasks :session-id="assistant.sessionId || ''" :step-ids="assistant.plan?.steps.map(step => step.id) || []" @updated="updateBrowserTasks" @open-viewer="emit('openBrowserView', $event)" @present="hasBrowserAgentTasks = $event" @active="browserAgentActive = $event" />
       </AgentMessage>
-      <PersonalAnswer v-if="personal" :key="personalTurn" :project-id="project?.id" :turn="personalTurn" @answered="answered" :question="personal" :actor="account" :preferred="preferredTeam"
+      <PersonalAnswer v-if="personal" ref="personalPanel" :goal="goal" @locked="working = $event" :key="personalTurn" :project-id="project?.id" :turn="personalTurn" @answered="answered" :question="personal" :actor="account" :preferred="preferredTeam"
         @close="personal = ''" @selected="preferredTeam = $event" @updated="nextTick(() => conversation?.latest(true))"/>
     </AgentConversation>
     <div class="agent-interaction-dock">
@@ -461,7 +473,7 @@ onBeforeUnmount(() => {
     </div>
     <RunTokenUsage turn v-if="!shared && project && assistant.sessionId && assistant.run" :project="project.id" :session="assistant.sessionId" :run="assistant.run.id" :live="assistant.canInterrupt"/>
     <AgentComposer :mentionable="canMention" @mention="mentionMembers"
-      :placeholder="canMention ? '交代任务，或输入 @ 选择 AI 成员' : undefined" :context-label="contextLabel" :mode-label="displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
+      :placeholder="personal && goal ? '继续追问，关闭「我的工作」后返回项目' : canMention ? '交代任务，或输入 @ 选择 AI 成员' : undefined" :context-label="personal && goal ? '我的工作' : contextLabel" :mode-label="personal && goal ? '提交前确认' : displayedExecutionMode === 'AUTO' ? '自动执行' : '逐步确认'" ref="composer" v-model="assistant.input" :disabled="creatingWork || controlsLocked || assistant.stopping || !props.project" :running="assistant.canInterrupt || browserAgentActive" :stopping="assistant.stopping || stoppingAll" @send="send" @stop="stopCurrentTask"/>
     <AgentCrewDesk v-if="!shared && project && assistant.sessionProjectId === project.id && assistant.sessionId"
       ref="crewDesk" :project-name="project.name" :key="assistant.sessionId" :session-id="assistant.sessionId" :draft="assistant.input"
       :has-attachment="!!assistant.selection"

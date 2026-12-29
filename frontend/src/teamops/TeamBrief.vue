@@ -10,7 +10,7 @@ import TeamPublications from './TeamPublications.vue'
 import { get, post } from './api'
 import AgentConversation from './AgentConversation.vue'
 import { offerPersonalDraft } from './agentHandoff'
-import { directQuestion } from './teamAgent'
+import { directQuestion, workGoal } from './teamAgent'
 import { meetingOperationRequest } from './meetingOperation'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
@@ -138,7 +138,8 @@ async function submit() {
     if (version !== sequence || text !== prompt.value.trim() || running.value || asking.value) return
     const related = !!answer.value?.meetings && followup(text,true) !== text ||
       answer.value?.filter === 'WETASK_PROJECTS' && /绑定|关联/.test(text)
-    if (ready && (mode.value === 'agent' || mode.value === 'auto' && !draft.value && !related &&
+    if (ready && (mode.value === 'agent' || mode.value === 'auto' && !draft.value && workGoal(text) && !directQuestion(text)
+        || mode.value === 'auto' && !draft.value && !related &&
         !reportRequest(text) && !asksForMyDecisions(text) && !directQuestion(text))) return converse(text)
     return run(text)
   }
@@ -211,7 +212,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         </select>
         <input ref="editor" @focus="dismissed = false" @input="dismissed = false" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
           :aria-describedby="draft ? 'draft-scope' : undefined"
-          :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '问问题、做分析、写草稿…' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
+          :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '说说目标，比如找出逾期任务并提醒负责人' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
         <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
           <X :size="15"/>
         </button>

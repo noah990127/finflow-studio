@@ -84,6 +84,61 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void agentPlansOnlyRealActionsAndRevalidatesPriorReferences(@Autowired TeamAgent agent) {
+        var task=tasks.create(tenant,input(true,key())).task();
+        var ask=new TeamAgent.Request("查一下我负责的任务",List.of(),project,"","",true,true);
+        String refs;
+        try (var ignored=ActorContext.bind(staff)) {
+            var turn=agent.new Turn(tenant,ask);
+            turn.read(new TeamAgent.Step(TeamAgent.Action.TASKS,"OPEN"));
+            refs=turn.answer("已找到").continuation();
+            var narrowed=agent.new Turn(tenant,new TeamAgent.Request("我的任务",List.of(),project,"","",false,true));
+            narrowed.read(new TeamAgent.Step(TeamAgent.Action.TASKS,"OPEN"));
+            var narrowedRef=narrowed.answer("已找到").continuation();
+            var implicit=agent.new Turn(tenant,new TeamAgent.Request("第一项呢",List.of(),project,"","",false,true,narrowedRef));
+            implicit.read(new TeamAgent.Step(TeamAgent.Action.RECALL,"1"));
+            assertThat(implicit.evidence().getFirst().sources().getFirst().id()).isEqualTo(task.id);
+            assertThat(agent.new Turn(tenant,new TeamAgent.Request("查",List.of(),project,"","",true,true,narrowedRef)).catalog())
+                    .noneMatch(tool->"task.recall".equals(tool.get("id")));
+            var follow=new TeamAgent.Request("认领第一项",List.of(),project,"","",true,true,refs);
+            var next=agent.new Turn(tenant,follow);
+            String run="team-"+key(),token=key();
+            next.register(run,token);
+            for (var invalid:List.of(Map.of("action","CLAIM","input","1","confirmed",true),
+                    Map.of("action","CLAIM","input",task.id),Map.of("action","ACCEPT","input","1"),
+                    Map.of("action","PROGRESS","input","1","progress",101),Map.of("action","CLAIM","input","1","taskId",task.id))) {
+                assertThatThrownBy(()->agent.call(run,token,Map.of("tool","task.prepare_action","arguments",invalid)))
+                        .isInstanceOf(AccessDeniedException.class);
+            }
+            var recall=Map.<String,Object>of("tool","task.recall","arguments",Map.of("input","1"));
+            var proposal=Map.<String,Object>of("tool","task.prepare_action","arguments",Map.of("input","1","action","CLAIM"));
+            assertThatThrownBy(()->agent.call(run,token,proposal)).isInstanceOf(IllegalArgumentException.class);
+            assertThat(agent.call(run,token,recall).toString()).contains("CLAIM").doesNotContain(task.id);
+            assertThat(agent.call(run,token,proposal).toString()).contains("尚未提交").doesNotContain(task.id);
+            next.read(next.decode(recall));
+            next.read(next.decode(proposal));
+            var result=next.answer("请核对");
+            var card=result.proposals().getFirst();
+            assertThat(card.taskId()).isEqualTo(task.id);
+            assertThat(card.version()).isEqualTo(task.version);
+            assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("PENDING_CLAIM");
+            var claimed=act(task,"CLAIM",Map.of());
+            assertThat(claimed.status).isEqualTo("IN_PROGRESS");
+            var edit=agent.new Turn(tenant,follow);
+            edit.read(edit.decode(recall));
+            edit.read(edit.decode(Map.of("tool","task.prepare_action","arguments",
+                    Map.of("input","1","action","PROGRESS","progress",60,"note","完成两项校验","nextStep","核对结果"))));
+            var prepared=edit.answer("核对").proposals().getFirst();
+            assertThat(prepared.version()).isEqualTo(claimed.version);
+            assertThat(prepared.draft().progress()).isEqualTo(60);
+            assertThat(tasks.detail(tenant,task.id).task().progress).isZero();
+            assertThat(agent.new Turn(tenant,new TeamAgent.Request("查",List.of(),"","","",true,true,refs)).catalog())
+                    .noneMatch(tool->"task.recall".equals(tool.get("id")));
+        }
+        assertThat(agent.new Turn(tenant,new TeamAgent.Request("查",List.of(),project,"","",true,true,refs)).catalog())
+                .noneMatch(tool->"task.recall".equals(tool.get("id")));
+    }
+
     @Test void agentUsesAuthorizedToolsAndLocalReferences(@Autowired TeamAgent agent) {
         var created=tasks.create(tenant,input(true,key())).task();
         assertThat(TeamAnalysis.initialTaskFilter("查一下当前还没完成的任务，给我一份简短的建议。")).isEqualTo("OPEN");

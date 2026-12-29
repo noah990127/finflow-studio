@@ -28,27 +28,39 @@ import static com.finflow.studio.teamops.TaskRules.*;
 public class TeamAgent {
     public record Exchange(String question, String answer) {}
     public record Request(String question, List<Exchange> history, String projectId, String unitId, String owner,
-                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent) {}
+                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent,String continuation) {
+        public Request(String question,List<Exchange> history,String projectId,String unitId,String owner,Boolean mine,boolean consent) {
+            this(question,history,projectId,unitId,owner,mine,consent,null);
+        }
+    }
     public record Source(String kind, String id, String title, String owner) {}
     public record Evidence(String label, String summary, List<Source> sources) {}
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record Result(String type,String text,List<Evidence> evidence,
-                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                         TeamAgentMeetings.Card operation) {
-        Result(String type,String text,List<Evidence> evidence) { this(type,text,evidence,null); }
+                         TeamAgentMeetings.Card operation,List<TeamAgentTaskPlan.Card> proposals,String continuation) {
+        Result(String type,String text,List<Evidence> evidence) { this(type,text,evidence,null,null,null); }
     }
     enum Action {
         TASKS("task.search","任务"), SEARCH("task.search_by_keyword","检索任务"), DETAIL("task.get","任务进展"),
         STAGES("task.get_stages","阶段验收"), WEEK("team.get_weekly_report","七日进展"),
         GOALS("project.get_objective_risks","目标偏差"), DECISIONS("decision.search","待决策事项"),
         PROJECTS("project.list_mine","参与项目"), METHODS("playbook.search","团队方法"),
+        RECALL("task.recall","核对上轮任务"), PREPARE(TeamAgentTaskPlan.TOOL,"核对任务操作"),
         MANAGE(TeamAgentMeetings.TOOL,"会议绑定与自动化"),
         MEETINGS("meeting.list_mine","会议时间"), TODAY("team.get_today","今日重点");
 
-        String policy() { return this==SEARCH?"task.search":tool; }
+        String policy() { return switch(this) {
+            case SEARCH -> "task.search";
+            case PREPARE,RECALL -> "task.get";
+            default -> tool;
+        }; }
         final String tool, label;
         Action(String tool,String label) { this.tool=tool; this.label=label; }
     }
-    record Step(Action action,String input) {}
+    record Step(Action action,String input,TeamAgentTaskPlan.Draft draft) {
+        Step(Action action,String input) { this(action,input,null); }
+    }
+    private final TaskQuery queries;
     private final WorkspaceAgentRuntime agent;
     private final TeamAgentMeetings meetings;
     private final String gateway;
@@ -61,11 +73,12 @@ public class TeamAgent {
     private final TeamNoticePolicy clock;
     private final TransactionTemplate transaction;
 
-    TeamAgent(WorkspaceAgentRuntime agent,TeamAgentMeetings meetings,
+    TeamAgent(WorkspaceAgentRuntime agent,TeamAgentMeetings meetings,TaskQuery queries,
               @Value("${finflow.agent.gateway-base-url:http://127.0.0.1:8080}") String gateway, TeamTools tools,TeamGovernance governance,TeamDirectory directory,
               ObjectMapper json,JdbcTemplate db,TeamNoticePolicy clock,PlatformTransactionManager manager) {
         this.transaction=new TransactionTemplate(manager);
         this.agent=agent;
+        this.queries=queries;
         this.meetings=meetings;
         this.gateway=gateway;
         this.tools=tools;
@@ -121,7 +134,8 @@ public class TeamAgent {
 
     private static final int MAX_TOOL_CALLS=16;
     private record Snapshot(String project,String unit,String owner,boolean mine,List<String> taskIds,
-                            List<Step> calls,List<Evidence> evidence,Set<Action> allowed) {}
+                            List<Step> calls,List<Evidence> evidence,Set<Action> allowed,
+                            List<String> previous,List<TeamAgentTaskPlan.Card> proposals) {}
     private record Grant(String tenant,String actor,String access,Snapshot snapshot) {}
 
     private Grant grant(String run,String token,boolean lock) {
@@ -200,6 +214,8 @@ public class TeamAgent {
         private final List<String> inputs=new ArrayList<>();
         private final List<Evidence> evidence=new ArrayList<>();
         private final List<String> taskIds=new ArrayList<>();
+        private List<String> previous=List.of();
+        private final List<TeamAgentTaskPlan.Card> proposals=new ArrayList<>();
         private final Set<Step> called=new LinkedHashSet<>();
         private final EnumSet<Action> allowed=EnumSet.allOf(Action.class);
 
@@ -227,6 +243,11 @@ public class TeamAgent {
             }
             var paused=governance.paused(tenant);
             allowed.removeIf(action -> paused.contains(action.policy()));
+            if (!callback) {
+                if (allowed.contains(Action.RECALL) && allowed.contains(Action.TASKS)) previous=references(r.continuation());
+                if (previous.isEmpty()) allowed.remove(Action.RECALL);
+            }
+            if (!allowed.contains(Action.TASKS)) allowed.removeAll(List.of(Action.RECALL,Action.PREPARE));
             inputs.add(required(r.question(),2000,"问题"));
             if (scope.managedProjects().isEmpty() || !allowed.contains(Action.MEETINGS)
                     || !allowed.contains(Action.PROJECTS) || !project.isEmpty() && !scope.managedProjects().contains(project)
@@ -264,12 +285,45 @@ public class TeamAgent {
                     new TreeMap<>(scope.projectUnits()))));
         }
 
+        // Keep only the order of verified references between turns. This row has no
+        // usable gateway token. It grants no access and is swept by the run TTL job.
+        private String referenceScope() {
+            // A phrase like “我的任务” narrows this turn's lookup. Follow-ups need
+            // not repeat it. Only a change to the actual UI filters invalidates the
+            // reference, and resolved() still checks this turn's filters on use.
+            return TeamDevices.hash(json.writeValueAsString(List.of(access(),project,unit,owner,Boolean.TRUE.equals(request.mine()))));
+        }
+
+        private List<String> references(String id) {
+            if (id==null || !id.matches("refs-[0-9a-f-]{36}")) return List.of();
+            return db.query("""
+                    select state_json from team_agent_context where run_id=? and token_hash='-'
+                    and tenant_id=? and username=? and access_hash=? and expires_at>current_timestamp
+                    """,(r,n)->List.of(json.readValue(r.getString(1),String[].class)),
+                    id,tenant,scope.actor(),referenceScope()).stream().findFirst().orElse(List.of());
+        }
+
+        String remember() {
+            if (taskIds.isEmpty()) return previous.isEmpty()?null:request.continuation();
+            authorize();
+            String id="refs-"+TeamDevices.uuid();
+            db.update("""
+                    insert into team_agent_context(run_id,token_hash,tenant_id,username,access_hash,state_json,expires_at)
+                    values(?,'-',?,?,?,?,?)
+                    """,id,tenant,scope.actor(),referenceScope(),json.writeValueAsString(taskIds.stream().limit(99).toList()),
+                    Timestamp.from(Instant.now().plusSeconds(900)));
+            return id;
+        }
+
         private Snapshot snapshot() {
-            return new Snapshot(project,unit,owner,mine,List.copyOf(taskIds),List.copyOf(called),evidence(),Set.copyOf(allowed));
+            return new Snapshot(project,unit,owner,mine,List.copyOf(taskIds),List.copyOf(called),evidence(),Set.copyOf(allowed),previous,List.copyOf(proposals));
         }
 
         private void restore(Snapshot state) {
             allowed.retainAll(state.allowed());
+            previous=state.previous()==null?List.of():state.previous();
+            proposals.clear();
+            if (state.proposals()!=null) proposals.addAll(state.proposals());
             taskIds.clear(); taskIds.addAll(state.taskIds());
             called.clear(); called.addAll(state.calls());
             evidence.clear(); evidence.addAll(state.evidence());
@@ -283,12 +337,16 @@ public class TeamAgent {
 
         List<Map<String,Object>> catalog() {
             return allowed.stream().map(action -> {
+                if (action==Action.PREPARE) return Map.<String,Object>of("id",action.tool,"title",action.label,
+                        "description","仅在明确要求操作时提议。input 是本轮已查到的任务序号。可分别提议认领、更新、上报阻塞、恢复、提交、协调或提醒。每项用户单独核对，不会立即执行。note 为说明，进度须来自用户，不确定就留空。",
+                        "mode","PROPOSE","risk","CONFIRM_REQUIRED","inputSchema",TeamAgentTaskPlan.schema());
                 var properties=new LinkedHashMap<String,Object>();
                 String hint=switch (action) {
                     case TASKS -> {
                         properties.put("filter",Map.of("type","string","enum",FILTERS.stream().sorted().toList()));
                         yield "按状态查任务，如 OPEN 未完成、RISK 风险、BLOCKED 阻塞、OVERDUE 逾期";
                     }
+                    case RECALL -> "input 为上轮证据中的任务序号字符串，最多 "+previous.size()+" 项。重新核对后会返回本轮任务序号。引用上一项时先调用，不能猜测。";
                     case DETAIL,STAGES -> "input 为本轮任务结果中的任务序号字符串，如 1";
                     case SEARCH,METHODS -> "input 为查询关键词";
                     case MANAGE -> "按目标理解同义表达，用户明确要求操作时才发起本人确认卡。把周期会归到项目并要求每次会后整理纪要或下发任务属于 BIND_ENABLE。纪要外发须另行确认，不能承诺自动发送。BIND 绑定会议，BIND_ENABLE 绑定并开启会后自动处理，ENABLE 开启，PAUSE 暂停，UNBIND 解绑。不能确认、不能执行或读取私有会议。";
@@ -307,7 +365,7 @@ public class TeamAgent {
 
         private boolean usesInput(Action a) {
             return switch(a) {
-                case DETAIL,STAGES,SEARCH,METHODS,MEETINGS,MANAGE -> true;
+                case DETAIL,STAGES,RECALL,SEARCH,METHODS,MEETINGS,MANAGE -> true;
                 default -> false;
             };
         }
@@ -317,6 +375,7 @@ public class TeamAgent {
                 throw TeamDirectory.denied();
             var action=allowed.stream().filter(a->a.tool.equals(body.get("tool"))).findFirst()
                     .orElseThrow(TeamDirectory::denied);
+            if (action==Action.PREPARE) return TeamAgentTaskPlan.decode(args);
             String key=action==Action.TASKS?"filter":"input";
             if (args.isEmpty() && (!usesInput(action) || action==Action.METHODS))
                 return new Step(action,action==Action.TASKS?"OPEN":"");
@@ -337,7 +396,7 @@ public class TeamAgent {
         private Result proposal(String suggestion) {
             authorize();
             var card=meetings.propose(tenant,TeamAgentMeetings.Prepare.from(request),suggestion);
-            return new Result("operation",card.message(),List.of(),card);
+            return new Result("operation",card.message(),List.of(),card,null,null);
         }
 
         Result execute(Consumer<String> progress) {
@@ -383,12 +442,43 @@ public class TeamAgent {
                 var answer=required(content,16000,"回答");
                 TeamIntake.minimize(List.of(new TeamMeetingTranscript.Segment("","","",answer)),Map.of());
                 var suggested=called.stream().filter(s->s.action()==Action.MANAGE).findFirst();
-                var result=suggested.isPresent()?proposal(suggested.get().input()):new Result("answer",answer,evidence());
+                var result=suggested.isPresent()?proposal(suggested.get().input()):answer(answer);
                 run.success();
                 return result;
             } finally {
                 try { db.update("delete from team_agent_context where run_id=?",id); }
                 finally { slots.release(); }
+            }
+        }
+
+        Result answer(String answer) {
+            authorize();
+            return new Result("answer",answer,evidence(),null,proposals.isEmpty()?null:List.copyOf(proposals),remember());
+        }
+
+        private TaskModels.Task resolved(List<String> ids,String index) {
+            if (!index.matches("[1-9][0-9]?") || Integer.parseInt(index)>ids.size())
+                throw new IllegalArgumentException("请先查询任务，再按返回的序号操作");
+            return queries.agentTask(scope,ids.get(Integer.parseInt(index)-1),unit,project,owner,mine);
+        }
+
+        private void prepare(Step step) {
+            var draft=step.draft();
+            if (draft==null || proposals.size()>=TeamAgentTaskPlan.MAX_CARDS) throw TeamDirectory.denied();
+            authorize();
+            try (var run=governance.start(tenant,"task.get","agent=prepare")) {
+                var t=resolved(taskIds,step.input());
+                String message;
+                if (!t.actions.contains(draft.action())) {
+                    message="当前权限或状态不支持这项操作。"+TeamAgentTaskPlan.options(t);
+                } else if (proposals.stream().anyMatch(c->c.taskId().equals(t.id))) {
+                    message="同一任务已有一项待核对的操作，不重复添加。";
+                } else {
+                    proposals.add(new TeamAgentTaskPlan.Card(t.id,t.title,t.owner,t.status,t.version,t.progress,draft));
+                    message="已准备 "+draft.action()+" 操作供本人核对，尚未提交。";
+                }
+                evidence.add(new Evidence("任务"+step.input(),message,List.of(new Source("task",t.id,t.title,t.owner))));
+                run.success();
             }
         }
 
@@ -400,7 +490,13 @@ public class TeamAgent {
                 throw TeamDirectory.denied();
             var args=new LinkedHashMap<String,Object>();
             switch (action) {
+                case PREPARE -> { prepare(step); return; }
+                case RECALL -> {
+                    authorize();
+                    args.put("id",resolved(previous,input).id);
+                }
                 case MANAGE -> {
+                    if (!proposals.isEmpty()) throw TeamDirectory.denied();
                     if (!TeamAgentMeetings.ACTIONS.contains(input)) throw TeamDirectory.denied();
                     authorize();
                     evidence.add(new Evidence(action.label,"仅建议打开操作卡。尚未查询设备、绑定会议或更改自动化，请用户在工作台核对。",List.of()));
@@ -422,9 +518,7 @@ public class TeamAgent {
                     }
                 }
                 case DETAIL,STAGES -> {
-                    if (!input.matches("[1-9][0-9]?") || Integer.parseInt(input)>taskIds.size())
-                        throw new IllegalArgumentException("任务序号无效");
-                    args.put("id",taskIds.get(Integer.parseInt(input)-1));
+                    args.put("id",resolved(taskIds,input).id);
                 }
                 case DECISIONS,METHODS -> {
                     args.put("projectId",project);
@@ -469,11 +563,11 @@ public class TeamAgent {
                 case TaskModels.Page page -> {
                     lines.add("共 "+page.total()+" 项，最多列 8 项");
                     for (var t:page.items()) lines.add(task(refs,t.id,t.title,t.owner)+" "+t.status+" "+t.progress+"% "
-                            +t.priority+" 截止 "+due(t.dueAt)+" "+String.join(" ",t.risks));
+                            +t.priority+" 截止 "+due(t.dueAt)+" "+String.join(" ",t.risks)+TeamAgentTaskPlan.options(t));
                 }
                 case TaskModels.Detail d -> {
                     var t=d.task();
-                    lines.add(task(refs,t.id,t.title,t.owner)+" "+t.status+" "+t.progress+"% 截止 "+due(t.dueAt));
+                    lines.add(task(refs,t.id,t.title,t.owner)+" "+t.status+" "+t.progress+"% 截止 "+due(t.dueAt)+TeamAgentTaskPlan.options(t));
                     lines.add("验收要求 "+shorten(t.criteria,320)+" 最近进展 "+shorten(t.lastNote,420));
                     for (var dep:d.dependencies().stream().limit(5).toList())
                         lines.add("依赖 "+shorten(dep.title(),80)+" "+dep.status());

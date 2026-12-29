@@ -90,6 +90,32 @@ def test_team_meeting_tool_only_proposes_a_category(tmp_path):
         assert not pending.exists()
 
 
+def test_task_proposals_cannot_select_an_identity_or_inject_confirmation(tmp_path):
+    import httpx
+    from app.agent.opencode_bridge import TEAM_TASK_TOOL, allowed_team_tool
+    assert not allowed_team_tool(TEAM_TASK_TOOL, "READ", "READ_ONLY")
+    assert not allowed_team_tool(TEAM_TASK_TOOL, "WRITE", "CONFIRM_REQUIRED")
+    request = team(capabilities=[dict(id=TEAM_TASK_TOOL, title="任务", description="核对任务",
+                                      mode="PROPOSE", risk="CONFIRM_REQUIRED")])
+    assert 'mcp_servers.finflow.enabled_tools=["task_prepare_action"]' in codex_command("/codex", tmp_path, request)
+    assert "task_prepare_action" in task_prompt(request)
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"success": True, "output": "尚未提交"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        bridge = GatewayBridge(json.loads(gateway_payload(request)), client, tmp_path / "approval.json")
+        base = dict(input="1", action="PROGRESS", progress=60, note="完成校验")
+        for change in (dict(confirmed=True), dict(taskId="raw"), dict(input="0"), dict(action="ACCEPT"),
+                       dict(progress=True), dict(progress=101), dict(tenant="other"), dict(owner="a"), dict(version=1)):
+            with pytest.raises(ValueError):
+                bridge.call("task_prepare_action", base | change)
+        bridge.call("task_prepare_action", base)
+        assert sent == [{"tool": TEAM_TASK_TOOL, "arguments": base}]
+
+
 def test_textual_tool_requests_are_not_results():
     from app.api.app import verify_team_reply
     for text in ('{"name": "task.search", "arguments": {}}', '<tool_call>task.search</tool_call>'):

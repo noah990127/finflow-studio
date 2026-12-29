@@ -280,6 +280,16 @@ class TaskQuery {
                 .orElseThrow(TeamDirectory::denied);
     }
 
+    // A previously returned task number is not a permanent grant. Recheck the
+    // same list filters before returning it to an agent or preparing a change.
+    Task agentTask(TeamDirectory.Scope scope,String id,String unit,String project,String owner,boolean mine) {
+        var sel=authorized(scope);
+        var f=filters(sel,Instant.now());
+        sel.args.put("task",id);
+        String where=within(scope,sel,unit,project,owner,mine?f.get("MINE"):null);
+        return read(scope,where+" and t.id=:task",sel.args,f).stream().findFirst().orElseThrow(TeamDirectory::denied);
+    }
+
     private static String condition(String name, String key, String value, Map<String,Object> args) {
         if (clean(value).isEmpty()) return "";
         args.put(key,value.equals("~") ? "" : value);

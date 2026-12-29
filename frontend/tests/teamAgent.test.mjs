@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { contextOf, directQuestion, askAgent } from '../src/teamops/teamAgent.ts'
+import { contextOf, directQuestion, askAgent, workGoal, personalRoute, checkedProposals } from '../src/teamops/teamAgent.ts'
 import { takePersonalDraft, offerPersonalDraft } from '../src/teamops/agentHandoff.ts'
 
 test('private connectors and direct requests stay out of the model path', () => {
@@ -35,4 +35,45 @@ test('stream tolerates split UTF-8 and never renders an incomplete answer as suc
   assert.deepEqual(stages,['查询任务'])
   fetch.mock.mockImplementation(async () => stream([bytes.slice(0,45)]))
   await assert.rejects(send(),/连接中断/)
+})
+
+test('mixed work goals do not collapse to lists or hijack project chat', () => {
+  for (const q of ['帮我找出逾期任务并提醒负责人', '分析我的 WeTask 待办，按风险排序',
+    '把「接入联调」任务进度改成 60%，下一步回归', '总结本周团队任务并给建议', '比较今天会议和我的待办，安排优先级',
+    '把研发周会绑定到星云项目', '把我的待办里已经解决的阻塞解除，再提交验收']) {
+    assert.ok(workGoal(q),q)
+    assert.equal(directQuestion(q),false,q)
+  }
+  for (const q of ['整理会议纪要','帮我分析会议数据','生成一份周会总结','分析项目文件','@小林 提醒负责人','我有哪些 WeTask 项目']) {
+    assert.equal(workGoal(q),false,q)
+  }
+  for (const text of ['第二项呢','帮我把第一项进度改成60%','提醒刚才那个负责人','那剩下的呢','周五下午三点','选陈静负责的那个'])
+    assert.equal(personalRoute(text,true),'goal',text)
+  assert.equal(personalRoute('周五下午三点',false),'project')
+  assert.equal(personalRoute('我有哪些 WeTask 项目',true),'read')
+  assert.equal(personalRoute('分析我的 WeTask 待办，按风险排序',false),'goal')
+  assert.equal(personalRoute('@小林 整理周报',true),'project')
+  assert.equal(directQuestion('在 WeTask 新建项目'),false)
+})
+
+test('cards must reference evidence and cannot turn into unrelated writes', () => {
+  const card={taskId:'one',title:'迁移',owner:'alice',status:'IN_PROGRESS',version:2,currentProgress:50,
+    draft:{action:'PROGRESS',note:'已验收一半',nextStep:'评审',progress:60}}
+  const evidence=[{sources:[{kind:'task',id:'one',title:'迁移',owner:'alice'}]}]
+  assert.deepEqual(checkedProposals([card],evidence),[card])
+  for (const items of [[card,card],[{...card,taskId:'two'}],[{...card,version:1.2}],
+    [{...card,draft:{...card.draft,progress:101}}],[{...card,draft:{...card.draft,action:'ACCEPT'}}]])
+    assert.throws(()=>checkedProposals(items,evidence))
+})
+
+test('continuation is separate from conversation text and never replays a proposal',async t=>{
+  const continuation='refs-11111111-1111-1111-1111-111111111111'
+  const history=[{type:'answer',continuation,question:'查一下任务',text:'有两项',proposals:[{taskId:'private'}],evidence:[]}]
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    const data=JSON.parse(options.body)
+    assert.equal(data.continuation,continuation)
+    assert.deepEqual(data.history,[{question:'查一下任务',answer:'有两项'}])
+    return new Response(JSON.stringify({type:'answer',text:'ok',evidence:[]})+'\n')
+  })
+  await askAgent('tenant',{},'提醒第二项',history,new AbortController().signal,()=>{})
 })
