@@ -218,7 +218,7 @@ services:
       JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?Set office secret}
       JWT_HEADER: AuthorizationJwt
       ALLOW_PRIVATE_IP_ADDRESS: "true"
-      ALLOW_META_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
     volumes: ["office-data:/var/www/onlyoffice/Data", "office-logs:/var/log/onlyoffice"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost/healthcheck"]

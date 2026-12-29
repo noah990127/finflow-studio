@@ -178,3 +178,41 @@ create table if not exists team_impact_sample (
 alter table team_impact_sample add column if not exists edition_id varchar(36) references team_flow_edition(id);
 create index if not exists team_impact_recent on team_impact_sample(tenant_id,sampled_at);
 create index if not exists team_impact_submissions on team_event(tenant_id,kind,action,created_at);
+
+-- Completion timestamps are committed with the work itself. Null on upgrade means no retroactive push.
+alter table assistant_crew_run add column if not exists notice_ready_at timestamp with time zone;
+create index if not exists idx_crew_notice_ready on assistant_crew_run(owner_id,notice_ready_at);
+alter table assistant_canvas_review add column if not exists answered_at timestamp with time zone;
+
+-- One explicit grant per paired computer, independent of its meeting and browser grants.
+-- Do not store bodies, titles, names, source URLs or device credentials in the delivery journal.
+create table if not exists team_desktop_notice (
+    device_id varchar(36) primary key references team_device(id) on delete cascade,
+    revision integer not null default 0,
+    enabled_since timestamp with time zone,
+    last_poll_at timestamp with time zone not null,
+    last_test_at timestamp with time zone,
+    last_receipt_at timestamp with time zone,
+    last_kind varchar(8) check (last_kind in ('TEST','WORK')),
+    last_outcome varchar(8) check (last_outcome in ('SHOWN','FAILED'))
+);
+create table if not exists team_desktop_delivery (
+    id varchar(36) primary key,
+    device_id varchar(36) not null references team_desktop_notice(device_id) on delete cascade,
+    kind varchar(8) not null check (kind in ('TEAM','DRAFT','AI','REVIEW','TEST','OFFICE')),
+    lease_id varchar(36),
+    due_at timestamp with time zone not null,
+    attempts integer not null default 0,
+    state varchar(8) not null check (state in ('READY','LEASED','SHOWN','FAILED','STALE')),
+    expires_at timestamp with time zone not null
+);
+create index if not exists idx_desktop_delivery_due on team_desktop_delivery(device_id,state,due_at);
+create index if not exists idx_desktop_delivery_expiry on team_desktop_delivery(expires_at);
+create table if not exists team_desktop_notice_item (
+    device_id varchar(36) not null,
+    kind varchar(8) not null,
+    source_id varchar(64) not null,
+    delivery_id varchar(36) not null references team_desktop_delivery(id) on delete cascade,
+    primary key(device_id,kind,source_id)
+);
+create index if not exists idx_desktop_delivery_items on team_desktop_notice_item(delivery_id);

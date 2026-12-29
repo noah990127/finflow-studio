@@ -73,6 +73,7 @@ public class OfficeSessionService {
 
     public SessionResponse createFileSession(String resourceId, String mode, Integer requestedVersion) {
         var file = knowledge.get(resourceId);
+        if (requestedVersion==null && "edit".equals(normalizeMode(mode))) requireSolo("files",resourceId);
         if (file.sizeBytes() > maxEditorFileBytes) return fileTooLarge(resourceId, file.sizeBytes());
         var version = requestedVersion == null ? file.currentVersion() : requestedVersion;
         if (requestedVersion != null) { knowledge.filePath(resourceId, version); mode = "view"; }
@@ -116,6 +117,7 @@ public class OfficeSessionService {
 
     public SessionResponse createDeliverableSession(String resourceId, String mode, Integer requestedVersion) {
         var item = deliverables.get(resourceId);
+        if (requestedVersion==null && "edit".equals(normalizeMode(mode))) requireSolo("deliverables",resourceId);
         var extension = item.format().equalsIgnoreCase("mermaid") ? "mmd" : item.format().toLowerCase(Locale.ROOT);
         if (extension.equals("mmd")) throw new IllegalArgumentException("Mermaid 请使用文本编辑器，不通过 ONLYOFFICE 编辑");
         var version = requestedVersion == null ? item.currentVersion() : requestedVersion;
@@ -146,6 +148,22 @@ public class OfficeSessionService {
 
     private SessionResponse createSession(String id, String name, int version, String downloadUrl,
                                           String callbackUrl, String workingResourceId, String requestedMode) {
+        return editor(name,downloadUrl,callbackUrl,workingResourceId,requestedMode,id+"-v"+version,null,ActorContext.current());
+    }
+
+    boolean readyForSharing() { return enabled && !jwtSecret.isBlank() && jwtSecret.length()>=32; }
+    long limit() { return maxEditorFileBytes; }
+    String apiBase() { return apiBaseUrl; }
+    String internalBase() { return internalDocumentServerUrl; }
+
+    private void requireSolo(String kind,String id) {
+        if (jdbc.sql("select count(*) from office_live where live_resource=:ref and expires_at>current_timestamp")
+                .param("ref",kind+"/"+id).query(Integer.class).single()>0)
+            throw new IllegalStateException("原件已开启共编，请点「进入协同」加入，或先结束共编。");
+    }
+
+    SessionResponse editor(String name,String downloadUrl,String callbackUrl,String workingResourceId,
+                           String requestedMode,String key,Integer generation,String displayName) {
         if (!enabled) return unavailable(workingResourceId);
         if (jwtSecret.isBlank()) throw new IllegalStateException("ONLYOFFICE JWT 密钥尚未配置");
         var mode = normalizeMode(requestedMode);
@@ -153,7 +171,7 @@ public class OfficeSessionService {
         var extension = extension(name);
         var document = new LinkedHashMap<String, Object>();
         document.put("fileType", extension);
-        document.put("key", id + "-v" + version);
+        document.put("key", key);
         document.put("title", name);
         document.put("url", downloadUrl);
         document.put("permissions", Map.of("edit", !readOnly, "download", true, "print", true,
@@ -162,7 +180,8 @@ public class OfficeSessionService {
         if (!readOnly) editor.put("callbackUrl", callbackUrl);
         editor.put("lang", "zh-CN");
         editor.put("mode", mode);
-        editor.put("user", Map.of("id", ActorContext.current(), "name", ActorContext.current()));
+        editor.put("user", Map.of("id", ActorContext.current(), "name", displayName));
+        if (generation!=null) editor.put("coEditing",Map.of("mode","fast","change",false));
         editor.put("customization", readOnly
                 ? Map.of("compactHeader", true, "hideRightMenu", true, "toolbarNoTabs", false)
                 : Map.of("autosave", true, "compactHeader", true, "forcesave", true));
@@ -174,8 +193,9 @@ public class OfficeSessionService {
         config.put("width", "100%");
         config.put("token", JWT.create().withIssuer(TOKEN_ISSUER).withSubject(ActorContext.current())
                 .withClaim("purpose", "onlyoffice-editor").withPayload(config).withIssuedAt(Instant.now())
+                .withExpiresAt(Instant.now().plusSeconds(generation==null?3600:120))
                 .sign(Algorithm.HMAC256(jwtSecret)));
-        return new SessionResponse(true, documentServerUrl, workingResourceId, "", config);
+        return new SessionResponse(true, documentServerUrl, workingResourceId, "", config, generation);
     }
 
     public ContentResource fileContent(String resourceId, int version, String token) {
@@ -237,13 +257,14 @@ public class OfficeSessionService {
 
     public Map<String, Integer> fileCallback(String resourceId, int editingVersion, String accessToken, CallbackRequest request,
                                              String authorization) {
-        verifyOnlyOfficeToken(request.token(), authorization);
+        verifyProof(request,authorization,resourceId+"-v"+editingVersion,false);
         var actor = verifyAccessToken(accessToken, CALLBACK_AUDIENCE, "files", resourceId, editingVersion);
         try (var ignored = ActorContext.bind(actor)) {
             if (!shouldSave(request)) return Map.of("error", 0);
+            requireSolo("files",resourceId);
             var file = knowledge.get(resourceId);
             if (file.currentVersion() != editingVersion) throw new IllegalStateException("文件已有更新版本，本次编辑未覆盖最新内容");
-            knowledge.createGeneratedVersion(file.projectId(), file.id(), file.name(), file.mediaType(), downloadEdited(request.url()));
+            knowledge.createTextVersion(resourceId,editingVersion,downloadEdited(request.url()));
             return Map.of("error", 0);
         }
     }
@@ -251,10 +272,11 @@ public class OfficeSessionService {
     public Map<String, Integer> deliverableCallback(String resourceId, int editingVersion, String accessToken,
                                                     CallbackRequest request,
                                                     String authorization) {
-        verifyOnlyOfficeToken(request.token(), authorization);
+        verifyProof(request,authorization,resourceId+"-v"+editingVersion,false);
         var actor = verifyAccessToken(accessToken, CALLBACK_AUDIENCE, "deliverables", resourceId, editingVersion);
         try (var ignored = ActorContext.bind(actor)) {
             if (!shouldSave(request)) return Map.of("error", 0);
+            requireSolo("deliverables",resourceId);
             deliverables.createEditedVersion(resourceId, editingVersion, downloadEdited(request.url()));
             return Map.of("error", 0);
         }
@@ -264,24 +286,66 @@ public class OfficeSessionService {
         return request.status() != null && List.of(2, 6).contains(request.status());
     }
 
-    private byte[] downloadEdited(String url) {
+    byte[] downloadEdited(String url) {
         if (url == null || url.isBlank()) throw new IllegalArgumentException("ONLYOFFICE 回调缺少保存地址");
         var downloadUri = URI.create(url);
-        var allowedHost = URI.create(internalDocumentServerUrl).getHost();
-        if (allowedHost == null || !allowedHost.equalsIgnoreCase(downloadUri.getHost())) {
+        var local=URI.create(internalDocumentServerUrl);
+        var browser=URI.create(documentServerUrl);
+        // In the same-origin install Nginx publishes the editor below /office/. The signed
+        // URL's authority is never used for I/O. Only its cache path is resolved internally.
+        boolean proxied=documentServerUrl.startsWith("/") && downloadUri.getHost()!=null
+                && downloadUri.getRawPath().startsWith(documentServerUrl+"/cache/files/");
+        if (!sameOrigin(local,downloadUri) && !sameOrigin(browser,downloadUri) && !proxied) {
             throw new IllegalArgumentException("ONLYOFFICE 返回了不受信任的文件地址");
         }
-        var bytes = webClient.get().uri(downloadUri).retrieve().bodyToMono(byte[].class).block();
+        // Reverse proxies can publish a different host. Fetch bytes only from the configured internal origin.
+        String path=downloadUri.getRawPath();
+        int marker=path.indexOf("/cache/files/");
+        if (marker<0 || downloadUri.getPath().contains("..") || downloadUri.getFragment()!=null
+                || downloadUri.getRawPath().toLowerCase(Locale.ROOT).matches(".*%(25|2f|5c|00).*"))
+            throw new IllegalArgumentException("ONLYOFFICE 文件地址不正确");
+        var target=URI.create(internalDocumentServerUrl+path.substring(marker)
+                +(downloadUri.getRawQuery()==null?"":"?"+downloadUri.getRawQuery()));
+        byte[] bytes;
+        try {
+            bytes=webClient.get().uri(target).retrieve().bodyToMono(byte[].class).block(java.time.Duration.ofSeconds(60));
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("无法从在线编辑器获取已保存版本，请重试保存");
+        }
+        if (bytes!=null && bytes.length>maxEditorFileBytes) throw new IllegalArgumentException("编辑结果超过上限");
         if (bytes == null || bytes.length == 0) throw new IllegalStateException("ONLYOFFICE 没有返回保存内容");
         return bytes;
     }
 
-    private void verifyOnlyOfficeToken(String bodyToken, String authorization) {
-        var token = bodyToken;
-        if ((token == null || token.isBlank()) && authorization != null && authorization.startsWith("Bearer ")) token = authorization.substring(7);
-        if (token == null || token.isBlank()) throw new IllegalArgumentException("ONLYOFFICE 回调缺少签名");
-        try { JWT.require(Algorithm.HMAC256(jwtSecret)).build().verify(token); }
-        catch (Exception exception) { throw new IllegalArgumentException("ONLYOFFICE 回调签名无效"); }
+    private static boolean sameOrigin(URI base,URI actual) {
+        return base.getHost()!=null && base.getPort()==actual.getPort() && actual.getUserInfo()==null
+                && base.getHost().equalsIgnoreCase(actual.getHost()) && base.getScheme().equalsIgnoreCase(actual.getScheme());
+    }
+
+    // An editor configuration JWT or an unsigned callback URL alone must never authorize a write.
+    long verifyProof(CallbackRequest request,String authorization,String key,boolean shared) {
+        if (!enabled || jwtSecret.isBlank() || request==null || !key.equals(request.key()) || request.status()==null)
+            throw new IllegalArgumentException("ONLYOFFICE 文档标识不匹配");
+        var token=request.token();
+        if ((token==null || token.isBlank()) && authorization!=null && authorization.startsWith("Bearer "))
+            token=authorization.substring(7);
+        if (token==null || token.isBlank()) throw new IllegalArgumentException("ONLYOFFICE 回调缺少签名");
+        try {
+            var jwt=JWT.require(Algorithm.HMAC256(jwtSecret)).build().verify(token);
+            var claims=jwt.getClaim("payload").asMap();
+            String signedKey=claims==null?jwt.getClaim("key").asString():(String)claims.get("key");
+            Number status=claims==null?jwt.getClaim("status").asInt():(Number)claims.get("status");
+            String url=claims==null?jwt.getClaim("url").asString():(String)claims.get("url");
+            if (!key.equals(signedKey) || (shared || shouldSave(request) || status!=null) &&
+                    (status==null || status.intValue()!=request.status() || shouldSave(request)
+                        && (url==null || !url.equals(request.url())))) throw new IllegalArgumentException();
+            var time=claims==null?jwt.getClaim("lastsave").asString():claims.get("lastsave");
+            if (time instanceof String stamp) {
+                try { return Instant.parse(stamp).toEpochMilli(); }
+                catch (java.time.format.DateTimeParseException ignored) { }
+            }
+            return 0;
+        } catch (Exception exception) { throw new IllegalArgumentException("ONLYOFFICE 回调签名或内容无效"); }
     }
 
     private String deliverableMediaType(String format) {

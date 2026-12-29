@@ -92,6 +92,11 @@ public class WeTaskInbox {
         catch (AccessDeniedException denied) { return null; }
     }
 
+    String desktopEmployeeHash(String tenant,String actor) {
+        var worker=employee(tenant,actor);
+        return worker==null?"":hash(worker);
+    }
+
     private static int number(Object value,int max) {
         if (value instanceof Integer n && n>0 && n<=max) return n;
         throw new IllegalArgumentException("待办页码和数量无效");

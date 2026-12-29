@@ -57,15 +57,23 @@ start_existing_container() {
 
 start_onlyoffice() {
   if docker container inspect "$OFFICE_CONTAINER" >/dev/null 2>&1; then
+    if [[ "$OFFICE_SECRET" == 'finflow-office-secret' && -s "$RUN_DIR/onlyoffice.secret" ]]; then
+      OFFICE_SECRET="$(<"$RUN_DIR/onlyoffice.secret")"
+    fi
     docker start "$OFFICE_CONTAINER" >/dev/null
   else
-    docker run -d --name "$OFFICE_CONTAINER" --platform "$OFFICE_PLATFORM" \
+    # Fresh installs get one persistent local secret. Do not rotate an existing server behind active editors.
+    if [[ "$OFFICE_SECRET" == 'finflow-office-secret' ]]; then
+      (umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(48))' > "$RUN_DIR/onlyoffice.secret")
+      OFFICE_SECRET="$(<"$RUN_DIR/onlyoffice.secret")"
+    fi
+    JWT_SECRET="$OFFICE_SECRET" docker run -d --name "$OFFICE_CONTAINER" --platform "$OFFICE_PLATFORM" \
       -p 8082:80 \
       -e JWT_ENABLED=true \
-      -e "JWT_SECRET=$OFFICE_SECRET" \
+      -e JWT_SECRET \
       -e JWT_HEADER=AuthorizationJwt \
       -e ALLOW_PRIVATE_IP_ADDRESS=true \
-      -e ALLOW_META_IP_ADDRESS=true \
+      -e ALLOW_META_IP_ADDRESS=false \
       -v finflow-onlyoffice-data:/var/www/onlyoffice/Data \
       -v finflow-onlyoffice-logs:/var/log/onlyoffice \
       --restart unless-stopped \

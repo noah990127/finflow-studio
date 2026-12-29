@@ -1,6 +1,8 @@
 package com.finflow.studio.teamops;
 
+import com.finflow.studio.assistant.AssistantService;
 import com.finflow.studio.auth.AccessDeniedException;
+import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.AuthController;
 import com.finflow.studio.auth.FixedAccountService;
@@ -35,6 +37,9 @@ class TeamInboxTest extends TeamDatabaseTest {
     @Autowired FixedAccountService accounts;
     @Autowired SessionTokenService tokens;
     @Autowired TeamInbox inbox;
+    @Autowired TeamTaskDraftLinks links;
+    @Autowired ProjectService projects;
+    @Autowired AssistantService assistant;
     @Autowired TeamOrgService org;
     @Autowired TaskService tasks;
     final Instant late = Instant.now().minus(Duration.ofDays(1));
@@ -60,6 +65,83 @@ class TeamInboxTest extends TeamDatabaseTest {
                 null,"现场验收","",null,"","现场核实",null,owner,null,null,null)).task();
     }
     TeamInbox.Page all() { return inbox.list("ALL",1,100); }
+
+    @Test void membershipChangeIsVisibleToTheBadgeWithoutAnyTask() {
+        try (var ignored = ActorContext.bind("default")) {
+            var user = account();
+            var org = tenant("空项目");
+            String before, joined;
+            try (var staff = ActorContext.bind(user)) {
+                var badge = inbox.read("ALL",1,10,0,true,true,"").orElseThrow();
+                assertThat(badge.hasTeams()).isFalse();
+                before = badge.revision();
+            }
+            member(org,user,"","MEMBER",List.of(),0,true);
+            try (var staff = ActorContext.bind(user)) {
+                var badge = inbox.read("ALL",1,10,0,true,true,before).orElseThrow();
+                assertThat(badge.hasTeams()).isTrue();
+                assertThat(badge.total()).isZero();
+                assertThat(all().hasTeams()).isTrue();
+                assertThat(inbox.search("ALL",1,10,1,"","周报").orElseThrow().hasTeams()).isTrue();
+                joined = badge.revision();
+            }
+            member(org,user,"","MEMBER",List.of(),1,false);
+            try (var staff = ActorContext.bind(user)) {
+                assertThat(inbox.read("ALL",1,10,0,true,true,joined).orElseThrow().hasTeams()).isFalse();
+            }
+        }
+    }
+
+    @Test void privateTaskBookmarkRechecksOwnershipProjectAndLiveTaskAccess() throws Exception {
+        mvc.perform(get("/api/teamops/inbox/draft-link")).andExpect(status().isUnauthorized());
+        try (var ignored = ActorContext.bind("default")) {
+            var user = account();
+            var tenant = tenant("草稿关联");
+            member(tenant,user,"","MEMBER",List.of(),0,true);
+            var first = create(tenant,"","",user,"default",List.of(),later,true);
+            var second = create(tenant,"","",user,"default",List.of(),later,true);
+            var colleague = account();
+            member(tenant,colleague,"","MEMBER",List.of(),0,true);
+            var hidden = create(tenant,"","",colleague,"default",List.of(),later,true);
+            var target = new TeamTaskDraftLinks.Target(tenant,first.id);
+            String session, personal, replacement;
+            TeamTaskDraftLinks.Bind link;
+            try (var staff = ActorContext.bind(user)) {
+                personal = projects.create("工作草稿","").id();
+                session = assistant.createSession(personal,"私人草稿").id();
+                replacement = projects.create("另一个项目","").id();
+                assertThat(links.read(personal,session).getBody()).isNull();
+                var stale = new TeamTaskDraftLinks.Bind(personal,session,tenant,first.id,first.version);
+                var active = act(tenant,first,"CLAIM","");
+                assertThatThrownBy(() -> links.bind(stale)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> links.bind(new TeamTaskDraftLinks.Bind(personal,session,tenant,hidden.id,hidden.version)))
+                        .isInstanceOf(AccessDeniedException.class);
+                assertThatThrownBy(() -> links.bind(new TeamTaskDraftLinks.Bind(replacement,session,tenant,first.id,active.version)))
+                        .isInstanceOf(AccessDeniedException.class);
+                link = new TeamTaskDraftLinks.Bind(personal,session,tenant,first.id,active.version);
+                assertThat(links.bind(link).getBody()).isEqualTo(target);
+                assertThat(links.bind(link).getBody()).isEqualTo(target);
+                assertThatThrownBy(() -> links.bind(new TeamTaskDraftLinks.Bind(personal,session,tenant,second.id,second.version)))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThat(links.read(replacement,session).getBody()).isNull();
+                assertThat(links.read(personal,session).getBody()).isEqualTo(target);
+                assertThat(assistant.listMessages(session)).isEmpty();
+                var disposable = assistant.createSession(replacement,"临时草稿").id();
+                links.bind(new TeamTaskDraftLinks.Bind(replacement,disposable,tenant,first.id,active.version));
+                projects.delete(replacement);
+                assertThat(links.read(replacement,disposable).getBody()).isNull();
+            }
+            // A team administrator can see the task, but never someone else's private session link.
+            assertThat(links.read(personal,session).getBody()).isNull();
+            assertThatThrownBy(() -> links.bind(link)).isInstanceOf(AccessDeniedException.class);
+            member(tenant,user,"","MEMBER",List.of(),1,false);
+            try (var staff = ActorContext.bind(user)) {
+                assertThat(links.read(personal,session).getBody()).isNull();
+                assertThatThrownBy(() -> links.bind(link)).isInstanceOf(AccessDeniedException.class);
+                assertThat(assistant.getSession(session).projectId()).isEqualTo(personal);
+            }
+        }
+    }
 
     @Test void requiresTheCurrentSessionAndCombinesOnlyItsOrganizations() throws Exception {
         mvc.perform(get("/api/teamops/inbox")).andExpect(status().isUnauthorized());

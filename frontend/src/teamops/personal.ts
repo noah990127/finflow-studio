@@ -26,6 +26,7 @@ export interface InboxItem extends TaskRef {
 }
 export type PersonalDecision = DecisionSummary & { tenantId: string; tenantName: string }
 export interface InboxPage {
+  hasTeams?: boolean
   canvasReviews?: number
   decisions?: { total: number; allTotal?: number; items: PersonalDecision[] }
   items: InboxItem[]
@@ -162,18 +163,4 @@ export function withMethod(item: Playbook) {
 
 export function sessionTaskKey(actor: string, project: string, session: string) {
   return 'finflow.team.task.' + JSON.stringify([actor, project, session])
-}
-
-// Store identifiers only in this tab. Every open re-checks the server ACL.
-export function linkSession(actor: string, project: string, session: string, ref: TaskRef) {
-  try { sessionStorage.setItem(sessionTaskKey(actor, project, session), JSON.stringify({ tenantId: ref.tenantId, id: ref.id })) }
-  catch { /* Storage can be disabled. The inbox can still be used. */ }
-}
-
-export function linkedTask(actor: string, project: string, session: string): TaskRef | undefined {
-  if (!project || !session) return
-  try {
-    const value = JSON.parse(sessionStorage.getItem(sessionTaskKey(actor, project, session)) || 'null')
-    if (typeof value?.tenantId === 'string' && typeof value?.id === 'string') return { tenantId: value.tenantId, id: value.id }
-  } catch { /* Unavailable or invalid storage. */ }
 }

@@ -115,7 +115,7 @@ public class TeamDevices {
     boolean valid(Owner owner) {
         return enabled && identity(owner.tenant(),owner.actor()).filter(owner::equals).isPresent();
     }
-    private void lock(String tenant) {
+    void lock(String tenant) {
         if (db.queryForList("select id from team_tenant where id=? for update",tenant).isEmpty()) throw invalid();
     }
     private static boolean supported(String source) {
@@ -301,7 +301,7 @@ public class TeamDevices {
             }
         });
     }
-    private void audit(String tenant,String id,String action) {
+    void audit(String tenant,String id,String action) {
         var key=uuid();
         var detail=Map.of("device",id,"action",action);
         events.begin(tenant,key,detail);
@@ -389,6 +389,7 @@ public class TeamDevices {
         db.update("update team_device set state='REVOKED',secret_hash='',targets='[]',browser_hash=null,browser_enabled=false where id=?",id);
         db.update("delete from team_device_binding where device_id=?",id);
         db.update("delete from team_wetask_account where device_id=?",id);
+        db.update("delete from team_desktop_notice where device_id=?",id);
         db.update("""
                 update team_device_job set state=case when kind='SEND' and state='RUNNING' then 'UNCERTAIN'
                   when state in ('RUNNING','QUEUED') then 'CANCELLED' else state end,

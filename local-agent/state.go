@@ -84,7 +84,17 @@ func (s store) lock() (*os.File, error) {
 		f.Close()
 		return nil, errState
 	}
+	// The optional deduplication ledger must never block device recovery.
+	_ = os.Remove(s.notificationPath() + ".tmp")
 	return f, nil
+}
+
+func (s store) clearPairing() error {
+	// Always clear the credential even if the optional ledger is damaged.
+	if err := os.Remove(s.path()); err != nil && !os.IsNotExist(err) {
+		return errState
+	}
+	return s.forgetNotifications()
 }
 
 func (s store) load() (*device, error) {
@@ -119,11 +129,15 @@ func (s store) save(d *device) error {
 	if err != nil {
 		return errState
 	}
-	data, err = protect(data)
+	return writePrivate(s.path(), data)
+}
+
+func writePrivate(path string, data []byte) error {
+	data, err := protect(data)
 	if err != nil {
 		return errState
 	}
-	temp := s.path() + ".tmp"
+	temp := path + ".tmp"
 	f, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return errState
@@ -133,7 +147,7 @@ func (s store) save(d *device) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	if f.Close() != nil || err != nil || replace(temp, s.path()) != nil {
+	if f.Close() != nil || err != nil || replace(temp, path) != nil {
 		return errState
 	}
 	return nil

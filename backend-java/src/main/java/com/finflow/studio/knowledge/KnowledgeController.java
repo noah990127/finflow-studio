@@ -6,6 +6,7 @@ import com.finflow.studio.preview.CsvPreviewService;
 import com.finflow.studio.preview.PreviewModels.CsvPreview;
 import com.finflow.studio.preview.PreviewModels.SpreadsheetPreview;
 import com.finflow.studio.preview.SpreadsheetPreviewService;
+import com.finflow.studio.office.OfficePreview;
 import com.finflow.studio.worker.WorkerClient;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
@@ -117,7 +118,7 @@ public class KnowledgeController {
     public void renderedPreview(@PathVariable String id, @RequestParam(required = false) Integer version,
                                 HttpServletResponse response) throws IOException {
         var resource = knowledge.get(id);
-        writeRenderedPreview(worker.renderOfficePreview(knowledge.filePath(id, version), resource.name()), response);
+        OfficePreview.write(worker, knowledge.filePath(id, version), resource.name(), response);
     }
 
     @GetMapping("/files/{id}/download")
@@ -132,14 +133,5 @@ public class KnowledgeController {
         try (var input = Files.newInputStream(path); var output = response.getOutputStream()) {
             input.transferTo(output);
         }
-    }
-
-    private void writeRenderedPreview(byte[] bytes, HttpServletResponse response) throws IOException {
-        response.setContentType("text/html; charset=UTF-8");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        response.setHeader("Cache-Control", "no-store");
-        response.setHeader("Content-Length", Integer.toString(bytes.length));
-        response.setHeader("Content-Disposition", "inline; filename=preview.html");
-        response.getOutputStream().write(bytes);
     }
 }

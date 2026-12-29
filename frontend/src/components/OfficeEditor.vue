@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { FilePenLine, LoaderCircle } from 'lucide-vue-next'
-import { api } from '../api/client'
+import { api, type OfficeSession } from '../api/client'
+import { requestId } from '../teamops/api'
 import { workSharing } from '../api/workSharing'
 
 type OfficeEvent = { data?: unknown }
@@ -11,9 +12,9 @@ type DocEditorInstance = { destroyEditor?: () => void }
 declare global {
   interface Window { DocsAPI?: { DocEditor: new (id: string, config: Record<string, unknown>) => DocEditorInstance } }
 }
-const props = withDefaults(defineProps<{ resourceId: string; requestedVersion?: number; shareId?: string; kind: 'files' | 'extract-jobs' | 'deliverables'; mode?: 'view' | 'edit' }>(), { mode: 'edit' })
-const emit = defineEmits<{ unavailable: [mode: 'view' | 'edit', message: string] }>()
-const elementId = `onlyoffice-${crypto.randomUUID()}`
+const props = withDefaults(defineProps<{ resourceId: string; joined?: OfficeSession; requestedVersion?: number; shareId?: string; kind: 'files' | 'extract-jobs' | 'deliverables'; mode?: 'view' | 'edit' }>(), { mode: 'edit' })
+const emit = defineEmits<{ unavailable: [mode: 'view' | 'edit', message: string]; dirty: [modified: boolean]; ready: []; leave: [] }>()
+const elementId = `onlyoffice-${requestId()}`
 const wrapper = ref<HTMLElement | null>(null)
 const host = ref<HTMLElement | null>(null)
 const loading = ref(true), error = ref('')
@@ -94,7 +95,7 @@ async function open() {
   loading.value = true; error.value = ''
   unavailableSent = false
   try {
-    const session = await (props.shareId ? workSharing.office(props.shareId, props.resourceId, props.requestedVersion) : api.createOfficeSession(props.kind, props.resourceId, props.mode, props.requestedVersion))
+    const session = props.joined ?? await (props.shareId ? workSharing.office(props.shareId, props.resourceId, props.requestedVersion) : api.createOfficeSession(props.kind, props.resourceId, props.mode, props.requestedVersion))
     if (disposed || generation !== openGeneration) return
     if (!session.enabled) throw new Error(session.message || '在线编辑服务尚未启用')
     await loadScript(session.documentServerUrl)
@@ -117,9 +118,22 @@ async function open() {
         onAppReady: (event: OfficeEvent) => {
           callConfigured('onAppReady', event)
           if (disposed || generation !== openGeneration) return
-          clearReadyTimer()
+          if (!props.joined) clearReadyTimer()
           loading.value = false
         },
+        ...(props.joined ? {
+          onDocumentReady: () => {
+            if (disposed || generation !== openGeneration) return
+            clearReadyTimer()
+            loading.value = false
+            emit('ready')
+          },
+          onDocumentStateChange: (event: OfficeEvent) => {
+            if (!disposed && event.data !== undefined) emit('dirty', event.data === true)
+          },
+          onRequestClose: () => { if (!disposed) emit('leave') },
+          onOutdatedVersion: () => fail('原件版本已变化，请重新进入协同编辑。', generation),
+        } : {}),
         onError: (event: OfficeEvent) => {
           callConfigured('onError', event)
           const detail = typeof event.data === 'object' && event.data !== null && 'errorDescription' in event.data
@@ -130,7 +144,7 @@ async function open() {
       },
     }
     editor = new window.DocsAPI.DocEditor(elementId, config)
-    readyTimer = window.setTimeout(() => fail(new Error('在线编辑器长时间没有响应'), generation), 30000)
+    readyTimer = window.setTimeout(() => fail(new Error('在线编辑器长时间没有响应'), generation), props.joined ? 90000 : 30000)
   } catch (reason) { fail(reason, generation) }
 }
 onMounted(() => { void open() })

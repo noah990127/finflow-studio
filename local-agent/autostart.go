@@ -300,8 +300,8 @@ func (s store) removeLogin(d *device, forget bool) error {
 		cleanup = err
 	}
 	if forget {
-		if err := os.Remove(s.path()); err != nil && !os.IsNotExist(err) {
-			return errState
+		if err := s.clearPairing(); err != nil {
+			return err
 		}
 		fmt.Println("本机凭据已清除。请确认已在网页撤销设备。转写文件已保留。")
 	} else {

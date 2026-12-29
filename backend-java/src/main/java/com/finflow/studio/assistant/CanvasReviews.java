@@ -88,6 +88,12 @@ public class CanvasReviews {
                 (r,i)->r.getString(1)+r.getString(2));
     }
 
+    /** SQL fragment shared with the device inbox. No excerpts, files or permissions leave this query. */
+    public static String desktopCandidates() {
+        return "select r.id as source_id,case when r.state='ANSWERED' then r.answered_at else r.created_at end as occurred "
+                +CURRENT+PENDING+" and r.tenant_id=:tenant";
+    }
+
     public record Project(String id,String name) {}
 
     @GetMapping("/review-projects")
@@ -261,7 +267,8 @@ public class CanvasReviews {
             if (q.answer()==null || q.answer().isBlank() || q.answer().length()>4000 || q.answer().indexOf(0)>=0)
                 throw new IllegalArgumentException("请填写 1 至 4000 字的评审意见");
             int count=db.update("""
-                    update assistant_canvas_review set state='ANSWERED',answer=:answer
+                    update assistant_canvas_review set state='ANSWERED',answer=:answer,
+                        answered_at=case when state='OPEN' then current_timestamp else answered_at end
                      where id=:id and recipient=:actor and
                        (state='OPEN' or (state='ANSWERED' and answer=:answer))
                        and exists(select 1 """+" "+CURRENT+" and r.id=:id)",

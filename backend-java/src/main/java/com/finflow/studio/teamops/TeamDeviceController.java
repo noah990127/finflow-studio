@@ -26,7 +26,10 @@ class TeamDeviceController {
     private final TeamDeviceBindings bindings;
     private final TeamSeriesAutomation series;
 
-    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings,TeamSeriesAutomation series) {
+    private final DesktopNotifications notifications;
+    TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings,TeamSeriesAutomation series,
+                         DesktopNotifications notifications) {
+        this.notifications=notifications;
         this.series=series;
         this.devices=devices;
         this.jobs=jobs;
@@ -83,6 +86,22 @@ class TeamDeviceController {
         devices.revoke(tenant,id);
         return Map.of("ok",true);
     }
+    @GetMapping("/{id}/notifications")
+    DesktopNotifications.Settings notifications(@PathVariable String tenant,@PathVariable String id) {
+        return notifications.settings(tenant,id);
+    }
+    @PostMapping(value="/{id}/notifications",consumes="application/json")
+    DesktopNotifications.Settings notifications(@PathVariable String tenant,@PathVariable String id,
+                                                 @RequestBody Map<String,Object> body) {
+        return notifications.configure(tenant,id,body);
+    }
+    @PostMapping(value="/{id}/notifications/test",consumes="application/json")
+    Map<String,Boolean> notificationTest(@PathVariable String tenant,@PathVariable String id,
+                                         @RequestBody Map<String,Object> body) {
+        notifications.test(tenant,id,body);
+        return Map.of("accepted",true);
+    }
+
     @GetMapping("/{id}/jobs/{jobId}/listing")
     TeamDeviceQueue.Listing listing(@PathVariable String tenant,@PathVariable String id,@PathVariable String jobId) {
         return jobs.listing(tenant,id,jobId);
@@ -136,8 +155,11 @@ class TeamDeviceTransport {
     private final TeamDevicePackages packages;
     private final AgentDesktopNotes notes;
     private final WeTaskResearch research;
+    private final DesktopNotifications notifications;
     TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,
+                        DesktopNotifications notifications,
                         TeamSeriesAutomation series,TeamDevicePackages packages,WeTaskResearch research,AgentDesktopNotes notes) {
+        this.notifications=notifications;
         this.notes=notes;
         this.research=research;
         this.packages=packages;
@@ -192,6 +214,18 @@ class TeamDeviceTransport {
         var auth=bearer(request);
         return Map.of("state",devices.status(auth,requestedMode(request,"STOPPED")));
     }
+    @PostMapping("/notifications/poll")
+    DesktopNotifications.Poll pollNotifications(HttpServletRequest request) {
+        if (!read(request,Map.class,128).isEmpty()) throw invalid();
+        return notifications.poll(bearer(request));
+    }
+
+    @PostMapping("/notifications/receipt")
+    Map<String,Boolean> notificationReceipt(HttpServletRequest request) {
+        notifications.receipt(bearer(request),read(request,Map.class,512));
+        return Map.of("accepted",true);
+    }
+
     @PostMapping("/update/check")
     Map<String,Boolean> localCheck(HttpServletRequest request) {
         if (!Map.of("confirmed",true).equals(read(request,Map.class,128))) throw invalid();

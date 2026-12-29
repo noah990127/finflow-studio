@@ -511,6 +511,7 @@ function command() {
         <p class="ux-caption">仅在网页保持打开时生效，通知不含工作内容。</p>
         <p v-if="results.preferenceIssue" role="status">{{results.preferenceIssue}}</p>
       </div>
+      <p class="ux-caption">想在关闭网页后收到提醒？可为已配对的电脑<a href="#/team?entry=device" target="_blank" rel="noopener">开启桌面提醒</a>。</p>
       <details v-if="history.length"><summary>最近的起草记录 · {{history.length}}</summary>
         <button type="button" v-for="item in history" :key="item.id" class="file" :disabled="busy" @click="inspect(item)">
           {{item.title}} · {{runStatus[item.status]}} · {{new Date(item.createdAt).toLocaleString('zh-CN')}}

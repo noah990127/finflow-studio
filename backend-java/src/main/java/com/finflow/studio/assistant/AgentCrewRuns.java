@@ -298,7 +298,7 @@ public class AgentCrewRuns {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=2500,initialDelay=3000)
     void startReadyDrafts() {
         db.update("""
-                update assistant_crew_run set status='FAILED',daily_due=null,error='等待解析或执行名额超过一小时，请核对资料后重试。'
+                update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,daily_due=null,error='等待解析或执行名额超过一小时，请核对资料后重试。'
                 where status='WAITING' and daily_due<=current_timestamp and created_at<current_timestamp-interval '1' hour
                 """);
         var candidates=db.query("""
@@ -316,7 +316,7 @@ public class AgentCrewRuns {
                 String message=rejected instanceof DailyEvidence.Invalid ? rejected.getMessage() :
                         "资料或访问权限已变化，请检查项目、版本和解析状态后再继续。";
                 db.update("""
-                        update assistant_crew_run set status='FAILED',daily_due=null,error=?
+                        update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,daily_due=null,error=?
                         where id=? and owner_id=? and status='WAITING'
                         """,message,item.id(),item.actor());
             }
@@ -477,11 +477,12 @@ public class AgentCrewRuns {
             boolean done = outputs.size()==roles.size();
             if (db.update("""
                     update assistant_crew_run set outputs_json=?,completed=?,status=?,
+                    notice_ready_at=case when ? then current_timestamp else null end,
                     lease_owner=case when ? then null else lease_owner end,
                     lease_until=case when ? then null else lease_until end
                     where id=? and owner_id=? and session_id=? and status='RUNNING' and completed=?
                     """ + CrewLeases.LIVE,json.writeValueAsString(outputs), outputs.size(),
-                    done ? "SUCCEEDED" : "RUNNING",done,done,run.id(),actor,session,index,leases.node()) != 1) return;
+                    done ? "SUCCEEDED" : "RUNNING",done,done,done,run.id(),actor,session,index,leases.node()) != 1) return;
         }
     }
 

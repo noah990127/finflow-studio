@@ -5,6 +5,7 @@ import com.finflow.studio.office.OfficeModels.SessionResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.*;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
 
 import java.io.IOException;
 import java.net.URLEncoder;
@@ -53,19 +54,24 @@ public class OfficeController {
     public Map<String, Integer> callback(@PathVariable String resourceId, @RequestParam int version,
                                          @RequestParam String accessToken,
                                          @RequestBody CallbackRequest request,
-                                         @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
-        return office.fileCallback(resourceId, version, accessToken, request, authorization);
+                                         HttpServletRequest headers) {
+        return office.fileCallback(resourceId, version, accessToken, request, authorization(headers));
     }
 
     @PostMapping("/deliverables/{resourceId}/callback")
     public Map<String, Integer> deliverableCallback(@PathVariable String resourceId, @RequestParam int version,
                                                     @RequestParam String accessToken,
                                                     @RequestBody CallbackRequest request,
-                                                    @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
-        return office.deliverableCallback(resourceId, version, accessToken, request, authorization);
+                                                    HttpServletRequest headers) {
+        return office.deliverableCallback(resourceId, version, accessToken, request, authorization(headers));
     }
 
-    private void writeContent(OfficeSessionService.ContentResource content, HttpServletResponse response) throws IOException {
+    static String authorization(HttpServletRequest headers) {
+        var configured = headers.getHeader("AuthorizationJwt");
+        return configured != null ? configured : headers.getHeader(HttpHeaders.AUTHORIZATION);
+    }
+
+    static void writeContent(OfficeSessionService.ContentResource content, HttpServletResponse response) throws IOException {
         response.setContentType(content.mediaType());
         response.setHeader("Cache-Control", "private, no-store");
         response.setHeader("Content-Length", Long.toString(Files.size(content.path())));

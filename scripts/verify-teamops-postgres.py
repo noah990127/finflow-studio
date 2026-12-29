@@ -28,6 +28,8 @@ def main():
                            help="Verify workbench queries, delivery receipts, meetings, account isolation and leases")
     selection.add_argument("--assistant", action="store_true",
                            help="Verify employee enrollment, meeting tools, identity isolation and assistant queries")
+    selection.add_argument("--native", action="store_true",
+                           help="Verify Office original coediting and the paired desktop inbox")
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit("Run as an unprivileged user so PostgreSQL can initialize safely.")
@@ -54,7 +56,8 @@ def main():
                        FINFLOW_TEAMOPS_CONNECTORS="", FINFLOW_TEAMOPS_MAIL_POLICY="",
                        FINFLOW_TEAMOPS_MEETING_MODEL_ENABLED="false", FINFLOW_TEAMOPS_DECISION_MODEL_BASE_URL="",
                        FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
-            tests = "Team*Test,Enterprise*Test,WeTask*Test,WorkTemplatesTest,AssistantCanvasTest,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
+            native = "OfficeCollaborationTest,DesktopNotificationsTest"
+            tests = native + ",Team*Test,Enterprise*Test,WeTask*Test,WorkTemplatesTest,AssistantCanvasTest,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
             if args.cluster:
                 tests = ("TeamFixedRuntimeTest,TeamSchedulingTest,TeamCrewLeaseTest,SpreadsheetLeaseTest,"
                          "TeamTaskConcurrencyTest,TeamTaskTest,TeamStaffingTest,TeamDecisionsTest,TeamStagesTest,"
@@ -72,7 +75,9 @@ def main():
                          "TeamTaskTest,TeamMeetingTest,TeamDeviceSocketTest,TeamCrewLeaseTest,AgentConnectionsTest,"
                          "TeamSeriesDirectivesTest,WeTaskAutoDispatcherTest,TeamDraftDispatcherTest,"
                          "EnterpriseDeliveryTest,EnterpriseAgendaTest,AssistantCanvasTest,TeamImpactTest,"
-                         "TeamInboxTest,TeamCrewTasksTest,KnowledgeParseLeaseTest")
+                         "TeamInboxTest,TeamCrewTasksTest,KnowledgeParseLeaseTest," + native)
+            if args.native:
+                tests = native + ",TeamInboxTest"
             if args.assistant:
                 tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
                          "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"

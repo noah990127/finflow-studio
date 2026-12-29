@@ -26,7 +26,7 @@ public class TeamInbox {
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
                        String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
-                       TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts, int canvasReviews) {}
+                       TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts, int canvasReviews, boolean hasTeams) {}
     private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations,
                               long directoryRevision, boolean hasDeputy, boolean hasDecisions, boolean otherRoles, boolean hasReviews) {}
 
@@ -395,7 +395,7 @@ public class TeamInbox {
         for (var f : Filter.values()) counts.put(f.name(), 0L);
         var pending = decisionsPossible ? decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage, keyword)
                 : new TeamDecisions.PersonalPage(0,List.of(),0);
-        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending,null,0));
+        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending,null,0,false));
 
         var args = new HashMap<String,Object>();
         args.put("actor", actor);
@@ -432,13 +432,13 @@ public class TeamInbox {
                 }
                 return item(rs);
             });
-            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending,allCounts,reviews.size()));
+            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending,allCounts,reviews.size(),true));
         }
         totals(where,args,counts);
         long total = counts.get(selected.name());
         List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
                 db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
-        return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts,reviews.size()));
+        return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts,reviews.size(),true));
     }
 
     private void totals(String where,Map<String,Object> args,Map<String,Long> counts) {

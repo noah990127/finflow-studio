@@ -183,7 +183,18 @@ def mobile_member(page, lead, tenant, project, shots):
     page.goto("/#/")
     start = page.locator(".project-manager-panel")
     expect(start.get_by_label("个人工作目标", exact=True)).to_be_visible(timeout=15000)
-    expect(button(start, "团队待办")).not_to_be_visible()
+    entry = button(start, "团队待办")
+    expect(entry).to_be_visible()
+    entry.click()
+    inbox = page.get_by_role("dialog", name="团队待办", exact=True)
+    expect(inbox).to_contain_text("暂时没有待办")
+    inbox.locator(".automatic-drafts > summary").click()
+    expect(inbox.locator(".automatic-drafts .scope-row")).to_contain_text("验收项目")
+    expect(button(inbox, "开启自动准备")).to_be_disabled()
+    layout(page, "mobile-empty-inbox", shots)
+    page.keyboard.press("Escape")
+    expect(inbox).not_to_be_visible()
+    print("PASS joined member can manage auto-draft permissions with no tasks or WeTask", flush=True)
     layout(page, "mobile-first", shots)
     due = datetime.now(UTC) + timedelta(days=3)
 
@@ -194,10 +205,8 @@ def mobile_member(page, lead, tenant, project, shots):
 
     low = create("整理下月预算核对清单", "P2")
     high = create("核对本月采购计划" + "与第一季度预算差异" * 4, "P1")
-    entry = button(start, "团队待办")
     expect(entry).to_contain_text("2 项待认领", timeout=15000)
     entry.click()
-    inbox = page.get_by_role("dialog", name="团队待办", exact=True)
     cards = inbox.locator("button.inbox-task")
     expect(cards).to_have_count(2, timeout=15000)
     expect(cards.first).to_contain_text("建议先看")
@@ -232,7 +241,8 @@ def mobile_member(page, lead, tenant, project, shots):
     composer = page.get_by_label("向 Agent 发送消息", exact=True)
     expect(composer).to_have_value(prompt + "\n" + MARKER, timeout=15000)
     personal, = get(page, "projects")
-    unsent(page, personal["id"])
+    session = unsent(page, personal["id"])
+    expect(button(page, "回到团队任务")).to_be_visible()
     layout(page, "mobile-private", shots)
     assert page.locator(".mobile-inbox button:visible").evaluate_all("""buttons => buttons.length >= 2 &&
         buttons.every(button => getComputedStyle(button).fontSize === '14px' && button.offsetHeight >= 36)""")
@@ -240,6 +250,7 @@ def mobile_member(page, lead, tenant, project, shots):
     expect(detail).to_contain_text(low["title"])
     assert lead.call(base + "/tasks/" + low["id"])["task"]["status"] == "IN_PROGRESS"
     print("PASS member reviewed a private draft and returned to the original team task without a model call", flush=True)
+    return session, personal["id"], low
 
 
 def mobile_upload(page, shots):
@@ -299,8 +310,23 @@ def verify(browser, args, port, passwords):
     tenant, project = helper["bootstrap"](port, *passwords)
     lead = helper["Client"](port).login("organizer", passwords[0])
     employee = open_page("alice", passwords[1], 360)
-    mobile_member(employee, lead, tenant, project, args.screenshots)
+    session, personal_id, task = mobile_member(employee, lead, tenant, project, args.screenshots)
     employee.context.close()
+    # A fresh browser context shares neither storage nor cookies with the employee's previous device.
+    recovered = open_page("alice", passwords[1], 1360)
+    recovered.goto("/#/")
+    expect(recovered.get_by_label("历史对话", exact=True)).to_have_value(session, timeout=15000)
+    assert unsent(recovered, personal_id) == session
+    expect(recovered.get_by_label("向 Agent 发送消息", exact=True)).to_have_value("")
+    shortcut = button(recovered, "回到团队任务")
+    expect(shortcut).to_be_visible()
+    with recovered.expect_response(lambda r: r.request.method == "GET" and
+                                   urlsplit(r.url).path == "/api/teamops/inbox/draft-link") as response:
+        shortcut.click()
+    assert response.value.json() == {"tenantId": tenant, "id": task["id"]}
+    expect(recovered.get_by_role("dialog", name="任务详情", exact=True)).to_contain_text(task["title"])
+    print("PASS fresh login restores the original task link without transmitting the unsent draft", flush=True)
+    recovered.context.close()
     invite = lead.call("/api/auth/invitations", dict(username="reporter", reset=False))
     password = secrets.token_urlsafe(32)
     helper["Client"](port).call("/api/auth/accept-invite", dict(token=invite["token"], password=password))

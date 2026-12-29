@@ -39,7 +39,7 @@ class CrewLeases {
         }
         // Pre-lease versions must be drained before the first upgrade.
         db.update("""
-                update assistant_crew_run set status='FAILED',error=?
+                update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,error=?
                 where status='RUNNING' and lease_until is null
                 """, INTERRUPTED);
         expire();
@@ -48,7 +48,7 @@ class CrewLeases {
     @Scheduled(initialDelay = 15000, fixedDelay = 15000)
     void expire() {
         db.update("""
-                update assistant_crew_run set status='FAILED',error=?,lease_owner=null,lease_until=null
+                update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,error=?,lease_owner=null,lease_until=null
                 where status='RUNNING' and lease_until<=current_timestamp
                 """, INTERRUPTED);
     }
@@ -73,14 +73,14 @@ class CrewLeases {
 
     void fail(String id, String message) {
         db.update("""
-                update assistant_crew_run set status='FAILED',error=?,lease_owner=null,lease_until=null
+                update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,error=?,lease_owner=null,lease_until=null
                 where id=? and status='RUNNING'
                 """ + LIVE, message,id,node);
     }
 
     void stop() {
         db.update("""
-                update assistant_crew_run set status='FAILED',error=?,lease_owner=null,lease_until=null
+                update assistant_crew_run set status='FAILED',notice_ready_at=current_timestamp,error=?,lease_owner=null,lease_until=null
                 where lease_owner=? and status='RUNNING'
                 """, INTERRUPTED,node);
     }

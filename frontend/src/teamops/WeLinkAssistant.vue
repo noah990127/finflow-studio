@@ -11,6 +11,7 @@ import {
   selectedDesktop, sourceLabel, stateNames, usableList, verifyPairing,
   type DesktopGrants, type AgentPackage, type DesktopDevice, type DesktopJob, type DesktopState, type MeetingSourceMode, type Pairing,
 } from './welink'
+import DesktopNotifications from './DesktopNotifications.vue'
 import DevicePermissions from './DevicePermissions.vue'
 import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
 import { updateView } from './desktopUpdate'
@@ -344,6 +345,7 @@ function permissionsChanged(remembered: boolean) {
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
             <DesktopUpdateStatus v-if="device.grants" :key="device.id" :tenant="tenant" :device="device" @refresh="load"/>
+            <DesktopNotifications v-if="device.grants" :key="'notifications-' + device.id" :tenant="tenant" :device="device"/>
             <DevicePermissions v-if="device.grants" :key="device.id + device.grants.version" :device="device" :grants="device.grants"
               @save="savePermissions(device, $event)"/>
             <p v-if="device.grants && !device.grants.meetings" class="ux-caption">本机会议读取未开启。</p>

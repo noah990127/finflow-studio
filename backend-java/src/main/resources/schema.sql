@@ -1165,3 +1165,29 @@ create table if not exists assistant_crew_wetask_session (
 );
 create index if not exists idx_crew_wetask_owner
     on assistant_crew_wetask_session(owner_id, tenant_id, project_key, external_id);
+
+-- A document key stays stable across force saves. Final close advances generation.
+create table if not exists office_live (
+    id varchar(36) primary key, kind varchar(16) not null, resource_id varchar(64) not null,
+    live_resource varchar(96) unique, title varchar(520) not null,
+    owner_id varchar(64) not null, tenant_id varchar(64) not null, project_id varchar(64) not null,
+    version integer not null, base_version integer not null, generation integer not null,
+    last_save bigint not null default 0, state varchar(16) not null, drop_pending boolean not null default false,
+    created_at timestamp with time zone not null default current_timestamp,
+    updated_at timestamp with time zone not null default current_timestamp,
+    expires_at timestamp with time zone not null
+);
+alter table office_live add column if not exists save_requested_at timestamp with time zone;
+create index if not exists idx_office_live_active on office_live(state, expires_at);
+create table if not exists office_live_member (
+    room_id varchar(36) not null references office_live(id) on delete cascade,
+    username varchar(64) not null,
+    primary key(room_id,username)
+);
+create index if not exists idx_office_live_inbox on office_live_member(username,room_id);
+create table if not exists office_live_receipt (
+    room_id varchar(36) not null references office_live(id) on delete cascade,
+    generation integer not null, receipt varchar(64) not null,
+    version integer not null, saved_at timestamp with time zone not null default current_timestamp,
+    primary key(room_id,generation,receipt)
+);

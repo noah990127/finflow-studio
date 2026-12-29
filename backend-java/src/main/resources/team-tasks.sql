@@ -128,3 +128,15 @@ create table if not exists team_draft_job (
 );
 create index if not exists idx_team_draft_scan on team_draft_job(state,due_at);
 create index if not exists idx_team_draft_actor on team_draft_job(actor,started_at);
+
+-- Only the employee who created a private draft can revisit its source task.
+-- A link does not grant access. No title, prompt, draft or output is copied here.
+create table if not exists team_task_draft_link (
+    session_id varchar(64) primary key references assistant_session(id) on delete cascade,
+    actor varchar(64) not null,
+    project_id varchar(64) not null references project(id),
+    tenant_id varchar(64) not null,
+    task_id varchar(64) not null,
+    foreign key (tenant_id,task_id) references team_task(tenant_id,id) on delete cascade
+);
+create index if not exists idx_team_task_draft_origin on team_task_draft_link(tenant_id,task_id);

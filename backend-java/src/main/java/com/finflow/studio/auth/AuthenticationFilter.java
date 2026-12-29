@@ -65,11 +65,13 @@ public class AuthenticationFilter extends OncePerRequestFilter {
     }
 
     private boolean isOfficeCallback(String uri) {
-        return uri.matches("/api/office/(files|deliverables)/[^/]+/callback");
+        return uri.matches("/api/office/(files|deliverables)/[^/]+/callback")
+                || uri.matches("/api/office/collaboration/[0-9a-f-]{36}/callback");
     }
 
     private boolean isOfficeContent(String uri) {
-        return uri.matches("/api/office/(files|deliverables)/[^/]+/content");
+        return uri.matches("/api/office/(files|deliverables)/[^/]+/content")
+                || uri.matches("/api/office/collaboration/[0-9a-f-]{36}/content");
     }
 
     private void unauthorized(HttpServletResponse response) throws IOException {

@@ -48,7 +48,7 @@ const changed = computed(() => (['meetings', 'send', 'browser'] as const).some(k
       <button class="tf-btn primary" @click="emit('save', { ...draft })">保存权限</button>
       <button class="tf-btn" @click="draft = { ...grants }">取消</button>
     </div>
-    <p v-else-if="device.state === 'ACTIVE' && !draft.meetings && !draft.browser && !draft.send" class="ux-caption">所有权限已关闭。以后可在此开启，无需重新配对。</p>
+    <p v-else-if="device.state === 'ACTIVE' && !draft.meetings && !draft.browser && !draft.send" class="ux-caption">会议、消息和浏览器权限均已关闭。桌面提醒可单独设置。</p>
   </fieldset>
 </template>
 

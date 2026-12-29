@@ -24,14 +24,22 @@ type worker struct {
 func (w *worker) run(parent context.Context) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	wake := make(chan struct{}, 1)
+	reminders := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := w.api.listen(ctx, wake, w.log); err != nil {
+		if err := w.api.listen(ctx, wake, reminders, w.log); err != nil {
 			cancel(err)
 		}
 	}()
-	defer func() { cancel(nil); <-done }()
+	var notificationsDone chan struct{}
+	defer func() {
+		cancel(nil)
+		<-done
+		if notificationsDone != nil {
+			<-notificationsDone
+		}
+	}()
 	if w.d.Pending != nil {
 		if err := w.report(ctx, w.d.Pending, "SEND"); err != nil {
 			return err
@@ -97,6 +105,14 @@ func (w *worker) run(parent context.Context) error {
 				series = seriesScan{}
 			}
 			browser.sync(w, next.Grants.Browser)
+			if notificationsDone == nil && w.d.Approved {
+				notificationsDone = make(chan struct{})
+				feed := notificationFeed{api: w.api, store: w.s, device: w.d.ID, post: postNotification}
+				go func() {
+					defer close(notificationsDone)
+					feed.run(ctx, reminders)
+				}()
+			}
 		}
 		if next.State != last {
 			last = next.State

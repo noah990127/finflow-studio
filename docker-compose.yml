@@ -209,7 +209,7 @@ services:
       JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-finflow-office-secret}
       JWT_HEADER: AuthorizationJwt
       ALLOW_PRIVATE_IP_ADDRESS: "true"
-      ALLOW_META_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
     volumes:
       - finflow-onlyoffice-data:/var/www/onlyoffice/Data
       - finflow-onlyoffice-logs:/var/log/onlyoffice

@@ -28,5 +28,7 @@ function label(r:{id:string;date:string;status?:string;label?:string},i:number){
  </section>
 </template>
 <style scoped>
+.library-detail > .resource-workbench:has(.office-editor-wrap, .inline-pdf) { height:max(480px,calc(100% - 150px)); }
+
 .library-detail{height:100%;min-height:0;overflow:auto;background:white}.library-detail>header{padding:24px 28px 14px;display:flex;align-items:center;gap:20px;flex-wrap:wrap;border-bottom:1px solid #edf1f6}.library-detail>header>div{flex:1;min-width:0}h1{font-size:20px;color:#344b65;margin:0;overflow-wrap:anywhere}p,small{color:#8595a8;font-size:12px}header p{margin:8px 0 0}label{display:flex;align-items:center;gap:8px;font-size:12px;color:#74869b}select{font:inherit;color:#3c5570;max-width:100%;border:1px solid #dbe5ef;background:white;border-radius:6px;padding:7px}.entry-controls{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:14px 28px}.empty{padding:28px}@media(max-width:700px){.library-detail>header,.entry-controls{padding:16px}label{max-width:100%;flex-wrap:wrap}select{min-width:0}}
 </style>

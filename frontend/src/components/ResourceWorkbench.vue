@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { ElDropdownItem } from 'element-plus'
-import { AlertTriangle, BookOpen, Braces, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardPaste, Database, Download, ExternalLink, Eye, EyeOff, FilePenLine, FileText, Globe2, LoaderCircle, Pencil, Play, Plus, RefreshCw, Save, Search, Server, ShieldAlert, Trash2, X } from 'lucide-vue-next'
+import { AlertTriangle, BookOpen, Braces, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardPaste, Database, Download, ExternalLink, Eye, EyeOff, FilePenLine, FileText, Globe2, LoaderCircle, Pencil, Play, Plus, RefreshCw, Save, Search, Server, ShieldAlert, Trash2, UsersRound, X } from 'lucide-vue-next'
 import { api, deliverableContentUrl, downloadFile, inlineContentUrl, renderedOfficePreviewUrl, type CitationSource, type ConnectionPreview, type CsvPreview, type DataConnection, type DatabaseCatalog, type DatabaseTable, type DocumentPreview, type SpreadsheetCsvConversion, type SpreadsheetPreview, type WebEmbedStatus, type WebPreview, type WorkspaceResource } from '../api/client'
 import { buildDatabaseJdbcUrl, defaultDatabasePort, parseDatabaseConnection, type DatabaseSourceType } from '../domain/databaseConnection'
 import { formatFileSize, spreadsheetAccessMode } from '../domain/spreadsheetAccess'
 import DiagramPreview from './DiagramPreview.vue'
 import OfficeEditor from './OfficeEditor.vue'
+import { collaborationSource, existingRoom } from '../domain/officeCollaboration'
+import { useOfficeRooms } from '../stores/officeRooms'
 import CitationAnchor from './CitationAnchor.vue'
 import NativeDocument from './NativeDocument.vue'
 import PresentationView from './presentations/PresentationView.vue'
@@ -74,6 +76,17 @@ const isEditable = computed(() => !props.requestedVersion && (props.resource.res
 const isOfficeDocument = computed(() => props.resource.resourceType !== 'DATASET' && ['doc', 'docx', 'odt', 'rtf', 'xls', 'xlsx', 'xlsm', 'ods', 'ppt', 'pptx', 'odp'].includes(extension.value))
 const diagramType = computed<'mermaid' | 'excalidraw' | null>(() => ['mmd', 'mermaid'].includes(extension.value) ? 'mermaid' : extension.value === 'excalidraw' ? 'excalidraw' : null)
 const diagramSource = computed(() => document.value?.pages.flatMap(page => page.blocks.filter(block => block.type === 'text').map(block => block.text)).join('\n') ?? '')
+const officeRooms = useOfficeRooms()
+const officeSource = computed(() => collaborationSource(props.resource, props.requestedVersion, props.shareId))
+const activeRoom = computed(() => existingRoom(officeRooms.rooms.value, officeSource.value))
+function openCollaboration() {
+  if (!officeSource.value) return
+  if (editing.value) {
+    if (!window.confirm('请先在编辑器中保存并等待同步。确认退出个人编辑，再核对协同的原件版本？')) return
+    useLargeDataMode()
+  }
+  officeRooms.launch(officeSource.value)
+}
 const officeKind = computed<'files' | 'extract-jobs' | 'deliverables'>(() => props.resource.resourceType === 'DATASET' ? 'extract-jobs' : props.resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files')
 const sourceKind = computed(() => props.resource.resourceType === 'DATASET' ? 'extract-jobs' : props.resource.resourceType === 'DELIVERABLE' ? 'deliverables' : 'files')
 const filteredSchemas = computed(() => {
@@ -180,6 +193,7 @@ async function previousSpreadsheetPage() {
   await loadSpreadsheet(spreadsheetCursors.value[spreadsheetPage.value])
 }
 async function requestOnlineEdit() {
+  if (activeRoom.value) return openCollaboration()
   if (!isPaginatedSpreadsheet.value || spreadsheetAccess.value === 'DIRECT') {
     editing.value = true
     return
@@ -407,10 +421,13 @@ async function previewData() {
 
 <template>
   <section class="resource-workbench" :class="{ 'has-office-prompt': officePrompt, 'native-workbench': isNative, 'presentation-workbench': isPresentation }">
-    <header v-if="!shareId && !requestedVersion && !(compact && (isNative || isPresentation))" class="resource-toolbar">
+    <header v-if="!shareId && !requestedVersion && !(compact && (isNative || isPresentation))" class="resource-toolbar" :class="{ 'can-collaborate': officeSource }">
       <div><span v-if="!isPresentation">{{ resource.group === 'DATA' ? '数据' : resource.group === 'OUTPUT' ? '输出件' : '资料' }}</span><strong>{{ isPresentation ? '业务视图' : resource.name }}</strong><small v-if="location && !isPresentation" class="resource-location">{{ location }}</small></div>
       <nav>
         <div v-if="isEditable" class="view-mode-switch"><button type="button" :class="{ active: !editing }" title="查看" @click="useLargeDataMode"><Eye :size="15"/></button><button type="button" :class="{ active: editing }" :title="spreadsheetAccess === 'CONVERT' ? '转换为 CSV 后使用' : '在线编辑'" @click="requestOnlineEdit"><FilePenLine :size="15"/></button></div>
+        <button v-if="officeSource" class="secondary-button coedit-action" type="button" title="邀请同事一起编辑原件" @click="openCollaboration">
+          <UsersRound :size="15"/>{{ activeRoom ? '进入协同' : '协同编辑' }}
+        </button>
         <button class="secondary-button" type="button" @click="$emit('useAsInput', resource)"><Plus :size="15"/>用于当前工作</button>
         <a v-if="isWebUrl" class="secondary-button" :href="resource.url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="15"/>新窗口打开</a>
         <button v-else-if="!isConnection && !isNative" class="secondary-button" type="button" :disabled="downloadLoading" @click="downloadCurrent"><LoaderCircle v-if="downloadLoading" class="spin" :size="15"/><Download v-else :size="15"/>{{ downloadLoading ? '正在下载' : '下载' }}</button>
@@ -555,4 +572,12 @@ async function previewData() {
 
 <style scoped>
 .resource-workbench.presentation-workbench{background:#fff;min-width:0}.presentation-workbench>.resource-toolbar{padding:12px 24px}.presentation-workbench>.resource-toolbar>div>strong{font-size:14px;font-weight:500}
+.resource-toolbar.can-collaborate { flex-wrap: wrap; gap: 8px; }
+.can-collaborate > div { flex-basis: 130px; }
+.can-collaborate nav { flex-wrap: wrap; flex-shrink: 1; min-width: 0; }
+.can-collaborate .coedit-action { min-height:36px; font-size:var(--font-control); }
+@media (max-width: 600px) {
+  .resource-toolbar.can-collaborate { padding: 8px; }
+  .can-collaborate nav { gap: 5px; }
+}
 </style>

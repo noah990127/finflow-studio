@@ -2,13 +2,15 @@
 import AccountSettings from '../components/AccountSettings.vue'
 import { takePersonalDraft } from '../teamops/agentHandoff'
 import PersonalInbox from '../teamops/PersonalInbox.vue'
-import { get as teamGet, write as teamWrite } from '../teamops/api'
-import { linkedTask, linkSession, personalPrompt, suggestedMethod, withStages, withMethod, type TaskRef } from '../teamops/personal'
+import { provideOfficeRooms } from '../stores/officeRooms'
+import { get as teamGet, post as teamPost, write as teamWrite } from '../teamops/api'
+import { useTaskReturn } from '../teamops/taskReturn'
+import { personalPrompt, suggestedMethod, withStages, withMethod, type TaskRef } from '../teamops/personal'
 import { canAssist } from '../teamops/personalEvidence'
 import type { Playbook } from '../teamops/playbooks'
 import type { StagePlan } from '../teamops/stages'
 import type { Task, TaskDetail } from '../teamops/types'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
@@ -32,7 +34,7 @@ import { sourceDropAccepts } from '../domain/sourceDrop'
 import DataView from './DataView.vue'
 import { useProjectsStore } from '../stores/projects'
 import { useAssistantStore } from '../stores/assistant'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { workSharing, type WorkShareState, type WorkShareLink } from '../api/workSharing'
 
 type Tab = { id: string; title: string; kind: 'home' | 'data' | 'resource' | 'connections' | 'library' | 'browser'; taskId?: string; entry?: CatalogEntry; resource?: WorkspaceResource }
@@ -48,6 +50,14 @@ const sharedLinks = ref<WorkShareLink[]>([]), sharedState = ref<WorkShareState |
 const sharedSelection = ref<string | null>(null), sharedSourceId = ref('')
 const sharedRouteLoading = ref(window.location.hash.startsWith('#/work-share'))
 const sharedActive = computed(() => !!sharedSelection.value)
+const OfficeCollaboration = defineAsyncComponent(() => import('../components/OfficeCollaboration.vue'))
+const officeRooms = provideOfficeRooms(() => sharedActive.value || sharedRouteLoading.value ? '' : props.account,
+  () => props.project?.id)
+const officeTarget = officeRooms.target
+function closeOffice(refresh: boolean) {
+  officeRooms.dismiss()
+  if (refresh && props.project) void refreshLibrary()
+}
 const currentProjectName = computed(() => sharedActive.value ? sharedState.value?.project.name ?? '共享项目' : props.project?.name)
 const sharedProjects = computed(() => [...new Map(sharedLinks.value.map(s => [s.projectId, { ...s, flowCount: sharedLinks.value.filter(f => f.projectId === s.projectId).length }])).values()])
 const receivedProjects = computed(() => sharedProjects.value.filter(s => s.permission !== 'OWNER' && !projectStore.projects.some(p => p.id === s.projectId)))
@@ -226,24 +236,30 @@ const inbox = ref<InstanceType<typeof PersonalInbox>>()
 const inboxCount = ref<number | null>(0)
 const inboxHint = ref('')
 const weTaskInbox = ref(false)
-const inboxVisible = computed(() => inboxCount.value !== 0 || weTaskInbox.value)
+// Project auto-draft permissions must remain manageable even before the first assignment.
+const hasTeams = ref(false)
+const inboxVisible = computed(() => inboxCount.value !== 0 || weTaskInbox.value || hasTeams.value)
 const inboxLabel = computed(() => weTaskInbox.value ? '我的待办' : inboxCount.value == null ? '待办重试' : '团队待办')
 const inboxDescription = computed(() => inboxCount.value == null ? '暂时无法获取待办，点击重试'
   : ['共 ' + inboxCount.value + ' 项', inboxHint.value].filter(Boolean).join('，'))
-function updateInbox(count: number | null, hint: string, weTask = false) {
+function updateInbox(count: number | null, hint: string, weTask = false, member = false) {
   inboxCount.value = count
   inboxHint.value = hint
   weTaskInbox.value = weTask
+  hasTeams.value = member
 }
 watch([sharedActive, sharedRouteLoading, () => props.account], () => updateInbox(0, ''))
 const personalOutputs = computed(() => (workspace.value?.resources ?? []).filter(resource =>
   resource.projectId === props.project?.id && resource.group === 'OUTPUT' && !internalFiles.value.has(resource.id)))
-const activeLink = ref<{ sessionId: string; projectId: string; target: TaskRef }>()
-const related = computed(() => {
-  if (assistant.sessionProjectId !== props.project?.id || sharedActive.value) return
-  const link = activeLink.value
-  if (link?.sessionId === assistant.sessionId && link.projectId === assistant.sessionProjectId) return link.target
-  return linkedTask(props.account, assistant.sessionProjectId, assistant.sessionId)
+const { related, save: saveTaskReturn, returnToTask } = useTaskReturn(() => {
+  if (!hasTeams.value || sharedActive.value || sharedRouteLoading.value || !props.account || !assistant.sessionId
+    || !props.project || assistant.sessionProjectId !== props.project.id) return
+  return { actor: props.account, projectId: props.project.id, sessionId: assistant.sessionId }
+}, {
+  read: scope => teamGet('', '/inbox/draft-link', scope),
+  save: command => teamPost('', '/inbox/draft-link', command),
+  open: target => inbox.value?.inspect(target),
+  warn: text => ElMessage.warning(text),
 })
 const handoff = ref<{ target: TaskRef; version: number; prompt: string; projectId: string
   plan?: StagePlan; method?: Playbook; includePlan?: boolean; includeMethod?: boolean; issue?: string }>()
@@ -310,8 +326,7 @@ async function prepareWork() {
     if (disposed) return
     if (!id || assistant.sessionId !== id || assistant.sessionProjectId !== project.id || assistant.canInterrupt ||
         props.project?.id !== project.id || assistant.input || sharedActive.value) throw new Error('无法打开空白对话，原内容已保留。请重试。')
-    activeLink.value = { sessionId: id, projectId: project.id, target }
-    linkSession(props.account, project.id, id, target)
+    saveTaskReturn({ actor: props.account, projectId: project.id, sessionId: id }, target, draft.version)
     selectedWorkId.value = id
     activeTabId.value = 'home'
     assistant.setWorkbenchContext('project-home', project.name)
@@ -1027,6 +1042,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 </script>
 
 <template>
+  <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
     :outputs="personalOutputs" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
@@ -1044,7 +1060,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
   <el-dialog v-if="handoff" :model-value="true" title="交给个人 Agent" width="min(500px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!startingAgentWork" :show-close="!startingAgentWork" @close="handoff = undefined">
     <div class="personal-draft">
-      <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
+      <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}会保存返回原任务的关联。仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
       <div v-if="handoff.plan || handoff.method" class="draft-sources">
         <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork || handoff.includePlan" @click="addReference('plan')">
           {{ handoff.includePlan ? '已添加' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
@@ -1121,7 +1137,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <ListChecks :size="15"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
           <span v-if="inboxHint" class="inbox-hint">{{ inboxHint }}</span>
         </button>
-        <button v-if="related" class="inbox-entry" @click="inbox?.inspect(related)">回到团队任务</button>
+        <button v-if="related" class="inbox-entry" @click="returnToTask">回到团队任务</button>
         <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
       <section class="project-stage">
@@ -1156,7 +1172,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <button v-if="inboxVisible" :aria-label="inboxLabel" :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
             <ListChecks :size="16"/><span v-if="inboxCount == null">重试</span><template v-else><span v-if="!related || !inboxCount">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount || '' }}</template>
           </button>
-          <button v-if="related" aria-label="回到团队任务" @click="inbox?.inspect(related)">回到任务</button>
+          <button v-if="related" aria-label="回到团队任务" @click="returnToTask">回到任务</button>
         </div>
       </template>
     </AssistantPanel>

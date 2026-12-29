@@ -93,11 +93,12 @@ public class CrewWorkExecutor {
             }
             db.update("""
                     update assistant_crew_run set work_json=?,status=?,error=?,target_version=?,handoff=?,
+                    notice_ready_at=case when ? then coalesce(notice_ready_at,current_timestamp) else notice_ready_at end,
                     lease_owner=case when ? then null else lease_owner end,
                     lease_until=case when ? then null else lease_until end where id=?
                     """,
                     storedWork(updated),finish?"SUCCEEDED":expected,warning,
-                    updated.targetVersion(),updated.handoff(),finish,finish,id);
+                    updated.targetVersion(),updated.handoff(),finish,finish,finish,id);
             return updated;
         }));
     }

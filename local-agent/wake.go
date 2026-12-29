@@ -13,7 +13,7 @@ import (
 
 // Wakes are coalesced, carry no authority, and never contain executable work.
 // HTTPS polling runs independently even if WebSocket is unavailable.
-func (a *API) listen(ctx context.Context, wake chan<- struct{}, log io.Writer) error {
+func (a *API) listen(ctx context.Context, wake, reminders chan<- struct{}, log io.Writer) error {
 	var retry backoff
 	for ctx.Err() == nil {
 		wsURL := "ws" + strings.TrimPrefix(a.base, "http") + "/wake"
@@ -27,7 +27,7 @@ func (a *API) listen(ctx context.Context, wake chan<- struct{}, log io.Writer) e
 		} else {
 			since := time.Now()
 			fmt.Fprintln(log, "WebSocket 已连接")
-			readHints(ctx, ws, wake, log)
+			readHints(ctx, ws, wake, reminders, log)
 			if time.Since(since) > time.Minute {
 				retry = backoff{}
 			}
@@ -43,7 +43,7 @@ func (a *API) listen(ctx context.Context, wake chan<- struct{}, log io.Writer) e
 	return nil
 }
 
-func readHints(ctx context.Context, ws *websocket.Conn, wake chan<- struct{}, log io.Writer) {
+func readHints(ctx context.Context, ws *websocket.Conn, wake, reminders chan<- struct{}, log io.Writer) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer ws.CloseNow()
 	defer cancel()
@@ -72,6 +72,10 @@ func readHints(ctx context.Context, ws *websocket.Conn, wake chan<- struct{}, lo
 			return
 		}
 		if kind == websocket.MessageText && string(data) == "wake" {
+			select {
+			case reminders <- struct{}{}:
+			default:
+			}
 			select {
 			case wake <- struct{}{}:
 				fmt.Fprintln(log, "WebSocket 收到唤醒")

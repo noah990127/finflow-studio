@@ -179,8 +179,8 @@ func command(ctx context.Context, args []string) error {
 		return err
 	}
 	defer lock.Close()
-	if err := os.Remove(s.path()); err != nil && !os.IsNotExist(err) {
-		return errState
+	if err := s.clearPairing(); err != nil {
+		return err
 	}
 	fmt.Println("本机凭据已清除，请确认已在网页撤销设备")
 	return nil

@@ -101,6 +101,18 @@ public class TeamNotices {
 
     // Keyset pagination keeps memory bounded for full, ACL-correct unread counts and mark-all.
     private void scan(TeamDirectory.Scope scope, String id, boolean unreadOnly, Consumer<List<Item>> consumer) {
+        scan(scope,id,unreadOnly,null,consumer);
+    }
+
+    // Desktop gets only a generic hint. Recheck exact Web visibility and unread flags in bulk.
+    boolean needsDesktop(String tenant,List<String> candidates) {
+        if (candidates.isEmpty()) return false;
+        var visible = new ArrayList<Item>();
+        scan(directory.scope(tenant),null,true,candidates,visible::addAll);
+        return !visible.isEmpty();
+    }
+
+    private void scan(TeamDirectory.Scope scope,String id,boolean unreadOnly,List<String> candidates,Consumer<List<Item>> consumer) {
         final int chunk = 250;
         Item last = null;
         for (;;) {
@@ -118,10 +130,12 @@ public class TeamNotices {
                     left join team_flow_edition f on e.kind='workflow' and e.tenant_id=f.tenant_id and e.aggregate_id=f.id
                     where n.tenant_id=:tenant and n.recipient=:actor
                     """ + (id != null ? " and n.id=:id" : "") + (unreadOnly ? " and n.read_at is null" : "")
+                    + (candidates == null ? "" : " and n.id in (:candidates)")
                     + (last == null ? "" : " and (n.created_at<:time or (n.created_at=:time and n.id<:last))")
                     + " order by n.created_at desc,n.id desc limit :chunk";
             var query = db.sql(sql).param("tenant", scope.tenant()).param("actor", scope.actor()).param("chunk", chunk);
             if (id != null) query.param("id", id);
+            if (candidates != null) query.param("candidates",candidates);
             if (last != null) query.param("time", last.createdAt()).param("last", last.id());
             var rows = query.query((r, i) -> {
                 String kind = r.getString("kind"), action = r.getString("action"), resource = r.getString("resource_title");

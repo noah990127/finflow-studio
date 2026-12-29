@@ -4,6 +4,7 @@ import com.finflow.studio.deliverable.DeliverableModels.CreateRequest;
 import com.finflow.studio.deliverable.DeliverableModels.Response;
 import com.finflow.studio.preview.CsvPreviewService;
 import com.finflow.studio.preview.PreviewModels.CsvPreview;
+import com.finflow.studio.office.OfficePreview;
 import com.finflow.studio.worker.WorkerClient;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -142,12 +143,6 @@ public class DeliverableController {
     public void renderedPreview(@PathVariable String id, @RequestParam(required = false) Integer version,
                                 HttpServletResponse response) throws IOException {
         var item = deliverables.get(id);
-        var bytes = worker.renderOfficePreview(deliverables.path(id, version), item.name() + "." + item.format());
-        response.setContentType("text/html; charset=UTF-8");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        response.setHeader("Cache-Control", "no-store");
-        response.setHeader("Content-Length", Integer.toString(bytes.length));
-        response.setHeader("Content-Disposition", "inline; filename=preview.html");
-        response.getOutputStream().write(bytes);
+        OfficePreview.write(worker, deliverables.path(id, version), item.name() + "." + item.format(), response);
     }
 }

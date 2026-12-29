@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ChevronRight, CircleAlert, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
+import { UsersRound, ChevronRight, CircleAlert, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
+import { useOfficeRooms } from '../stores/officeRooms'
 import type { WorkspaceResource } from '../api/client'
 import { get, post, clearWrites } from './api'
 import { pollDelay } from './polling'
@@ -24,7 +25,8 @@ const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[] }>()
 const emit = defineEmits<{
-  count: [value: number | null, hint: string, weTask: boolean]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
+  assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -43,16 +45,24 @@ const decisionPage = ref(1)
 const decisionTotal = computed(() => result.value?.decisions?.total ?? 0)
 const showDecisions = computed(() => decisionTotal.value > 0 && filter.value !== 'AI_ATTENTION')
 const taskTotal = computed(() => result.value?.counts.ALL ?? 0)
-const pending = computed(() => taskTotal.value + decisionTotal.value)
+const office = useOfficeRooms()
+const officeItems = computed(() => [...office.invitations.value, ...office.rooms.value.filter(room => room.mine && room.state === 'ACTIVE')])
+const pending = computed(() => taskTotal.value + decisionTotal.value + office.invitations.value.length)
+function joinRoom(id: string) {
+  open.value = false
+  office.open(id)
+}
 const { data: weTask, failed: weTaskFailed, page: weTaskPage, reviewOnly, loading: weTaskLoading,
   load: loadWeTask, open: openWeTask } = usePersonalWeTask(undefined, () => open.value)
 const combined = ref(false)
-watch([result, issue, weTask, weTaskFailed], () => {
+watch([result, issue, weTask, weTaskFailed, office.invitations], () => {
   if (weTask.value || weTaskFailed.value) combined.value = !!weTask.value?.enabled || weTaskFailed.value
   if (open.value && !result.value && !issue.value) return
   if (!weTask.value && weTaskLoading.value) return
   const badge = inboxBadge(result.value, !!issue.value, weTask.value, weTaskFailed.value)
-  emit('count', badge.count, badge.hint, badge.enabled)
+  const invitations = office.invitations.value.length
+  emit('count', invitations ? (badge.count ?? 0) + invitations : badge.count,
+    invitations ? '协同编辑 ' + invitations + ' 项' : badge.hint, badge.enabled, !!result.value?.hasTeams)
 })
 const expanded = ref(false)
 const options = computed(() => result.value && inboxFilters(result.value.counts, filter.value, expanded.value))
@@ -154,6 +164,7 @@ watch(open, visible => {
   void loadWeTask(1, false, false, '')
 })
 function show() {
+  void office.refresh()
   decisionPage.value = 1
   open.value = true
   handled.value.clear()
@@ -239,6 +250,19 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 <template>
   <el-drawer v-model="open" class="tf-drawer" append-to-body :title="combined ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
+      <section v-if="open && officeItems.length && !keyword" aria-label="协同编辑" class="office-inbox">
+        <h3 class="ux-section-title"><UsersRound :size="16"/> 协同编辑 · {{ officeItems.length }}</h3>
+        <p class="ux-caption">进入后将与同事共同修改完整原件，其他编辑者可见你的姓名和修改。</p>
+        <button v-for="room in officeItems" :key="room.id" type="button" class="inbox-task" @click="joinRoom(room.id)">
+          <small>{{ room.projectName }} · {{ room.mine ? '我发起的' : room.ownerName + ' 邀请我' }} · 第 {{ room.version }} 版</small>
+          <strong>{{ room.title }}</strong>
+          <span>{{ room.state === 'ACTIVE' ? '进入协同' : '核对保存状态' }} · {{ dateTime(room.expiresAt) }} 到期</span>
+          <ChevronRight :size="17"/>
+        </button>
+      </section>
+      <p v-if="office.issue.value" class="team-alert" role="alert">{{ office.issue.value }}
+        <button type="button" class="team-link" @click="office.refresh()">刷新协同文档</button>
+      </p>
       <CanvasReviews v-if="open && !issue && result?.canvasReviews" :revision="result.revision"
         :count="result.canvasReviews" @changed="refresh(true)"/>
       <form class="find" role="search" aria-label="搜索个人待办" @submit.prevent="search(searchText)">
@@ -289,7 +313,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
         </template>
         <p v-else-if="keyword">没有匹配的团队任务或待处理决策。</p>
         <p v-else-if="weTask?.enabled || weTaskFailed">暂无团队任务或待处理决策。</p>
-        <p v-else-if="!result.canvasReviews">暂时没有待办。新分派的任务会自动出现在这里。</p>
+        <p v-else-if="!result.canvasReviews && !officeItems.length">暂时没有待办。新分派的任务会自动出现在这里。</p>
       </div>
       <template v-else>
         <button v-for="item in result.items" :key="inboxKey(item)" type="button" class="inbox-task"
@@ -341,6 +365,8 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 </template>
 
 <style scoped>
+.office-inbox { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
+.office-inbox p { margin:0; }
 .find { display:flex; align-items:center; gap:4px; padding:2px 6px 2px 10px; border:1px solid var(--line); border-radius:8px; margin-bottom:12px; }
 .find:focus-within { outline:2px solid var(--el-color-primary); outline-offset:1px; }
 .find input { min-width:0; flex:1; border:none; padding:4px 0; outline:none; }
