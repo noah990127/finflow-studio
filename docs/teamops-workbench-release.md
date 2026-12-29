@@ -1,6 +1,6 @@
 # 个人与团队工作台 · 验收记录与内网交接
 
-> 以下为功能基线的历史验收记录。当前分支的范围、未完成项及升级注意事项请先看[逐项复核](teamops-workbench-readiness.md)、[第三轮功能与升级](teamops-workbench-round3.md)及[第二轮专项验收](teamops-workbench-round2.md)。此前评分不等同于全场景验收通过。
+> 以下为功能基线的历史验收记录。当前分支的范围、未完成项及升级注意事项请先看[逐项复核](teamops-workbench-readiness.md)、[第四轮共编和桌面提醒](teamops-workbench-round4.md)、[第三轮功能与升级](teamops-workbench-round3.md)及[第二轮专项验收](teamops-workbench-round2.md)。此前评分不等同于全场景验收通过。
 
 适用分支为 `codex/teamops`。本次审计从 `0242061` 开始。对外系统继续使用工号 SSO、仓外适配器和员工电脑上的标准桌面助手。个人项目、审批记录及团队任务有各自的访问范围。
 

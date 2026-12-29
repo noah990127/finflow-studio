@@ -1,6 +1,6 @@
 # Nexus studio
 
-**[内网 Agent 任务书 · 升级、全场景验收与修复](docs/teamops-workbench-agent.md)** · [32 项实现范围与边界](docs/teamops-workbench-readiness.md) · [第三轮功能和升级](docs/teamops-workbench-round3.md) · [第二轮专项验收](docs/teamops-workbench-round2.md) · [首次迁移企业适配](docs/teamops-site-agent.md) · [站点升级说明](docs/teamops-site.md)
+**[内网 Agent 任务书 · 升级、全场景验收与修复](docs/teamops-workbench-agent.md)** · [32 项实现范围与边界](docs/teamops-workbench-readiness.md) · [Office 原件共编与关页通知](docs/teamops-workbench-round4.md) · [第三轮功能和升级](docs/teamops-workbench-round3.md) · [第二轮专项验收](docs/teamops-workbench-round2.md) · [首次迁移企业适配](docs/teamops-site-agent.md) · [站点升级说明](docs/teamops-site.md)
 
 Databuddy 支持个人和团队两种工作方式。在个人工作台，用户提出目标、提供资料并检查成果，Agent 安排业务工序、调用工具和生成文件。团队通过同一条任务协调分工、进展与验收。
 

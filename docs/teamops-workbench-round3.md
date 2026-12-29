@@ -1,5 +1,7 @@
 # 第三轮 · 把个人草稿接到团队日常工作里
 
+> 本页保留第三轮实测结果。后续已增加 [Office 原件实时共编与关闭网页后的桌面提醒](teamops-workbench-round4.md)，新部署以第四轮说明为准。
+
 基线是 `codex/teamops` 上的 `0bfeeea`，本轮功能提交为 `8cef7365bd18bf4388e6fc80434d35d4079a57be`。请拉取包含本页的更新版本。本文说明产品变化和本地测试。内网升级请直接执行[内网 Agent 任务书](teamops-workbench-agent.md)，逐项记录[32 项能力](teamops-workbench-readiness.md)的实际状态。不得把本地测试填为公司环境通过。
 
 ## 从一次工作开始
