@@ -75,3 +75,14 @@ create table if not exists team_agent_meeting_turn (
     foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
 );
 create index if not exists team_agent_meeting_expiry on team_agent_meeting_turn(expires_at);
+
+-- Private delegated reads and approved commands. Never reassign an expired write lease.
+create table if not exists team_agent_exchange (
+    id varchar(36) primary key, tenant_id varchar(64) not null, username varchar(64) not null,
+    provider varchar(16) not null, identity_hash varchar(64) not null, operation varchar(24) not null,
+    state varchar(16) not null, lease varchar(36), payload text not null, result_json text not null default '',
+    created_at timestamp with time zone not null, deadline timestamp with time zone not null,
+    foreign key (tenant_id,username) references team_member(tenant_id,username) on delete cascade
+);
+create index if not exists team_agent_exchange_next on team_agent_exchange(tenant_id,provider,state,created_at);
+create index if not exists team_agent_exchange_expiry on team_agent_exchange(deadline);

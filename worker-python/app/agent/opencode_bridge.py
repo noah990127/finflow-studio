@@ -17,7 +17,7 @@ TEAM_MEETING_ACTIONS = ("BIND", "BIND_ENABLE", "ENABLE", "PAUSE", "UNBIND")
 
 
 def allowed_team_tool(tool, mode, risk):
-    if tool in {TEAM_MEETING_TOOL, TEAM_TASK_TOOL}:
+    if tool in {TEAM_MEETING_TOOL, TEAM_TASK_TOOL, "workspace.prepare"}:
         return mode == "PROPOSE" and risk == "CONFIRM_REQUIRED"
     return mode == "READ" and risk == "READ_ONLY"
 
@@ -76,6 +76,14 @@ class GatewayBridge:
             if item["id"] == TEAM_MEETING_TOOL and (
                     set(arguments) != {"input"} or arguments["input"] not in TEAM_MEETING_ACTIONS):
                 raise ValueError("Only a meeting operation category can be proposed")
+            if item["id"] in {"workspace.search", "workspace.prepare"}:
+                props = item["inputSchema"]["properties"]
+                key = "source" if item["id"] == "workspace.search" else "action"
+                if (arguments.get(key) not in props[key]["enum"] or set(arguments) - props.keys()
+                        or any(type(v) is not int or not 0 <= v <= 100 if k == "progress" else
+                               not isinstance(v, str) or len(v) > props[k].get("maxLength", 32)
+                               for k, v in arguments.items())):
+                    raise ValueError("Invalid connection request")
             if item["id"] == TEAM_TASK_TOOL:
                 index, action = arguments.get("input"), arguments.get("action")
                 if (not isinstance(index, str) or not index.isascii() or not index.isdigit()

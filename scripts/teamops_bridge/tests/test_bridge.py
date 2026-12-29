@@ -112,6 +112,30 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn(self.server.token.encode(), result.stdout + result.stderr)
         return result
 
+    def test_agent_connections_check_employee_before_access_and_never_retry_unknown_mail(self):
+        for provider, operation, payload in [("outlook", "SEND_MAIL", dict(subject="进展", text="待核对", recipient="qa@example.org")),
+                                             ("wetask", "SEARCH", dict(keyword="采购"))]:
+            os.environ["TEAMOPS_BRIDGE_PROVIDER"] = provider
+            adapter = Adapter(tenant="local", provider=provider)
+            job = dict(lease="l1", requestId="a", employeeId="E1", operation=operation, payload=payload)
+            seen = []
+            for actor in ("E2", "E1"):
+                self.replies.extend([(200, job), (200, {"accepted": True})])
+
+                def execute(request):
+                    seen.append(request)
+                    if provider == "outlook":
+                        raise TimeoutError()
+                    return dict(state="READY", verifiedEmployeeId="E1", items=[
+                        dict(project="PR", key="A", title="采购", version=5, actions=["PROGRESS"], excerpt="待核对", private="omit")])
+
+                self.assertTrue(adapter.agent_once(lambda employee: actor, execute))
+                receipt = self.calls[-1][-1]
+                self.assertNotIn("omit", str(receipt))
+                self.assertEqual(receipt["state"], "REVOKED" if actor=="E2" else "READY" if provider=="wetask" else "UNCERTAIN")
+            self.assertEqual(len(seen), 1)
+            self.assertNotIn("lease", seen[0])
+
     def test_workspace_scopes_execution_and_reconciles_without_resending(self):
         adapter = Adapter(tenant="local", provider="wetask")
         job = dict(leaseId="l", idempotencyKey="k", employeeId="E1", operation="UPDATE", projectKey="p",

@@ -28,7 +28,14 @@ import static com.finflow.studio.teamops.TaskRules.*;
 public class TeamAgent {
     public record Exchange(String question, String answer) {}
     public record Request(String question, List<Exchange> history, String projectId, String unitId, String owner,
-                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent,String continuation) {
+                          Boolean mine, @JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean consent,String continuation,List<String> connections,List<String> receipts) {
+        public Request(String q,List<Exchange> h,String project,String unit,String owner,Boolean mine,boolean consent,
+                       String continuation,List<String> connections) {
+            this(q,h,project,unit,owner,mine,consent,continuation,connections,null);
+        }
+        public Request(String q,List<Exchange> h,String project,String unit,String owner,Boolean mine,boolean consent,String continuation) {
+            this(q,h,project,unit,owner,mine,consent,continuation,null);
+        }
         public Request(String question,List<Exchange> history,String projectId,String unitId,String owner,Boolean mine,boolean consent) {
             this(question,history,projectId,unitId,owner,mine,consent,null);
         }
@@ -37,10 +44,11 @@ public class TeamAgent {
     public record Evidence(String label, String summary, List<Source> sources) {}
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record Result(String type,String text,List<Evidence> evidence,
-                         TeamAgentMeetings.Card operation,List<TeamAgentTaskPlan.Card> proposals,String continuation) {
-        Result(String type,String text,List<Evidence> evidence) { this(type,text,evidence,null,null,null); }
+                         TeamAgentMeetings.Card operation,List<TeamAgentTaskPlan.Card> proposals,String continuation,List<AgentConnections.Card> external) {
+        Result(String type,String text,List<Evidence> evidence) { this(type,text,evidence,null,null,null,null); }
     }
     enum Action {
+        CONNECTED(AgentConnections.POLICY,"个人授权连接"),
         TASKS("task.search","任务"), SEARCH("task.search_by_keyword","检索任务"), DETAIL("task.get","任务进展"),
         STAGES("task.get_stages","阶段验收"), WEEK("team.get_weekly_report","七日进展"),
         GOALS("project.get_objective_risks","目标偏差"), DECISIONS("decision.search","待决策事项"),
@@ -60,6 +68,7 @@ public class TeamAgent {
     record Step(Action action,String input,TeamAgentTaskPlan.Draft draft) {
         Step(Action action,String input) { this(action,input,null); }
     }
+    private final AgentConnections connections;
     private final TaskQuery queries;
     private final WorkspaceAgentRuntime agent;
     private final TeamAgentMeetings meetings;
@@ -73,11 +82,12 @@ public class TeamAgent {
     private final TeamNoticePolicy clock;
     private final TransactionTemplate transaction;
 
-    TeamAgent(WorkspaceAgentRuntime agent,TeamAgentMeetings meetings,TaskQuery queries,
+    TeamAgent(WorkspaceAgentRuntime agent,TeamAgentMeetings meetings,TaskQuery queries,AgentConnections connections,
               @Value("${finflow.agent.gateway-base-url:http://127.0.0.1:8080}") String gateway, TeamTools tools,TeamGovernance governance,TeamDirectory directory,
               ObjectMapper json,JdbcTemplate db,TeamNoticePolicy clock,PlatformTransactionManager manager) {
         this.transaction=new TransactionTemplate(manager);
         this.agent=agent;
+        this.connections=connections;
         this.queries=queries;
         this.meetings=meetings;
         this.gateway=gateway;
@@ -135,7 +145,7 @@ public class TeamAgent {
     private static final int MAX_TOOL_CALLS=16;
     private record Snapshot(String project,String unit,String owner,boolean mine,List<String> taskIds,
                             List<Step> calls,List<Evidence> evidence,Set<Action> allowed,
-                            List<String> previous,List<TeamAgentTaskPlan.Card> proposals) {}
+                            List<String> previous,List<TeamAgentTaskPlan.Card> proposals,AgentConnections.State external) {}
     private record Grant(String tenant,String actor,String access,Snapshot snapshot) {}
 
     private Grant grant(String run,String token,boolean lock) {
@@ -151,26 +161,80 @@ public class TeamAgent {
     // The worker only supplies a capability name and its schema-bound argument. The actor, tenant,
     // filters, authorized task references and budget are recovered from a single locked row.
     public Map<String,Object> call(String run,String token,Map<String,Object> body) {
+        if (body.get("tool") instanceof String name && AgentConnections.TOOLS.contains(name)) {
+            if (!body.keySet().equals(Set.of("tool","arguments")) || !(body.get("arguments") instanceof Map<?,?> args))
+                throw TeamDirectory.denied();
+            // Reserve the ordinal space and budget first, then release the row lock AND database
+            // connection while waiting for an employee device or a delegated provider.
+            var reserved=transaction.execute(status -> {
+                var g=grant(run,token,true);
+                try (var ignored=ActorContext.bind(g.actor())) {
+                    var turn=reopen(g);
+                    if (turn.external.scope().selected().isEmpty() || turn.called.size()>=MAX_TOOL_CALLS
+                            || turn.called.stream().anyMatch(s->s.action()==Action.MANAGE)) throw TeamDirectory.denied();
+                    connections.verify(g.tenant(),turn.external.scope());
+                    String id=TeamDevices.uuid();
+                    turn.called.add(new Step(Action.CONNECTED,id));
+                    turn.external=turn.external.reserve(id);
+                    turn.authorize();
+                    save(run,turn);
+                    return new Grant(g.tenant(),g.actor(),g.access(),turn.snapshot());
+                }
+            });
+            var state=reserved.snapshot().external();
+            try (var ignored=ActorContext.bind(reserved.actor())) {
+                AgentConnections.Outcome result;
+                try {
+                    result=connections.invoke(reserved.tenant(),state,name,args);
+                } catch (IllegalArgumentException | IllegalStateException | AccessDeniedException invalid) {
+                    result=new AgentConnections.Outcome(new AgentConnections.State(state.scope(),state.refs(),state.plans(),""),
+                            "连接不可用、参数不完整或操作不允许。本次未取得新资料或新增操作，请核对授权和目标。");
+                }
+                var completed=result;
+                return transaction.execute(status -> {
+                    var g=grant(run,token,true);
+                    if (!g.actor().equals(reserved.actor()) || !g.tenant().equals(reserved.tenant())
+                            || !g.snapshot().external().pending().equals(state.pending())) throw TeamDirectory.denied();
+                    var turn=reopen(g);
+                    connections.verify(g.tenant(),state.scope());
+                    turn.external=completed.state();
+                    String summary=turn.mask(List.of(completed.summary())).get("1");
+                    var label=AgentConnections.READ.equals(name)?"本人授权查询":"跨系统操作建议";
+                    turn.evidence.add(new Evidence(label,summary,List.of()));
+                    save(run,turn);
+                    return Map.of("success",true,"result",label,"output",summary);
+                });
+            }
+        }
         return transaction.execute(status -> callLocked(run,token,body));
+    }
+
+    private Turn reopen(Grant g) {
+        var s=g.snapshot();
+        var turn=new Turn(g.tenant(),new Request("读取",List.of(),s.project(),s.unit(),s.owner(),s.mine(),true),true);
+        if (!turn.access().equals(g.access())) throw TeamDirectory.denied();
+        turn.restore(s);
+        return turn;
+    }
+
+    private void save(String run,Turn turn) {
+        int updated=db.update("""
+                update team_agent_context set state_json=? where run_id=? and expires_at>current_timestamp
+                """,json.writeValueAsString(turn.snapshot()),run);
+        if (updated!=1) throw TeamDirectory.denied();
     }
 
     private Map<String,Object> callLocked(String run,String token,Map<String,Object> body) {
         Grant grant=grant(run,token,true);
         try (var actor=ActorContext.bind(grant.actor())) {
-            Snapshot state=grant.snapshot();
-            var turn=new Turn(grant.tenant(),new Request("读取",List.of(),state.project(),state.unit(),
-                    state.owner(),state.mine(),true),true);
-            if (!turn.access().equals(grant.access())) throw TeamDirectory.denied();
-            turn.restore(state);
+            var turn=reopen(grant);
+            if (!turn.external.pending().isEmpty()) throw TeamDirectory.denied();
             var step=turn.decode(body);
             turn.read(step);
             turn.authorize();
             var item=turn.evidence.getLast();
             var summary=turn.mask(List.of(item.summary())).get("1");
-            int updated=db.update("""
-                    update team_agent_context set state_json=? where run_id=? and expires_at>current_timestamp
-                    """,json.writeValueAsString(turn.snapshot()),run);
-            if (updated!=1) throw TeamDirectory.denied();
+            save(run,turn);
             return Map.of("success",true,"result",item.label(),"output",summary);
         }
     }
@@ -219,6 +283,7 @@ public class TeamAgent {
         private final Set<Step> called=new LinkedHashSet<>();
         private final EnumSet<Action> allowed=EnumSet.allOf(Action.class);
 
+        private AgentConnections.State external=AgentConnections.State.EMPTY;
         private final Request request;
         Turn(String tenant,Request r) { this(tenant,r,false); }
         private Turn(String tenant,Request r,boolean callback) {
@@ -241,6 +306,9 @@ public class TeamAgent {
                 if (!owner.isEmpty() || project.equals("~") || unit.equals("~"))
                     allowed.removeAll(List.of(Action.PROJECTS,Action.MEETINGS));
             }
+            allowed.remove(Action.CONNECTED);
+            if (!callback && r.connections()!=null && !r.connections().isEmpty())
+                external=new AgentConnections.State(connections.scope(tenant,r.connections()),List.of(),List.of(),"");
             var paused=governance.paused(tenant);
             allowed.removeIf(action -> paused.contains(action.policy()));
             if (!callback) {
@@ -316,11 +384,12 @@ public class TeamAgent {
         }
 
         private Snapshot snapshot() {
-            return new Snapshot(project,unit,owner,mine,List.copyOf(taskIds),List.copyOf(called),evidence(),Set.copyOf(allowed),previous,List.copyOf(proposals));
+            return new Snapshot(project,unit,owner,mine,List.copyOf(taskIds),List.copyOf(called),evidence(),Set.copyOf(allowed),previous,List.copyOf(proposals),external);
         }
 
         private void restore(Snapshot state) {
             allowed.retainAll(state.allowed());
+            external=state.external()==null?AgentConnections.State.EMPTY:state.external();
             previous=state.previous()==null?List.of():state.previous();
             proposals.clear();
             if (state.proposals()!=null) proposals.addAll(state.proposals());
@@ -336,7 +405,7 @@ public class TeamAgent {
         }
 
         List<Map<String,Object>> catalog() {
-            return allowed.stream().map(action -> {
+            var base=allowed.stream().map(action -> {
                 if (action==Action.PREPARE) return Map.<String,Object>of("id",action.tool,"title",action.label,
                         "description","仅在明确要求操作时提议。input 是本轮已查到的任务序号。可分别提议认领、更新、上报阻塞、恢复、提交、协调或提醒。每项用户单独核对，不会立即执行。note 为说明，进度须来自用户，不确定就留空。",
                         "mode","PROPOSE","risk","CONFIRM_REQUIRED","inputSchema",TeamAgentTaskPlan.schema());
@@ -361,6 +430,9 @@ public class TeamAgent {
                                 "properties",properties,"additionalProperties",false,
                                 "required",usesInput(action) && action!=Action.METHODS?List.of("input"):List.of()));
             }).toList();
+            var all=new ArrayList<>(base);
+            all.addAll(AgentConnections.catalog(external.scope()));
+            return all;
         }
 
         private boolean usesInput(Action a) {
@@ -396,7 +468,7 @@ public class TeamAgent {
         private Result proposal(String suggestion) {
             authorize();
             var card=meetings.propose(tenant,TeamAgentMeetings.Prepare.from(request),suggestion);
-            return new Result("operation",card.message(),List.of(),card,null,null);
+            return new Result("operation",card.message(),List.of(),card,null,null,null);
         }
 
         Result execute(Consumer<String> progress) {
@@ -417,7 +489,8 @@ public class TeamAgent {
                 }
                 var request=agent.prepare(WorkspaceAgentRuntime.Context.TEAM,id,context.get("1"),id,gateway,token,
                         null,catalog(),history,MAX_TOOL_CALLS-called.size(),600,180,45);
-                request.put("observation",Map.of("date",LocalDate.now(clock.zone()).toString(),"myTasksOnly",mine,
+                var verified=connections.verified(tenant,external.scope(),this.request.receipts());
+                request.put("observation",Map.of("verifiedActions",verified,"date",LocalDate.now(clock.zone()).toString(),"myTasksOnly",mine,
                         "results",mask(evidence.stream().map(Evidence::summary).toList())));
                 register(id,token);
                 progress.accept("正在分析");
@@ -453,7 +526,7 @@ public class TeamAgent {
 
         Result answer(String answer) {
             authorize();
-            return new Result("answer",answer,evidence(),null,proposals.isEmpty()?null:List.copyOf(proposals),remember());
+            return new Result("answer",answer,evidence(),null,proposals.isEmpty()?null:List.copyOf(proposals),remember(),connections.publish(tenant,external));
         }
 
         private TaskModels.Task resolved(List<String> ids,String index) {
@@ -496,7 +569,7 @@ public class TeamAgent {
                     args.put("id",resolved(previous,input).id);
                 }
                 case MANAGE -> {
-                    if (!proposals.isEmpty()) throw TeamDirectory.denied();
+                    if (!proposals.isEmpty() || !external.plans().isEmpty()) throw TeamDirectory.denied();
                     if (!TeamAgentMeetings.ACTIONS.contains(input)) throw TeamDirectory.denied();
                     authorize();
                     evidence.add(new Evidence(action.label,"仅建议打开操作卡。尚未查询设备、绑定会议或更改自动化，请用户在工作台核对。",List.of()));

@@ -20,6 +20,7 @@
 | 一句话交办提取 | `task.extract` | 同上 |
 | 决策草案 | `decision.propose` | 需明确批准模型地址，生成前核对授权和任务版本 |
 | 项目规划 | `execution.plan` | 需明确批准执行模型地址，规划结果仍为建议 |
+| [个人授权连接](teamops-agent-connections.md) | `assistant.connections` | 按每次查询或拟定外部操作计量。仅限用户明确选定的连接。暂停后不再接收新请求或提交新操作，已发出的命令应核对原系统结果 |
 | [团队对话 Agent](teamops-agent-chat.md) | `assistant.chat` | 使用站点运行时的每轮计一次，汇总可用推理回执。查询工具另受各自策略与配额约束。任务追问与操作建议需要启用 `task.search` 及 `task.get`，按 `task.get` 计量。操作建议不写入任务，用户确认后另按任务操作权限校验 |
 | 对话中的会议绑定和自动化 | `meeting.prepare_management` | 预览时检查开关，确认时计入组织额度。核对后执行失败也计次，读取已完成回执不重复计次。审计输入仅记录操作类型 |
 | 进展评估与成果初稿 | `progress.assess` | 与规划共用批准地址，独立计次与暂停 |

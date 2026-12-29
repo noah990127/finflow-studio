@@ -29,15 +29,44 @@ export function checkedProposals(items: TaskProposal[] | undefined, evidence: Ev
   return items
 }
 
-export type Reply = { type: 'answer'|'ask'|'partial'|'draft'; text: string; evidence: Evidence[]; proposals?: TaskProposal[]; continuation?: string }
+export type ConnectionOption = { id: string; label: string; sources: string[] }
+export type ExternalCard = { id: string; label: string; action: string; subject: string; text: string
+  progress?: number|null; targets: string[]; resume?: boolean }
+export function externalCards(value: unknown): ExternalCard[] {
+  const ids = new Set<string>()
+  if (!Array.isArray(value) || value.length > 8) throw new Error('无法核对跨系统操作')
+  for (const card of value) {
+    if (!card || typeof card.id !== 'string' || !/^review-[a-f0-9-]{36}$/.test(card.id) || ids.has(card.id)
+      || !['SEND_MAIL','SEND_WELINK','CREATE','CLAIM','PROGRESS','BLOCK','SUBMIT','RESUME'].includes(card.action)
+      || ![card.label,card.subject,card.text].every(x => typeof x === 'string')
+      || card.resume !== undefined && typeof card.resume !== 'boolean'
+      || !Array.isArray(card.targets) || !card.targets.every((x: unknown) => typeof x === 'string')
+      || card.progress != null && (card.action !== 'PROGRESS' || !Number.isInteger(card.progress) || card.progress < 0 || card.progress > 100))
+      throw new Error('无法核对跨系统操作')
+    ids.add(card.id)
+  }
+  return value
+}
+export type Reply = { external?: ExternalCard[]; type: 'answer'|'ask'|'partial'|'draft'; text: string; evidence: Evidence[]; proposals?: TaskProposal[]; continuation?: string }
 type OperationReply = { type: 'operation'; operation: MeetingOperation }
 export type Turn = Reply & { question: string }
 
 // Keep exact private lookups local. Mixed goals go through the scoped agent.
 const goal = /分析|建议|排序|排个序|优先|排查|盘点|比较|对比|梳理|整理|汇总|总结|评估|拆解|找出|判断|为什么|怎么办|怎么做|原因|结合|起草|汇报|写一|生成|制定|计划|认领|上报|阻塞原因|解除阻塞|更新|进度改|进展改|改为|标为|标记|改成|提交|跟进|催办|提醒|协调|解决|落后|风险|交给|指派|分配|下发|派发|验收|然后|并且|顺便|同时|再帮我|[，,;；].*(?:并|再|给|请|把|帮|接着)|analy[sz]e|prioriti[sz]e|remind|summari[sz]e|update/i
+export function needsConnections(text: string) {
+  // Leave only ordinary lists on the direct path. A named ticket or subject needs a search.
+  if (/(?:we[ -]?task|工单|待办)/i.test(text) &&
+      /[A-Za-z][\w.]{0,23}-\d{1,18}\b|[「“《"]|工单号|关键词|主题|相关|包含|关于|搜索|检索|具体内容|详细信息|详情/.test(text)) return true
+  return /outlook|邮件|邮箱|we[ -]?link.*(?:通知|发送|发到|转告|消息|纪要)|(?:我有权|跨项目|其他项目|其它项目|未关联|未绑定).*(?:工单|任务)|(?:工单|任务).*(?:结合|对照|查找|提醒|回复|通知|创建|新建)/i.test(text)
+}
+
 export function workGoal(text: string) {
   const q = hideInvitation(text).normalize('NFKC').trim()
   if (q.startsWith('@') || /^(?:不要|别|不用|无需)|(?:帮我)?(?:开发|实现|编写|调试).*(?:代码|接口|功能|程序)|(?:项目文件|工作表|数据表|数据集|附件)/.test(q)) return false
+  if (needsConnections(q)) return true
+  if (/(?:outlook|邮件|邮箱|we[ -]?link|会议纪要|会议记录|we[ -]?task|工单)/i.test(q)
+    && /查|搜|看|读|找|提取|整理|对照|结合|汇总|帮我发|发给|通知|发到|回复|催|创建|新建|分派|转告|写封|发一|发送|跟进|更新|安排|对比|判断|处理|核实|\b(?:send|check|search|find|compare)\b/i.test(q)
+    && !/^(?:帮我)?整理会议纪要$/.test(q) && !directQuestion(q)) return true
   return meetingOperationRequest(q) || (
     /we[\s_-]?tasks?|团队(?:的|里|中)?(?:工作|任务|进度|项目|目标|成员|协作|交办)|我的(?:待办|任务)|任务[「“《]|[「“》」”].*任务|任务进度|(?:今天|明天|我的|本周|团队).*(?:会议|日程)|待办|工单|逾期任务|阻塞任务|负责人|待验收|交办给我|工作台/i.test(q)
     && goal.test(q))
@@ -56,7 +85,7 @@ export function personalRoute(text: string, active: boolean) {
 
 // Personal connector results always stay out of model history.
 export function directQuestion(text: string) {
-  if (meetingOperationRequest(text)) return false
+  if (meetingOperationRequest(text) || needsConnections(text) || /会议纪要.*(?:查|搜|提取)|(?:查|搜|提取).*会议纪要/i.test(text)) return false
   const q = text.normalize('NFKC').trim().replace(/\s+/g,'')
   return myWeTaskLookup(text) || /we[-_]?tasks?/i.test(q) && workQuestion(text) && !goal.test(q) || meetingLookup(q) && !goal.test(q) && !/建议|分析|起草|写|结合|比较|冲突|梳理|准备|整理|为什么|如何/.test(q)
     || /^(?:我|团队|我们团队)?(?:有|的|参与的|负责的)?(?:哪些|什么|几个)?项目(?:有哪些)?[?。!呢]*$/.test(q)
@@ -67,12 +96,12 @@ export function contextOf(turns: (Turn | OperationReply)[]) {
     .map(t => ({ question: hideInvitation(t.question).slice(0,600), answer: t.text.slice(0,1000) }))
 }
 export async function askAgent(tenant: string, scope: Record<string,string>, question: string, history: Turn[],
-  signal: AbortSignal, progress: (label: string) => void): Promise<Reply | OperationReply> {
+  signal: AbortSignal, progress: (label: string) => void, connections: string[] = [], receipts: string[] = []): Promise<Reply | OperationReply> {
   const { unitId, projectId, owner, mine } = scope
   const continuation = history.at(-1)?.continuation
   const res = await fetch('/api/teamops/' + encodeURIComponent(tenant) + '/assistant', {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type':'application/json', Accept:'application/x-ndjson, application/json' },
-    body: JSON.stringify({ question: await protectInvitation(question), history:contextOf(history), continuation, projectId, unitId, owner, mine:mine==='true', consent:true }),
+    body: JSON.stringify({ question: await protectInvitation(question), history:contextOf(history), continuation, connections, receipts, projectId, unitId, owner, mine:mine==='true', consent:true }),
     signal: AbortSignal.any([signal,AbortSignal.timeout(1_380_000)]),
   })
   if (res.status === 401) window.dispatchEvent(new Event('finflow:unauthorized'))
@@ -96,6 +125,7 @@ export async function askAgent(tenant: string, scope: Record<string,string>, que
         if (event.type === 'operation') return { type: 'operation', operation: checkedOperation(event.operation) }
         if (!['answer','ask','partial','draft'].includes(event.type) || typeof event.text !== 'string' || !Array.isArray(event.evidence))
           throw new Error('未能读取完整回答。')
+        if (event.external != null) event.external = externalCards(event.external)
         if (event.proposals != null) event.proposals = checkedProposals(event.proposals, event.evidence)
         if (event.continuation != null && !/^refs-[0-9a-f-]{36}$/.test(event.continuation)) throw new Error('任务上下文无效，请重新查询。')
         return event

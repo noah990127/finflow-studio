@@ -162,6 +162,12 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     assert wetask.sdk(cert).check_account_once(lambda _: None) is False
     assert wetask.sdk(cert).list_projects_once(lambda _: None) is False
     for bridge in (outlook, wetask):
+        bridge.call("/agent/claim", expect=404)
+        bridge.call("/agent/claim?extra=true", {}, expect=404)
+        bridge.call("/agent/claim", {}, headers={"Authorization":"Bearer "+tokens["welink"]}, expect=403)
+        bridge.call("/agent/claim", {}, headers={"Cookie":"bad=1"}, expect=403)
+        bridge.call("/agent/receipt", dict(lease="invalid",state="FAILED"), expect=403)
+        assert bridge.call("/agent/claim", {}) == {}
         bridge.call("/evidence/claim", expect=404)
         bridge.call("/evidence/claim?unexpected=yes", {}, expect=404)
         for header in ({"Cookie":"bad=1"}, {"Origin":"https://example.invalid"},
@@ -169,6 +175,7 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
             bridge.call("/evidence/claim", {}, headers=header, expect=403)
         bridge.call("/evidence/receipt", {"leaseId":"stale","state":"FAILED"}, expect=403)
         assert bridge.sdk(cert).evidence_once(lambda _: None) is False
+    welink.call("/agent/claim", {}, expect=404)
     welink.call("/evidence/claim", {}, expect=404)
     wetask.call("/projects/claim", expect=404)
     wetask.call("/todos/claim", expect=404)

@@ -77,3 +77,32 @@ test('continuation is separate from conversation text and never replays a propos
   })
   await askAgent('tenant',{},'提醒第二项',history,new AbortController().signal,()=>{})
 })
+
+test('goals involving mail and remote issues go to the scoped agent without exposing them in project chat', () => {
+  for (const text of ['根据我的邮件和 WeTask 进展，通知项目组','查一下其他项目的 WeTask 工单',
+    '结合会议纪要、邮件，把工单进度更新到 70%，成功后发到 WeLink','我有哪些邮件','查 WeTask 中的 WT-123 工单','搜索 WeTask 里采购相关的工单',
+    '帮我查采购相关邮件并发到 WeLink']) {
+    assert.equal(personalRoute(text,false),'goal',text)
+    assert.equal(directQuestion(text),false,text)
+  }
+  assert.equal(personalRoute('我有哪些 WeTask 项目',false),'read')
+  assert.equal(personalRoute('帮我分析项目文件里的邮件统计',false),'project')
+})
+
+test('external cards accept only server review ids and keep private payloads outside conversation history',async t=>{
+  const {externalCards} = await import('../src/teamops/teamAgent.ts')
+  const id='review-11335577-0000-0000-0000-000000000000'
+  const card={id,label:'采购',subject:'核对',text:'私有草稿',targets:[],action:'SEND_MAIL',resume:true}
+  assert.deepEqual(externalCards([card]),[card])
+  for (const invalid of [[card,card],[{...card,id:'../../request'}],[{...card,action:'DELETE'}],[{...card,resume:'yes'}]])
+    assert.throws(()=>externalCards(invalid))
+  const prior={type:'answer',question:'复核',text:'请确认',external:[card],evidence:[]}
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    const body=JSON.parse(options.body)
+    assert.deepEqual(body.receipts,[id])
+    assert.deepEqual(body.connections,['outlook'])
+    assert.ok(!options.body.includes('私有草稿') && !options.body.includes('SEND_MAIL'))
+    return new Response(JSON.stringify({type:'answer',text:'ok',evidence:[]})+'\n')
+  })
+  await askAgent('t',{},'继续',[prior],new AbortController().signal,()=>{},['outlook'],[id])
+})

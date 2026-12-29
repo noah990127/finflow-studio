@@ -116,6 +116,32 @@ def test_task_proposals_cannot_select_an_identity_or_inject_confirmation(tmp_pat
         assert sent == [{"tool": TEAM_TASK_TOOL, "arguments": base}]
 
 
+def test_connection_tools_cannot_override_owner_or_granted_sources(tmp_path):
+    import httpx
+    caps = [dict(id="workspace.search", title="读", description="查邮件", mode="READ", risk="READ_ONLY",
+                 inputSchema={"properties": {"source": {"enum": ["MAIL"]}, "input": {"maxLength": 100}}}),
+            dict(id="workspace.prepare", title="草稿", description="拟邮件", mode="PROPOSE", risk="CONFIRM_REQUIRED",
+                 inputSchema={"properties": {"action": {"enum": ["SEND_MAIL"]}, "text": {"maxLength": 2000}}})]
+    request = team(capabilities=caps)
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"success": True, "output": "核对"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        bridge = GatewayBridge(json.loads(gateway_payload(request)), client, tmp_path / "approval.json")
+        for args in (dict(source="ISSUES"), dict(source="MAIL", employeeId="other")):
+            with pytest.raises(ValueError):
+                bridge.call("workspace_search", args)
+        for args in (dict(action="SEND_MAIL", confirmed=True), dict(action="SEND_MAIL", recipient="someone")):
+            with pytest.raises(ValueError):
+                bridge.call("workspace_prepare", args)
+        bridge.call("workspace_search", dict(source="MAIL", input="采购"))
+        bridge.call("workspace_prepare", dict(action="SEND_MAIL", text="核对结果"))
+        assert [item["tool"] for item in sent] == ["workspace.search", "workspace.prepare"]
+
+
 def test_textual_tool_requests_are_not_results():
     from app.api.app import verify_team_reply
     for text in ('{"name": "task.search", "arguments": {}}', '<tool_call>task.search</tool_call>'):

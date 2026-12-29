@@ -79,6 +79,23 @@ class TeamAgentMeetingsTest extends TeamDatabaseTest {
     }
     Map<String,Object> approve(Card c) { return Map.of("previewId",c.previewId(),"confirmed",true); }
 
+    @Test void desktopNotesAreDeviceBoundAndCannotBeReplayed(@Autowired AgentDesktopNotes notes) {
+        var first=notes.request(tenant,device,"研发周会");
+        var lease=notes.claim(auth,queue.claim(auth)).job();
+        assertThat(lease.id()).isEqualTo(first);
+        assertThat(lease.input()).isEqualTo(Map.of("keyword","研发周会"));
+        assertThat(lease.kind()).isEqualTo("MINUTES");
+        var body=json.valueToTree(Map.of("text","核对 abc@example.org 的进展"));
+        assertThatThrownBy(()->notes.accept(auth,new TeamDeviceResults.Receipt(first,uuid(),"SUCCESS",body)))
+                .isInstanceOf(AccessDeniedException.class);
+        var response=new TeamDeviceResults.Receipt(first,lease.lease(),"SUCCESS",body);
+        assertThat(notes.accept(auth,response)).isTrue();
+        assertThatThrownBy(()->notes.accept(auth,response)).isInstanceOf(AccessDeniedException.class);
+        assertThat(notes.answer(tenant,device,first).excerpt()).contains("核对").doesNotContain("abc@example.org");
+        devices.revoke(tenant,device);
+        assertThatThrownBy(()->notes.answer(tenant,device,first)).isInstanceOf(AccessDeniedException.class);
+    }
+
     @Test void linksResolveOnlyAgainstVerifiedDesktopDataAndPreserveRequestedActions() {
         var q="帮我把（https://inside/j/provider-visit-1?pwd=do-not-log）这个周期会议绑定到星云这个项目上，然后每次开完会就发纪要和下发对应任务";
         var first=listed(q,2);

@@ -124,9 +124,11 @@ class TeamDeviceTransport {
     private final TeamSeriesAutomation series;
     private final ObjectMapper json;
     private final TeamDevicePackages packages;
+    private final AgentDesktopNotes notes;
     private final WeTaskResearch research;
     TeamDeviceTransport(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceResults results,ObjectMapper json,
-                        TeamSeriesAutomation series,TeamDevicePackages packages,WeTaskResearch research) {
+                        TeamSeriesAutomation series,TeamDevicePackages packages,WeTaskResearch research,AgentDesktopNotes notes) {
+        this.notes=notes;
         this.research=research;
         this.packages=packages;
         this.series=series;
@@ -205,7 +207,10 @@ class TeamDeviceTransport {
         var auth=bearer(request);
         var ordinary=jobs.claim(auth,requestedMode(request,"LOGIN"),"1".equals(request.getHeader("X-Databuddy-Update-Check")));
         if (ordinary.job()==null && "ACTIVE".equals(ordinary.state()) &&
-                "1".equals(request.getHeader("X-Databuddy-Minutes"))) return research.minutes(auth,ordinary);
+                "1".equals(request.getHeader("X-Databuddy-Minutes"))) {
+            var next=notes.claim(auth,ordinary);
+            return next.job()==null?research.minutes(auth,ordinary):next;
+        }
         return ordinary;
     }
     @PostMapping("/series")
@@ -229,7 +234,7 @@ class TeamDeviceTransport {
         devices.authenticate(auth,false);
         var receipt=read(request,TeamDeviceResults.Receipt.class,512*1024);
         try {
-            if (!research.minutesReceipt(auth,receipt)) results.submit(auth,receipt);
+            if (!notes.accept(auth,receipt) && !research.minutesReceipt(auth,receipt)) results.submit(auth,receipt);
         } catch (com.finflow.studio.auth.AccessDeniedException stale) {
             // A revoked read lease must not invalidate the authenticated desktop pairing.
             throw new IllegalStateException("设备操作已失效或结果不一致");

@@ -26,7 +26,7 @@ def contract() -> dict:
         if provider == "welink":
             methods.extend(["pair_group", "share_chat"])
         else:
-            methods.extend(["dispatch_once", "reconcile_page", "evidence_once"])
+            methods.extend(["dispatch_once", "reconcile_page", "evidence_once", "agent_once"])
             if provider == "wetask":
                 methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
                                 "list_todos_once", "todo_action_once", "todo_files_once"])
@@ -77,6 +77,68 @@ class Adapter:
             if deliver is not None:
                 _check_handler(deliver)
         self._deliver, self._lookup = deliver, lookup
+
+    def agent_once(self, identify: Callable[[str], str], execute: Callable[[dict], dict]) -> bool:
+        """Run one delegated search or human-approved operation. Both handlers must bind the
+        same employee, with native ACLs, provider-side idempotency and conditional version checks.
+        A failed identity check never enters execute. Lost writes are not automatically repeated.
+        """
+        self._bridge._allow("outlook", "wetask")
+        _check_handler(identify)
+        _check_handler(execute)
+        http = self._bridge._http
+        job = http.request("agent/claim", {})
+        if not job:
+            return False
+        lease = job.get("lease")
+        _check(_text(lease))
+        response = dict(lease=lease, state="REVOKED")
+        try:
+            employee, op, payload = job["employeeId"], job["operation"], job["payload"]
+            _check(set(job) == {"lease", "requestId", "employeeId", "operation", "payload"})
+            _check(_text(employee) and _text(job["requestId"]) and isinstance(payload, dict))
+            _check(op in ({"SEARCH", "SEND_MAIL"} if self._bridge.provider == "outlook" else
+                         {"SEARCH", "CREATE", "CLAIM", "PROGRESS", "BLOCK", "RESUME", "SUBMIT"}))
+            _check(set(payload) <= {"keyword", "project", "key", "version", "recipient", "subject", "text", "progress"})
+            if op == "SEARCH":
+                _check(_text(payload.get("keyword")) and len(payload["keyword"]) <= 100)
+            elif op == "SEND_MAIL":
+                _check(all(_text(payload.get(k)) for k in ("recipient", "subject", "text")))
+            elif op == "CREATE":
+                _check(_text(payload.get("project")) and _text(payload.get("subject")))
+            else:
+                _check(all(_text(payload.get(k)) for k in ("project", "key")) and _positive(payload["version"]))
+                if op == "PROGRESS":
+                    _check(type(payload.get("progress")) is int and 0 <= payload["progress"] <= 100)
+            _check(identify(employee) == employee)
+            response["state"] = "FAILED" if op == "SEARCH" else "UNCERTAIN"
+            result = execute({k: v for k, v in job.items() if k != "lease"})
+            _check(result["verifiedEmployeeId"] == employee)
+            state = result["state"]
+            if op == "SEARCH":
+                _check(state == "READY" and isinstance(result["items"], list) and len(result["items"]) <= 8)
+                items = []
+                for entry in result["items"]:
+                    _check(_text(entry["title"]) and isinstance(entry["excerpt"], str))
+                    item = dict(title=entry["title"], excerpt=entry["excerpt"], actions=[], version=0)
+                    if self._bridge.provider == "wetask":
+                        _check(_positive(entry["version"]) and _text(entry["project"]) and _text(entry["key"]))
+                        _check(isinstance(entry["actions"], list) and set(entry["actions"]) <=
+                               {"CLAIM", "PROGRESS", "BLOCK", "RESUME", "SUBMIT"})
+                        item.update({k: entry[k] for k in ("project", "key", "version", "actions")})
+                    items.append(item)
+                response = dict(lease=lease, state="READY", verifiedEmployeeId=employee, items=items)
+            else:
+                _check(state in {"SENT", "CONFLICT", "REVOKED", "FAILED", "UNCERTAIN"})
+                if state == "SENT":
+                    _check(_text(result["externalId"]))
+                    response["externalId"] = result["externalId"]
+                response.update(state=state, verifiedEmployeeId=employee)
+        except Exception:
+            # Neither connector exceptions, unverified data nor raw provider responses leave the adapter.
+            pass
+        _check(http.request("agent/receipt", response) == {"accepted": True})
+        return True
 
     def workspace_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
         """One scoped operation. A lost lease can only be reconciled by its idempotency key."""

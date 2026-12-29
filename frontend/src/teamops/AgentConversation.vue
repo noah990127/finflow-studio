@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { askAgent, type Source, type Turn } from './teamAgent'
+import AgentExternal from './AgentExternal.vue'
+import { get } from './api'
+import { askAgent, type ConnectionOption, type Source, type Turn } from './teamAgent'
 import { actionLabels } from './formSupport'
 import AgentTaskProposal from './AgentTaskProposal.vue'
 import MeetingOperation from './MeetingOperation.vue'
@@ -13,6 +15,19 @@ const emit = defineEmits<{ personal: [question: string]; open: [id: string]; dra
 const names = computed(() => namesOf(props.directory))
 const history = shallowRef<(Turn & { turnId: number })[]>([])
 let sequence = 0
+const resume = ref(true)
+const confirmed = new Set<string>()
+function delivered(turnId:number,id:string) {
+  emit('changed')
+  const last = history.value.at(-1)
+  if (last?.turnId !== turnId || confirmed.has(id) || !last.external?.some(c=>c.id===id)) return
+  confirmed.add(id)
+  if (!resume.value || waiting.value || active || meeting.value || saving.value || !enabled.value ||
+      last.proposals?.length || !last.external.some(c=>c.resume) || !last.external.every(c=>confirmed.has(c.id))) return
+  waiting.value = '请核对刚收到的回执，按原目标继续剩余步骤。'
+  void send()
+  reveal()
+}
 // Private desktop choices and receipts are never model turns, evidence or draft material.
 const meeting = shallowRef<{question: string; initial?: Operation}>()
 const receipt = shallowRef<{ message: string; summary?: string[] }>()
@@ -27,6 +42,25 @@ const waiting = ref('')
 const progress = ref('')
 const issue = ref('')
 const enabled = ref(false)
+const selected = ref<string[]>([])
+const options = ref<ConnectionOption[]>([])
+const loading = ref(false)
+const unavailable = ref(false)
+let lookup = 0
+async function loadOptions() {
+  const n = ++lookup
+  loading.value = true
+  unavailable.value = false
+  try {
+    const rows = await get<ConnectionOption[]>(props.directory.tenant.id,'/assistant/connections')
+    if (lookup === n) options.value = rows
+  } catch { if (lookup === n) unavailable.value = true }
+  finally { if (lookup === n) loading.value = false }
+}
+function disabledDevice(id: string) {
+  return id.startsWith('device/') && selected.value.some(k=>k.startsWith('device/') && k!==id)
+}
+watch(waiting, value => { if (value && !enabled.value && !options.value.length) void loadOptions() })
 let active: AbortController | undefined
 function readable(summary: string) {
   return summary.replace(/\b([A-Z_]{3,})\b/g, value => statusLabels[value] || riskLabels[value] || actionLabels[value] || value)
@@ -47,7 +81,13 @@ function reset() {
   receipt.value = undefined
   stop()
   enabled.value = false
+  lookup++
+  loading.value = unavailable.value = false
+  selected.value = []
+  options.value = []
   waiting.value = issue.value = ''
+  confirmed.clear()
+  resume.value = true
   history.value = []
 }
 watch(() => [props.directory.tenant.id,props.scope],reset,{deep:true})
@@ -106,9 +146,11 @@ async function send() {
   progress.value = '正在连接团队助手'
   try {
     const result = await askAgent(props.directory.tenant.id, props.scope, question, history.value, ctl.signal,
-      label => { if (!ctl.signal.aborted) progress.value = label })
+      label => { if (!ctl.signal.aborted) progress.value = label }, selected.value, [...confirmed])
     if (ctl.signal.aborted) return
     if (result.type === 'operation') return review(question, result.operation)
+    confirmed.clear()
+    resume.value = true
     history.value = [...history.value.slice(-9), { ...result, turnId:++sequence, question: hideInvitation(question) }]
     waiting.value = ''
     reveal()
@@ -138,6 +180,12 @@ defineExpose({ reset, submit, stop })
             :tenant="directory.tenant.id" :card="card" :owner="names.person(card.owner)" :locked="saving"
             @busy="savingChanged" @changed="emit('changed')" @open="emit('open',$event)"/>
         </div>
+        <label v-if="i === history.length-1 && !waiting && !turn.proposals?.length && turn.external?.some(c=>c.resume)" class="resume">
+          <input type="checkbox" v-model="resume"/>全部成功后继续处理原目标，后续写入仍需确认
+        </label>
+        <AgentExternal v-for="card in turn.external" :key="card.id" :card="card" :tenant="directory.tenant.id"
+          :active="i === history.length-1 && !waiting && !meeting" :locked="saving" :question="turn.question"
+          @busy="savingChanged" @changed="delivered(turn.turnId,$event)"/>
         <details v-if="turn.evidence.length">
           <summary>查看依据 · {{ turn.evidence.map(e=>e.label).join('、') }}</summary>
           <div v-for="(item,n) in turn.evidence" :key="n" class="source">
@@ -152,7 +200,7 @@ defineExpose({ reset, submit, stop })
           </div>
         </details>
         <p v-else class="ux-caption">本轮未读取团队记录，涉及实际进展的内容尚未核实。</p>
-        <footer v-if="!personal && !turn.proposals?.length && i === history.length-1 && !waiting && !meeting">
+        <footer v-if="!personal && !selected.length && !turn.proposals?.length && !turn.external?.length && i === history.length-1 && !waiting && !meeting">
           <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
             @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
           <button class="team-link" type="button" title="仅带入你输入的问题，不包含团队数据和回答" @click="emit('personal',turn.question)">转到个人 Agent 处理</button>
@@ -170,6 +218,16 @@ defineExpose({ reset, submit, stop })
       <p v-for="(line, index) in receipt.summary" :key="index">{{ line }}</p>
     </details>
     <p v-if="waiting && !enabled">允许工作台 Agent 使用当前团队的资料？会将脱敏后的问题、最近四轮对话和可见工作摘要交给工作台模型。个人会话不会带入。</p>
+    <section v-if="waiting && !enabled" class="permissions">
+      <span v-if="loading" role="status">核对可用连接…</span>
+      <span v-else-if="unavailable">暂时无法核对连接。<button class="team-link" type="button" @click="loadOptions">重试</button></span>
+      <template v-else-if="options.length">
+        <strong>本次对话可按需使用</strong>
+        <label v-for="o in options" :key="o.id"><input v-model="selected" type="checkbox" :aria-label="o.label" :value="o.id"
+          :disabled="disabledDevice(o.id)"/>{{ o.label }}{{ o.id.startsWith('device/') ? '（'+o.sources.map(s=>({MESSAGE:'消息草稿',WELINK:'日程',DESKTOP_NOTES:'纪要'}[s])).join('、')+'）' : '' }}</label>
+        <p class="ux-caption">所选连接按本人权限查询，可跨项目。脱敏摘要会交给模型，写入或发送前逐项核对。新对话清除选择。</p>
+      </template>
+    </section>
     <p v-if="issue" role="alert" class="team-alert">{{ issue }}</p>
     <footer v-if="waiting">
       <template v-if="progress">
@@ -177,7 +235,7 @@ defineExpose({ reset, submit, stop })
         <button class="team-link" type="button" @click="stop(); issue='已停止等待，正在进行的模型调用可能仍会计费。'">停止</button>
       </template>
       <template v-else>
-        <button class="team-link" type="button" @click="send">{{ enabled ? '重试' : '允许并继续' }}</button>
+        <button class="team-link" type="button" :disabled="loading" @click="send">{{ enabled ? '重试' : '允许并继续' }}</button>
         <button v-if="!personal" class="team-link" type="button" @click="direct">仅直接查询</button>
         <button v-if="!personal" class="team-link" type="button" @click="emit('personal',waiting)">转到个人 Agent 处理</button>
       </template>
@@ -186,6 +244,10 @@ defineExpose({ reset, submit, stop })
 </template>
 
 <style scoped>
+.resume { display:flex; align-items:center; gap:6px; min-height:40px }
+.permissions { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin:10px 0 }
+.permissions label { display:flex; align-items:center; gap:6px; min-height:34px; overflow-wrap:anywhere }
+.permissions p { width:100%; margin:0 }
 .conversation { padding: 16px; margin-top:12px; overflow-wrap:anywhere; min-width:0; }
 header, footer { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; }
 header button { margin-left:auto; }
