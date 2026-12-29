@@ -225,24 +225,42 @@ export function finalOutput(run?: CrewRun) {
 }
 
 // A local comparison, not a fact checker. Derived figures may be legitimate and still need review.
-function figures(text: string) {
-  // An automatically attached due timestamp is metadata, not a list of signed quantities.
-  const plain = text.normalize('NFKC')
-    .replace(/^截止时间[ \t]+\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?[ \t]*$/gm, '')
+function figureSequence(text: string, skipTaskDeadline = false) {
+  let plain = text.normalize('NFKC')
     .replace(/^[ \t]*(?:#{1,6}\s*)?\d{1,3}(?:[.)]\s+|、)/gm, '')
-  const values = new Set<string>()
+  // Task briefs include automatic metadata. A date selected in the canvas is user content.
+  if (skipTaskDeadline) plain = plain.replace(/^截止时间[ \t]+\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?[ \t]*$/gm, '')
+  const values: string[] = []
   for (const match of plain.matchAll(/((?:[+−-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[ \t]*(?:%|‰|亿元|万元|元|万人|人|份|件|个|项|天|年|月|日|小时|分钟|万|亿)?)/g)) {
-    values.add(match[1].replace(/[ \t,]/g, '').replace('−', '-'))
+    values.push(match[1].replace(/[ \t,]/g, '').replace('−', '-'))
   }
   return values
 }
 
+// A rewrite can swap two amounts or omit one of several equal values while
+// retaining exactly the same set of distinct figures.
+export function compareCanvasFigures(input: string, output: string) {
+  const before = figureSequence(input), after = figureSequence(output)
+  function counts(list: string[]) {
+    const result = new Map<string, number>()
+    for (const value of list) result.set(value, (result.get(value) ?? 0) + 1)
+    return result
+  }
+  const original = counts(before), revised = counts(after)
+  const added = [...revised.keys()].filter(v => !original.has(v))
+  const omitted = [...original.keys()].filter(v => !revised.has(v))
+  const repeated = [...original.keys()].filter(v => revised.has(v) && original.get(v) !== revised.get(v))
+    .map(v => v + '（' + original.get(v) + '次变为' + revised.get(v) + '次）')
+  const reordered = !added.length && !omitted.length && !repeated.length && before.some((v,i) => after[i] !== v)
+  return added.length || omitted.length || repeated.length || reordered ? {added, omitted, repeated, reordered} : undefined
+}
+
 export function compareFigures(input: string, output: string, material = '') {
-  const source = figures(input)
+  const source = new Set(figureSequence(input, true))
   // Supporting tables often contain IDs and thousands of individual values.
   // They can explain a result without making every cell mandatory in the report.
-  const reference = figures(material)
-  const final = figures(output)
+  const reference = new Set(figureSequence(material, true))
+  const final = new Set(figureSequence(output, true))
   const added = [...final].filter(value => !source.has(value) && !reference.has(value))
   const omitted = [...source].filter(value => !final.has(value))
   return { added, omitted }

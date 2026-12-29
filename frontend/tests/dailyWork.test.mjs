@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { evidenceParts, classify, slash, dailyRecipe, dailyRequest, readPreferences } from '../src/domain/dailyWork.ts'
 import { uploadSelectionError } from '../src/domain/fileUpload.ts'
+import { dailyDrafts } from '../src/domain/dailyDrafts.ts'
 
 test('daily launch handles IME slash commands without rewriting ordinary instructions',()=>{
   assert.deepEqual(slash('／会议  第一次会议\n已结项'),{scene:1,notes:'第一次会议\n已结项'})
@@ -41,4 +42,60 @@ test('recipe restores the scene without keeping confidential notes, names, or pe
   assert.doesNotMatch(template.instructions,/本周敏感|私人职务|secret/)
   assert.doesNotMatch(dailyRecipe(plan.input,2).instructions,/独立核查/)
   assert.equal(dailyRecipe('转述\n'+plan.input,4),undefined)
+})
+
+test('unsent text, local files and pending IDs stay in one account and project until explicitly reopened',()=>{
+  const drafts=dailyDrafts('alice')
+  const grant=id=>({id,status:'ACTIVE'})
+  drafts.restrict([grant('A'),grant('B')])
+  const file=new File(['private'],'备注.txt')
+  const pending={project:'A',session:'session',requestId:'key',body:'request'}
+  const draft={scene:1,notes:'项目甲',files:[file],selected:[],review:false,usePrefs:false,pending}
+  drafts.remember('alice','A',draft)
+  draft.files.length=0
+  assert.equal(drafts.uploads.has(file),false)
+  assert.equal(drafts.has('bob','A'),false)
+  assert.equal(drafts.take('bob','A','A',[]),undefined)
+  assert.equal(drafts.take('alice','B','B',[]),undefined)
+  assert.equal(drafts.take('alice','A','B',[]),undefined)
+  assert.equal(drafts.take('alice','A',undefined,[]),undefined)
+  drafts.remember('alice','B',{...draft,notes:'项目乙'})
+  assert.equal(drafts.has('alice','A'),true)
+  assert.deepEqual(drafts.take('alice','A','A',[]),{...draft,files:[file],removed:0})
+  assert.equal(drafts.take('alice','A','A',[]),undefined)
+  const second=drafts.take('alice','B','B',[])
+  assert.equal(second.notes,'项目乙')
+  assert.equal(second.pending,undefined)
+  assert.equal(drafts.uploads.has(file),false)
+})
+
+test('drafts revalidate each source against the active workspace without upgrading to a new version',()=>{
+  const drafts=dailyDrafts('alice')
+  drafts.restrict([{id:'A',status:'ACTIVE'}])
+  const selected=['ready','updated','other','deleted','unready','renamed','internal'].map(id=>({id,version:4,name:id}))
+  const draft={scene:3,notes:'汇总',files:[],selected,review:true,usePrefs:true}
+  drafts.remember('alice','A',draft)
+  const resource=(id,patch={})=>({id,name:id,projectId:'A',status:'READY',resourceType:'DATA_FILE',currentVersion:4,...patch})
+  const actual=drafts.take('alice','A','A',[resource('ready'),resource('updated',{currentVersion:5}),
+    resource('other',{projectId:'B'}),resource('unready',{status:'PROCESSING'}),resource('renamed',{name:'更名'}),
+    resource('internal',{resourceType:'DELIVERABLE'})])
+  assert.deepEqual(actual.selected,[selected[0]])
+  assert.equal(actual.removed,6)
+  drafts.remember('alice','A',draft)
+  drafts.restrict([{id:'A',status:'ARCHIVED'}])
+  drafts.remember('alice','A',draft)
+  drafts.restrict([{id:'A',status:'ACTIVE'}])
+  assert.equal(drafts.has('alice','A'),false)
+})
+
+test('a page without projects keeps its own local draft and never sends it to a different session',()=>{
+  const drafts=dailyDrafts('alice')
+  drafts.restrict([])
+  const draft={scene:1,notes:'草稿',files:[],selected:[],review:true,usePrefs:true}
+  drafts.remember('alice','',draft)
+  assert.equal(drafts.has('alice',''),true)
+  assert.equal(dailyDrafts('alice').has('alice',''),false)
+  drafts.restrict([{id:'A',status:'ACTIVE'}])
+  assert.equal(drafts.has('alice',''),false)
+  assert.equal(drafts.has('alice','A'),false)
 })

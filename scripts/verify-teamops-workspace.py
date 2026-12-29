@@ -56,6 +56,9 @@ def verify(port, tenant, project, tokens, passwords):
     edit.update(id=pid, version=1, status="ARCHIVED")
     admin.call(ui + "/projects", approved(operation="DELETE", project=edit, deleteName=edit["name"]), expect=409)
     admin.call(ui + "/projects", approved(operation="UPDATE", project=edit))
+    detach = approved(projectId=pid, version=1, name=fields["name"])
+    member.call(ui + "/detach", detach, expect=403)
+    admin.call(ui + "/detach", detach, expect=409)
     update = claim("UPDATE")
     assert update["expectedVersion"] == 1
     wt.call("/workspace/receipt", receipt(update, 1, project=fields), expect=409)
@@ -298,6 +301,33 @@ def verify_browser(args, port, tenant, tokens, passwords):
         record["goal"] = "从源项目重新读取"
         confirm(refresh, 8)
         expect(article).to_contain_text(record["goal"], timeout=10000)
+        article.locator("summary").filter(has_text="项目详情").click()
+        button(article, "仅解除工作台关联").click()
+        page.locator(".el-message-box input").fill(record["name"])
+        with page.expect_response(lambda r: r.url.endswith("/wetask-workspace/detach")) as detached:
+            button(page, "确认解除关联").click()
+        assert detached.value.ok and detached.value.json()["state"] == "DETACHED"
+        expect(article).to_contain_text("已解除关联", timeout=10000)
+        assert bridge.call("/workspace/claim", {}) == {}
+        expect(button(article, "删除 WeTask 项目")).to_have_count(0)
+        with page.expect_response(lambda r: r.url.endswith("/my-wetask-projects")) as projects:
+            button(article, "重新接入原项目").click()
+        if projects.value.json()["state"] == "CHECKING":
+            read = bridge.call("/projects/claim", {})
+            bridge.call("/projects/receipt", dict(leaseId=read["leaseId"], state="READY", verifiedEmployeeId="E1",
+                                                    items=[dict(key="SR-5", name=record["name"])]))
+        dialog.get_by_role("combobox", name="我的 WeTask 项目").click()
+        page.get_by_text("直接接入的项目 · SR-5", exact=True).click()
+        button(dialog, "接入项目").click()
+        with page.expect_response(lambda r: r.url.endswith("/wetask-workspace/projects")) as saved:
+            button(page, "确认接入项目").click()
+        assert saved.value.ok
+        reconnect = bridge.call("/workspace/claim", {})
+        assert reconnect["operation"] == "CONNECT" and reconnect["projectKey"] == "SR-5"
+        confirm(reconnect, 8)
+        expect(button(article, "刷新 WeTask")).to_be_visible(timeout=15000)
+        expect(article).to_have_count(1)
+        print("PASS local disconnect without upstream write, original project reconnect and history")
         page.set_viewport_size({"width": 360, "height": 840})
         web["fits"](page)
         button(page, "新建 WeTask 项目").click()

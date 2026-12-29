@@ -246,7 +246,7 @@ public class CrewArtifacts {
             for (var chunk : data.path("chunks")) {
                 var location = chunk.path("location");
                 text.append("\n\n");
-                for (var key : List.of("page","sheet","slide","rows","start_seconds","end_seconds")) {
+                for (var key : List.of("page","sheet","slide","paragraph","table","rows","start_seconds","end_seconds")) {
                     if (location.has(key)) text.append(key).append(' ').append(location.path(key).asText()).append(' ');
                 }
                 text.append(chunk.path("text").asText());

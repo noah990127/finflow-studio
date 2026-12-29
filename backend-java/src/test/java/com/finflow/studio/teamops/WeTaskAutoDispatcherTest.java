@@ -315,6 +315,22 @@ class WeTaskAutoDispatcherTest extends TeamDatabaseTest {
         return next;
     }
 
+    @Test void automaticDeliveryPinsTheWholeOrderedManifestBeforeStartingTheCrew() {
+        var ticket=new Todo("check","B","001","项目","复核采购费用","进行中","P2",0,null,7L,
+                "请核对采购费用 23 元和 28 元的合计。输出领导汇报 PPT、Excel 明细和需领导决策的问题清单。",BOTH);
+        snapshot(List.of(ticket));
+        var job=dispatcher.jobs(1,false).getFirst();
+        dispatcher.process(job);
+        assertThat(states()).containsExactly("QUEUED");
+        var plan=inbox.inbox(Map.of()).items().getFirst().automation();
+        assertThat(plan.format()).isEqualTo("pptx");
+        assertThat(plan.formats()).containsExactly("pptx","xlsx","docx");
+        assertThat(plan.sources()).isEmpty();
+        db.update("update team_wetask_auto_job set state='RUNNING' where id=?",job.id());
+        assertThat(research.formats(job.id())).isEqualTo(plan.formats());
+        assertThat(db.queryForList("select id from team_wetask_personal_action")).isEmpty();
+    }
+
     @Test void scopedReadRequiresConsentCurrentLeaseAndVerifiedEmployeeAndProject() {
         var job=needsRead("查《星云》WeTask 工单。","WETASK");
         assertThat(states()).containsExactly("GATHERING");

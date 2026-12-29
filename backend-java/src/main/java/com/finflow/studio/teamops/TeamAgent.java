@@ -70,8 +70,26 @@ public class TeamAgent {
         final String tool, label;
         Action(String tool,String label) { this.tool=tool; this.label=label; }
     }
-    record Step(Action action,String input,TeamAgentTaskPlan.Draft draft) {
-        Step(Action action,String input) { this(action,input,null); }
+    private static final int MAX_PAGE=1_000_000;
+    private static int pageSize(Action action) {
+        return switch(action) {
+            case TASKS,SEARCH -> 8;
+            case DECISIONS -> 6;
+            default -> 0;
+        };
+    }
+    record Step(Action action,String input,TeamAgentTaskPlan.Draft draft,Integer page) {
+        Step(Action action,String input) { this(action,input,null,1); }
+        Step(Action action,String input,TeamAgentTaskPlan.Draft draft) { this(action,input,draft,1); }
+        Step {
+            if (page==null) page=1; // snapshots from earlier replicas
+        }
+        String coverage(long total,int count) {
+            long offset=(long)(page-1)*pageSize(action);
+            String more=offset>=total && page>1 ? "该页没有结果" :
+                    offset+count<total ? "还有下一页" : "已到末页";
+            return "共 "+total+" 项，第 "+page+" 页，本页 "+count+" 项，"+more;
+        }
     }
     private final AgentConnections connections;
     private final TaskQuery queries;
@@ -432,6 +450,11 @@ public class TeamAgent {
                     case MEETINGS -> "input 为今天、明天、本周或下周。仅工作台时间，不提供转写或本机日历";
                     default -> "无需参数";
                 };
+                if (pageSize(action)>0) {
+                    properties.put("page",Map.of("type","integer","minimum",1,"maximum",MAX_PAGE));
+                    if (action==Action.DECISIONS) hint="查询本人待决策事项";
+                    hint+="。page 默认 1。需要全量分析时保持条件不变逐页查，未查完需注明实际范围。";
+                }
                 if (usesInput(action)) properties.put("input",Map.of("type","string","maxLength",120));
                 boolean propose=action==Action.MANAGE;
                 if (propose) properties.put("input",Map.of("type","string","enum",TeamAgentMeetings.ACTIONS));
@@ -458,12 +481,19 @@ public class TeamAgent {
             var action=allowed.stream().filter(a->a.tool.equals(body.get("tool"))).findFirst()
                     .orElseThrow(TeamDirectory::denied);
             if (action==Action.PREPARE) return TeamAgentTaskPlan.decode(args);
+            int page=1,fields=args.size();
+            if (args.containsKey("page")) {
+                if (pageSize(action)==0 || !(args.get("page") instanceof Integer n) || n<1 || n>MAX_PAGE)
+                    throw TeamDirectory.denied();
+                page=n;
+                fields--;
+            }
             String key=action==Action.TASKS?"filter":"input";
-            if (args.isEmpty() && (!usesInput(action) || action==Action.METHODS))
-                return new Step(action,action==Action.TASKS?"OPEN":"");
-            if (action!=Action.TASKS && !usesInput(action) || args.size()!=1 || !(args.get(key) instanceof String value))
+            if (fields==0 && (!usesInput(action) || action==Action.METHODS))
+                return new Step(action,action==Action.TASKS?"OPEN":"",null,page);
+            if (action!=Action.TASKS && !usesInput(action) || fields!=1 || !(args.get(key) instanceof String value))
                 throw TeamDirectory.denied();
-            return new Step(action,required(value,120,"查询参数"));
+            return new Step(action,required(value,120,"查询参数"),null,page);
         }
 
         void register(String id,String token) {
@@ -572,6 +602,10 @@ public class TeamAgent {
                     || called.stream().anyMatch(s->s.action()==Action.MANAGE) || !called.add(step))
                 throw TeamDirectory.denied();
             var args=new LinkedHashMap<String,Object>();
+            if (pageSize(action)>0) {
+                args.put("page",step.page());
+                args.put("size",pageSize(action));
+            }
             switch (action) {
                 case PREPARE -> { prepare(step); return; }
                 case RECALL -> {
@@ -591,7 +625,6 @@ public class TeamAgent {
                     args.put("owner",owner);
                     args.put("mine",mine);
                     if (action!=Action.WEEK) {
-                        args.put("size",8);
                         if (action==Action.SEARCH) args.put("q",required(input,120,"关键词"));
                         else {
                             var filter=input.isEmpty()?"OPEN":input.toUpperCase(Locale.ROOT);
@@ -620,7 +653,7 @@ public class TeamAgent {
             }
             authorize();
             var data=action==Action.METHODS?tools.knowledge(tenant,args):tools.invoke(tenant,action.policy(),args,"").get("data");
-            var result=project(action,data);
+            var result=project(step,data);
             evidence.add(result);
 
         }
@@ -628,8 +661,11 @@ public class TeamAgent {
         List<Evidence> evidence() { return List.copyOf(evidence); }
 
         private String task(List<Source> refs,String id,String title,String owner) {
-            if (!taskIds.contains(id)) taskIds.add(id);
             refs.add(new Source("task",id,title,owner));
+            if (!taskIds.contains(id)) {
+                if (taskIds.size()>=99) return "任务（已达可引用上限，请缩小查询范围） "+shorten(title,100);
+                taskIds.add(id);
+            }
             return "任务"+(taskIds.indexOf(id)+1)+" "+shorten(title,100);
         }
 
@@ -639,12 +675,13 @@ public class TeamAgent {
         }
 
         // Explicit projections. No account identifiers, URLs, meeting text, messages, attachments or arbitrary maps.
-        private Evidence project(Action action,Object data) {
+        private Evidence project(Step step,Object data) {
+            var action=step.action();
             var lines=new ArrayList<String>();
             var refs=new ArrayList<Source>();
             switch (data) {
                 case TaskModels.Page page -> {
-                    lines.add("共 "+page.total()+" 项，最多列 8 项");
+                    lines.add(step.coverage(page.total(),page.items().size()));
                     for (var t:page.items()) lines.add(task(refs,t.id,t.title,t.owner)+" "+t.status+" "+t.progress+"% "
                             +t.priority+" 截止 "+due(t.dueAt)+" "+String.join(" ",t.risks)+TeamAgentTaskPlan.options(t));
                 }
@@ -674,8 +711,8 @@ public class TeamAgent {
                     }
                 }
                 case TeamDecisions.Page p -> {
-                    lines.add("待决策 "+p.total()+" 项");
-                    for (var d:p.items().stream().limit(6).toList()) {
+                    lines.add("待决策 "+step.coverage(p.total(),p.items().size()));
+                    for (var d:p.items()) {
                         lines.add(shorten(d.question(),120)+" 截止 "+due(d.dueAt()));
                         refs.add(new Source("decision",d.id(),d.question(),""));
                     }

@@ -37,6 +37,35 @@ def verify(browser, port, passwords, dist):
     expect(dialog).to_be_visible()
     button(dialog, "取消").click()
     print("PASS no empty metrics, one click from new organization to member form", flush=True)
+    # Explicit job responsibility, no employee name. Do not silently select a project
+    # or assign the second deliverable when confirming the first one.
+    admin.call(base + "/members", approved(username="alice", displayName="陈静", role="MEMBER",
+               unitId="", enabled=True, skills=["接口开发"], version=1))
+    narrow = checks["workbench"](browser, origin, dist, "organizer", passwords[0], 360, errors)
+    narrow.goto(team)
+    narrow.get_by_label("查询团队进展", exact=True).fill(
+        "让项目中负责接口开发的同事下周三前完成接口联调，周五前提交测试报告，存在资源问题及时向我反馈")
+    button(narrow, "生成任务草稿").click()
+    drawer = narrow.locator(".tf-drawer:visible")
+    expect(drawer).to_contain_text("请先选择关联项目", timeout=15000)
+    drawer.get_by_label("关联项目", exact=True).click()
+    narrow.get_by_role("option").filter(has_text="验收项目").click()
+    button(drawer, "整理为任务").click()
+    expect(drawer).to_contain_text("待核对 2 项", timeout=20000)
+    candidate = drawer.get_by_role("button").filter(has_text="匹配技能 接口开发")
+    expect(candidate).to_contain_text("alice")
+    due = drawer.get_by_label("截止时间", exact=True)
+    first_due = datetime.fromisoformat(due.input_value())
+    assert first_due.weekday() == 2
+    fits(narrow)
+    candidate.click()
+    drawer.locator('button[aria-label^="第 2 项"]').click()
+    expect(candidate).to_be_visible()
+    assert datetime.fromisoformat(due.input_value()) - first_due == timedelta(days=2)
+    fits(narrow)
+    assert admin.call(base + "/tasks")["total"] == 0
+    narrow.close()
+    print("PASS two deadlines, project selection and separate assignee choices on mobile without dispatch", flush=True)
     lead.goto(team)
     member.goto("/#/")
     prompt = lead.get_by_label("查询团队进展", exact=True)
@@ -68,6 +97,11 @@ def verify(browser, port, passwords, dist):
     expect(prompt).to_have_value("")
     print("PASS single intake, preserved review, cancellation did not write, explicit dispatch", flush=True)
 
+    # Dispatch opens the task. Verify the receipt, then close it before using the list filters.
+    detail = lead.get_by_role("dialog", name="任务详情", exact=True)
+    expect(detail).to_contain_text(task["title"])
+    lead.keyboard.press("Escape")
+    expect(detail).not_to_be_visible()
     for width in (360, 1280):
         lead.set_viewport_size({"width": width, "height": 820})
         expect(lead.locator(".explorer .filters")).not_to_be_visible()
@@ -120,7 +154,7 @@ def verify(browser, port, passwords, dist):
     expect(button(lead, "待我处理")).to_have_attribute("aria-pressed", "true")
     expect(lead.locator(".record h2")).to_have_text(question)
     lead.goto("/#/")
-    assert admin.call("/api/teamops/inbox")["decisions"] == {"total": 1, "items": []}
+    assert admin.call("/api/teamops/inbox")["decisions"] == {"total": 1, "allTotal": 1, "items": []}
     inbox(lead).click()
 
     def respond(page, *args, **kwargs):

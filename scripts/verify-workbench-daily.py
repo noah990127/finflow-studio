@@ -20,7 +20,15 @@ def verify(browser, port, passwords, args):
     page = web["workbench"](browser, base, args.dist.resolve(), "alice", passwords[1], 360, errors)
     other = web["workbench"](browser, base, args.dist.resolve(), "organizer", passwords[0], 1280, errors)
     page.goto("/#/")
-    page.get_by_label("个人工作目标", exact=True).fill("/周报 本周已交付两份报告。请精简至一百字。")
+    # Distinct evidence at both ends and in the middle. The target never gives away
+    # the three identifiers. Input presence and output coverage are separate checks.
+    markers = {1:"AX735", (args.files+1)//2:"BL482", args.files:"CZ916"} if args.files>=3 else {}
+    def source(n):
+        state = f"阻塞，风险编号 {markers[n]}。" if n in markers else "验收完成。"
+        return f"模块 {n}。{state}后续安排：核对预算。"
+    goal = ("本周只列出所有阻塞模块的风险编号和对应资料号。保留字母和数字原样，每项一行，省略其他内容。"
+            if markers else "本周已交付两份报告。请精简至一百字。")
+    page.get_by_label("个人工作目标", exact=True).fill("/周报 "+goal)
     button(page, "打开场景").click()
     desk = page.locator(".daily")
     expect(button(desk,"写周报")).to_have_attribute("aria-pressed", "true")
@@ -31,7 +39,7 @@ def verify(browser, port, passwords, args):
     assert not get(other,"assistant/memory") and not get(page,"projects")
     assert desk.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
     desk.locator("input[type=file]").set_input_files([dict(
-        name=f"工作记录-{n}.txt", mimeType="text/plain", buffer=f"资料 {n}。本周交付两份报告。后续安排：核对预算。".encode())
+        name=f"工作记录-{n}.txt", mimeType="text/plain", buffer=source(n).encode())
         for n in range(1,args.files+1)])
     print("PASS zero-project slash launch and private preference, 360px", flush=True)
     button(desk,"开始起草").click()
@@ -64,7 +72,11 @@ def verify(browser, port, passwords, args):
     else:
         batch=result["work"]["batch"]
         assert len(batch["inputs"])==len(batch["sources"])==args.files
-        assert all("核对预算" in f["text"] for f in batch["inputs"])
+        assert all(source(n) in f["text"] for n,f in enumerate(batch["inputs"],1))
+        if markers:
+            absent=[n for n,code in markers.items() if code not in result["outputs"][-1]]
+            assert not absent, f"Missing distinct risk codes in final draft for sources {absent}"
+            print("PASS first, middle and last risk identifiers appear in final draft",flush=True)
     assert get(page,url)[0]["id"]==row["id"]
     print("PASS actual parsing, four inference steps, private file and recovery after reload",flush=True)
     page.locator(".daily-button").click()
@@ -76,7 +88,7 @@ def verify(browser, port, passwords, args):
     links=desk.locator("details").filter(has_text="核对原始输入与依据").locator("a[download]")
     expect(links).to_have_count(args.files)
     original=page.request.get(links.last.get_attribute("href"))
-    assert original.ok and "核对预算" in original.body().decode()
+    assert original.ok and source(args.files)==original.body().decode()
     assert other.request.get(links.last.get_attribute("href")).status in (400,403,404)
     button(desk,"在画布中编辑").click()
     canvas=page.get_by_role("dialog",name="成果画布")

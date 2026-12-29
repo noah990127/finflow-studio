@@ -1,6 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {selectPassage,renderedPassage,editedBody} from '../src/domain/assistantCanvas.ts'
+import {compareCanvasFigures} from '../src/domain/agentCrewRun.ts'
+
+test('a rewrite warns on exchanged amounts, changed counts and selected deadlines',()=>{
+  const swapped=compareCanvasFigures('预算 500 元，实收 300 元','预算 300 元，实收 500 元')
+  assert.deepEqual(swapped,{added:[],omitted:[],repeated:[],reordered:true})
+  assert.deepEqual(compareCanvasFigures('甲 25% 乙 25%','甲 25%').repeated,['25%（2次变为1次）'])
+  assert.deepEqual(compareCanvasFigures('甲 80元','甲 80元 乙 80元').repeated,['80元（1次变为2次）'])
+  assert.deepEqual(compareCanvasFigures('甲 8万元','甲 8亿元').added,['8亿元'])
+  assert.ok(compareCanvasFigures('截止时间 2026-12-16T12:30Z','截止时间 2026-12-17T12:30Z'))
+  assert.equal(compareCanvasFigures('1. 合计 ３,２００ 元\n2. 增幅 4.5％','合计3200元，增幅4.5%'),undefined)
+  assert.equal(compareCanvasFigures('原文','改写后'),undefined)
+})
 
 test('only the selected instance changes, including emoji, pipes and repeated text',()=>{
   const original='# 汇报 ✨\n|任务|进度|\n|---|---|\n|调研|45%|\n|交付|45%|'

@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Layers, Paperclip } from 'lucide-vue-next'
 import { api, request, type FileResource, type Project, type WorkspaceResource } from '../api/client'
+import { useProjectsStore } from '../stores/projects'
+import type { PendingDaily } from '../domain/dailyDrafts'
 import { evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, type DailyInput, type Preferences } from '../domain/dailyWork'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
@@ -9,7 +11,8 @@ import { requestId } from '../teamops/api'
 import CrewArtifactList from './CrewArtifactList.vue'
 import CanvasAction from './CanvasAction.vue'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
-const props=defineProps<{actor:string;project?:Project|null;current?:WorkspaceResource;materials:WorkspaceResource[];ensure:()=>Promise<Project>}>()
+const props=defineProps<{actor:string;project?:Project|null;loadedProject?:string;current?:WorkspaceResource;materials:WorkspaceResource[];ensure:()=>Promise<Project>}>()
+const projects=useProjectsStore()
 const emit=defineEmits<{refresh:[];notice:[string]}>()
 type Entry = RunSummary & {sessionId:string}
 type Memory = {id:string;key:string;scope:string;actorId:string;value:Preferences}
@@ -28,21 +31,37 @@ const evidence=computed(()=>{
   const work=run.value?.work
   return work?.source?[work.source]:work?.batch?.sources ?? []
 })
+const coverage=computed(()=>{
+  const w=run.value?.work
+  const texts=w?.sourceText ? [w.sourceText] : (w?.batch?.inputs ?? []).map(f=>f.text)
+  return texts.flatMap((text,i)=>{
+    const warning=text.match(/(?:^|\n)解析提示　([^\n]+)/u)?.[1]
+    return warning ? ['资料 '+(i+1)+' · '+warning] : []
+  })
+})
 const running=computed(()=>history.value.some(r=>r.status==='RUNNING') || open.value && run.value?.status==='RUNNING')
 const eligible=(r:WorkspaceResource)=>r.projectId===props.project?.id && r.resourceType.endsWith('_FILE') && r.status==='READY'
 const options=computed(()=>props.materials.filter(eligible).filter(item=>!selected.value.some(s=>s.id===item.id)))
-const cache = new WeakMap<File,FileResource>()
 let epoch=0, refreshId=0, timer=0, poll=0, destroyed=false
-let pending:{project:string;session:string;body:string;requestId:string}|undefined
+let pending:PendingDaily|undefined
 const describe=(e:unknown)=>e instanceof Error?e.message:'未能完成，请重试'
 const title=computed(()=>busy.value?'准备中':running.value?'起草中':completed.value?'查看结果':'场景起草')
 const draftReady=computed(()=>notes.value.trim() || files.value.length || selected.value.length)
 function live(token:number){ return token===epoch && !destroyed }
 function stop(){ window.clearTimeout(timer);window.clearTimeout(poll);refreshId++;epoch++ }
+function remember(project=props.project?.id ?? ''){
+  if (!draftReady.value) return
+  projects.daily.remember(props.actor,project,{scene:scene.value, notes:notes.value, review:review.value,
+    usePrefs:usePrefs.value, files:files.value, selected:selected.value, pending})
+}
+function stored(){return projects.daily.has(props.actor,props.project?.id ?? '')}
 watch(()=>props.project?.id,(_,previous)=>{
   if (!previous) return
+  remember(previous)
   stop()
   open.value=busy.value=completed.value=false
+  scene.value=5
+  review.value=usePrefs.value=true
   run.value=undefined
   session.value=notes.value=issue.value=activity.value=''
   selected.value=[]; files.value=[]; history.value=[]; pending=undefined
@@ -71,7 +90,7 @@ async function sync(){
 }
 function visible(){ if(!document.hidden){ void sync(); if(open.value && run.value?.status==='RUNNING') follow(run.value.id,epoch) } }
 onMounted(()=>{ void sync(); document.addEventListener('visibilitychange',visible) })
-onBeforeUnmount(()=>{destroyed=true; stop();document.removeEventListener('visibilitychange',visible)})
+onBeforeUnmount(()=>{remember();destroyed=true; stop();document.removeEventListener('visibilitychange',visible)})
 async function loadPreference(token:number){
   loadingPrefs.value=true
   try {
@@ -125,27 +144,45 @@ function selectFiles(){
 }
 function prepare(initial?:DailyInput){
   if(busy.value) return
+  if(stored() && props.project?.id!==props.loadedProject){
+    emit('notice','正在核对本项目的草稿和资料权限。请在项目加载后重新打开。')
+    emit('refresh')
+    return
+  }
   epoch++
   window.clearTimeout(poll)
   run.value=undefined
   issue.value=preferenceInfo.value=activity.value=''
+  const draft=projects.daily.take(props.actor,props.project?.id ?? '',props.loadedProject,props.materials)
+  if(draft){
+    scene.value=draft.scene
+    notes.value=draft.notes
+    selected.value=draft.selected
+    files.value=draft.files
+    review.value=draft.review
+    usePrefs.value=draft.usePrefs
+    pending=draft.pending
+    if(draft.removed) issue.value='已移除 '+draft.removed+' 份版本变化或不可用的资料，请重新选择后再起草。'
+    if(pending) issue.value+=' 上次提交状态待核实，请先查看最近的起草记录。'
+  }
   if(initial && draftReady.value && !window.confirm('开始此场景会替换未提交的场景内容和附件选择，确认继续？')) {
     open.value=true
     void loadPreference(epoch)
     return
   }
   if(initial) {
+    issue.value=''
+    usePrefs.value=true
     scene.value=initial.scene
     notes.value=initial.notes ?? ''
     files.value=[]
     selected.value=[]
     if(initial.files) attach(initial.files)
-  } else if(!draftReady.value && props.current && eligible(props.current)){
+  } else if(!draft && !draftReady.value && props.current && eligible(props.current)){
     addSource(props.current)
     scene.value=classify([props.current.name])
   }
   preferences.value=readPreferences()
-  usePrefs.value=true
   open.value=true
   void loadPreference(epoch)
   void sync()
@@ -153,6 +190,7 @@ function prepare(initial?:DailyInput){
 defineExpose({prepare})
 function show(){
   if (busy.value) {open.value=true;return}
+  if (stored() || draftReady.value) return prepare()
   if (run.value || running.value || completed.value) {
     const item=history.value[0]
     if(item) return inspect(item)
@@ -199,6 +237,7 @@ function abortPreparation(){
   issue.value='已停止准备，已上传的资料保留在个人项目。本次未提交模型。'
 }
 async function collect(projectId:string,token:number) {
+  const cache=projects.daily.uploads
   const refs=[...selected.value]
   const uploaded:{file:File;row:FileResource}[]=[]
   for (const file of files.value) {
@@ -314,6 +353,7 @@ function command() {
           </div>
           <textarea v-model="notes" aria-label="本次工作内容" rows="4" maxlength="11000" @change="command"
             placeholder="拖入资料或粘贴工作记录，也可以用 /周报、/会议、/合同、/分析、/方案。"/>
+          <p v-if="draftReady" class="ux-caption">切换项目或团队时草稿暂存在本页，返回原项目可继续。刷新或退出登录会清除草稿。</p>
           <div class="pills">
             <input ref="input" type="file" hidden multiple @change="selectFiles" accept=".txt,.md,.pptx,.pdf,.docx,.csv,.tsv,.xlsx,.xlsm,.parquet,.png,.jpg,.jpeg,.webp,.mp3,.wav,.mp4,.m4a,.mkv,.mov,.srt,.vtt"/>
             <button type="button" @click="input?.click()"><Paperclip :size="15"/>添加资料</button>
@@ -345,6 +385,10 @@ function command() {
       </template>
       <template v-else>
         <p role="status">{{runStatus[run.status]}} · {{run.completed}} / {{run.total}} {{run.status==='RUNNING'?run.work?.phase:run.status==='SUCCEEDED'?'· 待你确认':''}}</p>
+        <details v-if="coverage.length" class="coverage">
+          <summary>{{coverage.length}} 份资料有解析提示，请先核对原件</summary>
+          <p v-for="item in coverage" :key="item">{{item}}</p>
+        </details>
         <ol>
           <li v-for="(role,i) in run.crew.roles" :key="role.name">
             <details v-if="run.outputs[i]" :open="i===run.total-1 && run.status==='SUCCEEDED'"><summary>{{role.name}} · 查看结果</summary><pre><template v-for="(piece,n) in evidenceParts(run.outputs[i],evidence)" :key="n"><a v-if="piece.url" :href="piece.url" title="下载引用版本的原始资料" download>{{piece.part}}</a><template v-else>{{piece.part}}</template></template></pre></details>
@@ -399,6 +443,7 @@ function command() {
 .daily :focus-visible,.daily-button:focus-visible{outline:2px solid #215fc8;outline-offset:1px}
 .daily p,.daily pre,.daily ol{margin:0}
 .daily pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:280px;overflow:auto;padding:10px;background:#f6f9fc}
+.daily .coverage summary{color:#91420d}
 .daily [role=alert]{color:#9a3f16}
 @media(max-width:600px){.daily-button span{display:none}.daily-button{padding:8px}}
 </style>

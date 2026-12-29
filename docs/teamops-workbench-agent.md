@@ -4,6 +4,8 @@
 
 目标是让领导提出目标和做决策，管理者协调风险，员工与 AI 完成任务，组织能复用已验证的方法。最终需证明一场真实会议可以产生可追踪的任务、成果和验收记录，并能在下一次会议回顾。把交付结果、真实上游记录和权限边界作为依据。
 
+**部署前先读[32 项实现范围和已知缺口](teamops-workbench-readiness.md)。** 下列条目是验收目标。对平台缺项、企业适配缺项和环境受阻分别记账，不能把分步完成记为端到端自动完成。第一轮使用批准的隔离环境，保留真实凭据和配对的原有边界。
+
 - [升级与架构约束](#升级与架构约束)
 - [验收环境与三轮执行](#验收环境与三轮执行)
 - [个人工作台](#个人工作台) · [组织与团队](#组织与团队) · [周期会议](#周期会议)
@@ -53,7 +55,7 @@ git status --porcelain
 
 - 按[生产部署](teamops-production.md)逐项检查 Web、Java、Python Worker、数据库、文件及成果存储、后台队列、模型网关、桥接器、WeTask MCP 和员工电脑。先在隔离环境升级。停止新增批次，排空任务或妥善保留检查点，核对在途写入。不要把测试升级直接推广到生产。
 - 先升级 Worker。按当前依赖约束安装 tesserocr、中英文 Tesseract 数据、faster-whisper、PyAV。功能基线兼容 PyAV 14 至 18。检查 `TESSDATA_PREFIX`，默认路径为 `/usr/share/tesseract-ocr/5/tessdata`。离线环境将 `WHISPER_MODEL` 指向获批本地模型，禁止依赖运行时外网下载。
-- 由单个新版 Java 实例先迁移数据库。核对 `schema.sql` 的 `assistant_canvas`，`team-decisions.sql` 的 `team_agent_delivery`、`team_agent_exchange.ack_hash`、`team_flow_draft`、`team_flow_edition`，`team-devices.sql` 的会议场次字段、索引及 `team_impact_sample`。验证再次启动幂等，旧任务、历史记录、旧授权及文件版本可读。
+- 由单个新版 Java 实例先迁移数据库。核对 `schema.sql` 的 `assistant_canvas`，`team-decisions.sql` 的 `team_agent_delivery`、`team_agent_exchange.ack_hash`、`team_flow_draft`、`team_flow_edition`，`team-devices.sql` 的会议场次字段、索引及 `team_impact_sample`。同时核对 `team-connectors.sql` 中 `team_wetask_binding.detached` 默认 `false`，旧绑定的 `removed` 不变。验证再次启动幂等，旧任务、历史记录、旧授权及文件版本可读。所有实例升级完成后再使用新分页能力或解除关联。网关需放行已认证的 `POST /api/teamops/{tenant}/wetask-workspace/detach`，仅本地变更，不映射为 WeTask 删除。对原来列位置可能错位的表格，保留原版本记录，重新解析并核对新版本后再用于决策。
 - 全部 Java 副本更新后核对[桥接协议](teamops-bridge.md)。基线为 1.8.1，按目标代码的实际契约构建并安装匹配版本，运行 `python -I -m teamops_bridge contract`，复核已有 `agent_once`、MCP 及回执对账。最后更新 Web、清缓存。网关保持同源认证，私人响应禁止共享缓存，桥接路由与员工浏览器隔离。按[本版接口清单](teamops-workbench-release.md#可直接给内网-agent-的任务)检查新增路由。
 - 仅在确需更新时通过企业发行流程打包[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、后台升级、手动检查、失败重试、更新状态、运行中任务保护、重启后配对和授权延续，见[升级说明](teamops-desktop-update.md)。
 - 发现越权、重复外发、错误成功回执或数据损坏，立即停用受影响的写入和消费者，保留脱敏证据。按已核实的恢复方案整体切回程序、配置和匹配数据，核实外部副作用及去重台账。切换 Git 版本无法撤回已发邮件和已创建工单，禁止清空队列重放。
@@ -83,7 +85,7 @@ git status --porcelain
 | 编号 | 操作与验收 |
 | --- | --- |
 | T01 多组织与分层管理 | 按工号加人、分配部门和项目、加入多个团队、跨组织切换。逐人核对成员、管理者及领导的可见范围。移除成员、降权和离队后，旧会话、旧链接、旧标签页及正在执行的工具也应按授权规则处理 |
-| T02 WeTask 项目 | 连续问“我有哪些 WeTask 项目？”“哪些还没接入？”“把数据组件开发团队接入当前组织”“看这个项目的进度和风险”。使用实际获准的同类测试项目。验证查询、接入、创建、修改、成员权限、版本冲突、状态同步、防重复和解除关联。解除工作台关联不能删除上游项目 |
+| T02 WeTask 项目 | 连续问“我有哪些 WeTask 项目？”“哪些还没接入？”“把数据组件开发团队接入当前组织”“看这个项目的进度和风险”。使用实际获准的同类测试项目。验证查询、接入、创建、修改、成员权限、版本冲突、状态同步、防重复和解除关联。用非固定映射测试「仅解除工作台关联」，核对无远端写请求、原项目可重新接入。对在途同步、非管理员、错名或旧版本须拒绝。另测远端删除仅限经明确批准的一次性测试项目 |
 | T03 领导交办 | 输入“让项目中负责接口开发的同事下周三前完成接口联调，周五前提交测试报告，存在资源问题及时向我反馈”。让 Agent 自行识别项目、查询成员、匹配工号、核实相对日期和时区、拆分交付及验收要求。多人匹配时先澄清。确认后查真实 WeTask 工单和员工待办，不能再要求手动发布一次 |
 | T04 进展回流 | 用员工工号打开我的待办。对照 MCP 全部分页，覆盖未接入项目的任务、去重和跨页搜索。认领、更新进度、委派 AI、提交多个成果、退回、再修改和验收。逐步对照远端 ID、负责人、版本、附件、状态、进度和领导视图，记录同步延迟与冲突。关注授权执行人和实际负责人的区别 |
 | T05 [人机交接](teamops-handoff.md) | 用原负责人、管理者、新负责人三账号测试 @AI 成员、@同事、申请转派、邀请协作、改派和代理验收。核对自动摘要里的目标、标准、已做事项、进展、结论、阻塞、下一步和记录引用。修改摘要后确认接手人。检查新负责人认领前可读、原负责人失去不再具备的权限、私人聊天及未提交附件未被共享 |
@@ -162,7 +164,7 @@ git status --porcelain
 | 范围 | 重点脚本 |
 | --- | --- |
 | 个人与画布 | `verify-workbench-quickstart.py`、`verify-workbench-daily.py --files 50`、`verify-assistant-canvas.py` |
-| 组织与工作流 | `verify-teamops-sso.py`、`verify-teamops-workflows.py`、`verify-teamops-impact.py`、`verify-teamops-staffing.py`、`verify-teamops-inbox-search.py`、`verify-teamops-goals.py` |
+| 组织与工作流 | `verify-teamops-workspace.py`、`verify-teamops-everyday.py`、`verify-teamops-sso.py`、`verify-teamops-workflows.py`、`verify-teamops-impact.py`、`verify-teamops-staffing.py`、`verify-teamops-inbox-search.py`、`verify-teamops-goals.py` |
 | 工具与会议 | `verify-teamops-connections.py`、`verify-teamops-series.py`、`verify-teamops-native.py`、`verify-teamops-meeting-actions.py` |
 | 桌面 | `verify-desktop-welcome.py`、`verify-desktop-update-ui.py`、`verify-desktop-update.ps1`、`verify-browser-desktop.py` |
 | 数据库与容量 | `verify-teamops-postgres.py`、`verify-teamops-cluster.py`、`verify-teamops-capacity.py` |

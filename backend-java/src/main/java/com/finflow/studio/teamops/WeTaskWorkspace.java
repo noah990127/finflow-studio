@@ -46,7 +46,7 @@ public class WeTaskWorkspace {
     public record Request(String operation, String projectKey, String readId, EditProject project, String deleteName,
                           @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,String requestId) {}
     public record State(String id,String operation,String target,String state,long version) {}
-    public record Board(boolean enabled,Map<String,String> sources,List<State> pending) {}
+    public record Board(boolean enabled,Map<String,String> sources,List<State> pending,Set<String> detachable) {}
     private record Row(String id,String actor,String digest,String operation,String target,String key,long version,String data,String state) {}
     public record Claim(String leaseId,String idempotencyKey,String employeeId,String operation,String projectKey,
                         long expectedVersion,boolean verifyOnly,Object fields) {}
@@ -61,13 +61,13 @@ public class WeTaskWorkspace {
     @GetMapping(UI)
     public Board board(@PathVariable String tenant) {
         var scope=directory.scope(tenant);
-        if (!policy.workspace(tenant)) return new Board(false,Map.of(),List.of());
+        if (!policy.workspace(tenant)) return new Board(false,Map.of(),List.of(),Set.of());
         var sources=new HashMap<String,String>();
         db.query("""
-                select project_id,remote_version,removed from team_wetask_binding where tenant_id=?
+                select project_id,remote_version,removed,detached from team_wetask_binding where tenant_id=?
                 """,rs->{
             String id=rs.getString(1);
-            if (scope.inProject(id)) sources.put(id,rs.getBoolean(3)?"REMOVED":rs.getObject(2)==null?"LEGACY":"MANAGED");
+            if (scope.inProject(id)) sources.put(id,rs.getBoolean(4)?"DETACHED":rs.getBoolean(3)?"REMOVED":rs.getObject(2)==null?"LEGACY":"MANAGED");
         },tenant);
         for (var id:scope.managedProjects()) if(policy.fixedProject(tenant,id)) sources.putIfAbsent(id,"LEGACY");
         var pending=db.query("""
@@ -76,7 +76,11 @@ public class WeTaskWorkspace {
                 and (finished_at is null or finished_at>?) order by created_at desc limit 30
                 """,(r,i)->new State(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getLong(5)),
                 tenant,scope.actor(),time(Instant.now().minusSeconds(3600)));
-        return new Board(true,sources,pending);
+        var detachable=new HashSet<String>();
+        if (scope.admin()) sources.forEach((id,state)->{
+            if ("MANAGED".equals(state) && !policy.fixedProject(tenant,id)) detachable.add(id);
+        });
+        return new Board(true,sources,pending,detachable);
     }
 
     @GetMapping(UI+"/tasks/{taskId}")
@@ -153,18 +157,79 @@ public class WeTaskWorkspace {
         String tenant=scope.tenant();
         var project=directory.projects(tenant,Set.of(edit.id())).stream().findFirst().orElseThrow(TeamDirectory::denied);
         require(project.name().equals(name) && project.status().equals("ARCHIVED"),"请先归档并输入完整的 WeTask 项目名称");
+        requireSettled(tenant,edit.id());
+    }
+
+    private void requireSettled(String tenant,String projectId) {
         require(db.queryForList("""
                 select 1 from team_task where tenant_id=? and project_id=? and status not in ('ACCEPTED','CANCELLED') limit 1
-                """,tenant,edit.id()).isEmpty(),"请先处理项目下的任务");
+                """,tenant,projectId).isEmpty(),"请先处理项目下的任务");
         require(db.queryForList("""
                 select 1 from team_connector_job j join team_task t on t.tenant_id=j.tenant_id and t.id=j.object_id
                 where t.tenant_id=? and t.project_id=? and j.provider='wetask'
                 and j.state in ('QUEUED','LEASED','UNCERTAIN') limit 1
-                """,tenant,edit.id()).isEmpty(),"请先核对未完成的派单");
+                """,tenant,projectId).isEmpty(),"请先核对未完成的派单");
         require(db.queryForList("""
                 select 1 from team_wetask_work w join team_task t on t.tenant_id=w.tenant_id and t.id=w.target
                 where t.tenant_id=? and t.project_id=? and w.state in ('WAIT_LINK','QUEUED','UNCERTAIN','LEASED','VERIFYING','REVIEW') limit 1
-                """,tenant,edit.id()).isEmpty(),"请先核对未完成的同步");
+                """,tenant,projectId).isEmpty(),"请先核对未完成的同步");
+    }
+
+    public record Detach(String projectId,long version,String name,String requestId,
+            @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed) {}
+
+    /** Local only. Retain the mapping as an inactive reservation to protect the history
+     * from being reused with a different upstream project. Never enqueue DELETE or UPDATE. */
+    @PostMapping(UI+"/detach")
+    @Transactional
+    public Map<String,String> detach(@PathVariable String tenant,@RequestBody Detach request) {
+        if (!policy.workspace(tenant) || !Boolean.TRUE.equals(request.confirmed())) throw denied();
+        String id=clean(request.projectId());
+        String replay=events.begin(tenant,request.requestId(),request);
+        var scope=directory.scope(tenant);
+        if (!scope.admin() || !scope.inProject(id) || policy.fixedProject(tenant,id)) throw denied();
+        if (replay==null) {
+            String key=bindings.projectKey(tenant,id);
+            require(!key.isBlank() && remote(tenant,id)>0,"请核对当前 WeTask 连接");
+            requireSettled(tenant,id);
+            require(db.queryForList("""
+                    select 1 from team_wetask_work where tenant_id=? and (target=? or project_key=?)
+                      and state in ('WAIT_LINK','QUEUED','LEASED','UNCERTAIN','VERIFYING','REVIEW') limit 1
+                    """,tenant,id,key).isEmpty(),"请先核对项目和任务的同步回执");
+            require(db.queryForList("""
+                    select 1 from team_device_binding where tenant_id=? and project_id=? and auto_enabled
+                    union all select 1 from team_host_rule where tenant_id=? and project_id=? and enabled
+                    """,tenant,id,tenant,id).isEmpty(),"请先暂停本项目的会议自动化和自动派单规则");
+            require(db.update("""
+                    update team_project set status='ARCHIVED',version=version+1
+                    where tenant_id=? and id=? and version=? and name=?
+                    """,tenant,id,request.version(),request.name())==1,"项目已变更或名称不一致，请刷新后核对");
+            require(db.update("""
+                    update team_wetask_binding set detached=true,removed=true,version=version+1
+                    where tenant_id=? and project_id=? and project_key=? and not removed
+                    """,tenant,id,key)==1,"项目连接已变化，请刷新");
+            events.emit(tenant,request.requestId(),"wetask_binding",id,"DETACH",
+                    Map.of("version",request.version()+1),List.of());
+        }
+        return Map.of("id",id,"state",board(tenant).sources().getOrDefault(id,"NONE"));
+    }
+
+    private long detachedVersion(String tenant,String target,String key) {
+        return db.query("""
+                select remote_version from team_wetask_binding
+                where tenant_id=? and project_id=? and project_key=? and detached and removed
+                """,(r,i)->r.getLong(1),tenant,target,key).stream().findFirst().orElse(0L);
+    }
+
+    private void requireConnectable(TeamDirectory.Scope scope,String target,String key) {
+        String tenant=scope.tenant();
+        if (org.managed(tenant,target)) {
+            if (!scope.admin() || policy.fixedProject(tenant,target)) throw denied();
+            require(detachedVersion(tenant,target,key)>0,"只可重新接入原 WeTask 项目，不能覆盖现有连接");
+        } else {
+            var existing=bindings.projectKey(tenant,target);
+            require(existing.isEmpty() || existing.equals(key),"不能覆盖已有绑定");
+        }
     }
 
     @PostMapping(UI+"/projects")
@@ -181,8 +246,8 @@ public class WeTaskWorkspace {
         if (op.equals("CREATE")) {
             require(target.isEmpty(),"新建不能指定现有项目");
         } else if (op.equals("CONNECT")) {
-            require(!org.managed(tenant,target) && (key.isEmpty() || key.equals(request.projectKey())),"不能覆盖已有绑定");
             key=clean(request.projectKey());
+            requireConnectable(scope,target,key);
             unique(tenant,target,key);
             require(!clean(request.readId()).isEmpty(),"请从本人的 WeTask 项目中选择");
             var selection=reads.read(tenant,request.readId());
@@ -259,6 +324,7 @@ public class WeTaskWorkspace {
             if (!row.operation().equals("CONNECT") && !row.key().equals(bindings.projectKey(tenant,row.target())))
                 throw denied();
         }
+        if (row.operation().equals("CONNECT")) requireConnectable(scope,row.target(),row.key());
         if (row.operation().equals("DELETE")) canDelete(scope,edit,req.deleteName());
         return switch (row.operation()) {
             case "CREATE","UPDATE" -> new Fields(valid.name(),valid.goal(),valid.status());
@@ -312,7 +378,9 @@ public class WeTaskWorkspace {
         var e=json.readValue(row.data(),Request.class).project();
         boolean removed=row.operation().equals("DELETE");
         var f=receipt.project();
-        if (removed || row.operation().equals("REFRESH")) {
+        long detached=row.operation().equals("CONNECT") ? detachedVersion(tenant,row.target(),key) : 0;
+        require(receipt.remoteVersion()>=detached,"WeTask 项目版本早于解除时的版本，请重新核对");
+        if (removed || row.operation().equals("REFRESH") || detached>0) {
             // A read or delete must never double as a roster or ownership change.
             var p=directory.projects(tenant,Set.of(row.target())).getFirst();
             e=new EditProject(p.id(),p.name(),p.unitId(),p.owner(),p.goal(),p.status(),p.memberIds(),
@@ -324,7 +392,7 @@ public class WeTaskWorkspace {
                 e.memberIds(),e.startAt(),e.dueAt(),e.milestones(),e.plannedProgress(),e.version(),
                 "wetask:"+row.id(),true,e.plan()));
         int n=db.update("""
-                update team_wetask_binding set project_key=?,version=version+1,remote_version=?,removed=?
+                update team_wetask_binding set project_key=?,version=version+1,remote_version=?,removed=?,detached=false
                 where tenant_id=? and project_id=?
                 """,key,receipt.remoteVersion(),removed,tenant,saved.id());
         if (n==0) db.update("""

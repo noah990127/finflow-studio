@@ -37,6 +37,7 @@ class TeamMeetingTest extends TeamDatabaseTest {
     @Autowired TeamOrgService org;
     @Autowired FixedAccountService accounts;
     @Autowired TeamIntake intake;
+    @Autowired TeamAnalysis analysis;
     @Autowired TaskService tasks;
     @Autowired JdbcClient jdbc;
 
@@ -175,6 +176,71 @@ class TeamMeetingTest extends TeamDatabaseTest {
             assertThat(output.items().getFirst().dueAt()).isNull();
             assertThat(jdbc.sql("select count(*) from team_task where tenant_id=?").param(tenant).query(Long.class).single()).isZero();
         }
+    }
+
+    @Test void draftSeparatesDeliverablesAndAsksForAnEligibleColleagueRatherThanAssigningByRole() {
+        try (var ignored = ActorContext.bind("default")) {
+            var tenant = org.create(new CreateTenant("产品",key(),true)).id();
+            var unit = org.unit(tenant,new EditUnit(null,"研发","","DEPARTMENT",0,key(),true)).id();
+            var developer = addMember(tenant,unit,"张明");
+            var expert = addMember(tenant,unit,"张明");
+            var tester = addMember(tenant,unit,"王宁");
+            var outside = addMember(tenant,unit,"刘青");
+            for (var user:List.of(developer,expert,outside)) {
+                org.member(tenant,new EditMember(user,"张明","MEMBER",unit,
+                        user.equals(expert) ? "平台工程师" : "接口开发工程师",
+                        user.equals(expert) ? List.of("接口开发") : List.of(),"",true,List.of(),1,key(),true));
+            }
+            var project = org.project(tenant,new EditProject("","研发交付",unit,"default","上线","ACTIVE",
+                    List.of(developer,expert,tester),null,null,List.of(),0,0,key(),true)).id();
+            var text = "让项目中负责接口开发的同事下周三前完成接口联调，周五前提交测试报告，存在资源问题及时向我反馈";
+            var req = new Request(key(),unit,project,text,false,"Asia/Shanghai","","",List.of(),false,null);
+            var result = meetings.suggest(tenant,req);
+            assertThat(meetings.suggest(tenant,req)).isEqualTo(result);
+            assertThat(result.items()).hasSize(2).allSatisfy(item -> {
+                assertThat(item.owner()).isEmpty();
+                assertThat(item.duty()).isEqualTo("接口开发");
+                assertThat(item.dueAt()).isNotNull();
+            });
+            var first = result.items().getFirst();
+            var next = result.items().getLast();
+            assertThat(first.title()).contains("接口联调").doesNotContain("测试报告");
+            assertThat(next.title()).contains("测试报告","资源问题");
+            assertThat(next.segmentId()).isNotEqualTo(first.segmentId());
+            assertThat(next.dueAt()).isEqualTo(first.dueAt().plusSeconds(2*86400L));
+            assertThat(next.reason()).contains("沿用前一项的周次");
+            var matching = analysis.suggest(tenant,unit,project,"负责接口开发的同事");
+            assertThat(matching).extracting(TaskModels.Suggestion::username).containsExactlyInAnyOrder(developer,expert);
+            assertThat(matching).extracting(TaskModels.Suggestion::reason).anyMatch(reason -> reason.contains("岗位匹配"))
+                    .anyMatch(reason -> reason.contains("匹配技能"));
+            assertThat(analysis.suggest(tenant,unit,project,"负责财务核算的成员")).isEmpty();
+            assertThat(jdbc.sql("select count(*) from team_task where tenant_id=?").param(tenant).query(Long.class).single()).isZero();
+            try (var member = ActorContext.bind(tester)) {
+                assertThatThrownBy(() -> analysis.suggest(tenant,unit,project,text)).isInstanceOf(AccessDeniedException.class);
+            }
+        }
+    }
+
+    @Test void manualDeadlinesAreScopedToOneSentenceAndAmbiguousDatesStayOpen() {
+        var base = ZonedDateTime.parse("2026-12-14T22:00+08:00[Asia/Shanghai]");
+        var words = "请熟悉财务核算的成员下周三下午3点前完成对账，并在周五前提交明细";
+        var source = TeamMeetingTranscript.parse(words,false).segments();
+        var cards = intake.generate(source,false,false,Map.of(),base,"").draft().items();
+        assertThat(cards).extracting(TeamIntake.Suggestion::dueAt)
+                .containsExactly(Instant.parse("2026-12-23T07:00:00Z"),Instant.parse("2026-12-25T10:00:00Z"));
+        assertThat(cards).allMatch(item -> "财务核算".equals(item.duty()));
+        var meeting = intake.generate(source,true,false,Map.of(),base,"").draft().items();
+        assertThat(meeting).hasSize(1);
+        assertThat(meeting.getFirst().dueAt()).isNull();
+        assertThat(meeting.getFirst().duty()).isNull();
+        var reversed = TeamMeetingTranscript.parse(words.replace("周五","周一"),false).segments();
+        var conflict = intake.generate(reversed,false,false,Map.of(),base,"").draft().items();
+        assertThat(conflict).hasSize(2);
+        assertThat(conflict.getLast().dueAt()).isNull();
+        var ambiguous = TeamMeetingTranscript.parse("周三或周五前提交明细",false).segments();
+        var draft = intake.generate(ambiguous,false,false,Map.of(),base,"").draft().items();
+        assertThat(draft).hasSize(1);
+        assertThat(draft.getFirst().dueAt()).isNull();
     }
 
     @Test void validationRejectsFabricatedIdsDecisionsAndModelAuthority() {

@@ -73,6 +73,8 @@ create index if not exists team_wetask_reads_expiry on team_wetask_project_read(
 -- Only an authenticated WeTask receipt can advance a managed project's revision.
 alter table team_wetask_binding add column if not exists remote_version bigint;
 alter table team_wetask_binding add column if not exists removed boolean not null default false;
+-- Both detached and remotely deleted mappings are inactive (removed) for older consumers.
+alter table team_wetask_binding add column if not exists detached boolean not null default false;
 create table if not exists team_wetask_work (
     id varchar(36) primary key, tenant_id varchar(64) not null references team_tenant(id),
     actor varchar(64) not null, identity_hash varchar(64) not null, operation varchar(16) not null,

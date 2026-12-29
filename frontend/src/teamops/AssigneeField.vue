@@ -6,7 +6,7 @@ import { get } from './api'
 import { inScope, message, person } from './formSupport'
 
 const props = defineProps<{
-  tenant: string; directory: Directory; unitId: string; projectId: string; query: string; excluded?: string[]; disabled?: boolean
+  tenant: string; directory: Directory; unitId: string; projectId: string; query: string; duty?: string; excluded?: string[]; disabled?: boolean
 }>()
 const value = defineModel<string>({ required: true })
 const options = computed(() => inScope(props.directory, props.unitId, props.projectId)
@@ -35,16 +35,22 @@ watch(() => [props.tenant, props.unitId, props.projectId, value.value], (_, __, 
   invalidate(() => { current = false; window.clearTimeout(timer) })
 }, { immediate: true })
 const selected = computed(() => candidates.value.find(c => c.username === value.value))
-watch(() => [props.tenant, props.unitId, props.projectId, props.query], (_, __, invalidate) => {
+const searched = ref(false)
+watch(() => [props.tenant, props.unitId, props.projectId, props.query, props.duty], (_, __, invalidate) => {
   candidates.value = []
+  searched.value = false
   failure.value = ''
   let active = true
   const timer = window.setTimeout(async () => {
     try {
       const result = await get<Candidate[]>(props.tenant, '/suggest', {
-        unitId: props.unitId, projectId: props.projectId, q: props.query.trim().slice(0, 160),
+        unitId: props.unitId, projectId: props.projectId,
+        q: props.duty ? '负责' + props.duty + '的同事' : props.query.trim().slice(0, 160),
       })
-      if (active) candidates.value = result.filter(c => options.value.some(o => o.value === c.username))
+      if (active) {
+        candidates.value = result.filter(c => options.value.some(o => o.value === c.username))
+        searched.value = true
+      }
     } catch (error) {
       if (active) failure.value = message(error)
     }
@@ -64,6 +70,13 @@ watch(() => [props.tenant, props.unitId, props.projectId, props.query], (_, __, 
     <small v-else-if="capacityError" class="tf-meta">暂时无法核实忙闲，请先与负责人确认。</small>
     <small v-else-if="selected" class="tf-meta">{{ selected.reason }}</small>
     <small v-else-if="capacity" class="tf-meta">可见未结 {{ capacity.open }} 项</small>
+    <div v-else-if="!value && duty && searched" class="tf-field">
+      <small class="tf-meta">{{ duty }} · {{ candidates.length ? '请核对岗位或技能后选择，最多显示 3 人' : '当前范围没有匹配且可接单的人选，请核对分工' }}</small>
+      <button v-for="c in candidates" :key="c.username" type="button" class="tf-btn"
+        :disabled="disabled" @click="value = c.username">
+        <span>{{ person(directory, c.username) }}（{{ c.username }}）<br/><small class="tf-meta">{{ c.reason }}</small></span>
+      </button>
+    </div>
     <div v-else-if="!value && candidates.length" class="tf-row tf-meta">
       <Lightbulb :size="14" />建议
       <button v-for="c in candidates" :key="c.username" type="button" class="tf-link" :title="c.reason"

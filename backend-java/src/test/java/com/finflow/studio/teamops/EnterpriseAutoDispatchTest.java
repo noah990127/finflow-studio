@@ -108,6 +108,35 @@ class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
     private Job claim() { return delivery.claim(TENANT,WT); }
     private Receipt sent(Job job) { return new Receipt(job.id(),job.lease(),"SENT","WT-1"); }
 
+    @Test void localDetachArchivesOnlyTheProjectionAndCannotDispatchOrDelete() {
+        assertThat(workspace.board(TENANT).detachable()).containsExactly("managed");
+        var cmd=new WeTaskWorkspace.Detach("managed",1,"managed",id(),true);
+        assertThat(workspace.detach(TENANT,cmd)).containsEntry("state","DETACHED");
+        assertThat(workspace.detach(TENANT,cmd)).containsEntry("state","DETACHED");
+        assertThat(workspace.board(TENANT).detachable()).isEmpty();
+        assertThat(db.queryForObject("select version from team_project where tenant_id='auto' and id='managed' and status='ARCHIVED'",Integer.class)).isEqualTo(2);
+        assertThat(db.queryForObject("select project_key from team_wetask_binding where tenant_id='auto' and project_id='managed' and detached and removed",String.class)).isEqualTo("P1");
+        assertThat(db.queryForList("select 1 from team_wetask_work where tenant_id='auto'")).isEmpty();
+        assertThatThrownBy(this::create).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void detachRequiresAdminCurrentVersionNameAndConfirmation() {
+        var valid=new WeTaskWorkspace.Detach("managed",1,"managed",id(),true);
+        try (var ignored = ActorContext.bind("alice")) {
+            assertThat(workspace.board(TENANT).detachable()).isEmpty();
+            assertThatThrownBy(()->workspace.detach(TENANT,valid)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+        }
+        for(var denied:List.of(new WeTaskWorkspace.Detach("managed",1,"managed",id(),false),
+                new WeTaskWorkspace.Detach("fixed",1,"fixed",id(),true)))
+            assertThatThrownBy(()->workspace.detach(TENANT,denied)).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+        for(var invalid:List.of(new WeTaskWorkspace.Detach("managed",2,"managed",id(),true),
+                new WeTaskWorkspace.Detach("managed",1,"another",id(),true)))
+            assertThatThrownBy(()->workspace.detach(TENANT,invalid)).isInstanceOf(IllegalStateException.class);
+        create();
+        assertThatThrownBy(()->workspace.detach(TENANT,valid)).hasMessageContaining("处理项目下的任务");
+        assertThat(workspace.board(TENANT).sources()).containsEntry("managed","MANAGED");
+    }
+
     @Test void employeeSeesCreationAndExpiredLeaseWithoutPreviewOrDeliveryCredentials() {
         var task = create();
         try (var ignored = ActorContext.bind("alice")) {
@@ -159,6 +188,39 @@ class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
         assertThat(job.actorEmployeeId()).isEqualTo("E1");
         assertThat(((EnterpriseDispatch.Assignment)job.payload()).description()).contains(job.objectId());
         assertThat(json.writeValueAsString(job)).doesNotContain("联调","内部评估","私密周会","alice");
+        assertThat(claim()).isNull();
+    }
+
+    @Test void withdrawnOrReportedInstructionsLeaveTheWholeMeetingInReviewBeforeAnyDispatch() {
+        String instruction = "主持人：请alice跟进接口联调。";
+        String second = "主持人：请bob提交测试报告。";
+        record Example(String text, List<Integer> verified) {}
+        for (var sample : List.of(
+                new Example(instruction+"\r\n"+second+"\r\n\r\n主持人：暂时暂停，等我通知。",List.of(1,2,4)),
+                new Example(instruction+"\n主持人：撤销刚才的安排。",List.of(1,2)),
+                new Example(instruction+"\n主持人：这件事暂缓执行。",List.of(1,2)),
+                new Example(instruction+"\n暂 停\n等我通知。",List.of(1)),
+                new Example(instruction+"\n主持人：刚才说的alice先不用做了，改由bob负责。",List.of(1,2)),
+                new Example("主持人：王经理之前提过：\n\n"+instruction,List.of(1,3)),
+                new Example(instruction+"\n主持人：刚才只是转述王经理的要求。",List.of(1,2)),
+                new Example(instruction+"\n主持人：今天没重新安排。",List.of(1,2)))) {
+            var meeting = meetings.create(TENANT,new TeamMeetings.Request(id(),"","managed",sample.text(),false,"UTC",
+                    "项目周会","",List.of("alice","bob"),true,Instant.now().minusSeconds(60)),null);
+            assertThat(rules.routeSeries(TENANT,meeting,sample.text(),sample.verified(),"UTC",3,"提交结果",4,Instant.EPOCH))
+                    .as(sample.text()).isZero();
+            var draft = meetings.detail(TENANT,meeting.id);
+            assertThat(draft.status).isEqualTo("DRAFT");
+            assertThat(draft.linkedTasks).isEmpty();
+            assertThat(claim()).isNull();
+        }
+    }
+
+    @Test void unrelatedRecordingAndControlLabelsDoNotCancelAnExplicitInstruction() {
+        String text = "主持人：请alice跟进接口联调。\n主持人：暂停录音十分钟。\n主持人：页面有暂停和撤销按钮。";
+        var meeting = meetings.create(TENANT,new TeamMeetings.Request(id(),"","managed",text,false,"UTC",
+                "项目周会","",List.of("alice"),true,Instant.now().minusSeconds(60)),null);
+        assertThat(rules.routeSeries(TENANT,meeting,text,List.of(1,2,3),"UTC",3,"提交结果",4,Instant.EPOCH)).isOne();
+        assertThat(tasks.detail(TENANT,claim().objectId()).task().title).contains("接口联调");
         assertThat(claim()).isNull();
     }
 

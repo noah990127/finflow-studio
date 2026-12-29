@@ -44,6 +44,13 @@ public class EnterpriseAutoAssign {
     // Keep the meeting in review when the target of a withdrawal cannot be determined safely.
     private static final Pattern CORRECTION = Pattern.compile(
             "撤回|收回刚|收回这|先暂停|这件事暂停|这个任务暂停|这项暂停|暂不执行|暂不安排|作废|作罢|算了|取消|刚才.{0,15}(?:错|变更)|先不做|先放一放|换人|换成|改由|改请|改让|改为|改成|另行安排|不要再|不用(?:了|再|跟进|做)|先别|别跟进|不[再用]负责|不跟进|不做了|说错了");
+    // A separate line can qualify a complete instruction, even when the transcript omits
+    // the speaker. Check before creating any task. Do not treat e.g. “暂停录音” as a retraction.
+    private static final Pattern HOLD = Pattern.compile(
+            "(?:暂停|暂缓|搁置|中止|撤销|撤消)(?:一下|了|吧)?(?=$|[，。！？；、,.!?;]|等|待|执行|跟进|落实|处理|推进|实施"
+            + "|刚才|刚刚|之前|前面|这|那|该|上述|本次|原|全部|所有|任务|安排|指令|交办|派单)"
+            + "|(?:没(?:有)?|不|未)(?:重新|再次|另行)(?:安排|交办|下达|布置|指派|派单)"
+            + "|(?:刚才|刚刚|前面|上面|以上|只是|仅是).{0,16}(?:转述|复述|引用|原话|举例)", Pattern.MULTILINE);
     private static final Pattern AMBIGUOUS_TIME = Pattern.compile(
             "(?:本|这|下|上)周|周[一二三四五六日天末内]|礼拜|星期|月|季度|年底|今[天日早晚上]|明[天日早晚]|昨天|后天|日内|天内|下班|[半一两二三四五六七八九十0-9][点时天日周]|上午|下午|中午|晚上|截止|期限|[0-9]{1,2}[-/:：][0-9]");
     // A second action may be directed at a name outside this team or at an ambiguous nickname.
@@ -53,7 +60,7 @@ public class EnterpriseAutoAssign {
     private static final Set<String> PRIORITIES = Set.of("P2","P3");
     // A trusted voice still may be reading another person's words, including from a previous line.
     private static final Pattern RELAY = Pattern.compile(
-            "转述|转达|转告|传达|复述|引用|引述|原话|听闻|照读|转发|举例|比如|例如|说[过了道：:]|[「」『』“”‘’\"']|要求[：:]");
+            "转述|转达|转告|传达|复述|引用|引述|原话|听闻|照读|转发|举例|比如|例如|说[过了道：:]|[「」『』“”‘’\"']|提过|(?:提到|要求|交代|指示|嘱咐|表示)(?:如下)?[：:]");
     private static final Pattern REPORTED = Pattern.compile("说|提到|要求|交代|提议|让我|要我|嘱咐|传话|通知如下|指示|希望|提醒");
     private final TeamDirectory directory;
     private final TeamEvents events;
@@ -188,6 +195,7 @@ public class EnterpriseAutoAssign {
         }
         if (!speakers.isEmpty() && (!Collections.disjoint(hostLines,speakers.keySet()) || CORRECTION.matcher(text).find()))
             return 0;
+        if (HOLD.matcher(text.replaceAll("\\h", "")).find()) return 0;
         var delegated = speakers.isEmpty() || RELAY.matcher(text).find()
                 ? Map.<String,Integer>of() : grants.active(tenant,meeting);
         // Splitting a line or dropping an apparent speaker prefix can change the meaning of a sentence.

@@ -1,13 +1,16 @@
 import csv
 import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
 import duckdb
 from docx import Document
+from docx.text.paragraph import Paragraph
 from openpyxl import load_workbook
 from pypdf import PdfReader
 from pptx import Presentation
@@ -103,14 +106,34 @@ def _parse_pdf(path: Path) -> Tuple[List[LocatedText], List[str]]:
 def _parse_docx(path: Path) -> Tuple[List[LocatedText], List[str]]:
     document = Document(str(path))
     result: List[LocatedText] = []
-    for index, paragraph in enumerate(document.paragraphs):
-        if paragraph.text.strip():
-            result.append(LocatedText(paragraph.text, {"type": "word", "paragraph": index + 1}))
-    for table_index, table in enumerate(document.tables):
-        rows = ["\t".join(cell.text for cell in row.cells) for row in table.rows]
-        if rows:
-            result.append(LocatedText("\n".join(rows), {"type": "word_table", "table": table_index + 1}))
+    paragraph = table = 0
+    merged = False
+    for block in document.iter_inner_content():
+        if isinstance(block, Paragraph):
+            paragraph += 1
+            if block.text.strip():
+                result.append(LocatedText(block.text, {"type": "word", "paragraph": paragraph}))
+            continue
+        table += 1
+        rows = []
+        seen = set()
+        for row in block.rows:
+            values = [""] * row.grid_cols_before
+            # python-docx repeats a merged cell once for every grid position it spans.
+            for cell in row.cells:
+                if cell._tc in seen:
+                    values.append("")
+                    merged = True
+                else:
+                    seen.add(cell._tc)
+                    values.append(cell.text)
+            rows.append(values + [""] * row.grid_cols_after)
+        result.extend(_table_text(rows, {"type": "word_table", "table": table}))
     warnings = []
+    if merged:
+        warnings.append("Word 合并单元格仅在左上角保留内容，其他位置留空，请核对原表")
+    if document.element.body.xpath(".//w:tbl//w:tbl"):
+        warnings.append("Word 表格内嵌的子表未解析，请补充子表内容")
     if document.element.body.xpath(".//w:drawing | .//w:pict | .//w:object | .//w:txbxContent"):
         warnings.append("Word 仅提取正文段落及表格，嵌入图形或文本框未经核对，请补充可引用文本")
     if not any(row.text.strip() for row in result):
@@ -160,21 +183,95 @@ def _parse_pptx(path: Path) -> Tuple[List[LocatedText], List[str]]:
     return result, warnings
 
 
+def _wide_row(label: str, cells: List[str], limit: int) -> Iterable[str]:
+    """Pack complete cells where possible. For an oversized cell, record the
+    starting character of each piece before JSON escaping, without overlap."""
+    parts = []
+    size = len(label)
+    for col, cell in enumerate(cells, 1):
+        if not cell:
+            continue  # Explicit column numbers retain sparse positions.
+        field = f" 第{col}列 " + json.dumps(cell, ensure_ascii=False)
+        if parts and size + len(field) > limit:
+            yield label + "".join(parts)
+            parts, size = [], len(label)
+        if size + len(field) <= limit:
+            parts.append(field)
+            size += len(field)
+            continue
+        start = 0
+        while start < len(cell):
+            prefix = f"{label} 第{col}列 第{start+1}字起 "
+            length = min(len(cell) - start, limit - len(prefix) - 2)
+            while length > 0:
+                part = prefix + json.dumps(cell[start:start+length], ensure_ascii=False)
+                if len(part) <= limit:
+                    break
+                length //= 2
+            else:
+                raise ValueError("资料分段长度不足，请调大 knowledge_chunk_chars")
+            yield part
+            start += length
+    if parts:
+        yield label + "".join(parts)
+
+
+def _table_text(rows: Iterable[Iterable[object]], location: Dict[str, object]) -> List[LocatedText]:
+    """Keep logical rows intact. A second chunk must not double-count an overlap
+    or lose the positions of empty cells, embedded tabs and line breaks."""
+    limit = settings.knowledge_chunk_chars
+    result: List[LocatedText] = []
+    lines: List[str] = []
+    first = last = size = 0
+    context = ""
+
+    def flush() -> None:
+        if lines:
+            result.append(LocatedText("\n".join(lines), {**location, "rows": f"{first}:{last}"}))
+            lines.clear()
+
+    for number, row in enumerate(rows, 1):
+        cells = ["" if value is None else str(value) for value in row]
+        if not any(value.strip() for value in cells):
+            continue
+        label = f"第{number}行"
+        line = label + " " + json.dumps(cells, ensure_ascii=False, separators=(",", ":"))
+        if not context:
+            # A title or a note can precede the actual header. Do not guess its meaning.
+            context = "表头候选（仅供定位） " + line
+            if len(context) > limit // 3:
+                context = "首个非空行见" + label
+        if lines and size + 1 + len(line) > limit:
+            flush()
+        if len(line) > limit:
+            for part in _wide_row(label, cells, limit):
+                result.append(LocatedText(part, {**location, "rows": f"{number}:{number}"}))
+            continue
+        if not lines:
+            first, size = number, 0
+            if result and len(context) + 1 + len(line) <= limit:
+                lines.append(context)
+                size = len(context)
+        size += len(line) + (1 if lines else 0)
+        lines.append(line)
+        last = number
+    flush()
+    return result
+
+
 def _parse_xlsx(path: Path) -> Tuple[List[LocatedText], List[str]]:
     workbook = load_workbook(str(path), read_only=True, data_only=False, keep_links=False)
     result: List[LocatedText] = []
     warnings: List[str] = []
     max_rows = 10_000
-    for sheet in workbook.worksheets:
-        rows: List[str] = []
-        for row_index, row in enumerate(sheet.iter_rows(values_only=True), start=1):
-            if row_index > max_rows:
+    try:
+        for sheet in workbook.worksheets:
+            rows = sheet.iter_rows(values_only=True)
+            result.extend(_table_text(islice(rows, max_rows), {"type": "excel", "sheet": sheet.title}))
+            if next(rows, None) is not None:
                 warnings.append("工作表 %s 超过 %d 行，作为知识资料仅解析前 %d 行" % (sheet.title, max_rows, max_rows))
-                break
-            rows.append("\t".join("" if value is None else str(value) for value in row))
-        if rows:
-            result.append(LocatedText("\n".join(rows), {"type": "excel", "sheet": sheet.title, "rows": "1:%d" % len(rows)}))
-    workbook.close()
+    finally:
+        workbook.close()
     return result, warnings
 
 
@@ -201,16 +298,16 @@ def _parse_parquet(path: Path) -> Tuple[List[LocatedText], List[str]]:
 
 def _parse_delimited(path: Path, tsv: bool) -> Tuple[List[LocatedText], List[str]]:
     delimiter = "\t" if tsv else ","
-    rows: List[str] = []
     warnings: List[str] = []
-    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
-        reader = csv.reader(stream, delimiter=delimiter)
-        for index, row in enumerate(reader, start=1):
-            if index > 10_000:
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, delimiter=delimiter, strict=True)
+        try:
+            result = _table_text(islice(reader, 10_000), {"type": "table"})
+            if next(reader, None) is not None:
                 warnings.append("表格超过 10000 行，作为知识资料仅解析前 10000 行")
-                break
-            rows.append("\t".join(row))
-    return [LocatedText("\n".join(rows), {"type": "table", "rows": "1:%d" % len(rows)})], warnings
+        except (UnicodeDecodeError, csv.Error) as exc:
+            raise ValueError("无法读取表格，请核对 UTF-8 编码、引号和分隔符") from exc
+    return result, warnings
 
 
 def _screenshot(path: Path) -> Tuple[List[LocatedText], List[str]]:
@@ -279,7 +376,10 @@ def _transcribe_media(path: Path) -> List[LocatedText]:
 def _chunk_located_text(items: Iterable[LocatedText]) -> List[ParsedChunk]:
     result: List[ParsedChunk] = []
     for item in items:
-        normalized = re.sub(r"[ \t]+", " ", item.text).strip()
+        if item.location["type"] in {"word_table", "table", "excel"}:
+            normalized = item.text
+        else:
+            normalized = re.sub(r"[ \t]+", " ", item.text).strip()
         if not normalized:
             continue
         start = 0

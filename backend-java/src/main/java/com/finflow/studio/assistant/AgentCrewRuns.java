@@ -278,6 +278,10 @@ public class AgentCrewRuns {
                 }
                 if (run.work()!=null && run.work().browser()!=null)
                     message="本次本机委派未完成。请核对原网站、本机助手和授权，结果不明时不要重复提交。";
+                if (e instanceof WorkerClient.InferenceTimeout && run.work()!=null
+                        && run.work().browser()==null && run.work().target()==null && run.work().wetaskVersion()==null
+                        && run.work().automationId()==null)
+                    message=e.getMessage()+"已完成的步骤会保留，模型恢复后可从断点重试。";
                 if (e instanceof WorkerClient.OutputLimit || e instanceof CrewArtifacts.MaterialLimit || e instanceof DailyEvidence.Invalid || e instanceof com.finflow.studio.teamops.CrewDesktop.StepFailure
                         || e instanceof com.finflow.studio.teamops.CrewDesktop.GoalFailure)
                     message=e.getMessage();

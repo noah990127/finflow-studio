@@ -1,5 +1,5 @@
 export type Connectors = { chat?: boolean; outlook: boolean; welink: boolean; wetask: boolean }
-export type WeTaskSources = { enabled: boolean; sources: Record<string, 'LEGACY' | 'MANAGED' | 'REMOVED'> }
+export type WeTaskSources = { enabled: boolean; sources: Record<string, 'LEGACY' | 'MANAGED' | 'REMOVED' | 'DETACHED'> }
 
 export function automaticWeTask(board: WeTaskSources, project: string) {
   return !!project && board.enabled && ['MANAGED', 'LEGACY'].includes(board.sources[project])

@@ -108,6 +108,18 @@ public class WorkerClient {
         public OutputLimit() { super("模型输出达到上限，未保存不完整结果。请缩小本次范围或调整模型输出额度。"); }
     }
 
+    /** Only locally defined descriptions can reach a task owner. Never include raw provider messages. */
+    public static final class InferenceTimeout extends IllegalStateException {
+        public InferenceTimeout(String kind) {
+            super(switch (kind) {
+                case "first_token" -> "等待模型首次输出超时";
+                case "idle" -> "模型生成中断，等待后续输出超时";
+                case "total" -> "本步模型推理超过总时限";
+                default -> "模型连接或执行超时";
+            }+"，未保存本步成果。");
+        }
+    }
+
     public Map<String, Object> fixedWorkModelStreaming(Object request, Consumer<Map<String, Object>> progress) {
         var result = new AtomicReference<Map<String, Object>>();
         client.post().uri("/v1/fixed-work/model-execute-stream")
@@ -121,14 +133,16 @@ public class WorkerClient {
                         case "progress", "model_start", "usage" -> progress.accept(event);
                         case "complete" -> result.set(event);
                         case "error" -> {
-                            if ("output_limit".equals(event.get("category"))) throw new OutputLimit();
+                            String category=String.valueOf(event.get("category"));
+                            if ("output_limit".equals(category)) throw new OutputLimit();
+                            if (List.of("first_token","idle","total").contains(category)) throw new InferenceTimeout(category);
                             throw new IllegalStateException(String.valueOf(event.getOrDefault("message", "固定模型执行失败")));
                         }
                         default -> { /* heartbeat is transport only */ }
                     }
                 })
                 .then().timeout(Duration.ofSeconds(fixedModelTransportSeconds))
-                .onErrorMap(java.util.concurrent.TimeoutException.class, e -> new IllegalStateException("固定模型服务连接或执行超时，未保存本步成果；可继续执行", e))
+                .onErrorMap(java.util.concurrent.TimeoutException.class, e -> new InferenceTimeout("transport"))
                 .block();
         if (result.get() == null || !(result.get().get("content") instanceof String text) || text.isBlank())
             throw new IllegalStateException("固定模型服务未返回完整成果；可继续执行");

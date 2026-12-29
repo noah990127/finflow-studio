@@ -94,6 +94,12 @@ class WorkerClientTest {
             reply.set("{\"type\":\"error\",\"message\":\"模型生成超时：未保存成果\"}\n");
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.fixedWorkModelStreaming(java.util.Map.of(),events::add))
                     .hasMessageContaining("模型生成超时");
+            for (var entry : java.util.Map.of("first_token","首次输出超时","total","总时限","idle","后续输出超时").entrySet()) {
+                reply.set("{\"type\":\"error\",\"category\":\""+entry.getKey()+"\",\"message\":\"private-provider-text\"}\n");
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.fixedWorkModelStreaming(java.util.Map.of(),events::add))
+                        .isInstanceOf(WorkerClient.InferenceTimeout.class)
+                        .hasMessageContaining(entry.getValue()).hasMessageNotContaining("private-provider-text");
+            }
         } finally { server.stop(0); }
     }
 }

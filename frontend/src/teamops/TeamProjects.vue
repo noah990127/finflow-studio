@@ -100,7 +100,7 @@ const suggestedLead = computed(() => {
 const compact = ref(false)
 const connectAfterCreate = ref(false)
 const created = ref('')
-const { board, busy, issue, notice, reload, stage, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
+const { board, busy, issue, notice, reload, stage, detach, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
   = useWeTaskWorkspace(() => props.directory.tenant.id, id => {
     if (connectAfterCreate.value) created.value = id
     emit('changed')
@@ -114,6 +114,16 @@ function bringIn(project?: Project) {
   open(project)
   compact.value = true
   void lookup()
+}
+async function disconnect(project:Project) {
+  const tenant=props.directory.tenant.id
+  const actor=props.account
+  try {
+    await ElMessageBox.prompt('只归档工作台中的项目，保留历史记录。WeTask 项目及工单不变。需先完成任务、暂停会议自动化。以后只可重新接入原项目。请输入完整项目名「'+project.name+'」。',
+      '仅解除工作台关联', {confirmButtonText:'确认解除关联',cancelButtonText:'取消',type:'warning',
+        inputValidator:text=>text===project.name || '名称不一致'})
+  } catch { return }
+  if (tenant===props.directory.tenant.id && actor===props.account) await detach(project)
 }
 async function remoteAction(project: Project, operation: 'REFRESH' | 'DELETE') {
   const tenant = props.directory.tenant.id
@@ -339,6 +349,7 @@ function saved() {
                 <p v-if="p.plan.riskNotes" class="risk">风险与应对 · {{ p.plan.riskNotes }}</p>
               </template>
               <p>成员 {{ p.memberIds.map(names.person).join('、') }}</p>
+              <button v-if="board?.detachable?.includes(p.id)" class="team-link" :disabled="busy" @click="disconnect(p)">仅解除工作台关联</button>
               <div v-for="(m,i) in milestones" :key="i" class="milestone">
                 <component :is="m.completed ? CheckCircle2 : Circle" :size="15" :class="{ done: m.completed }" />
                 <span>{{ m.name }}{{ m.completed ? ' · 已完成' : '' }}</span>
@@ -348,6 +359,10 @@ function saved() {
             <div class="actions">
               <button class="team-link" @click="emit('drill', { projectId: p.id })">查看任务</button>
               <span v-if="board?.sources[p.id] === 'REMOVED'" class="ux-caption">WeTask 已删除 · 历史记录</span>
+              <template v-else-if="board?.sources[p.id] === 'DETACHED'">
+                <span class="ux-caption">已解除关联 · 仅保留工作台历史</span>
+                <button v-if="directory.tenant.role === 'ADMIN'" class="team-link" :disabled="busy" @click="bringIn(p)">重新接入原项目</button>
+              </template>
               <template v-else-if="managedProjects.has(p.id) && board">
                 <button v-if="!['ARCHIVED','COMPLETED'].includes(p.status)" class="team-link" @click="emit('create', { projectId:p.id, unitId:p.unitId })">安排任务</button>
                 <button class="team-link connection-link" :title="'项目连接 · ' + p.name" @click="connectionId = p.id"><Link2 :size="15"/>项目连接</button>

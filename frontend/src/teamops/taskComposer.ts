@@ -2,6 +2,12 @@ import { toInstant, toLocal } from './formSupport.ts'
 import type { Suggestion } from './meetingApi'
 import type { Task, TaskInput } from './types'
 
+// Resolve a project before looking up its staff. A manager's default department
+// or the first of several projects is not a substitute for this selection.
+export function needsDutyProject(text: string) {
+  return /项目(?:[中里内上])?的?(?:负责|从事|擅长|熟悉|主管|承担)[^，,。；;\n]{2,32}的(?:同事|成员|同学|伙伴|人员|工程师)/.test(text)
+}
+
 export function taskForm(actor: string, item?: Suggestion | Task) {
   const draft = item && 'version' in item ? item : undefined
   // Plain-language extraction often echoes the exact title + acceptance sentence.
@@ -19,12 +25,14 @@ export function taskForm(actor: string, item?: Suggestion | Task) {
     due: toLocal(item?.dueAt), collaborators: [...(draft?.collaborators || [])],
     dependencyIds: [...(draft?.dependencyIds || [])],
     reason: item && 'reason' in item ? item.reason : '',
+    duty: item && 'duty' in item ? item.duty || '' : '',
   }
 }
 
 export function dispatchMissing(form: ReturnType<typeof taskForm>) {
   const fields = []
   if (!form.title.trim()) fields.push('任务名称')
+  if (form.duty && !form.owner) fields.push('负责人')
   if (!form.due) fields.push('截止时间')
   if (!form.criteria.trim()) fields.push('验收标准')
   return fields

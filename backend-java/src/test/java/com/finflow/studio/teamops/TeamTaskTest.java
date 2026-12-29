@@ -84,6 +84,51 @@ class TeamTaskTest extends TeamDatabaseTest {
 
     Page list(String filter) { return tasks.list(tenant,"","","",filter,"",false,1,10); }
 
+    @Test void agentTurnsPagesWithoutChangingScopeOrSkippingDecisions(@Autowired TeamAgent agent,
+            @Autowired TeamDecisions decisions) {
+        for (int n=1;n<=9;n++) {
+            var task=tasks.create(tenant,input(true,key())).task();
+            if (n<=7) try (var ignored=ActorContext.bind(staff)) {
+                decisions.create(tenant,new TeamDecisions.Create(task.id,manager,"确认上线批次 "+n,
+                        List.of(new TeamDecisions.Option("分批","优先验证"),new TeamDecisions.Option("同步","统一部署")),
+                        "建议分批",due.minusSeconds(3600),key(),true));
+            }
+        }
+        try (var ignored=ActorContext.bind(manager)) {
+            var turn=agent.new Turn(tenant,new TeamAgent.Request("核对本项目",List.of(),project,"","",false,true));
+            var run="team-"+key();
+            var token=key();
+            turn.register(run,token);
+            var first=Map.<String,Object>of("tool","task.search","arguments",Map.of());
+            assertThat(agent.call(run,token,first).get("output").toString()).contains("共 9 项","本页 8 项","还有下一页");
+            assertThatThrownBy(()->agent.call(run,token,Map.of("tool","task.search","arguments",Map.of("page",1))))
+                    .isInstanceOf(AccessDeniedException.class);
+            var second=Map.<String,Object>of("tool","task.search","arguments",Map.of("page",2));
+            assertThat(agent.call(run,token,second).get("output").toString()).contains("第 2 页","本页 1 项","任务9","已到末页");
+            assertThat(agent.call(run,token,Map.of("tool","task.get","arguments",Map.of("input","9"))).get("output").toString())
+                    .contains("数据一致");
+            turn.read(turn.decode(Map.of("tool","task.search_by_keyword","arguments",Map.of("input","报表","page",2))));
+            assertThat(turn.evidence().getFirst().sources()).hasSize(1);
+            for (int page=1;page<=2;page++)
+                turn.read(turn.decode(Map.of("tool","decision.search","arguments",Map.of("page",page))));
+            assertThat(turn.evidence().get(1).summary()).contains("共 7 项","本页 6 项","还有下一页");
+            assertThat(turn.evidence().getLast().summary()).contains("本页 1 项","已到末页");
+            assertThat(turn.evidence().stream().skip(1).flatMap(e->e.sources().stream()).map(TeamAgent.Source::id).distinct().count())
+                    .isEqualTo(7);
+            for (var invalid:List.of(0,-1,1.5,1_000_001,true,"2"))
+                assertThatThrownBy(()->turn.decode(Map.of("tool","task.search","arguments",Map.of("page",invalid))))
+                        .isInstanceOf(AccessDeniedException.class);
+            for (var tool:List.of("task.get","task.search_by_keyword","decision.search"))
+                assertThatThrownBy(()->turn.decode(Map.of("tool",tool,"arguments",Map.of("page",2,"owner",other))))
+                        .isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->turn.decode(Map.of("tool","task.get","arguments",Map.of("page",2,"input","1"))))
+                    .isInstanceOf(AccessDeniedException.class);
+            db.update("update team_member set version=version+1 where tenant_id=? and username=?",tenant,manager);
+            assertThatThrownBy(()->agent.call(run,token,Map.of("tool","task.search","arguments",Map.of("page",3))))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
     @Test void agentPlansOnlyRealActionsAndRevalidatesPriorReferences(@Autowired TeamAgent agent) {
         var task=tasks.create(tenant,input(true,key())).task();
         var ask=new TeamAgent.Request("查一下我负责的任务",List.of(),project,"","",true,true);

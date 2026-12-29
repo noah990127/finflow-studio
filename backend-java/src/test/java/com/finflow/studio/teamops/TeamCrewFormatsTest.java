@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.assistant.CrewArtifacts;
+import com.finflow.studio.assistant.CrewPlan;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.deliverable.DeliverableModels.CreateRequest;
 import com.finflow.studio.deliverable.DeliverableModels.SectionRequest;
@@ -10,6 +11,7 @@ import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,6 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -136,6 +139,29 @@ class TeamCrewFormatsTest extends TeamDatabaseTest {
             assertThatThrownBy(()->generate(p,"xlsx","|事项|金额|\n|---|---|\n|验收|22|无对应列|"))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThat(outputs.list(p)).isEmpty();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named="FINFLOW_CREW_TEST_WORKER_PORT", matches="[1-9][0-9]{3,4}")
+    void aProgressReportAndItsTwoCompanionsOpenInTheirNativeFormats() throws Exception {
+        try (var ignored=ActorContext.bind("default")) {
+            String p=projects.create("周会材料","").id();
+            var formats=CrewPlan.formatsForWork("","交付领导汇报 PPT、Excel 任务明细、需要领导决策的问题清单");
+            var content=Map.of("pptx","## 本周进展\n- 接口联调已完成\n- 测试窗口待协调\n## 主要风险\n- 延期会影响下周上线",
+                    "xlsx","## 任务明细\n| 编号 | 进度 | 状态 |\n|---|---|---|\n| WT-27 | 80% | 联调完成 |",
+                    "docx","## 待决策事项\n是否增设测试窗口？依据为工单 WT-27。建议增加一个晚间时段。");
+            var files=formats.stream().map(type->generate(p,type,content.get(type))).toList();
+            assertThat(files).extracting(CrewArtifacts.Output::format).containsExactly("pptx","xlsx","docx");
+            try (var slides=new XMLSlideShow(new ByteArrayInputStream(bytes(files.get(0))));
+                 var book=new XSSFWorkbook(new ByteArrayInputStream(bytes(files.get(1))));
+                 var doc=new XWPFDocument(new ByteArrayInputStream(bytes(files.get(2))))) {
+                assertThat(slides.getSlides()).hasSizeGreaterThanOrEqualTo(3);
+                var detail=book.getSheetAt(0).getRow(2);
+                assertThat(detail.getCell(0).getStringCellValue()).isEqualTo("WT-27");
+                assertThat(detail.getCell(1).getNumericCellValue()).isEqualTo(.8);
+                assertThat(doc.getParagraphs()).anySatisfy(row->assertThat(row.getText()).contains("增设测试窗口","WT-27"));
+            }
         }
     }
 

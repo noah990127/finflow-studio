@@ -46,6 +46,22 @@ class CrewMaterialsTest {
         assertThatThrownBy(()->DailyEvidence.fit(original,480,(s,n)->s)).isInstanceOf(DailyEvidence.Invalid.class);
     }
 
+    @Test void preserveCoverageWhenLongSourceHitsModelLimit() {
+        var attempts=new java.util.ArrayList<Integer>();
+        var text="以下为已解析的文本片段，相邻片段可能有重叠。\n解析提示　工作表仅读取前 100 行\n\n"+"甲".repeat(1400);
+        var digest=DailyEvidence.fit(text,480,(input,size)->{
+            attempts.add(size);
+            if(attempts.size()==1) throw new com.finflow.studio.worker.WorkerClient.OutputLimit();
+            return "模型未提及任何解析提示";
+        });
+        assertThat(digest).contains("工作表仅读取前 100 行","模型未提及").hasSizeLessThanOrEqualTo(480);
+        assertThat(attempts).hasSize(2);
+        assertThat(attempts.getLast()).isLessThan(attempts.getFirst());
+        assertThatThrownBy(()->DailyEvidence.fit(text,480,(input,size)->{
+            throw new com.finflow.studio.worker.WorkerClient.OutputLimit();
+        })).isInstanceOf(com.finflow.studio.worker.WorkerClient.OutputLimit.class);
+    }
+
     @Test void explicitVersionedRequestOrLegacySingleFileNeverBoth() {
         var json=new JsonMapper();
         assertThat(json.writeValueAsString(new CrewJobs.Request(a,null))).doesNotContain("sources","report");

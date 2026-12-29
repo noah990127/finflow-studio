@@ -5,7 +5,7 @@ import { ArrowLeft, ClipboardPenLine, Send, Sparkles } from 'lucide-vue-next'
 import { get, requestId, write } from './api'
 import { memberOptions } from './directory'
 import { defaultScope, inScope, message, person, reviewersInScope, timeZone } from './formSupport'
-import { deadlineOptions, dispatchMissing, draftCommand, planningFields, showSource, taskForm } from './taskComposer'
+import { deadlineOptions, dispatchMissing, draftCommand, needsDutyProject, planningFields, showSource, taskForm } from './taskComposer'
 import { dateTime } from './labels'
 import { meetingApi, type MeetingLink, type Suggestion } from './meetingApi'
 import { methodSource, type PlaybookTask } from './playbooks'
@@ -27,7 +27,7 @@ onBeforeUnmount(() => { mounted = false })
 const fixed = props.draft || props.parent
 const defaults = defaultScope(props.directory, props.actor, props.unitId, props.projectId)
 const unitId = ref(fixed?.unitId ?? defaults.unitId)
-const projectId = ref(fixed?.projectId ?? defaults.projectId)
+const projectId = ref(fixed?.projectId ?? (!props.projectId && needsDutyProject(props.seed || '') ? '' : defaults.projectId))
 const automatic = useAutomaticWeTask(props.tenant, () => projectId.value)
 const text = ref(props.seed || '')
 const allowModel = ref(!props.playbook)
@@ -125,6 +125,10 @@ async function analyze() {
     return
   }
   if (!text.value.trim()) return
+  if (!projectId.value && needsDutyProject(text.value)) {
+    error.value = '请先选择关联项目，再按项目成员的岗位和技能核对分工。'
+    return
+  }
   busy.value = true
   error.value = ''
   try {
@@ -220,7 +224,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
         :fixed="!!fixed || !!meeting || !!groupProject || !!playbook" :disabled="busy || cards.length > 1" />
       <template v-if="!form">
         <label class="tf-field">
-          <span>一句话安排任务，多项请分行</span>
+          <span>一句话安排任务，也可分行填写多项</span>
           <textarea v-model="text" rows="4" maxlength="10000" :disabled="busy" autofocus
             placeholder="例如，请夏林明天下午3点前交付报表，验收标准：数据已复核。"
             @keydown.ctrl.enter.prevent="analyze" @keydown.meta.enter.prevent="analyze" />
@@ -243,15 +247,20 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
           <small v-if="form.reason" class="tf-meta">{{ form.reason }}</small>
         </div>
         <p v-if="warning" class="tf-alert">{{ warning }}</p>
-        <div v-if="cards.length > 1" class="tf-row">
-          <span class="tf-meta">待核对 {{ cards.length }} 项</span>
-          <button v-for="(card, i) in cards" :key="i" class="tf-btn" :class="{primary: current === i}"
-            :title="card.title" :disabled="busy" @click="current = i; error = ''">{{ i + 1 }}</button>
+        <div v-if="cards.length > 1" class="tf-stack">
+          <span class="tf-meta">待核对 {{ cards.length }} 项 · 逐项确认，仅派发当前任务</span>
+          <div class="tf-row">
+            <button v-for="(card, i) in cards" :key="i" class="tf-btn" :class="{primary: current === i}"
+              :title="card.title" :aria-label="'第 ' + (i + 1) + ' 项 ' + card.title + ' ' + (card.due.replace('T', ' ') || '期限待确认')" :aria-pressed="current === i"
+              :disabled="busy" @click="current = i; error = ''">
+              <span>{{ i + 1 }}<template v-if="cards.length <= 4"> · {{ card.due.replace('T', ' ') || '期限待确认' }}<br/>{{ card.title.length > 36 ? card.title.slice(0, 35) + '…' : card.title }}</template></span>
+            </button>
+          </div>
         </div>
         <label class="tf-field"><span>任务名称</span><textarea v-model="form.title" class="title-text" rows="2" maxlength="240" placeholder="需要完成什么？" /></label>
         <div class="tf-grid">
           <AssigneeField v-model="form.owner" :tenant="tenant" :directory="directory" :unit-id="unitId" :project-id="projectId"
-            :query="form.title" :disabled="busy" />
+            :query="form.title" :duty="form.duty" :disabled="busy" />
           <div class="tf-field"><span>验收人</span>
             <el-select-v2 v-model="form.reviewer" filterable :options="reviewers" aria-label="验收人" no-match-text="未找到成员" />
             <small v-if="form.reviewer === form.owner" class="tf-error">请指定其他成员验收</small>
@@ -262,6 +271,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
             <label class="tf-field"><span>截止时间</span>
               <input v-model="form.due" type="datetime-local" :title="timeZone" />
             </label>
+            <small v-if="form.reason" class="tf-meta">{{ timeZone }}</small>
             <div v-if="deadlines.length" class="tf-row">
               <button v-for="option in deadlines" :key="option.value" type="button" class="tf-link"
                 @click="form.due = option.value">{{ option.label }}</button>
@@ -328,7 +338,7 @@ onMounted(() => { if (!props.playbook && props.seed?.trim() && !form.value) void
             <span v-else />
             <div class="tf-buttons">
               <button v-if="!draft || draft.actions.includes('SAVE_DRAFT')" class="tf-btn" :disabled="busy" @click="save(false)">保存草稿</button>
-              <button class="tf-btn primary" :disabled="busy" @click="save(true)"><Send :size="15" />{{ form.owner ? '核对并派发' : '创建待分派任务' }}</button>
+              <button class="tf-btn primary" :disabled="busy || (!!form.duty && !form.owner)" @click="save(true)"><Send :size="15" />{{ form.owner || form.duty ? '核对并派发' : '创建待分派任务' }}</button>
             </div>
           </template>
         </div>

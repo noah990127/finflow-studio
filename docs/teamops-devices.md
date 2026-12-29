@@ -105,6 +105,8 @@ docker compose -f docker-compose.internal.yml -f docker-compose.devices.yml up -
 
 同步更新前后端、代理、`team-devices.sql` 及个人桌面助手。原绑定默认关闭。自动纪要不需要签名密钥。自动派单需公司受信服务核验发言，并设置 `FINFLOW_TEAMOPS_SERIES_PUBLIC_KEY`。详见[内网实施和签名协议](teamops-welink-cli-intranet.md#周期会议会后自动处理)。配置错误或撤掉公钥时，新派单停止，原有纪要授权仍可工作。
 
+派单前会核对整场转写。主持人先交办、稍后又说“暂时暂停，等我通知”“撤销刚才的安排”或“刚才只是转述”时，即使没有再次点名，整场也保留为私人草稿，等待主持人核对。此时不会自动生成团队任务或排队创建 WeTask 工单。请打开纪要，对照原话和已有任务，确认最终分工。单独提到“暂停录音”不会中止其他明确交办。这些规则不能识别所有口语表达，上线前应使用实际转写验证。
+
 ## 公司 CLI 接入
 
 桌面助手自带 TXT 和 JSON 导出目录读取模式。公司提供本机 CLI 时，IT 按[连接器协议](../local-agent/CONNECTOR.md)在**每位员工的电脑**安装受管适配器并提供个人配置。可预置到用户配置目录中的 `Databuddy/local-agent/welink-cli.json`。首次启动显示账号、能力及目标别名。私有命令、参数和身份字段需以公司 CLI 的实际版本核定。网页下发的业务数据通过标准输入传给固定程序，不能拼进 shell 或切换可执行文件。

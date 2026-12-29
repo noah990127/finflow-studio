@@ -45,6 +45,7 @@ public class TeamAnalysis {
         var eligible = directory.eligibleMembers(tenant,unit,project);
         var loads = query.loads(scope);
         var text = text(q, 8500, "任务说明").toLowerCase(Locale.ROOT);
+        var duty = TeamIntakeRules.duty(text);
         var away = staffing.unavailable(tenant, java.time.Instant.now());
         var history = query.experience(scope, unit, project);
         record Ranked(Suggestion suggestion, int score) {}
@@ -58,8 +59,13 @@ public class TeamAnalysis {
                 .filter(m -> eligible.contains(m.username()) && !away.contains(m.username()) && !m.username().equals(scope.actor()))
                 .map(m -> {
                     long load = loads.getOrDefault(m.username(),0L);
-                    var skills = m.skills().stream().filter(skill -> text.contains(skill.toLowerCase(Locale.ROOT))).toList();
-                    boolean position = !m.position().isEmpty() && text.contains(m.position().toLowerCase(Locale.ROOT));
+                    var skills = m.skills().stream().filter(skill -> duty.isEmpty()
+                            ? text.contains(skill.toLowerCase(Locale.ROOT)) : skill.toLowerCase(Locale.ROOT).contains(duty)).toList();
+                    String title = m.position().toLowerCase(Locale.ROOT);
+                    boolean position = !title.isEmpty() && (duty.isEmpty() ? text.contains(title) : title.contains(duty));
+                    // An explicit responsibility must match the directory. A low workload
+                    // or related task alone is not evidence of that role.
+                    if (!duty.isEmpty() && skills.isEmpty() && !position) return null;
                     var why = new ArrayList<String>();
                     if (!skills.isEmpty()) why.add("匹配技能 " + String.join("、",skills));
                     if (position) why.add("岗位匹配 " + m.position());
@@ -70,6 +76,7 @@ public class TeamAnalysis {
                     return new Ranked(new Suggestion(m.username(),String.join(" · ",why),load),
                             2 * skills.size() + (position ? 1 : 0) + (related ? 2 : 0));
                 })
+                .filter(Objects::nonNull)
                 .sorted(Comparator.comparingInt(Ranked::score).reversed()
                         .thenComparingLong(r -> r.suggestion.load()).thenComparing(r -> r.suggestion.username()))
                 .limit(3).map(Ranked::suggestion).toList();

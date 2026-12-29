@@ -93,9 +93,33 @@ def first_personal(page, password, shots):
     assert other.ok
     page.reload()
     expect(composer).to_have_value(draft, timeout=15000)
+    # The scene dialog has a separate, in-memory draft. Navigation must never start a job.
+    desk = page.locator(".daily")
+    scene_text = "只留在本人起草窗口 " + MARKER
+    page.locator(".daily-button").click()
+    desk.get_by_label("本次工作内容", exact=True).fill(scene_text)
+    desk.locator("input[type=file]").set_input_files(dict(
+        name="仅在浏览器.txt", mimeType="text/plain", buffer=b"not uploaded"))
+    desk.get_by_label("独立核查并修订初稿").uncheck()
+    page.keyboard.press("Escape")
+    expect(desk).not_to_be_visible()
     button(page.locator(".project-topbar"), "团队工作台").click()
+    expect(page.get_by_text(scene_text, exact=True)).not_to_be_visible()
     page.get_by_role("link", name="个人工作台", exact=True).click()
     expect(composer).to_have_value(draft, timeout=15000)
+    page.locator(".daily-button").click()
+    expect(desk.get_by_label("本次工作内容", exact=True)).to_have_value(scene_text)
+    expect(desk).to_contain_text("仅在浏览器.txt")
+    expect(desk.get_by_label("独立核查并修订初稿")).not_to_be_checked()
+    assert not get(page, "assistant/daily?projectId="+project["id"])
+    page.reload()
+    expect(composer).to_have_value(draft, timeout=15000)
+    page.locator(".daily-button").click()
+    expect(desk.get_by_label("本次工作内容", exact=True)).to_have_value("")
+    expect(desk).not_to_contain_text("仅在浏览器.txt")
+    page.keyboard.press("Escape")
+    expect(desk).not_to_be_visible()
+    print("PASS private unsent scene and file survive navigation only, no model job", flush=True)
     assert unsent(page, project["id"]) == session
     composer.fill("")
     button(page, "整理会议").click()

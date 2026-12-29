@@ -204,6 +204,41 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void dailyTimeoutKeepsEvidenceAndWaitsForAnExplicitResume() throws Exception {
+        try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
+            doc.createParagraph().createRun().setText("复核结果");
+            doc.write(bytes);
+            var actor=user();
+            try (var account=ActorContext.bind(actor)) {
+                var project=projects.create("核对重试","").id();
+                var session=assistant.createSession(project,"周报").id();
+                var members=List.of(new Member("daily-evidence",1),new Member("daily-draft",1));
+                var input=new Start(members,"本周工作",key(),new CrewJobs.Request(null,null));
+                var requests=new AtomicInteger();
+                doAnswer(i->switch(requests.incrementAndGet()) {
+                    case 1 -> Map.of("content","已提取的依据");
+                    case 2 -> throw new WorkerClient.InferenceTimeout("first_token");
+                    default -> Map.of("content","复核结果");
+                }).when(worker).fixedWorkModelStreaming(any(),any());
+                doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of())).when(worker)
+                        .generateDeliverableArtifact(eq("docx"),any());
+                var id=runs.submit(session,input.requestId(),input,null).id();
+                await().pollInSameThread().atMost(java.time.Duration.ofSeconds(25)).until(()->!"RUNNING".equals(runs.get(session,id).status()));
+                var failed=runs.get(session,id);
+                assertThat(failed.status()).isEqualTo("FAILED");
+                assertThat(failed.error()).contains("首次输出超时","断点重试");
+                assertThat(failed.outputs()).containsExactly("已提取的依据");
+                assertThat(requests).hasValue(2);
+                var next=runs.submit(session,key(),null,id).id();
+                await().pollInSameThread().atMost(java.time.Duration.ofSeconds(25)).until(()->!"RUNNING".equals(runs.get(session,next).status()));
+                var done=runs.get(session,next);
+                assertThat(done.status()).describedAs(done.error()).isEqualTo("SUCCEEDED");
+                assertThat(done.outputs()).containsExactly("已提取的依据","复核结果");
+                assertThat(requests).hasValue(3);
+            }
+        }
+    }
+
     @Test void dailyWritingHasFourPersistedStagesAndOwnerOnlyHistory() throws Exception {
         try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
             doc.createParagraph().createRun().setText("起草结果");

@@ -25,8 +25,51 @@ final class TeamIntakeRules {
             "(?<!\\d)(?:\\d{4}[-/年])?\\d{1,2}[-/月]\\d{1,2}日?(?!\\d)");
     private static final Pattern CLOCK = Pattern.compile("(上午|早上|下午|晚上|中午)?\\s*(\\d{1,2})(?:[:：](\\d{2})|[点时](半|\\d{1,2}分?)?)");
     private static final Pattern PRIORITY = Pattern.compile("(?i)P[0-3](?!\\d)");
+    private static final Pattern DUTY = Pattern.compile(
+            "(?:负责|从事|擅长|熟悉|主管|承担)\\s*([\\p{L}0-9+#. /_-]{2,32}?)\\s*的(?:同事|成员|同学|伙伴|人员|工程师)");
+    private static final Pattern DELIVERABLE = Pattern.compile(
+            "^\\s*(?:" + CLOCK + ")?\\s*(?:之?前|之前|内)?\\s*(?:完成|提交|交付|输出|提供|汇报|发出|整理|准备|编写|发布|上线|修复|验收)[^，,。]+");
 
     private TeamIntakeRules() { }
+
+    static String duty(String text) {
+        var match = DUTY.matcher(text);
+        if (!match.find()) return "";
+        String value = match.group(1).strip();
+        return match.find() || value.matches(".*(?:或者|还是|以及|待定|[或和与/]).*") ? "" : value;
+    }
+
+    // Only manual task drafts can be split. Keep the original words on each card, even
+    // when a weekday takes its week from the preceding deadline. Never copy an assignee.
+    record DraftPart(Segment source, String duty, Due deadline, boolean split) {}
+
+    static List<DraftPart> draftParts(Segment source, ZonedDateTime base) {
+        String text = source.text(), role = duty(text);
+        var unsplit = List.of(new DraftPart(source, role, dueAt(text,base), false));
+        var dates = DATE.matcher(text);
+        if (!dates.find()) return unsplit;
+        String firstDate = dates.group();
+        int firstEnd = dates.end();
+        if (!dates.find()) return unsplit;
+        String secondDate = dates.group();
+        int secondStart = dates.start(), secondEnd = dates.end();
+        if (dates.find() || text.matches(".*(?:或|还是|可能|暂定|待定|取消|改为|改到|不要|不用|[?？]).*")) return unsplit;
+        int comma = Math.max(text.lastIndexOf('，',secondStart), text.lastIndexOf(',',secondStart));
+        if (comma < firstEnd || !text.substring(comma+1,secondStart).strip().matches("(?:并且|并|再|然后|同时|以及)?[于在]?")
+                || !DELIVERABLE.matcher(text.substring(firstEnd,comma)).find()
+                || !DELIVERABLE.matcher(text.substring(secondEnd)).find()) return unsplit;
+        var first = new Segment(source.id(),source.speaker(),source.at(),text.substring(0,comma).strip());
+        var second = new Segment(UUID.randomUUID().toString(),source.speaker(),source.at(),text.substring(comma+1).strip());
+        var start = dueAt(first.text(),base);
+        var end = dueAt(second.text(),base);
+        if (firstDate.matches("(?:下下|下|本|这)(?:周|星期|礼拜).") && secondDate.matches("(?:周|星期|礼拜).")) {
+            var week = firstDate.replaceFirst("(?:周|星期|礼拜).$", "");
+            end = dueAt(second.text().replaceFirst(secondDate,week+secondDate),base);
+            if (end != null) end = new Due(end.at(),"沿用前一项的周次，"+end.reason());
+        }
+        if (start == null || end != null && end.at().isBefore(start.at())) end = null;
+        return List.of(new DraftPart(first,role,start,true),new DraftPart(second,role,end,true));
+    }
 
     static Extraction extract(List<Segment> segments, boolean meeting) {
         var topics = new ArrayList<String>();
@@ -57,9 +100,14 @@ final class TeamIntakeRules {
     }
 
     static Suggestion suggest(Segment segment, Proposal proposal, Map<String, String> people, ZonedDateTime reference) {
+        return suggest(new DraftPart(segment,"",dueAt(segment.text(),reference),false), proposal, people);
+    }
+
+    static Suggestion suggest(DraftPart part, Proposal proposal, Map<String, String> people) {
+        var segment = part.source();
         var text = segment.text();
-        var owner = owner(text, people);
-        var due = dueAt(text, reference);
+        var owner = part.duty().isEmpty() ? owner(text, people) : "";
+        var due = part.deadline();
         var priority = PRIORITY.matcher(text);
         var acceptance = CRITERIA.matcher(text);
         var criteria = acceptance.find() ? acceptance.group(1).strip() : proposal.criteria();
@@ -68,7 +116,8 @@ final class TeamIntakeRules {
         reason.add(due == null ? "期限待确认" : due.reason());
         if (criteria.isEmpty()) reason.add("验收标准待补充");
         return new Suggestion(proposal.title(), text, owner, criteria, due == null ? null : due.at(),
-                priority.find() ? priority.group().toUpperCase(Locale.ROOT) : "P2", segment.id(), String.join(" · ", reason), null);
+                priority.find() ? priority.group().toUpperCase(Locale.ROOT) : "P2", segment.id(), String.join(" · ", reason), null,
+                part.duty().isEmpty() ? null : part.duty());
     }
 
     // Use exact account mentions and unique names only. Do not infer an owner from who was speaking.

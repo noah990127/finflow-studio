@@ -11,7 +11,7 @@ export type Minutes = Record<keyof typeof minuteLabels, string[]>
 export type Segment = { id: string; speaker: string; at: string; text: string }
 export type Suggestion = {
   title: string; description: string; owner: string; criteria: string; dueAt?: string
-  priority: TaskInput['priority']; segmentId: string; reason: string; createdTaskId?: string
+  priority: TaskInput['priority']; segmentId: string; reason: string; createdTaskId?: string; duty?: string
 }
 export type DraftResult = { mode: 'MODEL' | 'RULES'; warning: string; items: Suggestion[]; minutes: Minutes }
 export type MeetingSummary = {

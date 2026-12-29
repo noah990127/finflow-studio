@@ -73,6 +73,23 @@ test('multi-file approval pins every reviewed version without posting private co
   ] } }), undefined)
 })
 
+test('a decision list accompanying slides and a workbook must be reviewed and submitted in order', () => {
+  const formats = ['pptx', 'xlsx', 'docx']
+  const artifacts = formats.map((format, i) => ({ format, name: ['领导汇报', '任务明细', '待决策事项清单'][i],
+    projectId: 'mine', resourceId: 'r' + i, version: 1, checksum: 'sha256:' + String(i).repeat(64) }))
+  const automation = { formats, format: formats[0], state: 'REVIEW', sessionId: 'private', runId: 'run' }
+  const current = { ...item, automation }
+  const run = { id: 'run', status: 'SUCCEEDED', completed: 1, total: 1, outputs: ['周报'], crew: { roles: [{}] },
+    work: { wetaskVersion: 7, output: artifacts[0], artifacts } }
+  const review = automaticReview(current, run)
+  assert.deepEqual(review.files.map(file => file.name), ['领导汇报.pptx', '任务明细.xlsx', '待决策事项清单.docx'])
+  const command = workCommand(current, { ...submit, artifact: review.file })
+  assert.equal(workActionPath(command), '/actions/files')
+  assert.deepEqual(command.reviewedArtifacts, artifacts.map(({ resourceId, version, checksum }) => ({ resourceId, version, checksum })))
+  for (const files of [review.files.slice(0, 2), [review.files[0], review.files[2], review.files[1]]])
+    assert.equal(workCommand(current, { ...submit, artifact: { ...review.file, files } }), undefined)
+})
+
 test('a one-click approval pins the exact auto run and complete Word output, never the latest manual run', () => {
   const automation = { state: 'REVIEW', sessionId: 'personal', runId: 'run', reason: '选择原因' }
   const current = { ...item, automation }

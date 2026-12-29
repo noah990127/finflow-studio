@@ -10,11 +10,22 @@ public final class CrewPlan {
     public static final Set<String> FORMATS=Set.of("docx","pdf","xlsx","pptx");
     public static final List<String> TOOLS=List.of("MINUTES","MAIL","WETASK","BROWSER",
             "BROWSER_DOWNLOAD","BROWSER_FORM","BROWSER_SUBMIT",CrewWebSteps.INTERACT,CrewWebSteps.UPLOAD,WebObjective.GOAL,WebObjective.MEMORY);
+    // A purpose is not a format. In particular, declining the list must not veto an unrelated Word report.
+    private static final String DECISIONS="decision-list";
+    private static final Pattern NO_EXTRA=Pattern.compile(
+            "(?:不(?:要|用|需|必|需要)?|无需|别|请勿|禁止)再?(?:单独|独立|另行|额外|另外|另)再?"
+            +"(?:生成|输出|制作|交付|提供|导出|保存|成|出|做|建|附|存|列)?\\s*的?(?:一份|一个)?(?:文件|文档|清单|附件|[,.。;!\\n]|$)"
+            +"|(?:清单|列表)[^,。;!\\n]{0,12}(?:放|写|列|并|纳|加入|整合|附|包含|收录|体现)(?:入|到|在|于|进|ppt|excel|末页|最后一页)"
+            +"|\\b(?:no|without a) separate (?:file|document|decision list)\\b");
+    private static final Pattern EMBEDDED=Pattern.compile(
+            "包含|包括|其中|里面|内附|内含|末页|最后一页|附录|页中|表中|页内|表内|嵌入|放在|列在|附在|写在|作为(?:一页|一节|一个章节|工作表)"
+            +"|\\b(?:include in|inside|including|containing)\\b");
     // Keep file types separate from content descriptions. A PDF 汇报材料 is still just a PDF.
     private static final Pattern FORMAT=Pattern.compile(
             "(?<![a-z0-9])(?:(xlsx?|excel|spreadsheet)|(pptx?|powerpoint)|(word|docx?)|(pdf))(?![a-z0-9])"
             +"|(电子表格|工作簿|明细表|对账表|对比表|统计表|数据表|台账|按列|表格|收支表|预算表|汇总表|排期表|\\b(?:workbook|tabular|data table)\\b)"
-            +"|演示文稿|幻灯片|演示稿|简报幻灯|路演|演示|汇报材料|汇报页|逐页|投影片|\\b(?:slides?|slide deck|presentation)\\b");
+            +"|演示文稿|幻灯片|演示稿|简报幻灯|路演|演示|汇报材料|汇报页|逐页|投影片|\\b(?:slides?|slide deck|presentation)\\b"
+            +"|(?<decisions>(?:决策|拍板|决定)的?(?:问题|事项|议题)?(?:清单|列表)|\\bdecision (?:list|log)\\b)");
     private static final Pattern DOCUMENT=Pattern.compile("电子表格|工作簿|演示文稿|幻灯片|演示稿|简报幻灯|workbook|slides?|slide deck|presentation");
     private static final Pattern BREAK=Pattern.compile("[,;。!?\n]");
     private static final Pattern JOIN=Pattern.compile("和|与|及|另|再|同时|附(?!件)|分别|并|、|[/+&]|\\band\\b");
@@ -36,37 +47,67 @@ public final class CrewPlan {
     private record Choice(String format,boolean explicit,boolean separate) {}
     private record Intent(List<Choice> wanted,Set<String> denied,boolean exclusive) {}
 
+    record Deliverables(List<String> formats,boolean decisionList) {
+        String name(String type) {
+            return decisionList && type.equals("docx") ? "待决策事项清单" : label(type);
+        }
+
+        String brief(String type) {
+            if (!decisionList) return label(type);
+            return switch (type) {
+                case "docx" -> "Word 待决策事项清单。每个待决问题独立列项，说明依据、可选方案、建议及影响、决策时限。"
+                        +"注明关联任务编号和来源。区分已决事项与待决事项，证据不足标为待核实，没有待决事项时明确说明";
+                case "xlsx" -> "Excel 明细。按原始记录逐行列出编号、责任人、状态、进展、截止时间、分歧和来源，缺失值标为待核实";
+                case "pptx" -> "PowerPoint 汇报。先给管理结论，再说明关键进展、风险和需协调的问题，简要概括待决事项";
+                default -> label(type);
+            };
+        }
+    }
+
     public static String format(String text,String recommended) {
         return formats(text,recommended).getFirst();
     }
 
     public static List<String> formats(String text,String recommended) {
-        return resolve(intent(text),intent(""),recommended);
+        return resolve(intent(text),intent(""),recommended,null).formats();
     }
 
     /** Read every business line, including multiline descriptions, acceptance criteria and revision requests. */
     public static List<String> formatsForWork(String context,String input) {
-        return resolve(intent(context),intent(input),null);
+        return deliverables(context,input,null).formats();
     }
 
-    private static List<String> resolve(Intent task,Intent request,String recommended) {
+    static Deliverables deliverables(String context,String input,List<String> pinned) {
+        return resolve(intent(context),intent(input),null,pinned);
+    }
+
+    private static Deliverables resolve(Intent task,Intent request,String recommended,List<String> pinned) {
         var denied=new HashSet<>(task.denied());
         denied.addAll(request.denied());
         var choices=new ArrayList<Choice>();
         if (!request.exclusive()) choices.addAll(task.wanted());
         choices.addAll(request.wanted());
         boolean named=choices.stream().anyMatch(c->c.explicit() && !denied.contains(c.format()));
+        boolean decisions=!denied.contains(DECISIONS) && !denied.contains("docx")
+                && choices.stream().anyMatch(c->DECISIONS.equals(c.format()))
+                && choices.stream().noneMatch(c->"docx".equals(c.format()));
+        // For an automatic run the dispatcher has already pinned the order and formats. Never add a file here.
+        if (pinned!=null) return new Deliverables(pinned,decisions && pinned.contains("docx"));
         var result=new LinkedHashSet<String>();
         for (var choice:choices) {
+            if (DECISIONS.equals(choice.format())) {
+                if (decisions) result.add("docx");
+                continue;
+            }
             if (!denied.contains(choice.format()) && (!named || choice.explicit() || choice.separate()))
                 result.add(choice.format());
         }
-        if (!result.isEmpty()) return List.copyOf(result);
+        if (!result.isEmpty()) return new Deliverables(List.copyOf(result),decisions);
         if ((request.exclusive() || task.exclusive()) && !choices.isEmpty())
             throw new IllegalArgumentException("指定的交付格式与排除条件冲突，请核对文件要求");
-        if (recommended!=null && FORMATS.contains(recommended) && !denied.contains(recommended)) return List.of(recommended);
-        if (!denied.contains("docx")) return List.of("docx");
-        if (!denied.contains("pdf")) return List.of("pdf");
+        if (recommended!=null && FORMATS.contains(recommended) && !denied.contains(recommended)) return new Deliverables(List.of(recommended),false);
+        if (!denied.contains("docx")) return new Deliverables(List.of("docx"),false);
+        if (!denied.contains("pdf")) return new Deliverables(List.of("pdf"),false);
         throw new IllegalArgumentException("请明确需要交付的文件格式，当前指令排除了默认的 Word 和 PDF");
     }
 
@@ -93,7 +134,8 @@ public final class CrewPlan {
         var tokens=new ArrayList<Mention>();
         var m=FORMAT.matcher(text);
         while (m.find()) {
-            String type=m.group(1)!=null || m.group(5)!=null ? "xlsx" : m.group(3)!=null?"docx":m.group(4)!=null?"pdf":"pptx";
+            String type=m.group("decisions")!=null ? DECISIONS : m.group(1)!=null || m.group(5)!=null ? "xlsx"
+                    : m.group(3)!=null?"docx":m.group(4)!=null?"pdf":"pptx";
             tokens.add(new Mention(type,m.start(),m.end(),m.group(1)!=null || m.group(2)!=null || m.group(3)!=null || m.group(4)!=null));
         }
         var kept=new ArrayList<Mention>();
@@ -114,6 +156,7 @@ public final class CrewPlan {
         var tokens=mentions(clean);
         var wanted=new ArrayList<Choice>();
         var denied=new HashSet<String>();
+        if (NO_EXTRA.matcher(clean).find()) denied.add(DECISIONS);
         boolean exclusive=false,input=false,negative=false;
         boolean alternatives=EITHER.matcher(clean).find();
         int listStart=0;
@@ -124,6 +167,10 @@ public final class CrewPlan {
             String prefix=clause(before,false),suffix=clause(after,true);
             int source=lastMatch(SOURCE,prefix),output=lastMatch(WRITE,prefix);
             boolean joined=JOIN.matcher(prefix).find();
+            if (DECISIONS.equals(token.format()) && (EMBEDDED.matcher(prefix).find() || EMBEDDED.matcher(suffix).find()
+                    || NO_EXTRA.matcher(prefix).find() || (i+1<tokens.size() && tokens.get(i+1).explicit()
+                        && suffix.matches("\\s*(?:另附|单独|另行|导出为|输出为)\\s*(?:一份|独立的)?\\s*"))
+                    || (exclusive && !joined && output<0))) continue;
             boolean next=JOIN.matcher(suffix).find() || after.strip().equals(",");
             boolean list=i>0 && (joined || before.strip().equals(",") || EITHER.matcher(prefix).find()) && !before.contains("\n")
                     && source<0 && output<0 && !ONLY.matcher(prefix).find();

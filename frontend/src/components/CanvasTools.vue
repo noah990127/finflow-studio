@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { History, Sparkles } from 'lucide-vue-next'
 import { api, request } from '../api/client'
-import {compareFigures,figureSummary} from '../domain/agentCrewRun'
+import {compareCanvasFigures,figureSummary} from '../domain/agentCrewRun'
 import type { Passage, DraftEdit } from '../domain/assistantCanvas'
 
 type Source={id:string;version:number}
@@ -15,7 +15,7 @@ const sources=ref<Evidence>(), source=ref(''), evidenceError=ref('')
 const opened=ref<'history'|'review'|'suggestion'>(), chosen=ref(1), previous=ref('')
 const error=ref(''), busy=ref(false), suggestion=ref<Answer>(), edit=ref<DraftEdit>()
 const review=ref(false)
-const changes=computed(()=>!review.value && edit.value ? compareFigures(edit.value.selection.text,edit.value.text):undefined)
+const changes=computed(()=>!review.value && edit.value ? compareCanvasFigures(edit.value.selection.text,edit.value.text):undefined)
 const ready=computed(()=>!busy.value && !props.disabled && !!props.passage && props.passage.text.length<=8000)
 const chosenSource=computed(()=>sources.value?.available.find(r=>r.id===source.value))
 const nameOf=(ref:Source)=>sources.value?.available.find(c=>c.id===ref.id)?.name || '原资料'
@@ -128,10 +128,12 @@ function toggleReview(){
     <section v-if="suggestion && edit" aria-label="AI 建议">
       <strong>{{ review?'核对意见':'建议稿' }}</strong>
       <pre>{{ suggestion.text }}</pre>
-      <p v-if="changes && (changes.added.length || changes.omitted.length)" role="alert">
+      <p v-if="changes" role="alert">
         数字有变化，请先核对。
         <span v-if="changes.added.length">新增 {{ figureSummary(changes.added) }}。</span>
         <span v-if="changes.omitted.length">未保留 {{ figureSummary(changes.omitted) }}。</span>
+        <span v-if="changes.repeated.length">出现次数变化 {{ figureSummary(changes.repeated) }}。</span>
+        <span v-if="changes.reordered">数字顺序已变化，请对照原文核对每个数字对应的项目。</span>
       </p>
       <details v-if="suggestion.evidence"><summary>实际核对的资料片段</summary><pre>{{ suggestion.evidence }}</pre></details>
       <details><summary>所选原文</summary><pre>{{ edit.selection.text }}</pre></details>

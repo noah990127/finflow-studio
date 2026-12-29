@@ -4,7 +4,7 @@ import { message } from './formSupport'
 import { assignmentStates, automaticWeTask, type ExternalProgress, type WeTaskSources } from './connectors'
 
 type Work = { id: string; target: string; state: string; version: number; operation: string }
-type Board = WeTaskSources & { pending: Work[] }
+type Board = WeTaskSources & { pending: Work[]; detachable?: string[] }
 type Read = { id: string; state: string; items: { key: string; name: string }[] }
 const path = '/wetask-workspace'
 const active = (w: Work) => ['QUEUED', 'LEASED', 'UNCERTAIN', 'VERIFYING', 'CREATING', 'WAIT_LINK'].includes(w.state)
@@ -118,6 +118,29 @@ export function useWeTaskWorkspace(tenant: () => string, changed: (id: string) =
     }
   }
 
+  async function detach(project: {id:string; version:number; name:string}) {
+    if (busy.value || !board.value?.detachable?.includes(project.id)) return
+    const token=++epoch
+    clearTimeout(timer)
+    busy.value=true
+    try {
+      const result=await write<{id:string;state:string}>(tenant(),path+'/detach',{
+        projectId:project.id,version:project.version,name:project.name,confirmed:true,
+      })
+      if (token!==epoch) return
+      changed(result.id)
+      await reload(token)
+      if (token===epoch && result.state==='DETACHED') notice.value='已解除本地关联。WeTask 项目和工单保持不变。'
+    } catch(e) {
+      if (token===epoch) {
+        issue.value=message(e)
+        timer=setTimeout(()=>reload(token),15000)
+      }
+    } finally {
+      if (token===epoch) busy.value=false
+    }
+  }
+
   async function stage<T extends { name: string }>(operation: string, project: T, deleteName = '') {
     const token = ++epoch
     clearTimeout(timer)
@@ -154,7 +177,7 @@ export function useWeTaskWorkspace(tenant: () => string, changed: (id: string) =
     void reload()
   }, { immediate: true })
   onBeforeUnmount(() => { epoch++; clearTimeout(timer); resetRead() })
-  return { board, busy, issue, notice, reload, stage, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
+  return { board, busy, issue, notice, reload, stage, detach, refreshSources, waiting, selected, lookup, resetRead, read, importing, options, lookupMessage }
 }
 
 export function useWeTaskProgress(tenant: string, id: string, version: () => number,

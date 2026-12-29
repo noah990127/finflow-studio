@@ -33,9 +33,15 @@ public class TeamIntake {
         }
     }
     public record Suggestion(String title, String description, String owner, String criteria, Instant dueAt,
-                             String priority, String segmentId, String reason, String createdTaskId) {
+                             String priority, String segmentId, String reason, String createdTaskId,
+                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                             String duty) {
+        public Suggestion(String title,String description,String owner,String criteria,Instant dueAt,
+                          String priority,String segmentId,String reason,String createdTaskId) {
+            this(title,description,owner,criteria,dueAt,priority,segmentId,reason,createdTaskId,null);
+        }
         Suggestion linked(String taskId) {
-            return new Suggestion(title, description, owner, criteria, dueAt, priority, segmentId, reason, taskId);
+            return new Suggestion(title, description, owner, criteria, dueAt, priority, segmentId, reason, taskId, duty);
         }
     }
     public record Draft(String mode, String warning, List<Suggestion> items, Minutes minutes) { }
@@ -73,8 +79,11 @@ public class TeamIntake {
             throw new IllegalArgumentException("会议模型开关仅支持 auto、true 和 false");
     }
 
-    Run generate(List<Segment> segments, boolean meeting, boolean allowModel, Map<String, String> people, ZonedDateTime base, String tenant) {
+    Run generate(List<Segment> source, boolean meeting, boolean allowModel, Map<String, String> people, ZonedDateTime base, String tenant) {
         long start = System.nanoTime();
+        var parts = meeting ? List.<TeamIntakeRules.DraftPart>of()
+                : source.stream().flatMap(s -> TeamIntakeRules.draftParts(s,base).stream()).toList();
+        var segments = meeting ? source : parts.stream().map(TeamIntakeRules.DraftPart::source).toList();
         String model = "", hash = "", warning = "";
         Extraction output = null;
         if (allowModel && ("true".equals(modelEnabled) || "auto".equals(modelEnabled) && runtime.site().workspaceText())) {
@@ -99,10 +108,17 @@ public class TeamIntake {
                             "inputs", Map.of("numberedSegments", json.writeValueAsString(excerpts))), Duration.ofSeconds(50));
                     run.receipt(result);
                     output = validatedOutput(Objects.toString(result.get("content"), ""), excerpts);
+                    // The model cannot collapse two explicit deliverables into a single card.
+                    var covered = new HashSet<Integer>();
+                    output.items().forEach(item -> covered.add(item.segmentNo()));
+                    for (int i=0; i<parts.size(); i++) {
+                        if (parts.get(i).split() && !covered.contains(i+1)) throw invalid();
+                    }
                     run.success();
                 } catch (TeamGovernance.Blocked blocked) {
                     warning = blocked.getMessage() + "，已按本地规则整理。";
                 } catch (RuntimeException error) {
+                    output = null;
                     warning = "模型暂不可用或输出未通过校验，已按本地规则整理。";
                 }
             }
@@ -111,8 +127,9 @@ public class TeamIntake {
         }
         var mode = output == null ? "RULES" : "MODEL";
         if (output == null) output = TeamIntakeRules.extract(segments, meeting);
-        var suggestions = output.items().stream().map(item -> TeamIntakeRules.suggest(
-                segments.get(item.segmentNo() - 1), item, people, base)).toList();
+        var suggestions = output.items().stream().map(item -> meeting
+                ? TeamIntakeRules.suggest(segments.get(item.segmentNo() - 1), item, people, base)
+                : TeamIntakeRules.suggest(parts.get(item.segmentNo() - 1),item,people)).toList();
         if (suggestions.size() == 100) warning += "仅列出前 100 条建议，请核对原文。";
         return new Run(new Draft(mode, warning, suggestions, output.minutes()), model, hash,
                 Duration.ofNanos(System.nanoTime() - start).toMillis());

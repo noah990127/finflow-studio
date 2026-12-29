@@ -1111,7 +1111,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
         <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
         <DailyDesk v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="daily" :actor="account" :project="project" :current="activeTab?.resource"
-          :materials="starterMaterials" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
+          :materials="starterMaterials" :loaded-project="workspace?.project.id" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
         <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
