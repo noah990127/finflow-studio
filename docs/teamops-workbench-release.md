@@ -71,7 +71,7 @@
 
 ## 可直接给内网 Agent 的任务
 
-请按以下任务在公司受控环境完成升级与真实验收。只修改公司仓外配置和内网适配工程，不向产品仓推送。公版缺陷返回脱敏复现步骤和独立补丁。
+请先读[内网 Agent 完整任务书](teamops-workbench-agent.md)，按场景编号执行升级、真实联调、修复和回归。下面是本版部署核对清单。企业专有修改留在仓外，通用缺陷在独立内网副本修复并返回脱敏复现步骤和独立补丁，不向产品仓推送。
 
 1. 核对工作树与本地适配备份，获取 `origin/codex/teamops`，记录提交号。保留工号 SSO、现有仓外覆盖配置、标准桌面助手配对、企业证书和密钥。禁止硬重置覆盖内网改动。停发新批次，排空运行中作业并核对外部在途请求，备份数据库、成果存储和配置。
 2. 按[生产部署](teamops-production.md)构建前后端、Worker 和仓外桥接器。Worker 应安装项目锁定范围内的依赖，特别是 PyAV 14 至 18、tesserocr 和中文简体、英文训练数据。默认查找 `/usr/share/tesseract-ocr/5/tessdata`，非默认路径设 `TESSDATA_PREFIX`。离线部署把 `WHISPER_MODEL` 指向获批的本地 faster-whisper 模型目录。复用站点模型，检查批处理上下文、输出额度、超时和任务限流。运行 `python3 -I scripts/check_welink_boundary.py`。
