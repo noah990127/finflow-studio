@@ -125,11 +125,12 @@ public class AgentExchange {
         var job=db.query("""
                 select id,username,identity_hash,operation,payload,ack_hash from team_agent_exchange
                 where tenant_id=? and provider=? and created_at>?
-                  and ((state='LEASED' and lease=? and (operation<>'SEARCH' or deadline>current_timestamp))
+                  and ((lease=? and ((state='LEASED' and deadline>current_timestamp)
+                       or (operation<>'SEARCH' and state in ('LEASED','UNCERTAIN'))))
                     or (operation<>'SEARCH' and ack_hash=?)) for update
                 """,(row,n)->new Job(row.getString("id"),row.getString("username"),row.getString("identity_hash"),
                         row.getString("operation"),null,row.getString("ack_hash")),
-                tenant,provider,Timestamp.from(Instant.now().minusSeconds(86400)),r.lease(),ack)
+                tenant,provider,Timestamp.from(Instant.now().minusSeconds(30L*86400)),r.lease(),ack)
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
         boolean read="SEARCH".equals(job.op());
         if (!(read?Set.of("READY","FAILED","REVOKED"):Set.of("SENT","FAILED","REVOKED","CONFLICT","UNCERTAIN")).contains(r.state()))
@@ -155,8 +156,8 @@ public class AgentExchange {
             result=TeamDevices.hash(r.externalId());
         }
         if (!ack.equals(job.ack()))
-            db.update("update team_agent_exchange set state=?,result_json=?,lease=null,ack_hash=? where id=?",
-                    r.state(),result,read?null:ack,job.id());
+            db.update("update team_agent_exchange set state=?,result_json=?,lease=?,ack_hash=? where id=?",
+                    r.state(),result,"UNCERTAIN".equals(r.state())?r.lease():null,read?null:ack,job.id());
         return Map.of("accepted",true);
     }
 
@@ -168,6 +169,10 @@ public class AgentExchange {
     void expire() {
         db.update("delete from team_agent_exchange where operation='SEARCH' and deadline<current_timestamp");
         db.update("update team_agent_exchange set payload='',state='EXPIRED' where state='QUEUED' and deadline<current_timestamp");
-        db.update("delete from team_agent_exchange where deadline<?",Timestamp.from(Instant.now().minusSeconds(86400)));
+        var now=Instant.now();
+        db.update("""
+                delete from team_agent_exchange where created_at<=?
+                   or (deadline<? and state not in ('LEASED','UNCERTAIN'))
+                """,Timestamp.from(now.minusSeconds(30L*86400)),Timestamp.from(now.minusSeconds(86400)));
     }
 }

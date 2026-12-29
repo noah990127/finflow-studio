@@ -49,6 +49,26 @@ class TeamMeetingReviewTest extends TeamDatabaseTest {
                 "default",List.of(),"P2",Instant.now().plusSeconds(30000),"提交报告",m.id,item.segmentId(),key(),true);
     }
 
+    @Test void previousMinutesRequireCurrentMembershipAndUseLiteralTitles(@Autowired TeamMeetingLookup lookup) {
+        try (var actor=ActorContext.bind("default")) {
+            String tenant=org.create(new CreateTenant("会议检索",key(),true)).id();
+            String invited=member(tenant,"王红","MEMBER"), outsider=member(tenant,"李强","MEMBER");
+            var draft=meetings.create(tenant,new Request(key(),"","","决策：下周三交付。\n发言人：非纪要内容",
+                    false,"Asia/Shanghai","研发%_例会","",List.of(invited),false,Instant.now().minusSeconds(20)),null);
+            String ask="上次研发%_例会讨论了什么？";
+            assertThat(lookup.read(tenant,ask,"","","").answer()).doesNotContain("下周三交付");
+            publish(tenant,draft);
+            try (var visitor=ActorContext.bind(outsider)) {
+                assertThat(lookup.read(tenant,ask,"","","").answer()).doesNotContain("下周三交付");
+            }
+            try (var participant=ActorContext.bind(invited)) {
+                assertThat(lookup.read(tenant,ask,"","","").answer()).contains("下周三交付","已发布纪要");
+                assertThat(lookup.read(tenant,"上次研%_例会讨论了什么？","","","").answer()).doesNotContain("下周三交付");
+                assertThat(lookup.read(tenant,"今天关于不存在的会议","","","").meetings().items()).isEmpty();
+            }
+        }
+    }
+
     @Test void oneUtteranceSplitsOnlyAtSeparateResponsibilitiesAndKeepsLineProvenance() {
         var people = Map.of("alice","王红","bob","李强");
         var lines = new ArrayList<Integer>();
@@ -72,6 +92,8 @@ class TeamMeetingReviewTest extends TeamDatabaseTest {
         var c = TeamMeetingMatches.signature("陈静周一继续推进A124客户登录故障","alice","陈静");
         assertThat(TeamMeetingMatches.similarity(a,b)).isZero();
         assertThat(TeamMeetingMatches.similarity(a,c)).isEqualTo(1);
+        var original=TeamMeetingMatches.signature("陈静跟进原任务 A124客户登录问题","alice","陈静");
+        assertThat(TeamMeetingMatches.similarity(a,original)).isEqualTo(1);
         assertThat(TeamMeetingMatches.signature("陈静明天提交周报","alice","陈静").text()).isEqualTo("提交周报");
         var people = Map.of("a","赵强","b","王红");
         var split = TeamMeetingTranscript.parse("赵强核对订单，王红，你来更新价格",false).splitDirectives(people,null);
@@ -93,10 +115,12 @@ class TeamMeetingReviewTest extends TeamDatabaseTest {
             assertThat(next.items).extracting(TeamIntake.Suggestion::owner).containsExactly(alice,bob);
             var first = next.items.getFirst().segmentId();
             assertThat(next.matches).containsOnlyKeys(first);
+            assertThat(next.reviewReasons.get(first)).contains("关联原任务");
             assertThat(next.matches.get(first).getFirst().id()).isEqualTo(task.id);
             var cmd = new Reference(key(),2,first,task.id,task.version,null,true);
             try (var attendee = ActorContext.bind(alice)) {
                 assertThat(meetings.detail(t,next.id).matches).isEmpty();
+                assertThat(meetings.detail(t,next.id).reviewReasons).isEmpty();
                 assertThatThrownBy(() -> review.reference(t,next.id,cmd)).isInstanceOf(AccessDeniedException.class);
             }
             assertThatThrownBy(() -> review.reference(t,next.id,new Reference(key(),2,first,task.id,

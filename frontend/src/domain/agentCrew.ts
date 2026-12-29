@@ -1,4 +1,4 @@
-export type Role = { name: string; instructions: string }
+export type Role = { name: string; instructions: string; deliverable?: string; acceptance?: string; queryTools?: string[] }
 export type Crew = { id: string; name: string; version: number; roles: Role[] }
 export type MemberDraft = Role & { id?: string; version: number }
 
@@ -29,8 +29,22 @@ const canonical = (value: string) => value.trim().toLowerCase()
 
 export function draftFor(member?: Crew): MemberDraft {
   return member ? {
-    id: member.id, version: member.version, name: member.name, instructions: member.roles[0].instructions,
+    id: member.id, version: member.version, name: member.name, instructions: member.roles[0].instructions, ...deliveryFields(member.roles[0]),
   } : { name: '', version: 0, instructions: '' }
+}
+
+export const queryTools = { wetask: 'WeTask 工单', outlook: 'Outlook 邮件', notes: '已发布纪要', device: 'WeLink 本机纪要' }
+
+export function allowsQuery(members: Crew[], id: string) {
+  const tool = id.startsWith('device/') ? 'device' : id
+  return members.every(member => member.roles.every(role => !role.queryTools || role.queryTools.includes(tool)))
+}
+
+function deliveryFields(role: Role) {
+  const deliverable = role.deliverable?.trim()
+  const acceptance = role.acceptance?.trim()
+  return { ...(deliverable ? { deliverable } : {}), ...(acceptance ? { acceptance } : {}),
+    ...(role.queryTools ? { queryTools: [...role.queryTools] } : {}) }
 }
 
 // Use the same name in both fields. No other member, task or conversation data is sent.
@@ -40,7 +54,7 @@ export function memberInput(draft: MemberDraft) {
     ...(draft.id ? { id: draft.id } : {}),
     version: draft.version,
     name,
-    roles: [{ name, instructions: draft.instructions.trim() }],
+    roles: [{ name, instructions: draft.instructions.trim(), ...deliveryFields(draft) }],
   }
 }
 
@@ -51,6 +65,8 @@ export function checkMember(draft: MemberDraft, existing: Crew[]) {
     return '已有同名成员，请换个名称。'
   if (!id && existing.length >= maxMembers) return '最多保存 ' + maxMembers + ' 位成员，请先删除不再使用的成员。'
   if (!role.instructions || role.instructions.length > 1200) return '请填写 1 至 1200 字的职责。'
+  if ((role.deliverable?.length ?? 0) > 400 || (role.acceptance?.length ?? 0) > 600)
+    return '预期交付最多 400 字，验收标准最多 600 字。'
   return ''
 }
 
@@ -70,4 +86,27 @@ export function selectMember(selected: Crew[], member: Crew) {
 // A concurrent edit may replace the instructions. Require the user to select that version again.
 export function validSelection(selected: Crew[], saved: Crew[]) {
   return selected.filter(item => saved.some(current => current.id === item.id && current.version === item.version))
+}
+
+// Local advisory matching. A tie or a single generic word must never pick a person.
+// No private member list, team text or question is sent to a routing model.
+export function suggestMember(goal: string, catalog: Crew[]) {
+  function terms(value: string) {
+    const out = new Set<string>()
+    for (const token of value.normalize('NFKC').toLowerCase().match(/[a-z][a-z0-9_-]+|[\p{Script=Han}]{2,}/gu) ?? []) {
+      if (/^[a-z]/.test(token)) out.add(token)
+      else for (let i = 1; i < token.length; i++) out.add(token.slice(i - 1, i + 1))
+    }
+    return out
+  }
+  const words = terms(goal)
+  for (const word of ['整理','完成','需要','请帮','帮我','撰写','输出','生成','任务','项目','资料','要求','成员','工作','助手','一份','团队','核实','提供','根据','本次','内容']) words.delete(word)
+  const overlap = (text: string) => Array.from(terms(text)).filter(t => words.has(t)).length
+  const scores = catalog.filter(m => m.roles.length === 1).map(member => {
+    const role = member.roles[0]
+    const score = overlap(member.name) * 4 + overlap(role.deliverable ?? '') * 2 + overlap(role.instructions)
+    return { member, score }
+  }).sort((a,b) => b.score - a.score)
+  const top = scores[0]
+  return top && top.score >= 2 && top.score !== scores[1]?.score ? top.member : undefined
 }

@@ -62,7 +62,7 @@ public class EnterpriseCalendarBindings {
     }
 
     List<Upcoming> inWindow(Scope scope, String employee, java.time.Instant start, java.time.Instant end,
-                            String project, String unit) {
+                            String project, String unit, String topic) {
         // Never broaden a scoped question to the organizer's entire private calendar.
         String narrowed = "";
         var params = new ArrayList<Object>(List.of(scope.tenant(),scope.actor(),employee,Timestamp.from(start),Timestamp.from(end)));
@@ -73,7 +73,8 @@ public class EnterpriseCalendarBindings {
             narrowed = " and coalesce(i.project_id,s.project_id) in (" + "?,".repeat(ids.size()-1) + "?)";
             params.addAll(ids);
         }
-        return jdbc.sql(SELECT + " and e.ends_at>? and e.starts_at<?" + narrowed +
+        params.add(CrewNativeSources.containsLiteral(topic));
+        return jdbc.sql(SELECT + " and e.ends_at>? and e.starts_at<?" + narrowed + " and lower(e.title) like ? escape '!'" +
                         " order by e.starts_at,e.external_id limit 51")
                 .params(params.toArray()).query((r,n) -> row(r,scope)).list();
     }

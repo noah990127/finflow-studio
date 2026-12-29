@@ -184,6 +184,29 @@ class WorkTemplatesTest extends TeamDatabaseTest {
         return agent.new Turn(tenant,new TeamAgent.Request("查团队标准，怎么做发布评审",List.of(),projectId,"","",false,consent));
     }
 
+    @Test void approvedKnowledgeHasDistinctPagesAndRechecksAccess() {
+        for(int i=0;i<4;i++) {
+            String id;
+            try(var ignored=ActorContext.bind(author)) {
+                String draft=library.personal(new Personal(actor(),key(),"SAVE","",0,"发布规范"+i,
+                        "发布评审手册"+i,true)).getBody().id();
+                id=run("SUBMIT",draft,1);
+            }
+            run("APPROVE",id,1);
+        }
+        try(var ignored=ActorContext.bind(reader)) {
+            var turn=ask(project,true);
+            turn.read(new TeamAgent.Step(TeamAgent.Action.METHODS,"发布评审"));
+            turn.read(turn.decode(Map.of("tool","playbook.search","arguments",Map.of("input","发布评审","page",2))));
+            var first=turn.evidence().getFirst();
+            var second=turn.evidence().getLast();
+            assertThat(first.sources()).hasSize(3);
+            assertThat(first.summary()).contains("还有下一页");
+            assertThat(second.sources()).hasSize(1).doesNotContainAnyElementsOf(first.sources());
+            assertThat(second.summary()).contains("第 2 页","已到末页");
+        }
+    }
+
     @Test void agentKnowledgeRequiresApprovalCurrentScopeAndLiveEdition() {
         var other=org.project(tenant,new EditProject("","独立项目",unit,"default","筹备","ACTIVE",List.of(author,reader),
                 null,null,List.of(),0,0,key(),true)).id();

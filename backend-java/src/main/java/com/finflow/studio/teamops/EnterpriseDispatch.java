@@ -11,7 +11,14 @@ import java.util.*;
 /** Rebuild the payload under the authorizing user's permissions at queue and lease time. */
 @Component
 final class EnterpriseDispatch {
-    record Mail(String sender, List<String> recipients, String subject, String body) {}
+    record Attachment(String name, int size, String sha256) {}
+    record Mail(String sender, List<String> recipients, String subject, String body,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                Attachment attachment) {
+        Mail(String sender, List<String> recipients, String subject, String body) {
+            this(sender, recipients, subject, body, null);
+        }
+    }
     record Assignment(String title, String description, String criteria, String ownerEmployeeId,
                       String projectKey, String dueAt, String priority) {}
     record Plan(long version, String fingerprint, List<String> recipients, String subject, String body,
@@ -20,6 +27,7 @@ final class EnterpriseDispatch {
             return new Plan(0, "", List.of(), "", "", "", "", null, reason, null, null);
         }
         boolean available() { return payload != null; }
+        Attachment attachment() { return payload instanceof Mail mail ? mail.attachment() : null; }
     }
 
     private final TeamDirectory directory;
@@ -76,16 +84,41 @@ final class EnterpriseDispatch {
         section(body, "决策", minutes.decisions());
         section(body, "风险", minutes.risks());
         section(body, "待澄清", minutes.questions());
+        var items = meetings.actionItems(tenant, meeting, true);
+        if (items.size() > 100) return Plan.unavailable("共同行动项超过 100 条，请先整理再发送");
+        section(body, "行动项（收件人均参与）", items.stream().map(EnterpriseDispatch::actionLine).toList());
         if (body.isEmpty()) return Plan.unavailable("纪要没有正文，请补充后再发送");
+        body.insert(0, "会议时间 " + meeting.heldAt + " · 纪要 v" + meeting.version + "\n\n");
         String subject = "会议纪要 · " + meeting.title.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ").strip();
         try {
             var addresses = recipients.stream().map(p -> policy.email(tenant, p)).toList();
-            var payload = new Mail(policy.email(tenant, meeting.host), addresses, subject, body.toString().strip());
+            String text = body.toString().strip();
+            var file = policy.minutesAttachment(tenant) ? new Attachment("minutes-v" + meeting.version + ".txt",
+                    text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, TeamDevices.hash(text)) : null;
+            var payload = new Mail(policy.email(tenant, meeting.host), addresses, subject, text, file);
             return new Plan(meeting.version, fingerprint(tenant, "outlook", id, meeting.version, payload),
                     addresses, subject, payload.body(), "", "", payload, "", null, null);
         } catch (AccessDeniedException unmapped) {
             return Plan.unavailable("请管理员核对主持人和所有参会人的企业邮箱映射");
         }
+    }
+
+    private static String actionLine(TeamMeetings.ActionItem item) {
+        String status = switch (item.status()) {
+            case "UNASSIGNED" -> "待分派";
+            case "PENDING_CLAIM" -> "待领取";
+            case "REJECTED_CLAIM" -> "已拒领";
+            case "EXTENSION_REQUESTED" -> "申请延期";
+            case "IN_PROGRESS" -> "进行中";
+            case "BLOCKED" -> "受阻";
+            case "SUBMITTED" -> "待验收";
+            case "RETURNED_FOR_REVISION" -> "已退回";
+            case "ACCEPTED" -> "已验收";
+            default -> item.status();
+        };
+        return item.title() + " · " + (item.owner().isBlank() ? "待分派" : item.owner())
+                + " · " + status + " " + item.progress() + "% · 截止 "
+                + (item.dueAt() == null ? "待定" : item.dueAt()) + " · v" + item.version();
     }
 
     private static void section(StringBuilder body, String label, List<String> lines) {

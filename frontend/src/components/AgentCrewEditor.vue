@@ -3,12 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Pencil, Plus, X } from 'lucide-vue-next'
 import { request } from '../api/client'
 import {
-  availableTemplates, checkMember, draftFor, maxMembers, maxSelected, memberInput, selectMember, validSelection,
+  availableTemplates, queryTools, suggestMember, checkMember, draftFor, maxMembers, maxSelected, memberInput, selectMember, validSelection,
   type Crew, type MemberDraft, type Role,
 } from '../domain/agentCrew'
 
-const props = defineProps<{ selected?: Crew[]; team?: boolean; manageOnly?: boolean }>()
-const emit = defineEmits<{ choose: [members: Crew[]]; updated: [members: Crew[]]; close: [] }>()
+const props = defineProps<{ selected?: Crew[]; goal?: string; team?: boolean; quickPrepare?: boolean; manageOnly?: boolean }>()
+const emit = defineEmits<{ choose: [members: Crew[]]; prepare: [member: Crew]; updated: [members: Crew[]]; close: [] }>()
 const url = '/api/assistant/crews'
 const controller = new AbortController()
 const { signal } = controller
@@ -28,8 +28,11 @@ const visible = computed(() => saved.value.filter(item => item.name.toLowerCase(
 const templates = computed(() => availableTemplates(saved.value))
 const draft = ref<MemberDraft>()
 const original = ref<MemberDraft>()
+const suggested = computed(() => !props.manageOnly && props.goal ? suggestMember(props.goal, saved.value) : undefined)
 const dirty = computed(() => draft.value && (original.value?.name !== draft.value.name ||
-  original.value?.instructions !== draft.value.instructions))
+  original.value?.instructions !== draft.value.instructions ||
+  original.value?.queryTools?.join() !== draft.value.queryTools?.join() ||
+  original.value?.deliverable !== draft.value.deliverable || original.value?.acceptance !== draft.value.acceptance))
 const stale = computed(() => draft.value?.id && !saved.value.some(item =>
   item.id === draft.value?.id && item.version === draft.value.version))
 const invalid = computed(() => {
@@ -100,6 +103,10 @@ function choose(members: Crew[]) {
 
 function focus(selector: string) {
   void nextTick(() => body.value?.querySelector<HTMLElement>(selector)?.focus())
+}
+
+function restrictTools() {
+  if (draft.value) draft.value.queryTools = draft.value.queryTools ? undefined : Object.keys(queryTools)
 }
 
 function edit(member?: Crew) {
@@ -178,6 +185,14 @@ function save(template?: Role) {
         <p v-else>可选 1 到 {{ maxSelected }} 位成员，按顺序接力。选好后核对任务和工具范围，点「开始协作」才执行。</p>
         <p v-if="!loaded && busy" role="status">正在读取成员…</p>
         <template v-if="loaded">
+          <section v-if="suggested && !selected.length" class="recommendation">
+            <p>按当前目标匹配到「{{ suggested.name }}」</p>
+            <button type="button" class="plain" @click="choose([suggested])">使用推荐成员</button>
+            <template v-if="quickPrepare">
+              <p>可直接按任务说明和验收标准准备成果。仅用任务信息，不读取其他资料，不提交验收。</p>
+              <button type="button" class="primary" @click="emit('prepare', suggested)">授权 {{ suggested.name }} 本次直接准备成果</button>
+            </template>
+          </section>
           <div class="heading">
             <h3 class="ux-section-title">我的成员</h3>
             <button type="button" class="primary" :disabled="full || limit" @click="edit()">
@@ -221,6 +236,19 @@ function save(template?: Role) {
         <label>职责
           <textarea v-model="draft.instructions" rows="7" maxlength="1200" aria-label="职责"
             placeholder="例如，从工作记录中找出进度偏差及原因。输出一页复盘建议，原文未说明的原因标为待确认。"/>
+        </label>
+        <label><input type="checkbox" :checked="!!draft.queryTools" @change="restrictTools"/>限制手动委派的主题查询工具</label>
+        <template v-if="draft.queryTools">
+          <label v-for="(name, key) in queryTools" :key="key">
+            <input v-model="draft.queryTools" type="checkbox" :value="key"/>{{ name }}
+          </label>
+          <p>未勾选的来源不能用于本次成员的主题查询。实际使用仍需本人授权。浏览器和自动分配另行授权。</p>
+        </template>
+        <label>预期交付（选填）
+          <textarea v-model="draft.deliverable" rows="2" maxlength="400" placeholder="例如，按项目分组的进度表、风险摘要。"/>
+        </label>
+        <label>验收标准（选填）
+          <textarea v-model="draft.acceptance" rows="3" maxlength="600" placeholder="例如，每项进度标明工单号和版本，缺少依据的标注待核实。"/>
         </label>
         <p>写明要做什么、如何判断和希望得到的结果。请勿填写口令、密钥或其他敏感信息。</p>
         <button v-if="draft.id && !stale" type="button" class="plain danger" @click="exit('delete')">删除成员</button>
@@ -314,4 +342,6 @@ input, textarea {
   .entry { gap: 4px; padding-right: 4px; }
   .pick, .add { padding: 10px; gap: 8px; }
 }
+.recommendation { padding:10px; background:#f5f8fc; border-radius:8px; display:grid; gap:8px; justify-items:start }
+fieldset input[type=checkbox] { width:16px; height:16px; margin-right:6px; vertical-align:middle }
 </style>

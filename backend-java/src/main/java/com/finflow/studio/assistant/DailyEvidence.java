@@ -1,7 +1,10 @@
 package com.finflow.studio.assistant;
 
 import com.finflow.studio.worker.WorkerClient;
+import java.util.List;
+import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.regex.Pattern;
 
 /** Map the whole source, without sending file names or dropping the tail of a long document. */
 final class DailyEvidence {
@@ -11,6 +14,44 @@ final class DailyEvidence {
         Invalid(String message) { super(message); }
     }
     private DailyEvidence() {}
+    // For a run of reports that differ only in one explicitly labelled ID, send
+    // the common text once, with an ordered, reversible mapping. Saved originals
+    // remain unchanged. Never combine versions or infer ranges of business IDs.
+    private static final Pattern ID = Pattern.compile(
+            "(?:项目|模块|工单|设备|任务|批次|编号|序号|小组)[ \\t：:#-]*([0-9]{1,18})(?![0-9.])");
+    private static final String SLOT="〔对应编号〕";
+
+    private record Line(int version,String body,String number) {}
+    private static Line line(CrewArtifacts.Input input) {
+        var body=input.text();
+        if (body.contains(SLOT) || body.startsWith("【分段摘要") || body.contains("解析提示　")) return null;
+        var match=ID.matcher(body);
+        if (!match.find()) return new Line(input.version(),body,"");
+        String template=body.substring(0,match.start(1))+SLOT+body.substring(match.end(1));
+        return new Line(input.version(),template,match.group(1));
+    }
+
+    static void addReports(List<CrewArtifacts.Input> inputs,Map<String,String> fields) {
+        var lines=inputs.stream().map(DailyEvidence::line).toList();
+        for (int i=0;i<lines.size();) {
+            var first=lines.get(i);
+            int end=i+1;
+            while (first!=null && end<lines.size() && lines.get(end)!=null &&
+                    first.version()==lines.get(end).version() && first.body().equals(lines.get(end).body())) end++;
+            if (end-i<3) {
+                var item=inputs.get(i);
+                fields.put("资料 "+(i+1)+" · 第 "+item.version()+" 版",item.text());
+                i++;
+                continue;
+            }
+            String legend=first.number().isEmpty()?"以下各份内容完全相同。":
+                    SLOT+"按资料顺序逐一对应，保留前导零："+String.join("、",
+                            lines.subList(i,end).stream().map(Line::number).toList())+"。";
+            fields.put("资料 "+(i+1)+" 至资料 "+end+" · 第 "+first.version()+" 版",legend+"\n"+first.body());
+            i=end;
+        }
+    }
+
     static String fit(String original,int budget,BiFunction<String,Integer,String> summarize) {
         if (original.length()<=budget) return original;
         if (original.length()>MAX_CHARS)

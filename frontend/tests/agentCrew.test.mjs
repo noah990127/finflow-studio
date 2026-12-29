@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  availableTemplates, checkMember, draftFor, maxMembers, maxSelected, memberInput, memberTemplates, selectMember, validSelection,
+  availableTemplates, suggestMember, checkMember, draftFor, maxMembers, maxSelected, memberInput, memberTemplates, selectMember, validSelection,
 } from '../src/domain/agentCrew.ts'
 
 const role = { name: 'Analyst', instructions: '从原文逐项提取事实。' }
@@ -64,4 +64,21 @@ test('field and storage limits are checked without blocking updates at capacity'
   assert.equal(checkMember({ version: 0, name: 'a'.repeat(32), instructions: 'a'.repeat(1200) }, []), '')
   assert.ok(checkMember({ version: 0, ...role, name: 'a'.repeat(33) }, []))
   assert.ok(checkMember({ version: 0, ...role, instructions: 'a'.repeat(1201) }, []))
+})
+
+test('delivery and human acceptance are versioned member fields, never implied permission', () => {
+  const member = { ...stored, roles: [{ ...role, deliverable: ' 明细表 ', acceptance: ' 核对编号 ' }] }
+  const draft = draftFor(member)
+  assert.deepEqual(memberInput({ ...draft, connections: ['outlook'] }).roles, [{ ...role, deliverable: '明细表', acceptance: '核对编号' }])
+  assert.match(checkMember({ ...draft, acceptance: 'a'.repeat(601) }, []), /600/)
+  assert.deepEqual(memberInput({ ...draft, deliverable: '', acceptance: ' ' }).roles, [role])
+})
+
+test('local matching uses the goal and private skills, defers ties and does not modify the selection', () => {
+  const analyst = { ...stored, name: '数据分析', roles: [{ ...role, deliverable: '数据明细表' }] }
+  const pool = [analyst, another]
+  assert.equal(suggestMember('分析数据，生成明细表', pool), analyst)
+  assert.equal(suggestMember('帮我完成这份任务', pool), undefined)
+  assert.equal(suggestMember('分析数据', [analyst, { ...analyst, id: 'copy' }]), undefined)
+  assert.deepEqual(pool, [analyst, another])
 })

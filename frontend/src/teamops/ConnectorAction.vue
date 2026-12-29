@@ -40,14 +40,14 @@ const sendable = computed(() => delivery.value && !progress.value?.linked && !pr
   && canDeliver(delivery.value, props.version))
 const linkable = computed(() => delivery.value && canAssociate(delivery.value, progress.value, props.automatic))
 const retrying = computed(() => props.automatic && sendable.value && ['FAILED', 'CANCELLED'].includes(state.value ?? ''))
-const outbound = useWeTaskProgress(props.tenant, props.id, () => props.version,
+const { state: outbound, files: fileReceipt } = useWeTaskProgress(props.tenant, props.id, () => props.version,
   () => !mail && !progress.value?.needsReconciliation && (progress.value?.linked
     || delivery.value?.state === 'UNAVAILABLE' && !delivery.value.reason) ? progress.value : undefined, load)
 const origin = computed(() => {
   const source = weTaskOrigin(progress.value, props.version)
   if (!outbound.value || progress.value?.taskVersion !== props.version || progress.value?.needsReconciliation) return source
   return { label: outbound.value, received: outbound.value === '已同步',
-    hint: outbound.value + '。自动写回任务状态和进度，不发送个人文件、对话或进展备注。' }
+    hint: outbound.value + '。自动写回任务状态和进度。只有单独确认的成果会作为附件发送。' }
 })
 const status = computed(() => {
   switch (state.value) {
@@ -152,6 +152,7 @@ function refresh() {
       @click="open(sendable ? 'send' : 'status')">
       <CircleCheck v-if="done" :size="14" />{{ service }} · {{ status }}{{ retrying ? '，核对并重试' : '' }}
     </button>
+    <span v-if="fileReceipt" class="tf-meta" role="status">{{ fileReceipt }}</span>
     <button v-if="linkable" class="tf-link" @click="open('link')"><Link2 :size="14" />关联已有任务</button>
   </template>
 
@@ -171,6 +172,16 @@ function refresh() {
             <template v-if="!mail"><dt>WeTask 项目</dt><dd>{{ review.preview.projectKey }}</dd></template>
             <dt>{{ mail ? '收件人 · ' + review.preview.recipients.length : '负责人' }}</dt>
             <dd>{{ review.preview.recipients.join('、') }}</dd>
+            <template v-if="mail">
+              <dt>行动项</dt><dd>仅列出所有收件人都参与的已确认任务</dd>
+              <dt>附件</dt>
+              <dd v-if="review.preview.attachment">
+                {{ review.preview.attachment.name }} · {{ review.preview.attachment.size }} 字节
+                <br>UTF-8 文本，内容与下方正文一致
+                <details><summary>核对 SHA-256</summary>{{ review.preview.attachment.sha256 }}</details>
+              </dd>
+              <dd v-else>仅发送正文，未启用附件</dd>
+            </template>
           </dl>
           <p class="tf-section tf-pre">{{ review.preview.body }}</p>
         </template>

@@ -18,7 +18,9 @@ const names = computed(() => namesOf(props.directory))
 const composing = ref<MeetingLink>()
 const batch = ref(false)
 const unlinked = computed(() => props.record.items.filter(item => !openLink(item.segmentId)))
-const draftable = computed(() => unlinked.value.filter(item => !props.record.matches?.[item.segmentId]?.length))
+const checks = computed(() => Object.entries(props.record.reviewReasons || {}))
+const draftable = computed(() => unlinked.value.filter(item => !props.record.matches?.[item.segmentId]?.length
+  && !props.record.reviewReasons?.[item.segmentId]))
 const deputy = ref(props.record.deputy || '')
 watch(() => props.record.accessVersion, () => { deputy.value = props.record.deputy || '' })
 const failure = ref('')
@@ -144,6 +146,13 @@ async function reference(segment: string, match?: MeetingMatch) {
 
 async function create(id: string, suggestion?: Suggestion) {
   if (busy.value) return
+  if (checks.value.length) {
+    const reason = props.record.reviewReasons?.[id] || '这场会议含待核对的发言，请确认后续发言没有变更这项安排'
+    const ok = await ElMessageBox.confirm(reason + '。已核对原文并确认需要新任务吗？', '核对会议指令', {
+      confirmButtonText: '继续填写', cancelButtonText: '返回核对',
+    }).then(() => true, () => false)
+    if (!mounted || !ok) return
+  }
   if (props.record.matches?.[id]?.length) {
     const ok = await ElMessageBox.confirm('发现相近的未结任务。确实需要单独处理时，再创建新任务。', '确认另建任务', {
       confirmButtonText: '另建任务', cancelButtonText: '核对原任务',
@@ -254,15 +263,23 @@ function openLink(segmentId: string) {
     <section v-if="record.canEdit && !prior" class="tf-section tf-stack">
       <div class="tf-row tf-between">
         <h3 class="ux-section-title">{{ assigned ? '行动项' : '行动项建议' }} · {{ record.items.length }}</h3>
-        <button v-if="confirmed && draftable.length > 1" class="tf-link" @click="batch = true">批量保存草稿</button>
+        <button v-if="confirmed && !checks.length && draftable.length > 1" class="tf-link" @click="batch = true">批量保存草稿</button>
         <span v-else-if="assigned" class="tf-chip done">{{ confirmed ? '已关联' : '已派' }} {{ assigned }} 项</span>
         <span v-else class="tf-meta">{{ confirmed ? '核对后再派发' : '纪要发布后可转为任务' }}</span>
       </div>
       <p v-if="!confirmed && assigned" class="tf-hint">任务和对应发言片段已进入负责人的个人待办，完整纪要尚未发布。<template
         v-if="unlinked.length">还有 {{ unlinked.length }} 项待核对，发布纪要后可转为任务。</template></p>
       <p v-if="record.matchesLimited" class="tf-hint">本次仅核对最近更新的 2,000 项未结任务，已暂停自动派发。请先检查其他历史任务。</p>
+      <div v-if="checks.length" class="tf-hint">
+        <strong>待核对发言 · {{ checks.length }} 段</strong> · 请逐项核对，暂不批量保存
+        <div v-for="([id, reason], index) in checks.slice(0, 12)" :key="id" class="tf-row">
+          <button class="tf-link" @click="locate(id)">发言 {{ index + 1 }}</button>
+          <span>{{ reason }}</span>
+        </div>
+        <p v-if="checks.length > 12">仅展示前 12 条，请在会议原文查看其余标记。</p>
+      </div>
       <p v-if="unlinked.length > draftable.length" class="tf-hint">
-        {{ unlinked.length - draftable.length }} 项可能已有任务，已跳过批量保存。
+        {{ unlinked.length - draftable.length }} 项需核对指令或原任务，已跳过批量保存。
         {{ confirmed ? '关联原任务可避免重复派发，不会共享本次会议原文。' : '发布纪要后可关联原任务。' }}
       </p>
       <p v-if="!record.items.length" class="tf-meta">未提取到明确行动项，可从下方发言片段手动创建。</p>
@@ -312,6 +329,7 @@ function openLink(segmentId: string) {
               <button v-else-if="confirmed" class="tf-link" @click="create(segment.id, proposals.get(segment.id))">从此段创建任务</button>
             </template>
           </div>
+          <p v-if="!prior && record.reviewReasons?.[segment.id]" class="tf-hint">{{ record.reviewReasons[segment.id] }}</p>
           <p class="tf-pre">{{ segment.text }}</p>
         </div>
         <button v-if="matching.length > limit" class="tf-link" @click="limit += 30">显示更多片段</button>

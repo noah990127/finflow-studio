@@ -294,7 +294,7 @@ public class AssistantService {
 
     private List<Map<String, String>> recentMessages(String sessionId, String projectId) {
         var messages = new ArrayList<Map<String, String>>();
-        memory.list(projectId).stream().limit(8).forEach(item -> messages.add(Map.of(
+        memory.ordinary(projectId).stream().limit(8).forEach(item -> messages.add(Map.of(
                 "role", "system",
                 "content", "工作记忆[" + item.scope() + "/" + item.key() + "]：" + writeJson(item.value()))));
         var history = jdbc.sql("""

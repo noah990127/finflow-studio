@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CrewHandoff from './CrewHandoff.vue'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AgentExternal from './AgentExternal.vue'
 import PromptLibrary from './PromptLibrary.vue'
@@ -226,10 +227,14 @@ defineExpose({ reset, submit, stop })
         </details>
         <p v-else class="ux-caption">本轮未读取团队记录，涉及实际进展的内容尚未核实。</p>
         <footer v-if="!personal && !selected.length && !turn.proposals?.length && !turn.external?.length && i === history.length-1 && !waiting && !meeting">
-          <button v-if="canCreate && (turn.type === 'draft' || turn.type === 'answer')" type="button" class="team-link"
-            @click="emit('draft',turn.text)">{{ turn.type === 'draft' ? '核对任务草稿' : '转为任务草稿' }}</button>
+          <button v-if="canCreate && ['draft','answer','ask'].includes(turn.type)" type="button" class="team-link"
+            title="只带入你的原话，核对分工和日期后再派发" @click="emit('draft',turn.question)">按我的原话交办</button>
+          <button v-if="canCreate && turn.type === 'draft'" type="button" class="team-link"
+            @click="emit('draft',turn.text)">核对 AI 草稿</button>
           <button class="team-link" type="button" title="仅带入你输入的问题，不包含团队数据和回答" @click="emit('personal',turn.question)">转到个人 Agent 处理</button>
         </footer>
+        <CrewHandoff v-if="i === history.length - 1 && !waiting && !meeting && !turn.proposals?.length && !turn.external?.length"
+          :tenant="directory.tenant.id" :question="turn.question" :previous="history[i-1]?.question"/>
         <span v-if="turn.type === 'ask'" class="ux-caption">在上方继续补充即可</span>
       </article>
       <p v-if="waiting" class="question">{{ hideInvitation(waiting) }}</p>

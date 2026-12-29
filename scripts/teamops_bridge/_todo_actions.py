@@ -35,7 +35,7 @@ def _metadata(meta):
     return _MEDIA[mime]
 
 
-def _attachment(http, lease, meta, index=None):
+def _attachment(http, lease, meta, index=None, root=_ROOT):
     _metadata(meta)
     size, digest = meta["size"], meta["sha256"]
     data = bytearray()
@@ -46,7 +46,7 @@ def _attachment(http, lease, meta, index=None):
             page = http.request(_ROOT + "file", params)
         else:
             fields.add("fileIndex")
-            page = http.request(_ROOT + "files-read", dict(params, fileIndex=index))
+            page = http.request(root + "files-read", dict(params, fileIndex=index))
             _check(type(page.get("fileIndex")) is int and page["fileIndex"] == index)
         _check(page.keys() == fields and type(page["offset"]) is int
                and page["offset"] == len(data) and isinstance(page["content"], str))
@@ -58,7 +58,7 @@ def _attachment(http, lease, meta, index=None):
     return dict(meta, data=bytes(data))
 
 
-def _command(http, job, hashes=None):
+def _command(http, job, hashes=None, *, team=False):
     cmd = {key: job[key] for key in _PUBLIC}
     action = cmd["action"]
     if action == "PROGRESS":
@@ -73,11 +73,14 @@ def _command(http, job, hashes=None):
         files = job["attachments"]
         _check(type(files) is list and len(files) == len(hashes))
         formats = {_metadata(meta) for meta in files}
-        _check(".csv" not in formats and len(formats) == len(files)
-               and sum(meta["size"] for meta in files) <= 40 * 1024 * 1024
+        if team:
+            _check(all(meta["size"] <= 10 * 1024 * 1024 for meta in files))
+        else:
+            _check(".csv" not in formats and len(formats) == len(files))
+        _check(sum(meta["size"] for meta in files) <= 40 * 1024 * 1024
                and [meta["sha256"] for meta in files] == hashes)
         # No provider callback until every file has been reassembled and verified.
-        cmd["attachments"] = [_attachment(http, job["leaseId"], meta, i) for i, meta in enumerate(files)]
+        cmd["attachments"] = [_attachment(http, job["leaseId"], meta, i, "workspace/" if team else _ROOT) for i, meta in enumerate(files)]
     elif job.get("attachment") is not None:
         _check(action == "SUBMIT")
         cmd["attachment"] = _attachment(http, job["leaseId"], job["attachment"])
@@ -86,8 +89,9 @@ def _command(http, job, hashes=None):
     return cmd
 
 
-def process_one(http, execute, lookup, *, multiple=False):
-    endpoint = _ROOT + ("files-" if multiple else "")
+def process_one(http, execute, lookup, *, multiple=False, team=False):
+    _check(not team or multiple)
+    endpoint = ("workspace/" if team else _ROOT) + ("files-" if multiple else "")
     job = http.request(endpoint + "claim", {})
     if not job:
         return False
@@ -108,14 +112,14 @@ def process_one(http, execute, lookup, *, multiple=False):
         hashes = None
         if multiple:
             hashes = job["attachmentSha256"]
-            _check(job["action"] == "SUBMIT" and type(hashes) is list and 2 <= len(hashes) <= 4
+            _check(job["action"] == "SUBMIT" and type(hashes) is list and (1 if team else 2) <= len(hashes) <= 4
                    and len(set(hashes)) == len(hashes)
                    and all(type(h) is str and re.fullmatch("[a-f0-9]{64}", h) for h in hashes))
         if job["verifyOnly"]:
             _check(not multiple or ("attachments" not in job and "note" not in job))
             result = lookup(key)
         else:
-            cmd = _command(http, job, hashes)
+            cmd = _command(http, job, hashes, team=team)
             body["outcome"] = "UNCERTAIN"
             result = execute(cmd)
         _check(isinstance(result, dict) and type(result["outcome"]) is str)

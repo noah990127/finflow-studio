@@ -4,6 +4,7 @@ import { History, Sparkles } from 'lucide-vue-next'
 import { api, request } from '../api/client'
 import {compareCanvasFigures,figureSummary} from '../domain/agentCrewRun'
 import type { Passage, DraftEdit } from '../domain/assistantCanvas'
+import { citations } from '../domain/dailyWork'
 
 type Source={id:string;version:number}
 type Evidence={sources:Source[];available:Array<Source & {name:string}>}
@@ -17,9 +18,15 @@ const error=ref(''), busy=ref(false), suggestion=ref<Answer>(), edit=ref<DraftEd
 const review=ref(false)
 const changes=computed(()=>!review.value && edit.value ? compareCanvasFigures(edit.value.selection.text,edit.value.text):undefined)
 const ready=computed(()=>!busy.value && !props.disabled && !!props.passage && props.passage.text.length<=8000)
-const chosenSource=computed(()=>sources.value?.available.find(r=>r.id===source.value))
-const nameOf=(ref:Source)=>sources.value?.available.find(c=>c.id===ref.id)?.name || '原资料'
 const keyOf=(ref:Source)=>ref.id+'/'+ref.version
+const valueOf=(ref:Source)=>sources.value?.available.some(item=>item.id===ref.id && item.version>ref.version)?keyOf(ref):ref.id
+const chosenSource=computed(()=>sources.value?.available.find(r=>valueOf(r)===source.value))
+const sourceNumber=(ref:Source)=>(sources.value?.sources.findIndex(item=>keyOf(item)===keyOf(ref))??-1)+1
+const nameOf=(ref:Source)=>sources.value?.available.find(c=>keyOf(c)===keyOf(ref))?.name
+const cited=computed(()=>citations(props.passage?.text??'',sources.value?.sources.length??0))
+const keyword=ref(''), exporting=ref(false)
+const format=ref<'docx'|'pdf'>('docx')
+watch(source,()=>{keyword.value=''})
 let generation=0
 function dismiss(){
   generation++
@@ -27,8 +34,33 @@ function dismiss(){
   error.value=''
   suggestion.value=edit.value=undefined
   previous.value=''
+  exporting.value=false
   opened.value=undefined
   source.value=''
+}
+async function download(){
+  if (busy.value || !previous.value || props.dirty || props.disabled) return
+  const token=generation, version=chosen.value, extension=format.value
+  busy.value=exporting.value=true
+  error.value=''
+  try{
+    const response=await fetch(root+'/export',{method:'POST',credentials:'same-origin',cache:'no-store',
+      headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(310000),
+      body:JSON.stringify({version,format:extension,confirmed:true})})
+    if(!response.ok){
+      if(response.status===401) window.dispatchEvent(new Event('finflow:unauthorized'))
+      const result=await response.json().catch(()=>({}))
+      throw new Error(result.message||result.detail||'排版导出失败，请稍后重试。')
+    }
+    const file=await response.blob()
+    if(token!==generation) return
+    const link=document.createElement('a')
+    link.download='成果画布-第'+version+'版.'+extension
+    link.href=URL.createObjectURL(file)
+    link.click()
+    window.setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+  }catch(e){if(token===generation) error.value=e instanceof Error?e.message:'导出未完成'}
+  finally{if(token===generation)busy.value=exporting.value=false}
 }
 watch(()=>[props.body,props.version],dismiss)
 onBeforeUnmount(dismiss)
@@ -50,6 +82,7 @@ async function historical(){
 async function ask(action:'POLISH'|'EXPAND'|'CHECK'){
   if (!ready.value || !props.passage) return
   const choice=chosenSource.value
+  const search=keyword.value.trim()
   if (source.value && !choice) return
   dismiss()
   review.value=action==='CHECK'
@@ -61,6 +94,7 @@ async function ask(action:'POLISH'|'EXPAND'|'CHECK'){
     const answer=await request<Answer>(root+'/suggest',{method:'POST',body:JSON.stringify({
       version:props.version,action,text:selection.text,confirmed:true,
       source:review.value && choice?{id:choice.id,version:choice.version}:undefined,
+      keyword:review.value && choice && search?search:undefined,
     })},105000)
     if (token!==generation || props.body!==original) return
     suggestion.value=answer
@@ -96,15 +130,19 @@ function toggleReview(){
     </div>
     <template v-if="opened==='review' && passage">
       <p>核对这 {{ passage.text.length }} 字。选择资料后会同时发送指定版本的已解析片段。</p>
+      <p v-if="sources?.sources.length && cited.cited.size">选区标注了资料 {{[...cited.cited].join('、')}}，请对照编号选择。</p>
+      <p v-if="sources?.sources.length && cited.invalid.length" role="alert">无法对应原件的编号 {{cited.invalid.join('、')}}</p>
       <div class="tools">
         <select aria-label="选择核对依据" v-model="source">
           <option value="">仅检查选区内的一致性</option>
-          <option v-for="item in sources?.available" :value="item.id" :key="keyOf(item)">
-            {{ sources?.sources.some(s=>keyOf(s)===keyOf(item))?'原资料 · ':'' }}{{ item.name }} · 第 {{ item.version }} 版
+          <option v-for="item in sources?.available" :value="valueOf(item)" :key="keyOf(item)">
+            {{ sourceNumber(item)?'原资料 '+sourceNumber(item)+' · ':'' }}{{ item.name }} · 第 {{ item.version }} 版
           </option>
         </select>
+        <label v-if="source">定位词 <input class="keyword" maxlength="100" v-model="keyword" placeholder="可选，按首处匹配核对"/></label>
         <button type="button" :disabled="!ready" @click="ask('CHECK')">开始核对</button>
       </div>
+      <p v-if="source" class="ux-caption">填写定位词仅核对首处匹配附近约一万字。资料超过 12000 字时请先定位。</p>
     </template>
     <template v-if="opened==='history'">
       <div class="tools">
@@ -114,16 +152,26 @@ function toggleReview(){
         <button v-if="!busy && !error && previous && chosen<version" type="button" :disabled="dirty || disabled"
           @click="emit('restore',previous);dismiss()">恢复到草稿</button>
       </div>
-      <p v-if="dirty" class="ux-caption">请先保存当前修改，再恢复旧版。</p>
+      <p v-if="dirty" class="ux-caption">请先保存当前修改，再导出或恢复旧版。</p>
+      <div v-if="previous && !dirty" class="tools">
+        <select v-model="format" aria-label="选择导出格式" :disabled="busy">
+          <option value="docx">Word</option><option value="pdf">PDF</option>
+        </select>
+        <button type="button" :disabled="busy || disabled || previous.length>16000" @click="download">导出第 {{chosen}} 版</button>
+        <span class="ux-caption">按标题和正文排版，限 16000 字。不会改动原稿。</span>
+      </div>
       <p v-if="sources?.sources.length">本次 AI 协作所用的资料
-        <a v-for="item in sources.sources" :key="keyOf(item)" :href="'/api/files/'+encodeURIComponent(item.id)+'/download?version='+item.version" download>
-          {{ nameOf(item) }} · 第 {{ item.version }} 版
-        </a>
+        <template v-for="(item,i) in sources.sources" :key="keyOf(item)">
+          <a v-if="nameOf(item)" :href="'/api/files/'+encodeURIComponent(item.id)+'/download?version='+item.version" download>
+            资料 {{i+1}} · {{ nameOf(item) }} · 第 {{ item.version }} 版
+          </a>
+          <span v-else>资料 {{i+1}} · 第 {{item.version}} 版暂不可用</span>
+        </template>
       </p>
       <pre v-if="previous">{{ previous }}</pre>
     </template>
     <p v-if="evidenceError && (opened==='history'||opened==='review')" role="alert">{{ evidenceError }}</p>
-    <p v-if="busy" role="status">{{ opened==='history'?'读取历史版本…':'正在处理选区，修改草稿将忽略这次建议…' }}</p>
+    <p v-if="busy" role="status">{{ exporting?'正在排版导出…':opened==='history'?'读取历史版本…':'正在处理选区，修改草稿将忽略这次建议…' }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <section v-if="suggestion && edit" aria-label="AI 建议">
       <strong>{{ review?'核对意见':'建议稿' }}</strong>
@@ -151,6 +199,7 @@ button:hover{background:#e1edf9}
 button:disabled{opacity:.5;cursor:default}
 .history{margin-left:auto}
 input{width:5em;border:1px solid #c2cfdb}
+.keyword{width:15em}
 select,input{background:white}
 summary{min-height:36px;cursor:pointer}
 pre{white-space:pre-wrap;font:inherit;max-height:23vh;overflow:auto}

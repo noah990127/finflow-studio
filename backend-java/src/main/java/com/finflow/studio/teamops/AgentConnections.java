@@ -37,7 +37,13 @@ public class AgentConnections {
             return new State(scope,refs,plans,id);
         }
     }
-    record Outcome(State state,String summary) {}
+    record Outcome(State state,String summary,String readState,String minutesProof) {
+        Outcome(State state,String summary) { this(state,summary,"",""); }
+    }
+    private record Reading(String summary,String state,String minutesProof) {
+        Reading(String summary,String state) { this(summary,state,""); }
+        Reading(String summary) { this(summary,"UNAVAILABLE"); }
+    }
     record Card(String id,String label,String action,String subject,String text,Integer progress,List<String> targets,boolean resume) {}
     record Saved(Scope scope,Plan plan,String receipt) {}
     record Approval(@JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed,String target,
@@ -240,13 +246,16 @@ public class AgentConnections {
         verify(tenant,state.scope());
         var refs=new ArrayList<>(state.refs());
         var plans=new ArrayList<>(state.plans());
-        String summary;
+        String summary,readState="",proof="";
         try (var run=governance.start(tenant,POLICY,"tool="+tool)) {
             if (READ.equals(tool)) {
                 if (!Set.of("source","input").containsAll(args.keySet())) throw denied();
                 String source=field(args,"source",16),query=field(args,"input",100);
                 if (!readable(state.scope()).contains(source) || query.matches("(?s).*[@:/\\\\\\p{Cntrl}].*")) throw denied();
-                summary=read(tenant,state.scope(),source,query,refs);
+                var reading=read(tenant,state.scope(),source,query,refs);
+                summary=reading.summary();
+                readState=reading.state();
+                proof=reading.minutesProof();
             } else if (PROPOSE.equals(tool)) {
                 var plan=proposal(state.scope(),refs,args);
                 if (plans.size()>=8 || plans.stream().anyMatch(p->sameTarget(p,plan))) throw denied();
@@ -256,7 +265,7 @@ public class AgentConnections {
             verify(tenant,state.scope());
             run.success();
         }
-        return new Outcome(new State(state.scope(),refs,plans,""),summary);
+        return new Outcome(new State(state.scope(),refs,plans,""),summary,readState,proof);
     }
 
     private static boolean sameTarget(Plan a,Plan b) {
@@ -315,20 +324,31 @@ public class AgentConnections {
         if (refs.size()>99) throw denied();
         return refs.indexOf(ref)+1;
     }
-    private String read(String tenant,Scope grant,String source,String query,List<Ref> refs) {
+    private static String minutesProof(List<TeamMeetings.CrewNotes> minutes) {
+        return hash(minutes.stream().map(note->hash(note.id())+"/"+note.version()).toList().toString());
+    }
+
+    void verifyMinutes(String tenant,String query,String proof) {
+        if (!minutesProof(meetings.confirmedForCrew(tenant,query,true)).equals(proof)) throw denied();
+    }
+
+    private Reading read(String tenant,Scope grant,String source,String query,List<Ref> refs) {
         var lines=new ArrayList<String>();
+        String proof="";
         String scope=source+" · 仅限当前登录人的授权范围";
         String unavailable=source+" 暂无可核验回执，不能据此判断没有记录。请检查连接、授权及适配器状态。";
         switch (source) {
-            case "RECEIPTS" -> { return deliveries.summary(tenant,grant,query); }
+            case "RECEIPTS" -> { return new Reading(deliveries.summary(tenant,grant,query),"READY"); }
             case "MINUTES" -> {
                 scope+=" · 最多三场";
-                for (var m:meetings.confirmedForCrew(tenant,query,true)) lines.add(excerpt(tenant,m.text()));
+                var minutes=meetings.confirmedForCrew(tenant,query,true);
+                proof=minutesProof(minutes);
+                for (var m:minutes) lines.add("纪要版本 "+m.version()+" · "+excerpt(tenant,m.text()));
             }
             case "TODOS" -> {
                 var page=waitFor(()->dispatch(tenant,grant,()->inbox.inbox(Map.of("tenantId",tenant,"size",8))),
                         r->!r.sources().isEmpty() && "CHECKING".equals(r.sources().getFirst().state()));
-                if (page.sources().size()!=1 || !"READY".equals(page.sources().getFirst().state())) return unavailable;
+                if (page.sources().size()!=1 || !"READY".equals(page.sources().getFirst().state())) return new Reading(unavailable);
                 scope+=" · 未关联待办共 "+page.total()+" 项，当前最多列八项";
                 var items=query.isBlank()?page.items():inbox.currentForCrew(tenant,query);
                 for (var t:items) {
@@ -341,9 +361,9 @@ public class AgentConnections {
             }
             case "PROJECTS" -> {
                 var start=dispatch(tenant,grant,()->projects.begin(tenant,Map.of()));
-                if (start.id().isEmpty()) return unavailable;
+                if (start.id().isEmpty()) return new Reading(unavailable);
                 var result=waitFor(()->projects.read(tenant,start.id()),r->"CHECKING".equals(r.state()));
-                if (!Set.of("READY","PARTIAL").contains(result.state())) return unavailable;
+                if (!Set.of("READY","PARTIAL").contains(result.state())) return new Reading(unavailable);
                 scope+=" · 最多八个 "+result.state();
                 for (var p:result.items().stream().filter(p->p.name().toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))
                         || p.key().equalsIgnoreCase(query)).limit(8).toList()) {
@@ -354,27 +374,27 @@ public class AgentConnections {
             case "DESKTOP_NOTES" -> {
                 String id=dispatch(tenant,grant,()->desktopNotes.request(tenant,grant.device(),query));
                 var result=waitFor(()->desktopNotes.answer(tenant,grant.device(),id),r->Set.of("QUEUED","LEASED").contains(r.state()));
-                if (!"READY".equals(result.state())) return unavailable;
+                if (!"READY".equals(result.state())) return new Reading(unavailable);
                 lines.add(excerpt(tenant,result.excerpt()));
             }
             case "WELINK" -> {
-                try { LocalDate.parse(query); } catch (DateTimeException e) { return "请提供 YYYY-MM-DD 日期。"; }
+                try { LocalDate.parse(query); } catch (DateTimeException e) { return new Reading("请提供 YYYY-MM-DD 日期。"); }
                 String job=dispatch(tenant,grant,()->queue.submit(tenant,grant.device(),new TeamDeviceQueue.Command(uuid(),true,"LIST",query,
                         null,null,null,null,false,false,null,null,null)));
                 var result=waitFor(()->queue.listing(tenant,grant.device(),job),r->Set.of("QUEUED","RUNNING").contains(r.state()));
-                if (!"SUCCEEDED".equals(result.state())) return unavailable;
+                if (!"SUCCEEDED".equals(result.state())) return new Reading(unavailable);
                 scope+=" · "+query+" 共 "+result.items().size()+" 场，最多十六场";
                 for (var m:result.items().stream().limit(16).toList())
                     lines.add(m.start()+" "+excerpt(tenant,m.title()));
             }
             case "MAIL","ISSUES" -> {
-                if (query.isBlank() || query.matches("(?i)全部|所有|全部邮件|所有邮件|all|[?*%]+")) return "请提供具体主题关键词。";
+                if (query.isBlank() || query.matches("(?i)全部|所有|全部邮件|所有邮件|all|[?*%]+")) return new Reading("请提供具体主题关键词。");
                 String provider=source.equals("MAIL")?"outlook":"wetask";
                 String actor=ActorContext.current();
                 var id=dispatch(tenant,grant,()->exchange.enqueue(tenant,actor,provider,"SEARCH",
                         new AgentExchange.Payload(query,null,null,0,null,null,null,null)));
                 var result=waitFor(()->exchange.result(tenant,actor,provider,id),r->Set.of("QUEUED","LEASED").contains(r.state()));
-                if (!"READY".equals(result.state())) return unavailable;
+                if (!"READY".equals(result.state())) return new Reading(unavailable);
                 scope+=" · 最多八条匹配摘要";
                 for (var m:result.matches()) {
                     String prefix="";
@@ -387,7 +407,7 @@ public class AgentConnections {
             }
             default -> throw denied();
         }
-        return scope+"\n"+(lines.isEmpty()?"当前查询未匹配":String.join("\n",lines));
+        return new Reading(scope+"\n"+(lines.isEmpty()?"当前查询未匹配":String.join("\n",lines)),lines.isEmpty()?"EMPTY":"READY",proof);
     }
 
     List<Card> publish(String tenant,State state) {

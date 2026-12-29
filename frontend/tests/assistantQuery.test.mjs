@@ -8,6 +8,10 @@ test('the personal assistant routes only workspace reads, never ordinary project
   for (const text of ['我现在有机会吗','帮我取消所有会议','整理会议纪要','给大家发送会议通知','@小林 看看会议','生成一份周会总结','别查询我的日程','帮我分析会议数据','把工作表的日报发给我','我的会议任务有哪些'])
     assert.equal(workQuestion(text),false,text)
   assert.equal(meetingLookup('帮我安排一场会议'),false)
+  assert.equal(meetingLookup('上次研发例会讨论了什么？'),true)
+  assert.equal(meetingLookup('本周和数据组件有关的会议有哪些？'),true)
+  assert.equal(followup('本周和数据组件有关的有哪些？',true),'本周和数据组件有关的会议有哪些')
+  assert.equal(followup('本周和数据组件有关的有哪些？',false),'本周和数据组件有关的有哪些？')
 })
 
 test('employee numbers only prefill a roster for explicit requests and retain leading zeroes',()=>{
@@ -37,6 +41,7 @@ test('calendar and desktop are ordered by instant, respecting the exclusive end 
   const rows=agendaItems(result,local)
   assert.deepEqual(rows.map(r=>r.source),['WeLink','Outlook / WeLink'])
   assert.equal(agendaItems({...result,next:true},local)[0].title,'早会')
+  assert.deepEqual(agendaItems({...result,next:true,topic:'评审'},local).map(r=>r.source),['Outlook / WeLink'])
   assert.equal(agendaItems(result,[...local,local[0]]).length,3)
   assert.equal(calendar.source,'Outlook')
 })

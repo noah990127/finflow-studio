@@ -45,9 +45,14 @@ public class WeTaskWorkspace {
 
     public record Request(String operation, String projectKey, String readId, EditProject project, String deleteName,
                           @JsonDeserialize(using=EnterpriseAgenda.Flag.class) Boolean confirmed,String requestId) {}
-    public record State(String id,String operation,String target,String state,long version) {}
+    public record FileStatus(long version,int count,String state) {}
+    public record State(String id,String operation,String target,String state,long version,FileStatus lastSubmission) {
+        State(String id,String operation,String target,String state,long version) {
+            this(id,operation,target,state,version,null);
+        }
+    }
     public record Board(boolean enabled,Map<String,String> sources,List<State> pending,Set<String> detachable) {}
-    private record Row(String id,String actor,String digest,String operation,String target,String key,long version,String data,String state) {}
+    private record Row(String id,String actor,String digest,String operation,String target,String key,long version,String data,String state,String hashes,long approvedRevision) {}
     public record Claim(String leaseId,String idempotencyKey,String employeeId,String operation,String projectKey,
                         long expectedVersion,boolean verifyOnly,Object fields) {}
     public record Fields(String name,String goal,String status) {}
@@ -83,6 +88,17 @@ public class WeTaskWorkspace {
         return new Board(true,sources,pending,detachable);
     }
 
+    @GetMapping(UI+"/tasks/{taskId}/files-target")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object destination(@PathVariable String tenant,@PathVariable String taskId) {
+        var scope=directory.scope(tenant);
+        var task=tasks.get(scope,taskId);
+        if (!policy.teamFiles(tenant) || !scope.actor().equals(task.owner)) return Map.of();
+        var to=queue.destination(scope,task,task.version);
+        if (to==null || WeTaskQueue.pending(db,tenant,taskId)) return Map.of("pending",true);
+        return to;
+    }
+
     @GetMapping(UI+"/tasks/{taskId}")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public State task(@PathVariable String tenant,@PathVariable String taskId) {
@@ -102,7 +118,15 @@ public class WeTaskWorkspace {
                 return new State(creation.id(),"DISPATCH",taskId,active?"CREATING":"CREATE_"+creation.state(),creation.version());
             }
         }
-        return progress!=null ? progress : new State("","PROGRESS",taskId,linked?"LINKED":"UNLINKED",0);
+        if (progress==null) return new State("","PROGRESS",taskId,linked?"LINKED":"UNLINKED",0);
+        // Only disclose a user's own latest approved bundle. A newer progress ACK
+        // must never be presented as proof that the attachments were delivered.
+        var submission=db.query("""
+                select local_version,file_hashes,state from team_wetask_work where tenant_id=? and target=?
+                  and actor=? and file_hashes is not null order by local_version desc limit 1
+                """,(r,i)->new FileStatus(r.getLong(1),r.getString(2).split(",").length,r.getString(3)),
+                tenant,taskId,ActorContext.current()).stream().findFirst().orElse(null);
+        return new State(progress.id(),progress.operation(),taskId,progress.state(),progress.version(),submission);
     }
 
     @GetMapping(UI+"/jobs/{id}")
@@ -281,7 +305,7 @@ public class WeTaskWorkspace {
         return db.query("select * from team_wetask_work where tenant_id=? and "+condition,(r,i)->
                 new Row(r.getString("id"),r.getString("actor"),r.getString("identity_hash"),r.getString("operation"),
                         r.getString("target"),r.getString("project_key"),r.getLong("local_version"),
-                        r.getString("payload"),r.getString("state")),tenant,arg).stream().findFirst().orElse(null);
+                        r.getString("payload"),r.getString("state"),r.getString("file_hashes"),r.getLong("approved_revision")),tenant,arg).stream().findFirst().orElse(null);
     }
 
     @ModelAttribute
@@ -314,6 +338,8 @@ public class WeTaskWorkspace {
                         select 1 from team_connector_link where tenant_id=? and task_id=? and external_id=?
                         and project_key=? and employee_id=?
                         """,tenant,row.target(),p.externalId(),row.key(),p.employeeId()).isEmpty()) throw denied();
+            if (row.hashes()!=null && (!policy.teamFiles(tenant) || !"SUBMIT".equals(p.action())
+                    || !scope.actor().equals(t.owner) || row.approvedRevision()<1)) throw denied();
             return p;
         }
         var req=json.readValue(row.data(),Request.class);
@@ -346,20 +372,45 @@ public class WeTaskWorkspace {
     @Transactional
     @PostMapping(API+"/claim")
     public Object claim(@PathVariable String tenant,@RequestHeader(value="Authorization",required=false) String auth) {
+        return claim(tenant,auth,false);
+    }
+
+    @Transactional
+    @PostMapping(API+"/files-claim")
+    public Object claimFiles(@PathVariable String tenant,@RequestHeader(value="Authorization",required=false) String auth) {
+        return claim(tenant,auth,true);
+    }
+
+    private Object claim(String tenant,String auth,boolean files) {
         policy.authorize(tenant,"wetask",auth);
-        if (!policy.workspace(tenant)) throw denied();
+        if (!policy.workspace(tenant) || (files && !policy.teamFiles(tenant))) throw denied();
         var now=Instant.now();
-        if (row(tenant,DUE,time(now))==null) return Map.of();
+        String ready=(files?"file_hashes is not null and ":"file_hashes is null and ")+DUE;
+        if (row(tenant,ready,time(now))==null) return Map.of();
         authorize(tenant,auth);
-        var row=row(tenant,DUE+" for update",time(now));
+        var row=row(tenant,ready+" for update",time(now));
         if (row==null) return Map.of();
         boolean verify=!row.state().equals("QUEUED");
         try (var ignored=ActorContext.bind(row.actor())) {
             var fields=check(tenant,row);
             String lease=uuid();
+            if (files && !verify && (revision(tenant,row)!=row.approvedRevision() ||
+                    !currentSubmission(tenant,row))) {
+                finish(tenant,row,"CONFLICT",row.target(),row.key(),null);
+                return Map.of();
+            }
             db.update("""
                 update team_wetask_work set state=?,lease_id=?,lease_until=? where tenant_id=? and id=?
-                """,verify?"VERIFYING":"LEASED",lease,time(now.plusSeconds(90)),tenant,row.id());
+                """,verify?"VERIFYING":"LEASED",lease,time(now.plusSeconds(files?300:90)),tenant,row.id());
+            if (files) {
+                var p=(WeTaskQueue.Progress)fields;
+                var hashes=List.of(row.hashes().split(","));
+                var manifest=verify?null:queue.manifest(tenant,row.target(),row.version());
+                if (!verify && !manifest.stream().map(WeTaskPersonalBridge.Attachment::sha256).toList().equals(hashes))
+                    throw denied();
+                return new WeTaskPersonalBridge.FilesClaim(lease,verify,row.id(),p.employeeId(),row.key(),p.externalId(),
+                        row.approvedRevision(),"SUBMIT",null,manifest,hashes);
+            }
             return new Claim(lease,row.id(),policy.employeeId(tenant,row.actor()),row.operation(),row.key(),
                     revision(tenant,row),verify,verify?Map.of():fields);
         } catch (com.finflow.studio.auth.AccessDeniedException | IllegalArgumentException | IllegalStateException e) {
@@ -370,6 +421,54 @@ public class WeTaskWorkspace {
             } else finish(tenant,row,"REVOKED",row.target(),row.key(),null);
             return Map.of();
         }
+    }
+
+    private boolean currentSubmission(String tenant,Row row) {
+        // An immediate acceptance confirms that exact submission. The subsequent
+        // ACCEPT progress is queued behind this file bundle. A return, reassignment
+        // or later submission must never release the old attachments.
+        return !db.queryForList("""
+                select 1 from team_task t where tenant_id=? and id=? and owner=? and
+                    ((version=? and status='SUBMITTED') or
+                     (version=? and status='ACCEPTED' and exists (
+                        select 1 from team_activity a where a.tenant_id=t.tenant_id and a.task_id=t.id
+                         and a.version=t.version and a.action='ACCEPT' and a.from_status='SUBMITTED')))
+                """,tenant,row.target(),row.actor(),row.version(),row.version()+1).isEmpty();
+    }
+
+    @Transactional
+    @PostMapping(API+"/files-read")
+    public WeTaskPersonalBridge.FilesPart readFiles(@PathVariable String tenant,
+            @RequestHeader(value="Authorization",required=false) String auth,
+            @RequestBody WeTaskPersonalBridge.FilesRead read) {
+        policy.authorize(tenant,"wetask",auth);
+        if (!policy.teamFiles(tenant) || read.fileIndex()==null || read.offset()==null) throw denied();
+        int i=read.fileIndex(),offset=read.offset(),chunk=WeTaskPersonalActions.CHUNK;
+        var row=row(tenant,"lease_id=? and file_hashes is not null and state='LEASED' and lease_until>current_timestamp for update",
+                read.leaseId());
+        if (row==null || i<0 || i>=row.hashes().split(",").length || offset<0 || offset>=10485760 || offset%chunk!=0)
+            throw denied();
+        try (var ignored=ActorContext.bind(row.actor())) {
+            check(tenant,row);
+            if (!currentSubmission(tenant,row) || revision(tenant,row)!=row.approvedRevision()) throw denied();
+            var args=new ArrayList<Object>(List.of(offset+1,chunk,tenant,row.target(),row.version()));
+            if (i>0) args.add(i);
+            byte[] bytes=db.queryForObject("select substring(content,?,?) from "+
+                    (i==0?"team_output_evidence":"team_output_evidence_file")+
+                    " where tenant_id=? and task_id=? and version=?"+(i==0?"":" and file_index=?"),byte[].class,args.toArray());
+            if (bytes==null || bytes.length==0) throw denied();
+            return new WeTaskPersonalBridge.FilesPart(i,offset,Base64.getEncoder().encodeToString(bytes));
+        }
+    }
+
+    @Transactional
+    @PostMapping(API+"/files-receipt")
+    public Map<String,String> filesReceipt(@PathVariable String tenant,
+            @RequestHeader(value="Authorization",required=false) String auth,
+            @RequestBody WeTaskPersonalBridge.FilesReceipt receipt) {
+        if (!policy.teamFiles(tenant)) throw denied();
+        return complete(tenant,auth,new Receipt(receipt.leaseId(),receipt.outcome(),receipt.verifiedEmployeeId(),
+                receipt.projectKey(),receipt.externalId(),receipt.remoteVersion(),null),true,receipt.attachmentSha256());
     }
 
     private String projectReceipt(String tenant,Row row,Receipt receipt) {
@@ -406,11 +505,21 @@ public class WeTaskWorkspace {
     @PostMapping(API+"/receipt")
     public Map<String,String> receipt(@PathVariable String tenant,
             @RequestHeader(value="Authorization",required=false) String auth,@RequestBody Receipt receipt) {
+        return complete(tenant,auth,receipt,false,null);
+    }
+
+    private Map<String,String> complete(String tenant,String auth,Receipt receipt,boolean files,List<String> hashes) {
         authorize(tenant,auth);
         var row=row(tenant,"lease_id=? and state in ('LEASED','VERIFYING') and lease_until>current_timestamp for update",
                 receipt.leaseId());
-        if (row==null) throw denied();
+        if (row==null || files!=(row.hashes()!=null)) throw denied();
         String outcome=clean(receipt.outcome());
+        if (files && outcome.equals("REVOKED")) {
+            finish(tenant,row,outcome,row.target(),row.key(),null);
+            return Map.of("state",outcome);
+        }
+        if (files && outcome.equals("SENT"))
+            require(List.of(row.hashes().split(",")).equals(hashes),"请核对上游所有附件及顺序");
         require(Set.of("SENT","FAILED","UNCERTAIN","CONFLICT").contains(outcome),"WeTask 回执无效");
         if (outcome.equals("UNCERTAIN")) {
             db.update("""

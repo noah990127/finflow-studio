@@ -17,8 +17,8 @@ import static com.finflow.studio.teamops.TaskRules.clean;
 public class TeamMeetingLookup {
     public record Entry(String title, Instant start, Instant end, String meetingId, String source) {}
     public record Result(String label, String zone, Instant start, Instant end, String deviceDay,
-                         boolean next, List<Entry> items, boolean truncated, String related) {
-        Result withFocus(String text) { return new Result(label,zone,start,end,deviceDay,next,items,truncated,text); }
+                         boolean next, List<Entry> items, boolean truncated, String related, String topic) {
+        Result withFocus(String text) { return new Result(label,zone,start,end,deviceDay,next,items,truncated,text,topic); }
     }
     record Window(String label, Instant start, Instant end, LocalDate day, boolean next) {}
     private final TeamDirectory directory;
@@ -43,6 +43,17 @@ public class TeamMeetingLookup {
     private static final Pattern RELATIVE=Pattern.compile(
             "今天|今日|明天|明日|后天|昨天|昨日|前天|本周|下周|这周|上周|本星期|这星期|下星期|上星期|tomorrow|yesterday|today|(?:this|next|last) week");
     static boolean mentions(String q) { return SUBJECT.matcher(q).find(); }
+    private static final Pattern LAST = Pattern.compile(
+            "(?:上次|上一场|上一次|上回)的?\\s*(.{0,80}?(?:会议|例会|周会|晨会|早会|月会))\\s*(?:都|主要)?(?:讨论|说|讲|决定|聊)(?:过|了)?(?:什么|啥|哪些(?:事|议题|内容)?)[？?。]*$");
+    private static final Pattern TOPIC = Pattern.compile(
+            "(?:和|与|关于|有关|主题包含|标题包含)\\s*[「“\"]?([^「」“”\"，。？?]{1,80}?)[」”\"]?\\s*(?:(?:有关|相关)的?|的?(?=会议|日程|例会|晨会|周会|月会))");
+    static String topic(String input) {
+        var match=TOPIC.matcher(input);
+        if (!match.find()) return "";
+        String title=match.group(1).strip();
+        if (title.isEmpty() || match.find()) throw new IllegalArgumentException("请指定一个会议标题关键词。");
+        return title;
+    }
     static boolean matches(String q) {
         return SUBJECT.matcher(q).find() && !q.matches("(?s).*(?:会议纪要|任务|待办|逾期|交办|进展|工作周报|周会报告|行动项).*");
     }
@@ -114,6 +125,15 @@ public class TeamMeetingLookup {
         if (!unit.isEmpty() && !scope.knownUnits().contains(unit) || !project.isEmpty() && !scope.inProject(project))
             throw TeamDirectory.denied();
         var now=ZonedDateTime.now(zone);
+        var previous=LAST.matcher(input);
+        if (previous.find()) {
+            String title=previous.group(1).strip();
+            var notes=meetings.latestPublished(scope,now.toInstant(),project,unit,title);
+            String answer=notes.orElse("在可查看的已发布纪要中未找到标题包含“"+title+"”的历史会议。");
+            return new TaskModels.Brief(answer,now.toInstant(),"MEETINGS",List.of(),
+                    "按开会时间选择最近一场标题匹配的已发布纪要，未读取转写",unit,project,"");
+        }
+        var keyword=topic(input);
         var w=window(input,now);
         var rows=new ArrayList<Entry>();
         boolean linked=false;
@@ -123,19 +143,20 @@ public class TeamMeetingLookup {
             catch (AccessDeniedException unavailable) { /* No personal mapping. Keep local records available. */ }
             if (employee!=null) {
                 linked=true;
-                for (var event : calendar.inWindow(scope,EnterpriseAgenda.digest(employee),w.start(),w.end(),project,unit)) {
+                for (var event : calendar.inWindow(scope,EnterpriseAgenda.digest(employee),w.start(),w.end(),project,unit,keyword)) {
                     if (!w.next() || !event.startsAt().isBefore(w.start()))
                         rows.add(new Entry(event.title(),event.startsAt(),event.endsAt(),"","Outlook"));
                 }
             }
         }
-        rows.addAll(meetings.scheduled(scope,w.start(),w.end(),project,unit));
+        rows.addAll(meetings.scheduled(scope,w.start(),w.end(),project,unit,keyword));
         rows.sort(Comparator.comparing(Entry::start));
         boolean scoped=!project.isEmpty() || !unit.isEmpty();
         var items=rows.stream().limit(w.next() ? 1 : 50).toList();
         String deviceDay=scoped ? "" : w.start().atZone(zone).toLocalDate().toString();
-        var result=new Result(w.label(),zone.getId(),w.start(),w.end(),deviceDay,w.next(),items,!w.next() && rows.size()>50,"");
-        var answer=new StringBuilder(w.label()).append(items.isEmpty() ? "，已查来源中未找到匹配会议。" : "");
+        String label=w.label()+(keyword.isEmpty() ? "" : " · 标题包含“"+keyword+"”");
+        var result=new Result(label,zone.getId(),w.start(),w.end(),deviceDay,w.next(),items,!w.next() && rows.size()>50,"",keyword);
+        var answer=new StringBuilder(label).append(items.isEmpty() ? "，已查来源中未找到匹配会议。" : "");
         var fmt=DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(zone);
         for (var item:items) answer.append("\n").append(fmt.format(item.start())).append("  ")
                 .append(item.title()).append(" · ").append(item.source());

@@ -8,6 +8,7 @@ import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.teamops.CrewDesktop;
+import com.finflow.studio.teamops.CrewGoalSources;
 import com.finflow.studio.teamops.TeamCrewTasks;
 import com.finflow.studio.teamops.TeamCrewTasks.Target;
 import com.finflow.studio.teamops.TeamCrewReports;
@@ -31,7 +32,11 @@ public class CrewJobs {
                           @JsonInclude(JsonInclude.Include.NON_NULL) List<Source> sources,
                           @JsonInclude(JsonInclude.Include.NON_NULL)
                           @JsonDeserialize(using=WeTaskCrewSessionController.Version.class) Long wetaskVersion,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) CrewDesktop.Consent browser) {
+                          @JsonInclude(JsonInclude.Include.NON_NULL) CrewDesktop.Consent browser,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) CrewGoalSources.Grant connections) {
+        public Request(Source source,Target target,Grant report,List<Source> sources,Long wetaskVersion,CrewDesktop.Consent browser) {
+            this(source,target,report,sources,wetaskVersion,browser,null);
+        }
         public Request(Source source,Target target,Grant report,List<Source> sources,Long wetaskVersion) {
             this(source,target,report,sources,wetaskVersion,null);
         }
@@ -41,6 +46,10 @@ public class CrewJobs {
         public Request(Source source, Target target) { this(source,target,null,null); }
         public Request(Source source, Target target, Grant report) { this(source,target,report,null); }
         public Request {
+            if (connections!=null && (browser!=null || target!=null && (!"REVIEW".equals(target.mode())
+                    || !connections.tenantId().equals(target.tenantId()))
+                    || report!=null && !connections.tenantId().equals(report.tenantId())))
+                throw new IllegalArgumentException("请在本次任务所属组织核对查询授权，成果需本人审核。");
             if (browser!=null && ((target!=null && (!"REVIEW".equals(target.mode())
                     || !target.tenantId().equals(browser.tenantId())))
                     || (report!=null && !report.tenantId().equals(browser.tenantId()))))
@@ -60,7 +69,14 @@ public class CrewJobs {
                        @JsonInclude(JsonInclude.Include.NON_NULL) String wetaskRequirements,
                        @JsonInclude(JsonInclude.Include.NON_NULL) String automationId,
                        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Output> artifacts,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewDesktop.Consent browser) {
+                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewDesktop.Consent browser,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewGoalSources.Grant connections) {
+        public Work(Source source,Target target,String phase,List<String> log,Output output,boolean submitted,
+                    String sourceText,String context,Grant report,Receipt receipt,Batch batch,Long wetaskVersion,
+                    String wetaskRequirements,String automationId,List<Output> artifacts,CrewDesktop.Consent browser) {
+            this(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,
+                    wetaskRequirements,automationId,artifacts,browser,null);
+        }
         public Work {
             // Before multi-file delivery the first output was the complete manifest.
             artifacts = artifacts == null ? (output == null ? List.of() : List.of(output)) : List.copyOf(artifacts);
@@ -85,24 +101,24 @@ public class CrewJobs {
         // No Request field for this identifier. Only the scheduler can bind a running job.
         Work withAutomation(String id) {
             return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
-                    wetaskVersion,wetaskRequirements,id,artifacts,browser);
+                    wetaskVersion,wetaskRequirements,id,artifacts,browser,connections);
         }
         Work withBatch(Batch saved) {
             if (batch==null || !batch.sources().equals(saved.sources())) throw new IllegalStateException("授权资料已改变");
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements,automationId,artifacts,browser)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
                     .step("已核对资料","已读取 " + saved.inputs().size() + " 份授权资料" +
                             (saved.comparison().isBlank() ? "" : "并核对同名数值列"));
         }
         Work withReceipt(Receipt result) {
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
                     .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
         }
         static Work requested(Request request) {
             return new Work(request.source(),request.target(),"正在核对授权",List.of(),null,false,"","",request.report(),null,
-                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""),request.wetaskVersion(),null,null,null,request.browser());
+                    request.sources()==null ? null : new Batch(request.sources(),List.of(),""),request.wetaskVersion(),null,null,null,request.browser(),request.connections());
         }
         Work withWeTask(String text,String digest) {
-            return new Work(source,null,phase,log,null,false,sourceText,text,null,null,batch,wetaskVersion,digest,automationId,null,browser)
+            return new Work(source,null,phase,log,null,false,sourceText,text,null,null,batch,wetaskVersion,digest,automationId,null,browser,connections)
                     .step("已核对 WeTask 权限","已核对本人工单要求，生成成果后由本人确认提交");
         }
         Work step(String label, String entry) {
@@ -110,13 +126,13 @@ public class CrewJobs {
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections);
         }
         Work published(List<Output> saved) {
-            return new Work(source,target,phase,log,saved.getFirst(),false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,saved,browser);
+            return new Work(source,target,phase,log,saved.getFirst(),false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,saved,browser,connections);
         }
         Long targetVersion() { return target == null ? null : target.version(); }
         String handoff() {
@@ -127,11 +143,11 @@ public class CrewJobs {
         }
         Work forReview(String warning) {
             var manual = new Target(target.tenantId(),target.taskId(),target.version(),"REVIEW");
-            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser)
+            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
                     .step(artifacts.size()>1?"成果已保存，等待核对全部文件":"成果已保存，等待核对数字",warning);
         }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
                     .step("已提交，等待人工验收","已提交成果副本，等待验收人核对");
         }
     }
@@ -149,10 +165,19 @@ public class CrewJobs {
     private final TeamCrewReports reports;
     private final WeTaskCrewSessions wetask;
     private final CrewDesktop desktop;
+    private final CrewGoalSources connected;
 
     public CrewJobs(JdbcTemplate db, JsonMapper json, AssistantService assistant, ProjectService projects,
                     TeamCrewTasks tasks, CrewArtifacts files, TeamCrewReports reports, WeTaskCrewSessions wetask,
                     CrewDesktop desktop) {
+        this(db,json,assistant,projects,tasks,files,reports,wetask,desktop,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CrewJobs(JdbcTemplate db, JsonMapper json, AssistantService assistant, ProjectService projects,
+                    TeamCrewTasks tasks, CrewArtifacts files, TeamCrewReports reports, WeTaskCrewSessions wetask,
+                    CrewDesktop desktop,CrewGoalSources connected) {
+        this.connected=connected;
         this.desktop=desktop;
         this.wetask=wetask;
         this.db=db;
@@ -267,7 +292,13 @@ public class CrewJobs {
         return prepared;
     }
 
+    CrewGoalSources.Materials collect(Work work,Runnable verify,java.util.function.Consumer<String> report) {
+        return connected.collect(work.connections(),verify,report);
+    }
+
     TeamCrewTasks.Permit authorize(String session, Work work, Map<String,Object> snapshot) {
+        if (work.connections()!=null && work.wetaskVersion()==null && work.target()==null && work.report()==null)
+            return tasks.authorizeSystems(work.connections().tenantId(),snapshot);
         if (work.wetaskVersion()==null && work.target()==null && work.report()==null && work.browser()!=null
                 && work.browser().tools().contains(WebObjective.MEMORY)) {
             desktop.requireCurrent(work.browser());
@@ -278,8 +309,14 @@ public class CrewJobs {
     }
 
     void verify(String session, Work work) {
+        if (work.connections()!=null) {
+            if (work.automationId()!=null || work.browser()!=null) throw new AccessDeniedException("请重新委派");
+            connected.check(work.connections());
+        }
         if (work.wetaskVersion()!=null) {
             String tenant=wetask.verify(session,work);
+            if (work.connections()!=null && !work.connections().tenantId().equals(tenant))
+                throw new AccessDeniedException("查询授权与工单组织不一致");
             if (work.browser()!=null && !work.browser().tenantId().equals(tenant))
                 throw new AccessDeniedException("浏览器授权与工单组织不一致");
         }

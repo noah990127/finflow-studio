@@ -8,11 +8,11 @@ from dataclasses import dataclass, field
 import inspect
 from typing import Literal
 
-from . import (Bridge, BridgeError, CalendarEvent, Meeting, Progress, Receipt,
+from . import (Bridge, BridgeError, CalendarEvent, Meeting, Progress, Receipt, accept_minutes_attachment,
                _PAYLOAD_FIELDS, _PUBLIC_JOB, __version__, _check, _positive, _text, transcript_fields)
 
 __all__ = ["PROTOCOL", "Adapter", "BridgeError", "CalendarEvent", "Meeting",
-           "Progress", "Receipt", "Reconciliation", "contract", "transcript_fields"]
+           "Progress", "Receipt", "Reconciliation", "contract", "transcript_fields", "accept_minutes_attachment"]
 
 PROTOCOL = "teamops-bridge/v1"
 _EVENTS = {"welink": Meeting, "outlook": CalendarEvent, "wetask": Progress}
@@ -26,10 +26,10 @@ def contract() -> dict:
         if provider == "welink":
             methods.extend(["pair_group", "share_chat"])
         else:
-            methods.extend(["dispatch_once", "reconcile_page", "evidence_once", "agent_once"])
+            methods.extend(["dispatch_once", "reconcile_page", "evidence_once", "agent_once", "agent_reconcile"])
             if provider == "wetask":
                 methods.extend(["links", "check_account_once", "list_projects_once", "workspace_once",
-                                "list_todos_once", "todo_action_once", "todo_files_once"])
+                                "list_todos_once", "todo_action_once", "todo_files_once", "workspace_files_once"])
         providers[provider] = {
             "methods": methods,
             "event": schema.__name__,
@@ -38,6 +38,9 @@ def contract() -> dict:
             "optional": sorted(schema.__optional_keys__),
         }
     providers["wetask"]["optionalJobFields"] = ["actorEmployeeId"]
+    providers["outlook"]["optionalPayloadFields"] = ["attachment"]
+    providers["outlook"]["minutesAttachment"] = {
+        "optIn": "accept_minutes_attachment", "content": "utf8-body", "receiptField": "attachmentSha256"}
     return {"protocol": PROTOCOL, "version": __version__, "providers": providers,
             "jobFields": list(_PUBLIC_JOB), "outcomes": ["SENT", "FAILED", "UNCERTAIN"]}
 
@@ -78,7 +81,8 @@ class Adapter:
                 _check_handler(deliver)
         self._deliver, self._lookup = deliver, lookup
 
-    def agent_once(self, identify: Callable[[str], str], execute: Callable[[dict], dict]) -> bool:
+    def agent_once(self, identify: Callable[[str], str], execute: Callable[[dict], dict],
+                   *, remember: Callable[[dict], bool] | None = None) -> bool:
         """Run one delegated search or human-approved operation. Both handlers must bind the
         same employee, with native ACLs, provider-side idempotency and conditional version checks.
         A failed identity check never enters execute. Lost writes are not automatically repeated.
@@ -86,6 +90,8 @@ class Adapter:
         self._bridge._allow("outlook", "wetask")
         _check_handler(identify)
         _check_handler(execute)
+        if remember is not None:
+            _check_handler(remember)
         http = self._bridge._http
         job = http.request("agent/claim", {})
         if not job:
@@ -111,6 +117,12 @@ class Adapter:
                 if op == "PROGRESS":
                     _check(type(payload.get("progress")) is int and 0 <= payload["progress"] <= 100)
             _check(identify(employee) == employee)
+            if op != "SEARCH" and remember is not None:
+                # Keep the lease in the trusted bridge only. The executor never
+                # receives it. No external write without a durable checkpoint.
+                response["state"] = "FAILED"
+                _check(remember(dict(tenant=self._bridge.tenant, provider=self._bridge.provider,
+                                     requestId=job["requestId"], employeeId=employee, lease=lease)) is True)
             response["state"] = "FAILED" if op == "SEARCH" else "UNCERTAIN"
             result = execute({k: v for k, v in job.items() if k != "lease"})
             _check(result["verifiedEmployeeId"] == employee)
@@ -146,6 +158,37 @@ class Adapter:
                 raise
             accepted = http.request("agent/receipt", response)
         _check(accepted == {"accepted": True})
+        return True
+
+    def agent_reconcile(self, checkpoint: dict, identify: Callable[[str], str], lookup: Callable[[str], dict]) -> bool:
+        """Resolve only a previously journalled operation, never dispatch it.
+        lookup must independently verify the employee and the original request id.
+        Missing or inconclusive results leave the original write protected.
+        """
+        self._bridge._allow("outlook", "wetask")
+        _check_handler(identify)
+        _check_handler(lookup)
+        _check(isinstance(checkpoint, dict) and set(checkpoint) ==
+               {"tenant", "provider", "requestId", "employeeId", "lease"})
+        _check(checkpoint["tenant"] == self._bridge.tenant and checkpoint["provider"] == self._bridge.provider)
+        employee, key, lease = (checkpoint[k] for k in ("employeeId", "requestId", "lease"))
+        _check(all(_text(v) for v in (employee,key,lease)))
+        try:
+            if identify(employee) != employee:
+                return False
+            result = lookup(key)
+        except Exception:
+            return False
+        if not isinstance(result, dict) or result.get("state") in (None, "UNCERTAIN"):
+            return False
+        _check(result.get("verifiedEmployeeId") == employee and result.get("requestId") == key)
+        state = result["state"]
+        _check(state in ("SENT", "FAILED", "CONFLICT", "REVOKED"))
+        response = dict(lease=lease, verifiedEmployeeId=employee, state=state)
+        if state == "SENT":
+            _check(_text(result.get("externalId")))
+            response["externalId"] = result["externalId"]
+        _check(self._bridge._http.request("agent/receipt", response) == {"accepted": True})
         return True
 
     def workspace_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
@@ -224,6 +267,14 @@ class Adapter:
         _check_handler(execute)
         _check_handler(lookup)
         return process_one(self._bridge._http, execute, lookup)
+
+    def workspace_files_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
+        """Send one reviewed team submission with 1–4 files atomically, or reconcile by key only."""
+        from ._todo_actions import process_one
+        self._bridge._allow("wetask")
+        _check_handler(execute)
+        _check_handler(lookup)
+        return process_one(self._bridge._http, execute, lookup, multiple=True, team=True)
 
     def todo_files_once(self, execute: Callable[[dict], dict], lookup: Callable[[str], dict]) -> bool:
         """Opt in to atomic submissions of 2–4 reviewed files using one conditional write.

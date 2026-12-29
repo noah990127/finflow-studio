@@ -23,6 +23,7 @@ export type Delivery = {
   recipients: string[]
   subject: string
   body: string
+  attachment?: { name: string; size: number; sha256: string }
   projectKey: string
   updatedAt: string | null
 }

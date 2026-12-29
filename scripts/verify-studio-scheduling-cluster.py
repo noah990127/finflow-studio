@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.request import build_opener, ProxyHandler
 
 
@@ -50,6 +51,23 @@ def run(args, root, worker):
                 cluster.require(kind == "INTERVAL" and b[2].poll() is None, "unexpected handover")
                 b[2].kill()
                 b[2].wait(timeout=10)
+                if args.database_outage:
+                    # The INTERVAL trigger is due ten seconds after configuration.
+                    # Cross that boundary while the only remaining JVM has no DB.
+                    data = root / "pg"
+                    cluster.require(data.is_dir() and (data/"postmaster.pid").is_file()
+                                    and (data/"postmaster.pid").read_text().splitlines()[3] == pg["PGPORT"],
+                                    "not the test-owned database")
+                    ctl = ["pg_ctl", "-D", data, "-w", "-s"]
+                    subprocess.run(ctl + ["-m", "fast", "stop"], check=True)
+                    try:
+                        time.sleep(13)
+                        cluster.require(a[2].poll() is None, "survivor exited during database outage")
+                    finally:
+                        subprocess.run(ctl + ["-l", root/"postgres.log", "-o",
+                                       f"-p {pg['PGPORT']} -h 127.0.0.1 -k ''", "start"], check=True)
+                    cluster.require(sql("select 1") == "1", "database did not recover")
+                    print("PASS isolated database stopped across interval deadline, surviving JVM still alive")
                 return first
 
             report = root/"timing.json"
@@ -73,6 +91,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=cluster.DEFAULT_JAR)
     parser.add_argument("--java", default="java")
+    parser.add_argument("--database-outage", action="store_true", help="Stop and restart the disposable database across a due time")
     args = parser.parse_args()
     cluster.require(__debug__ and args.jar.is_file() and os.geteuid()!=0, "Use a built JAR, assertions and a non-root account")
     with tempfile.TemporaryDirectory(prefix="studio-fixed-") as work:

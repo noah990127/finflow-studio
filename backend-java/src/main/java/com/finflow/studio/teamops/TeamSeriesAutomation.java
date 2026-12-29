@@ -56,18 +56,20 @@ class TeamSeriesAutomation {
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final TeamSeriesProof proof;
+    private final TeamMeetings meetings;
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final ZoneId zone;
 
     TeamSeriesAutomation(TeamDevices devices,TeamDeviceBindings bindings,TeamDirectory directory,TeamEvents events,
-                         TeamSeriesProof proof,JdbcTemplate db,ObjectMapper json,
+                         TeamSeriesProof proof,TeamMeetings meetings,JdbcTemplate db,ObjectMapper json,
                          @Value("${finflow.teamops.zone:Asia/Shanghai}") String zone) {
         this.devices=devices;
         this.bindings=bindings;
         this.directory=directory;
         this.events=events;
         this.proof=proof;
+        this.meetings=meetings;
         this.db=db;
         this.json=json;
         this.zone=ZoneId.of(zone);
@@ -90,17 +92,43 @@ class TeamSeriesAutomation {
                 stamp(row,"auto_held_at"),row.getString("auto_review"),row.getObject("auto_pending",Integer.class));
     }
 
-    // Backfill can enqueue an older occurrence after a newer one. Show by actual meeting time,
-    // collapse retries of a given occurrence and never expose an external ID, transcript or proof.
-    @Transactional(readOnly=true)
-    public History history(String tenant,String deviceId,String bindingId,int page) {
-        check(page>=1 && page<=10000,"页码无效");
+    private TeamDeviceBindings.Binding readable(String tenant,String deviceId,String bindingId) {
         var owner=devices.owner(tenant);
         var device=devices.lookup(deviceId,false);
         if (device==null || !device.fresh() || !device.owner().equals(owner)) throw TeamDirectory.denied();
         cli(device);
         var b=bindings.index(owner,directory.scope(tenant),deviceId,null).binding(bindingId);
         if (b==null || !b.deviceId().equals(deviceId) || b.automation()==null) throw TeamDirectory.denied();
+        return b;
+    }
+
+    record Recap(String meetingId,Instant heldAt,int pending,List<TeamMeetings.ActionItem> items,boolean more) {}
+
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Recap recap(String tenant,String deviceId,String bindingId,Instant before) {
+        var binding=readable(tenant,deviceId,bindingId);
+        var now=Instant.now();
+        var latest=db.queryForList("""
+                select j.meeting_id from team_device_job j join team_meeting m on m.tenant_id=? and m.id=j.meeting_id
+                where j.series_binding=? and j.device_id=? and j.kind='IMPORT' and j.state='SUCCEEDED'
+                  and j.project_id=? and j.unit_id=? and m.project_id=j.project_id and m.unit_id=j.unit_id
+                  and m.host=? and j.auto_held_at<?
+                order by j.auto_held_at desc,j.id desc limit 1
+                """,String.class,tenant,bindingId,deviceId,binding.projectId(),binding.unitId(),directory.actor(),
+                time(before==null || before.isAfter(now) ? now : before));
+        if (latest.isEmpty()) return new Recap("",null,0,List.of(),false);
+        var meeting=meetings.detail(tenant,latest.getFirst());
+        var tasks=meetings.actionItems(tenant,meeting,false);
+        int pending=(int)meeting.items.stream().filter(item->!meeting.linkedTasks.containsKey(item.segmentId())).count();
+        return new Recap(meeting.id,meeting.heldAt,pending,tasks.stream().limit(100).toList(),tasks.size()>100);
+    }
+
+    // Backfill can enqueue an older occurrence after a newer one. Show by actual meeting time,
+    // collapse retries of a given occurrence and never expose an external ID, transcript or proof.
+    @Transactional(readOnly=true)
+    public History history(String tenant,String deviceId,String bindingId,int page) {
+        check(page>=1 && page<=10000,"页码无效");
+        var b=readable(tenant,deviceId,bindingId);
         var rows=db.query("""
                 select * from (
                     select id,created_at,auto_held_at,state,auto_result,meeting_id,assigned,auto_review,auto_pending,

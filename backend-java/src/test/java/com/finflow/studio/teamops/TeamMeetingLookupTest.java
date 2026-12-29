@@ -6,6 +6,13 @@ import static org.assertj.core.api.Assertions.*;
 
 class TeamMeetingLookupTest {
     private final ZonedDateTime now=ZonedDateTime.parse("2026-12-31T23:00:00+08:00[Asia/Shanghai]");
+    @Test void topicIsALiteralWithinTheExistingTimeAndAccessFilters() {
+        assertThat(TeamMeetingLookup.topic("本周和数据组件有关的会议有哪些？")).isEqualTo("数据组件");
+        assertThat(TeamMeetingLookup.topic("明天关于A%_的会议")).isEqualTo("A%_");
+        assertThat(TeamMeetingLookup.topic("今天有哪些会议？")).isEmpty();
+        assertThatThrownBy(()->TeamMeetingLookup.topic("和采购有关的会议以及与审计有关的例会"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
     @Test void parseChineseDatesAcrossYearAndWeekBoundaries() {
         var current=TeamMeetingLookup.window("看一下我现在有哪些会议",now);
         assertThat(current.start()).isEqualTo(now.toInstant());

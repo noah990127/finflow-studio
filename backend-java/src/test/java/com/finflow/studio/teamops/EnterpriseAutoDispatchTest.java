@@ -48,7 +48,7 @@ class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
         var file = Files.createTempFile("auto-dispatch", ".json");
         file.toFile().deleteOnExit();
         Files.writeString(file, """
-                {"tenants":{"auto":{"wetaskToken":"%s","wetaskWorkspace":true,"projects":{"fixed":"P2"},
+                {"tenants":{"auto":{"wetaskToken":"%s","wetaskWorkspace":true,"wetaskTeamFiles":true,"projects":{"fixed":"P2"},
                  "people":{"host":{"employeeId":"E1"},"alice":{"employeeId":"E2"},"bob":{"employeeId":"E3"}}}}}
                 """.formatted(TOKEN));
         registry.add("finflow.teamops.connectors",file::toString);
@@ -201,6 +201,12 @@ class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
                 new Example(instruction+"\n主持人：这件事暂缓执行。",List.of(1,2)),
                 new Example(instruction+"\n暂 停\n等我通知。",List.of(1)),
                 new Example(instruction+"\n主持人：刚才说的alice先不用做了，改由bob负责。",List.of(1,2)),
+                new Example(instruction+"\n截止日期推迟到下周五。",List.of(1)),
+                new Example(instruction+"\n改由bob负责。",List.of(1)),
+                new Example(instruction+"\n这件事还没决定是否实施。",List.of(1)),
+                new Example(instruction+"\n主持人：更正一下，转由bob接手。",List.of(1,2)),
+                new Example(instruction+"\n上次已安排过，这次继续跟进。",List.of(1)),
+                new Example("主持人：请alice跟进原任务，核查设备延期。",List.of(1)),
                 new Example("主持人：王经理之前提过：\n\n"+instruction,List.of(1,3)),
                 new Example(instruction+"\n主持人：刚才只是转述王经理的要求。",List.of(1,2)),
                 new Example(instruction+"\n主持人：今天没重新安排。",List.of(1,2)))) {
@@ -222,6 +228,108 @@ class EnterpriseAutoDispatchTest extends TeamDatabaseTest {
         assertThat(rules.routeSeries(TENANT,meeting,text,List.of(1,2,3),"UTC",3,"提交结果",4,Instant.EPOCH)).isOne();
         assertThat(tasks.detail(TENANT,claim().objectId()).task().title).contains("接口联调");
         assertThat(claim()).isNull();
+    }
+
+    @Test void reviewedOfficeBundleCommitsWithSubmissionAndRemainsIndependentOfPrivateDrafts(
+            @Autowired com.finflow.studio.project.ProjectService projects,
+            @Autowired com.finflow.studio.deliverable.DeliverableService deliverables) throws Exception {
+        var t=create();
+        delivery.complete(TENANT,WT,sent(claim()),false);
+        var active=act(t,"alice","CLAIM",null);
+        String auth="Bearer "+TOKEN;
+        var progress=(WeTaskWorkspace.Claim)workspace.claim(TENANT,auth);
+        workspace.receipt(TENANT,auth,new WeTaskWorkspace.Receipt(progress.leaseId(),"SENT","E2","P1","WT-1",1L,null));
+        try(var ignored=ActorContext.bind("alice")) {
+            var target=(WeTaskQueue.Destination)workspace.destination(TENANT,t.id);
+            var project=projects.create("个人工作","").id();
+            var picks=new java.util.ArrayList<OutputSelection>();
+            var contents=new java.util.ArrayList<byte[]>();
+            for(int i=0;i<2;i++) {
+                try (var doc=new org.apache.poi.xwpf.usermodel.XWPFDocument();var bytes=new java.io.ByteArrayOutputStream()) {
+                    doc.createParagraph().createRun().setText("季度数据 "+i);
+                    doc.write(bytes);
+                    contents.add(bytes.toByteArray());
+                    var resource=deliverables.importArtifact(project,null,"季度报告 "+i,"docx","{}",
+                            new org.springframework.mock.web.MockMultipartFile("file","report.docx",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",contents.get(i)));
+                    picks.add(new OutputSelection(project,resource.id(),1,resource.checksum(),true,i==0?target.proof():null));
+                }
+            }
+            var command=new Command("SUBMIT",active.version,id(),true,"",null,"提交两份成果","",null,
+                    "","",null,"",null,null,null,picks.getFirst());
+            var submitted=tasks.submitBundle(TENANT,t.id,command,List.of(picks.getLast())).task();
+            assertThat(tasks.submitBundle(TENANT,t.id,command,List.of(picks.getLast())).task().version).isEqualTo(submitted.version);
+            for(var pick:picks) deliverables.delete(pick.resourceId());
+            act(submitted,"host","ACCEPT",null);
+            assertThat(workspace.claim(TENANT,auth)).isEqualTo(java.util.Map.of());
+            var bundle=(WeTaskPersonalBridge.FilesClaim)workspace.claimFiles(TENANT,auth);
+            assertThat(bundle.attachments()).hasSize(2);
+            for(int i=0;i<2;i++) {
+                var part=workspace.readFiles(TENANT,auth,new WeTaskPersonalBridge.FilesRead(bundle.leaseId(),i,0));
+                assertThat(java.util.Base64.getDecoder().decode(part.content())).isEqualTo(contents.get(i));
+            }
+            workspace.filesReceipt(TENANT,auth,new WeTaskPersonalBridge.FilesReceipt(
+                    bundle.leaseId(),"SENT","E2","P1","WT-1",2L,bundle.attachmentSha256()));
+            var acceptance=(WeTaskWorkspace.Claim)workspace.claim(TENANT,auth);
+            assertThat(acceptance.expectedVersion()).isEqualTo(2L);
+            assertThat(workspace.task(TENANT,t.id).lastSubmission())
+                    .isEqualTo(new WeTaskWorkspace.FileStatus(submitted.version,2,"SENT"));
+            assertThat(workspace.claimFiles(TENANT,auth)).isEqualTo(java.util.Map.of());
+        }
+    }
+
+    @Test void approvedTeamBundleRequiresExactManifestAndExpiredLeasesCanOnlyReconcile(
+            @Autowired TeamDirectory directory,@Autowired WeTaskQueue queue) {
+        var t=create();
+        var job=claim();
+        delivery.complete(TENANT,WT,sent(job),false);
+        var active=act(t,"alice","CLAIM",null);
+        var auth="Bearer "+TOKEN;
+        var progress=(WeTaskWorkspace.Claim)workspace.claim(TENANT,auth);
+        workspace.receipt(TENANT,auth,new WeTaskWorkspace.Receipt(progress.leaseId(),"SENT","E2","P1","WT-1",1L,null));
+        assertThat(workspace.destination(TENANT,t.id)).isEqualTo(java.util.Map.of());
+        try(var ignored=ActorContext.bind("alice")) {
+            var choice=(WeTaskQueue.Destination)workspace.destination(TENANT,t.id);
+            assertThat(choice.externalId()).isEqualTo("WT-1");
+            var submitted=act(active,"alice","SUBMIT",null);
+            // Seed a previously reviewed team evidence pair independently of the private file store.
+            db.update("delete from team_wetask_work where target=? and state='QUEUED'",t.id);
+            var first="first".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var second="second".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            db.update("insert into team_output_evidence values('auto',?,?,'a.docx','docx',1,5,?,?)",
+                    t.id,submitted.version,"sha256:"+TeamDevices.hash("first"),first);
+            db.update("insert into team_output_evidence_file values('auto',?,?,1,'b.xlsx','xlsx',1,6,?,?)",
+                    t.id,submitted.version,"sha256:"+TeamDevices.hash("second"),second);
+            var scope=directory.scope(TENANT);
+            assertThatThrownBy(()->queue.files(scope,submitted,"wrong-ticket",2)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(()->queue.files(scope,submitted,choice.proof(),1)).isInstanceOf(IllegalStateException.class);
+            queue.files(scope,submitted,choice.proof(),2);
+            assertThat(workspace.claim(TENANT,auth)).isEqualTo(java.util.Map.of());
+            var bundle=(WeTaskPersonalBridge.FilesClaim)workspace.claimFiles(TENANT,auth);
+            assertThat(bundle.verifyOnly()).isFalse();
+            assertThat(bundle.attachments()).extracting(WeTaskPersonalBridge.Attachment::name).containsExactly("a.docx","b.xlsx");
+            var chunk=new WeTaskPersonalBridge.FilesRead(bundle.leaseId(),1,0);
+            assertThat(java.util.Base64.getDecoder().decode(workspace.readFiles(TENANT,auth,chunk).content())).isEqualTo(second);
+            assertThatThrownBy(()->workspace.receipt(TENANT,auth,new WeTaskWorkspace.Receipt(bundle.leaseId(),"SENT",
+                    "E2","P1","WT-1",2L,null))).isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+            assertThatThrownBy(()->workspace.filesReceipt(TENANT,auth,new WeTaskPersonalBridge.FilesReceipt(
+                    bundle.leaseId(),"SENT","E2","P1","WT-1",2L,bundle.attachmentSha256().reversed())))
+                    .isInstanceOf(IllegalStateException.class);
+            db.update("update team_wetask_work set lease_until=? where lease_id=?",java.sql.Timestamp.from(Instant.EPOCH),bundle.leaseId());
+            var verify=(WeTaskPersonalBridge.FilesClaim)workspace.claimFiles(TENANT,auth);
+            assertThat(verify.verifyOnly()).isTrue();
+            assertThat(verify.idempotencyKey()).isEqualTo(bundle.idempotencyKey());
+            assertThat(verify.attachments()).isNull();
+            assertThatThrownBy(()->workspace.readFiles(TENANT,auth,new WeTaskPersonalBridge.FilesRead(verify.leaseId(),0,0)))
+                    .isInstanceOf(com.finflow.studio.auth.AccessDeniedException.class);
+            workspace.filesReceipt(TENANT,auth,new WeTaskPersonalBridge.FilesReceipt(
+                    verify.leaseId(),"SENT","E2","P1","WT-1",2L,bundle.attachmentSha256()));
+            assertThat(workspace.task(TENANT,t.id).state()).isEqualTo("SENT");
+            assertThat(workspace.task(TENANT,t.id).lastSubmission())
+                    .isEqualTo(new WeTaskWorkspace.FileStatus(submitted.version,2,"SENT"));
+            assertThat(workspace.claimFiles(TENANT,auth)).isEqualTo(java.util.Map.of());
+        }
+        assertThat(workspace.task(TENANT,t.id).lastSubmission()).isNull();
     }
 
     @Test void progressBeforeClaimSurvivesExplicitFailureAndKeepsTheSameExternalCreationKey() {

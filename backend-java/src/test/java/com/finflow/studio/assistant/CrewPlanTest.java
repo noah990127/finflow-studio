@@ -8,6 +8,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CrewPlanTest {
+    @Test void finalMemberSuppliesOnlyAnUnspecifiedManualDeliveryDefault() {
+        assertThat(CrewPlan.forMember("","汇总情况",null,"交付 PPT 和 Excel").formats()).containsExactly("pptx","xlsx");
+        assertThat(CrewPlan.forMember("交付 PDF","核对情况",null,"交付 PPT 和 Excel").formats()).containsExactly("pdf");
+        assertThat(CrewPlan.forMember("","不要 PPT",null,"交付 PPT").formats()).doesNotContain("pptx");
+        assertThat(CrewPlan.forMember("","汇总情况",java.util.List.of("pdf"),"Excel").formats()).containsExactly("pdf");
+    }
+
     @Test void aSeparateDecisionListUsesItsOwnWordBriefAcrossManualAndAutomaticRuns() {
         String request="帮我整理本周数据组件开发团队的实际工作进展，结合 WeTask 任务状态、最近几次 WeLink 会议纪要、"
                 +"我有权限访问的邮件和相关资料，输出领导汇报 PPT、Excel 任务明细、需要领导决策的问题清单。";

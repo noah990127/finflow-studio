@@ -1,4 +1,4 @@
-import { maxSelected, type Crew } from './agentCrew.ts'
+import { allowsQuery, maxSelected, type Crew } from './agentCrew.ts'
 import { deliverableFile } from './deliverableFile.ts'
 import { browserGrant, browserInputLimit, type BrowserGrant } from './crewBrowser.ts'
 export { formatLabel as crewFormat } from './deliverableFile.ts'
@@ -28,11 +28,14 @@ export type TeamReportProject = {
 export const teamReportTools = ['team.get_overview', 'team.get_weekly_report', 'project.get_objective_risks'] as const
 export type TeamReportTool = typeof teamReportTools[number]
 export type TeamReport = Omit<TeamReportProject, 'tenantName' | 'projectName'> & { tool: TeamReportTool }
+export type CrewGrant = { tenantId: string; revision: string; selected: string[]; keyword: string; confirmed: true }
 export type WorkOptions = {
+  connections?: CrewGrant | null
   wetaskVersion?: number; wetaskTenantId?: string; source?: WorkSource; sources?: WorkSource[]
   target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport; browser?: BrowserGrant | null
 }
 type WorkRequest = {
+  connections?: CrewGrant
   wetaskVersion?: number
   browser?: BrowserGrant
   source?: SourceRef
@@ -160,6 +163,10 @@ export function suggestCrewBrief(text: string, count: number, tool: TeamReportTo
   if (text.includes(instruction) || next.length > crewInputLimit) return
   return { label, next }
 }
+export function validCrewTopic(value: string) {
+  return typeof value === 'string' && value.trim() === value && /^[\p{L}\p{N}][\p{L}\p{N} _.-]{1,63}$/u.test(value)
+    && !/^(?:全部.*|所有.*|全量.*|整个.*|全体.*|all(?: .*|$)|everything|项目|工作|邮件|工单|纪要|会议|资料)$/i.test(value)
+}
 export function prepareCrewRun(members: Crew[], text: string, options?: WorkOptions) {
   const input = text.trim()
   if (!input || text.length > crewInputLimit || input.includes('\0')
@@ -180,6 +187,19 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
       || !['MEMBER', 'MANAGE'].includes(access) || !teamReportTools.includes(tool)
       || (target && target.tenantId !== tenantId)) return
     work.report = { tenantId, projectId, version, access, tool }
+  }
+  if (options.connections !== undefined) {
+    const grant = options.connections
+    if (!grant || grant.confirmed !== true || options.browser !== undefined || autoSubmit
+      || (options.wetaskVersion !== undefined && !options.wetaskTenantId)) return
+    const { tenantId, revision, selected, keyword } = grant
+    const bound = target?.tenantId ?? report?.tenantId ?? options.wetaskTenantId
+    if (!tenantId?.trim() || tenantId.length > 64 || (bound && tenantId !== bound)
+      || !/^[a-f0-9]{64}$/.test(revision) || !Array.isArray(selected) || selected.length < 1 || selected.length > 4
+      || selected.some(id => typeof id !== 'string' || !/^(?:wetask|notes|outlook|device\/[a-zA-Z0-9_-]{1,64}\/[1-9][0-9]{0,9})$/.test(id))
+      || selected.some(id => !allowsQuery(members, id)) || selected.filter(id => id.startsWith('device/')).length > 1 || new Set(selected).size !== selected.length
+      || !validCrewTopic(keyword)) return
+    work.connections = { tenantId, revision, selected: [...selected], keyword, confirmed: true }
   }
   if (options.browser !== undefined) {
     if (!options.browser || input.length > browserInputLimit || autoSubmit || (options.wetaskVersion !== undefined && !options.wetaskTenantId)) return

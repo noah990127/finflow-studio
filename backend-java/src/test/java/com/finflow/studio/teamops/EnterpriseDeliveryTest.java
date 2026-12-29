@@ -66,6 +66,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
     @Autowired FixedAccountService accounts;
     @Autowired TeamMeetings meetings;
     @Autowired EnterpriseDelivery delivery;
+    @Autowired TaskService tasks;
     @Autowired ObjectMapper json;
     private ActorContext.Scope host;
 
@@ -131,6 +132,48 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
         assertThat(rows.toString()).contains(state).doesNotContain(TRANSCRIPT, TITLE, DECISION, "@corp.example", TOKEN);
     }
 
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void onlySharedTasksAreReviewedAndAChangedTaskInvalidatesBothMailAndFile(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp,
+            @Autowired TeamDirectory directory, @Autowired TaskQuery query, @Autowired EnterpriseProjectBindings bindings,
+            @Autowired WeTaskQueue workspace, @Autowired org.springframework.jdbc.core.JdbcTemplate db,
+            @Autowired TeamEvents events) throws Exception {
+        var file=Files.writeString(tmp.resolve("outlook.json"), """
+                {"tenants":{"delivery":{"outlookToken":"%s","outlookMinutesAttachment":true,"people":{
+                  "host":{"employeeId":"001","email":"host@corp.example"},
+                  "peer":{"employeeId":"002","email":"peer@corp.example"}
+                }}}}
+                """.formatted(TOKEN));
+        var dispatch=new EnterpriseDispatch(directory,meetings,query,new EnterprisePolicy(file.toString(),json),
+                bindings,json,workspace);
+        var outbound=new EnterpriseDelivery(db,dispatch,directory,events,workspace);
+        String id=published("peer");
+        var segment=meetings.detail(TENANT,id).segments.getFirst().id();
+        var task=tasks.create(TENANT,new TaskModels.Input("复核合同","私有说明","","",null,List.of(),
+                "peer","host",List.of(),"P2",Instant.now().plusSeconds(86400),"验收条件",id,segment,key(),true)).task();
+        assertThat(preview(id).attachment()).isNull();
+        var plan=outbound.preview(TENANT,MAIL,id);
+        assertThat(plan.body()).contains("行动项","复核合同","peer","0%").doesNotContain(TRANSCRIPT,"私有说明","验收条件");
+        assertThat(plan.attachment().sha256()).isEqualTo(TeamDevices.hash(plan.body()));
+        assertThat(plan.attachment().size()).isEqualTo(plan.body().getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        outbound.approve(TENANT,MAIL,id,approval(plan));
+        try (var ignored=ActorContext.bind("peer")) {
+            tasks.act(TENANT,task.id,new TaskModels.Command("CLAIM",task.version,key(),true,
+                    null,null,null,null,null,null,null,null,null,null,null,null));
+        }
+        assertThat(outbound.claim(TENANT,MAIL)).isNull();
+        var refreshed=outbound.preview(TENANT,MAIL,id);
+        assertThat(refreshed.attachment().sha256()).isNotEqualTo(plan.attachment().sha256());
+        outbound.approve(TENANT,MAIL,id,approval(refreshed));
+        var job=outbound.claim(TENANT,MAIL);
+        var ack=new Receipt(job.id(),job.lease(),"SENT","message");
+        assertThatThrownBy(()->outbound.complete(TENANT,MAIL,ack,false)).isInstanceOf(IllegalStateException.class);
+        var verified=new Receipt(job.id(),job.lease(),"SENT","message",refreshed.attachment().sha256());
+        assertThat(outbound.complete(TENANT,MAIL,verified,false).state()).isEqualTo("SENT");
+        assertQueueContainsMetadataOnly(id,"SENT");
+    }
+
     @Test void onlyOneConcurrentClaimGetsTheApprovedPayload() throws Exception {
         String id = published("peer");
         var plan = preview(id);
@@ -194,6 +237,10 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
 
     @Test void removingOneParticipantSuppressesTheEntireMail() {
         String id = published("peer", "former");
+        tasks.create(TENANT,new TaskModels.Input("仅 peer 参与的任务","","","",null,List.of(),"peer","host",
+                List.of(),"P2",Instant.now().plusSeconds(86400),"提交结果",id,
+                meetings.detail(TENANT,id).segments.getFirst().id(),key(),true));
+        assertThat(preview(id).body()).doesNotContain("仅 peer 参与的任务");
         assertThat(preview(id).recipients()).hasSize(2);
         enqueue(id);
         member("former", false, 1);

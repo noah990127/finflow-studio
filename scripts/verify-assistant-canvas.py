@@ -9,6 +9,7 @@ import runpy
 import secrets
 import tempfile
 import time
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -52,6 +53,7 @@ def verify(browser, port, passwords, args):
     resource = opened.value.json()["resourceId"]
     route = "/api/assistant/canvases/" + resource
     assert lead.request.get(route + "/evidence").status in {400, 403, 404}
+    assert lead.request.post(route + "/export",data=dict(version=1,format="docx",confirmed=True)).status in {400,403,404}
     panel = crew["dialog"](page, "成果画布")
     editor = panel.get_by_label("Markdown 原文", exact=True)
     expect(editor).to_have_value(original)
@@ -91,6 +93,22 @@ def verify(browser, port, passwords, args):
     button(panel, "保存文档").click()
     expect(panel).to_contain_text("第 3 版")
     button(panel, "原文与版本").click()
+    panel.get_by_label("查看版本",exact=True).fill("2")
+    button(panel,"查看").click()
+    for extension in ("docx","pdf"):
+        panel.get_by_label("选择导出格式").select_option(extension)
+        with page.expect_download(timeout=310000) as transfer:
+            button(panel,"导出第 2 版").click()
+        download=transfer.value
+        assert download.suggested_filename.endswith("2版."+extension)
+        if extension=="docx":
+            with ZipFile(download.path()) as archive:
+                assert "核对进展" in archive.read("word/document.xml").decode()
+        else:
+            assert download.path().read_bytes().startswith(b"%PDF-")
+    panel.get_by_label("查看版本",exact=True).fill("1")
+    button(panel,"查看").click()
+    print("PASS Word and PDF download of a selected saved version",flush=True)
     button(panel, "恢复到草稿").click()
     expect(editor).to_have_value(original)
     button(panel, "保存文档").click()
@@ -105,10 +123,12 @@ def verify(browser, port, passwords, args):
     editor.evaluate("el=>el.setSelectionRange(0,Math.min(100,el.value.length))")
     button(panel, "核对数据").click()
     panel.get_by_label("选择核对依据", exact=True).select_option(file_id)
+    panel.get_by_label("定位词").fill("报告")
     with page.expect_response(lambda r: r.url.endswith(route + "/suggest"), timeout=110000) as checked:
         button(panel, "开始核对").click()
     assert checked.value.ok, checked.value.status
     assert checked.value.request.post_data_json["source"] == dict(id=file_id, version=1)
+    assert checked.value.request.post_data_json["keyword"] == "报告"
     proof = checked.value.json()
     assert proof["text"] and "报告 6 份" in proof["evidence"]
     panel.get_by_text("实际核对的资料片段", exact=True).click()

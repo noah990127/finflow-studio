@@ -21,6 +21,8 @@ public class AssistantPlanner {
     private final WorkerClient worker;
     private final AssistantModelSettings models;
     final WorkspaceAgentRuntime agent;
+    @org.springframework.beans.factory.annotation.Autowired
+    private WritingPreferences writing;
     @org.springframework.beans.factory.annotation.Value("${finflow.agent.total-timeout-seconds:1800}")
     private int continuousTimeoutSeconds = 1800;
     @org.springframework.beans.factory.annotation.Value("${finflow.agent.idle-timeout-seconds:180}")
@@ -269,6 +271,7 @@ public class AssistantPlanner {
         if (models != null) {
             var model = models.textConfiguration(sessionId,null);
             if (!model.isEmpty()) request.put("model_config", model);
+            else if (writing!=null) request.put("recent_messages",writing.chat(sessionId,context.recentMessages()));
         }
         return request;
     }
@@ -280,7 +283,8 @@ public class AssistantPlanner {
         // A private session can pin a CLI. Never decrypt legacy credentials for continuous work.
         String override=models==null ? null : models.override(sessionId);
         var request=agent.prepare(WorkspaceAgentRuntime.Context.PERSONAL,sessionId,Objects.toString(goal,"").trim(),
-                runId,gatewayUrl,gatewayToken,override,stage.catalog(),context.recentMessages(),
+                runId,gatewayUrl,gatewayToken,override,stage.catalog(),
+                writing==null || override!=null ? context.recentMessages() : writing.chat(sessionId,context.recentMessages()),
                 continuousBudget(goal).maxToolCalls(),continuousTimeoutSeconds,continuousIdleSeconds,continuousToolSeconds);
         request.put("execution_mode",executionMode==null?"APPROVAL":executionMode);
         request.put("page",page==null?"project-home":page);

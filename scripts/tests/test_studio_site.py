@@ -229,6 +229,7 @@ class SiteTest(unittest.TestCase):
                        check=True, capture_output=True)
         self.manifest["files"].update(bridgeCert="cert",bridgeKey="key")
         connectors = dict(wetaskWorkspace=True, wetaskTaskBaseUrl="https://tasks.corp.example/issues/",
+                          wetaskTeamFiles=True, outlookMinutesAttachment=True,
                           wetaskToken=secrets.token_hex(32), outlookToken=secrets.token_hex(32),
                           people=dict(employee=dict(employeeId="E-1",email="employee@corp.example")),
                           projects=dict(team="TASK-1"), wetaskProjects={"TASK-2":"第二项目"})
@@ -312,6 +313,10 @@ class SiteTest(unittest.TestCase):
             ("connectors", dict(tenants=dict(test=dict(connectors, wetaskTaskBaseUrl="http://tasks.example/")))),
             ("connectors", dict(tenants=dict(test=dict(connectors, wetaskTaskBaseUrl="https://bob@tasks.example/")))),
             ("connectors", dict(tenants=dict(test=dict(connectors, wetaskWorkspace="true")))),
+            ("connectors", dict(tenants=dict(test=dict(connectors, wetaskTeamFiles=1)))),
+            ("connectors", dict(tenants=dict(test=dict(wetaskTeamFiles=True, wetaskToken=connectors["wetaskToken"])))),
+            ("connectors", dict(tenants=dict(test=dict(connectors, outlookMinutesAttachment="true")))),
+            ("connectors", dict(tenants=dict(test=dict(outlookMinutesAttachment=True, wetaskToken=connectors["wetaskToken"])))),
             ("connectors", dict(tenants=dict(test=dict(wetaskWorkspace=True, outlookToken=connectors["outlookToken"])))),
             ("connectors", dict(tenants=dict(test=dict(connectors, people=dict(employee=dict(employeeId="E")))))),
             ("connectors", dict(tenants=dict(test=dict(connectors, projects=dict(team="TASK-2"))))),

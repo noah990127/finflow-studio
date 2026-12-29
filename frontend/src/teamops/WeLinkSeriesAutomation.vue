@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { get, write } from './api'
 import { message } from './formSupport'
-import { dateTime } from './labels'
+import { dateTime, statusLabels } from './labels'
 import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import {
   automationCommand, seriesDraft, seriesGrant, seriesResult,
@@ -10,7 +10,7 @@ import {
 } from './welink'
 
 const props = defineProps<{
-  tenant: string; binding: MeetingBinding; device?: DesktopDevice; disabled?: boolean
+  tenant: string; binding: MeetingBinding; device?: DesktopDevice; disabled?: boolean; before?: string
 }>()
 const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const rule = computed(() => seriesGrant(props.device, props.binding))
@@ -37,6 +37,36 @@ watch(() => [props.binding.id, rule.value?.version, rule.value?.assignmentAvaila
 }, { immediate: true })
 
 const historyOpen = ref(false)
+type Recap = { meetingId: string; heldAt: string; pending: number; more: boolean; items: {
+  id: string; title: string; owner: string; status: string; progress: number; dueAt?: string; updatedAt: string; version: number
+}[] }
+const recap = ref<Recap>()
+const reviewing = ref(false)
+const recapError = ref('')
+const taskLink = (task: string) => '#/team?' + new URLSearchParams({ tenant: props.tenant, task })
+let recapRequest = 0
+function closeRecap() {
+  recapRequest++
+  recap.value = undefined
+  reviewing.value = false
+  recapError.value = ''
+}
+watch(() => [props.tenant, props.binding.id, props.before, rule.value?.version, rule.value?.meetingId].join('/'), closeRecap)
+async function readRecap() {
+  closeRecap()
+  reviewing.value = true
+  const request = recapRequest
+  const binding = props.binding
+  try {
+    const response = await get<Recap>(props.tenant, '/devices/' + encodeURIComponent(binding.deviceId)
+      + '/bindings/' + encodeURIComponent(binding.id) + '/recap', { before: props.before || '' })
+    if (request === recapRequest) recap.value = response
+  } catch (error) {
+    if (request === recapRequest) recapError.value = message(error)
+  } finally {
+    if (request === recapRequest) reviewing.value = false
+  }
+}
 const historyPage = ref(1)
 const history = ref<SeriesHistory>()
 const historyIssue = ref('')
@@ -89,6 +119,31 @@ async function save(enabled: boolean) {
 </script>
 
 <template>
+  <div v-if="rule?.lastState" class="tf-field series-recap">
+    <div class="tf-row">
+      <button type="button" class="tf-link" :disabled="reviewing || disabled" :aria-expanded="!!recap"
+        @click="recap ? closeRecap() : readRecap()">{{ recap ? '收起上场回顾' : '回顾上场行动项' }}</button>
+      <button v-if="recap" type="button" class="tf-link" :disabled="disabled" @click="readRecap">刷新进展</button>
+    </div>
+    <p v-if="reviewing" role="status">正在核对上场任务…</p>
+    <p v-else-if="recapError" role="alert" class="tf-error">{{ recapError }}</p>
+    <template v-else-if="recap">
+      <p v-if="!recap.meetingId" class="tf-meta">此前没有本绑定成功导入的场次。</p>
+      <template v-else>
+        <div class="tf-row">
+          <strong>{{ dateTime(recap.heldAt) }} · 未结 {{ recap.items.length }}{{ recap.more ? '+' : '' }} 项</strong>
+          <button type="button" class="tf-link" :disabled="disabled" @click="emit('meeting', recap.meetingId)">查看上场纪要</button>
+        </div>
+        <p v-if="recap.pending" class="tf-meta">另有 {{ recap.pending }} 条建议尚未关联任务，请打开纪要核对。</p>
+        <article v-for="item in recap.items" :key="item.id">
+          <a :href="taskLink(item.id)">{{ item.title }}</a>
+          <p>{{ item.owner || '待分派' }} · {{ statusLabels[item.status] || item.status }} · {{ item.progress }}%</p>
+          <p class="ux-caption">截止 {{ dateTime(item.dueAt) }} · 更新 {{ dateTime(item.updatedAt) }} · v{{ item.version }}</p>
+        </article>
+        <p v-if="recap.more" class="tf-meta">按截止时间显示前 100 项，其余请查看上场纪要。</p>
+      </template>
+    </template>
+  </div>
   <details v-if="rule && draft" class="series-automation">
     <summary>
       会后自动处理
@@ -185,6 +240,9 @@ async function save(enabled: boolean) {
 </template>
 
 <style scoped>
+.series-recap { width: 100%; overflow-wrap: anywhere }
+.series-recap article { border-top: 1px solid var(--line); padding-top: 6px }
+.series-recap a { color: var(--blue-700); display: inline-flex; align-items: center; min-height: 36px }
 .series-history { overflow-wrap: anywhere; min-width: 0; max-height: 360px; overflow-y: auto; }
 .series-history article { border-bottom: 1px solid var(--el-border-color-lighter); padding: 8px 0; }
 .series-automation { min-width: 0; flex-basis: 100%; }

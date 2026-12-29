@@ -3,11 +3,12 @@ import { get, post, write } from './api'
 import { message } from './formSupport'
 import { assignmentStates, automaticWeTask, type ExternalProgress, type WeTaskSources } from './connectors'
 
-type Work = { id: string; target: string; state: string; version: number; operation: string }
+type Work = { id: string; target: string; state: string; version: number; operation: string
+  lastSubmission?: { version: number; count: number; state: string } }
 type Board = WeTaskSources & { pending: Work[]; detachable?: string[] }
 type Read = { id: string; state: string; items: { key: string; name: string }[] }
 const path = '/wetask-workspace'
-const active = (w: Work) => ['QUEUED', 'LEASED', 'UNCERTAIN', 'VERIFYING', 'CREATING', 'WAIT_LINK'].includes(w.state)
+const active = (w: Pick<Work, 'state'>) => ['QUEUED', 'LEASED', 'UNCERTAIN', 'VERIFYING', 'CREATING', 'WAIT_LINK'].includes(w.state)
 const statuses: Record<string, string> = {
   REVIEW: '授权已变更，请管理员按原请求核对', ...assignmentStates,
   QUEUED: '待同步', LEASED: '同步中', FAILED: '同步失败，请核实 WeTask 权限',
@@ -183,9 +184,10 @@ export function useWeTaskWorkspace(tenant: () => string, changed: (id: string) =
 export function useWeTaskProgress(tenant: string, id: string, version: () => number,
   progress: () => ExternalProgress | undefined, refreshLink: () => void) {
   const state = ref('')
+  const files = ref('')
   let refreshedVersion: number | undefined
   watch([version, progress], ([current, snapshot], _, cleanup) => {
-    state.value = ''
+    state.value = files.value = ''
     if (!snapshot) return
     const linked = snapshot.linked
     let stopped = false
@@ -210,12 +212,19 @@ export function useWeTaskProgress(tenant: string, id: string, version: () => num
         state.value = !linked ? assignmentStates[reply.state] || ''
           : reply.state === 'REVIEW' ? statuses.REVIEW + ' · ' + reply.id
           : reply.version === current || active(reply) ? statuses[reply.state] || '' : ''
-        if (active(reply)) timer = setTimeout(() => poll(Math.min(15000, delay * 1.5)), delay)
+        const bundle = reply.lastSubmission
+        files.value = bundle ? `第 ${bundle.version} 版 · ${bundle.count} 份 WeTask 附件 · ${bundle.state === 'SENT'
+          ? '回执已核对' : statuses[bundle.state] || '未核实，请查看工单'}` : ''
+        if (active(reply) || (bundle && active(bundle))) timer = setTimeout(() => poll(Math.min(15000, delay * 1.5)), delay)
       } catch {
-        if (!stopped && linked) state.value = '暂时无法核对同步状态'
+        if (!stopped && linked) {
+          files.value = ''
+          state.value = '暂时无法核对同步状态'
+          timer = setTimeout(() => poll(Math.min(30000,delay*2)),delay)
+        }
       }
     }
     void poll()
   }, { immediate: true })
-  return state
+  return { state, files }
 }

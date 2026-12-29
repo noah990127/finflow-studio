@@ -9,6 +9,10 @@ export const scenes = [
 ] as const
 export type DailyInput = { scene:number; notes?:string; files?:File[] }
 export type Preferences = { role:string; style:string; avoid:string }
+export type Writing = Preferences & {chat:boolean; crew:boolean; paused:boolean}
+export function savedWriting(value?:Partial<Writing>):Writing {
+  return {...readPreferences(value),chat:value?.chat===true,crew:value?.crew===true,paused:value?.paused===true}
+}
 export function readPreferences(value?:Partial<Preferences>) {
   const field = (text?:string)=> typeof text==='string' ? text.trim().slice(0,160) : ''
   return {role:field(value?.role), style:field(value?.style), avoid:field(value?.avoid)}
@@ -26,12 +30,12 @@ export function classify(names:string[]) {
   if (names.length && names.every(n=>/\.(?:csv|tsv|xlsx|xlsm|parquet)$/i.test(n))) return 3
   return 5
 }
-export function dailyRequest(scene:number, notes:string, preferences:Preferences, review:boolean, sources:WorkSource[]) {
+export function dailyRequest(scene:number, notes:string, preferences:Preferences & {paused?:boolean}, review:boolean, sources:WorkSource[]) {
   if (!scenes[scene]) throw new Error('请选择场景')
   if (sources.length>50 || new Set(sources.map(s=>s.id)).size !== sources.length ||
     sources.some(s=>!s.id || !Number.isSafeInteger(s.version) || s.version<1)) throw new Error('请重新核对资料和版本')
   if (!sources.length && !notes.trim()) throw new Error('请拖入资料，或补充本次工作内容')
-  const hints=readPreferences(preferences)
+  const hints=readPreferences(preferences.paused?undefined:preferences)
   const input=[
     scenes[scene].title+' · 仅起草，待本人核对',
     scenes[scene].goal,
@@ -57,11 +61,37 @@ export function dailyRecipe(input:string, stages:number) {
 
 // A model can cite a number, never supply a URL or a file identifier.
 export function evidenceParts(text:string, sources:Pick<WorkSource,'id'|'version'>[]) {
-  return text.split(/(资料\s*\d{1,3}(?!\d))/g).filter(Boolean).map(part=>{
-    const hit=part.match(/^资料\s*([1-9]\d{0,2})$/)
+  return text.split(/(资料[ \t　]*[0-9０-９]{1,3}(?![0-9０-９]))/g).filter(Boolean).map(part=>{
+    const hit=part.normalize('NFKC').match(/^资料\s*([1-9]\d{0,2})$/)
     const source=hit && sources[Number(hit[1])-1]
     if(!source || !/^[a-zA-Z0-9_-]{1,64}$/.test(source.id) || !Number.isSafeInteger(source.version) || source.version<1)
       return {part}
     return {part,url:'/api/files/'+encodeURIComponent(source.id)+'/download?version='+source.version}
   })
+}
+
+// Count only explicit file numbers. Never infer provenance from mentions of names, dates or quantities.
+export function citations(text:string,count:number) {
+  const cited=new Set<number>(), invalid=new Set<string>()
+  for(const match of text.normalize('NFKC').matchAll(/资料[ \t]*(\d+)(?:[ \t]*(?:至|到|[-~–—])[ \t]*(?:资料[ \t]*)?(\d+))?/g)){
+    const start=Number(match[1]), end=Number(match[2]??match[1])
+    if(start<1 || end<start || end>count || /^0/.test(match[1]) || /^0/.test(match[2]??'')){
+      invalid.add(match[0].slice(0,32))
+      continue
+    }
+    for(let n=start;n<=end;n++) cited.add(n)
+  }
+  return {cited,invalid:[...invalid]}
+}
+
+export function evidenceCoverage(sources:Pick<WorkSource,'id'|'version'>[],inputs:string[],first:string,final?:string) {
+  const extraction=citations(first,sources.length), draft=citations(final??'',sources.length)
+  const rows=sources.map((source,i)=>{
+    const text=inputs[i]??'', number=i+1
+    return {number,version:source.version,prepared:!!text.trim(),extracted:extraction.cited.has(number),
+      cited:draft.cited.has(number),summary:/^(?:资料 1 · 第 \d+ 版\n)?【分段摘要，须核对原文】/u.test(text),
+      url:evidenceParts('资料 '+number,sources)[0]?.url}
+  })
+  return {rows,prepared:rows.filter(row=>row.prepared).length,extracted:extraction.cited.size,
+    final:final===undefined?undefined:draft.cited.size,invalid:draft.invalid}
 }

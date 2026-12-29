@@ -19,7 +19,7 @@ import threading
 import unittest
 from uuid import uuid4
 
-from teamops_bridge import Bridge, BridgeError, Receipt, transcript_fields
+from teamops_bridge import Bridge, BridgeError, Receipt, transcript_fields, accept_minutes_attachment
 from teamops_bridge.v1 import Adapter, Reconciliation, contract
 
 
@@ -135,6 +135,32 @@ class BridgeTest(unittest.TestCase):
                 self.assertEqual(receipt["state"], "REVOKED" if actor=="E2" else "READY" if provider=="wetask" else "UNCERTAIN")
             self.assertEqual(len(seen), 1)
             self.assertNotIn("lease", seen[0])
+
+    def test_uncertain_agent_writes_reconcile_from_a_private_journal_without_payload_or_replay(self):
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"
+        adapter = Adapter(tenant="local", provider="outlook")
+        job = dict(lease="lease-1", requestId="a", employeeId="E1", operation="SEND_MAIL",
+                   payload=dict(subject="进度", text="核对", recipient="qa@example.org"))
+        writes, journal = [], []
+        self.replies.extend([(200,job), (200,{"accepted":True}), (200,{"accepted":True})])
+        def lost(cmd):
+            writes.append(cmd)
+            raise TimeoutError()
+        adapter.agent_once(lambda e:e, lost, remember=lambda row:journal.append(row) or True)
+        self.assertEqual(self.calls[-1][2]["state"], "UNCERTAIN")
+        self.assertEqual(set(journal[0]), {"tenant","provider","requestId","employeeId","lease"})
+        self.assertFalse(adapter.agent_reconcile(journal[0],lambda e:e,lambda key:None))
+        self.assertFalse(adapter.agent_reconcile(journal[0],lambda e:"wrong",self.fail))
+        receipt = dict(requestId="a", verifiedEmployeeId="E1",state="SENT",externalId="123")
+        with self.assertRaises(BridgeError):
+            adapter.agent_reconcile(journal[0],lambda e:e,lambda k:dict(receipt, requestId="wrong"))
+        self.assertTrue(adapter.agent_reconcile(journal[0],lambda e:e,lambda k:receipt))
+        self.assertEqual(len(writes),1)
+        self.assertEqual(self.calls[-1][2],dict(lease="lease-1",verifiedEmployeeId="E1",state="SENT",externalId="123"))
+        self.replies.extend([(200,dict(job,lease="lease-2",requestId="b")), (200,{"accepted":True})])
+        adapter.agent_once(lambda e:e,lost,remember=lambda row:False)
+        self.assertEqual(self.calls[-1][2]["state"],"FAILED")
+        self.assertEqual(len(writes),1)
 
     def test_temporary_failure_only_retries_the_receipt_never_the_write(self):
         os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"
@@ -268,6 +294,30 @@ class BridgeTest(unittest.TestCase):
                 content = b64encode(data[offset:offset+384*1024]).decode()
                 self.replies.append((200, dict(fileIndex=index, offset=offset, content=content)))
         self.replies.append((200, {"state":outcome}))
+
+    def test_team_files_have_a_separate_queue_and_reconcile_only_by_key(self):
+        job, payloads = self.files_job()
+        adapter = Adapter(tenant="local", provider="wetask")
+        job.pop("note")
+        # Team submissions may contain distinct reviewed documents of the same type.
+        job["attachments"][1].update(name="other.pdf",mediaType="application/pdf")
+        job["attachments"][0].update(name="first.pdf",mediaType="application/pdf")
+        for count in [4, 1]:
+            group = dict(job, attachments=job["attachments"][:count], attachmentSha256=job["attachmentSha256"][:count])
+            self.enqueue_files(group, payloads[:count])
+            writes = []
+            receipt = dict(SENT, attachmentSha256=group["attachmentSha256"])
+            self.assertTrue(adapter.workspace_files_once(lambda cmd: writes.append(cmd) or receipt, self.fail))
+            self.assertEqual([f["data"] for f in writes[0]["attachments"]],payloads[:count])
+            self.assertTrue(all("/workspace/files-" in call[1] for call in self.calls))
+            self.assertEqual(self.calls[-1][2]["attachmentSha256"],group["attachmentSha256"])
+            review = dict(group, verifyOnly=True)
+            del review["attachments"]
+            self.enqueue_files(review, [])
+            self.assertTrue(adapter.workspace_files_once(self.fail,lambda key: receipt if key==group["idempotencyKey"] else self.fail()))
+        self.enqueue_files(job,payloads,"UNCERTAIN")
+        self.assertTrue(adapter.workspace_files_once(lambda _: SENT,self.fail))
+        self.assertEqual(self.calls[-1][2]["outcome"],"UNCERTAIN")
 
     def test_todo_files_only_one_callback_after_all_four_files_are_verified(self):
         job, payloads = self.files_job()
@@ -733,6 +783,9 @@ class BridgeTest(unittest.TestCase):
         spec = json.loads(cli.stdout)
         self.assertEqual(spec, contract())
         self.assertEqual(spec["protocol"], "teamops-bridge/v1")
+        self.assertEqual(spec["providers"]["outlook"]["optionalPayloadFields"], ["attachment"])
+        self.assertEqual(spec["providers"]["outlook"]["minutesAttachment"]["optIn"], "accept_minutes_attachment")
+        self.assertIn("workspace_files_once", spec["providers"]["wetask"]["methods"])
         self.assertEqual([name for name, service in spec["providers"].items()
                           if "list_todos_once" in service["methods"]], ["wetask"])
         self.assertEqual([name for name, service in spec["providers"].items()
@@ -1119,6 +1172,41 @@ else:
         mail = {"sender": "a@example.org", "subject": "例会", "body": "纪要", "recipients": ["b@example.org"]}
         return {"id": "j1", "lease": "lease1", "leaseUntil": expiry, "idempotencyKey": "stable",
                 "version": 3, "objectId": "o1", "payload": task if provider == "wetask" else mail}
+
+    def test_minutes_attachments_require_explicit_support_matching_bytes_and_receipt(self):
+        os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"
+        bridge = Bridge.from_env()
+        job = self.job("outlook")
+        content = job["payload"]["body"].encode()
+        digest = sha256(content).hexdigest()
+        file = {"name": "minutes-v3.txt", "size": len(content), "sha256": digest}
+        job["payload"]["attachment"] = file
+        seen = []
+
+        def run(handler, expected):
+            self.replies.extend([(200, {"job": job}), (200, {"state": expected})])
+            self.assertEqual(bridge.dispatch_once(handler), expected)
+
+        run(seen.append, "FAILED")
+        self.assertFalse(seen)
+
+        @accept_minutes_attachment
+        def deliver(request):
+            seen.append(request["payload"]["attachment"])
+            return Receipt.sent("message-1", attachment_sha256=sha256(seen[-1]["data"]).hexdigest())
+
+        run(deliver, "SENT")
+        self.assertEqual(seen, [{**file, "data": content}])
+        self.assertEqual(self.calls[-1][2]["attachmentSha256"], digest)
+        for missing in (None, "f" * 64):
+            run(accept_minutes_attachment(lambda request: Receipt.sent("m2", attachment_sha256=missing)), "UNCERTAIN")
+            self.assertNotIn("attachmentSha256", self.calls[-1][2])
+        for invalid in ({"name": "../file.txt"}, {"size": len(content)+1}, {"sha256": "0"*64}, {"url": "file:"}):
+            job["payload"]["attachment"] = {**file, **invalid}
+            self.replies.append((200, {"job": job}))
+            with self.assertRaises(BridgeError):
+                bridge.dispatch_once(deliver)
+        self.assertEqual(len(seen), 1)
 
     def test_dispatch_success_and_empty_queue(self):
         os.environ["TEAMOPS_BRIDGE_PROVIDER"] = "outlook"

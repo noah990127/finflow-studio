@@ -1,5 +1,6 @@
 package com.finflow.studio.assistant;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import org.springframework.dao.DuplicateKeyException;
@@ -18,7 +19,31 @@ import java.util.UUID;
 /** One private AI member per definition. Combining members for a run grants no additional permissions. */
 @Service
 public class AgentCrewCatalog {
-    public record Role(String name, String instructions) {}
+    public record Role(String name, String instructions,
+                       @JsonInclude(JsonInclude.Include.NON_EMPTY) String deliverable,
+                       @JsonInclude(JsonInclude.Include.NON_EMPTY) String acceptance,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) List<String> queryTools) {
+        public Role(String name,String instructions,String deliverable,String acceptance) {
+            this(name,instructions,deliverable,acceptance,null);
+        }
+        public Role {
+            if (queryTools!=null) {
+                if (queryTools.size()>4 || queryTools.stream().anyMatch(tool->tool==null ||
+                        !List.of("wetask","outlook","notes","device").contains(tool))
+                        || queryTools.stream().distinct().count()!=queryTools.size())
+                    throw new IllegalArgumentException("请核对成员允许的主题查询工具");
+                queryTools=List.copyOf(queryTools);
+            }
+        }
+        public boolean allowsQuery(String id) {
+            return queryTools==null || queryTools.contains(id.startsWith("device/")?"device":id);
+        }
+        public Role(String name,String instructions) { this(name,instructions,null,null); }
+        public String brief() {
+            return instructions+(deliverable==null?"":"\n预期交付："+deliverable)
+                    +(acceptance==null?"":"\n验收标准："+acceptance+"\n请对照标准自查，明确未满足项和证据缺口。不可代替人工验收。");
+        }
+    }
     public record Crew(String id, String name, int version, List<Role> roles) {}
 
     private static final int LIMIT = 50;
@@ -118,7 +143,12 @@ public class AgentCrewCatalog {
         Role member = roles.getFirst();
         if (!name.equals(field(member.name(), 32, "成员名称", false)))
             throw new IllegalArgumentException("成员名称不一致，请重新核对");
-        return List.of(new Role(name, field(member.instructions(), 1200, "成员职责", true)));
+        return List.of(new Role(name, field(member.instructions(), 1200, "成员职责", true),
+                optional(member.deliverable(),400,"预期交付"),optional(member.acceptance(),600,"验收标准"),member.queryTools()));
+    }
+
+    private static String optional(String text,int max,String label) {
+        return text==null || text.isBlank()?null:field(text,max,label,true);
     }
 
     // Match browser trim(), including non-breaking spaces and the BOM from pasted text.

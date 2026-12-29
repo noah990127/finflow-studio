@@ -452,7 +452,12 @@ public class TaskService {
             for (int i=0;i<extra.size();i++) evidence.attach(scope,t,extra.get(i),i+1);
         }
         var saved=save(scope,t,c.requestId(),c.action(),mode);
-        if (!inbound) outbox.progress(scope,t,c.action());
+        if (!inbound) {
+            if (c.output()!=null && c.output().weTaskDestination()!=null) {
+                if (!"SUBMIT".equals(c.action())) throw TeamDirectory.denied();
+                outbox.files(scope,t,c.output().weTaskDestination(),1+extra.size());
+            } else outbox.progress(scope,t,c.action());
+        }
         return saved;
     }
 

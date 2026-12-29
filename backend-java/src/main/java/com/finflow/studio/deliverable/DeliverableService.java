@@ -76,6 +76,11 @@ public class DeliverableService {
         return new Rendered(request,format,payload,generated.content());
     }
 
+    /** One-off formatted download. No deliverable record or temporary project file is created. */
+    public byte[] renderDownload(CreateRequest request) {
+        return render(request).bytes;
+    }
+
     /** Only server-resolved private assistant outputs use this path. No generic
      * document generation or worker invocation is needed for the first version. */
     @Transactional

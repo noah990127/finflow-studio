@@ -230,10 +230,16 @@ public class TeamCrewTasks {
     @Transactional
     public Target submit(Target target, String runId, String names,
                          String projectId, String resourceId, int version, String checksum) {
+        return submit(target,runId,names,projectId,resourceId,version,checksum,null);
+    }
+
+    @Transactional
+    public Target submit(Target target,String runId,String names,String projectId,String resourceId,int version,
+                         String checksum,String destination) {
         var task = owned(target);
         var request = request(runId, "submit");
         if (!replay(target, task, request)) executionAllowed(task, false);
-        var selected = new OutputSelection(projectId, resourceId, version, checksum, true);
+        var selected = new OutputSelection(projectId, resourceId, version, checksum, true,destination);
         String note = label(names) + ("REVIEW".equals(target.mode()) ? "经负责人确认后" : "按预先授权")
                 + "提交本次成果，请按验收标准核对。";
         return write(target, request, "SUBMIT", note, "", selected);

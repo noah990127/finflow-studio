@@ -296,6 +296,29 @@ def test_pptx_native_tables_and_image_only_slides(tmp_path: Path) -> None:
     assert any("第2张幻灯片" in warning for warning in parsed.warnings)
 
 
+def test_pptx_sparse_tables_keep_slide_table_row_and_column_identity(tmp_path: Path) -> None:
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    first = slide.shapes.add_table(3, 3, 0, 0, Inches(3), Inches(3)).table
+    first.cell(0, 0).merge(first.cell(0, 1))
+    first.cell(0, 0).text = "部门  名称"
+    first.cell(0, 2).text = "已完成"
+    first.cell(2, 0).text = "研发"
+    first.cell(2, 2).text = "17"
+    second = slide.shapes.add_table(1, 2, 0, 0, Inches(3), Inches(1)).table
+    second.cell(0, 1).text = "待交付"
+    path = tmp_path / "月度汇报.pptx"
+    deck.save(path)
+    parsed = parse_document(path, path.name, "")
+    a, b = parsed.chunks
+    assert a.location["slide"] == 1 and a.location["table"] == 1 and a.location["rows"] == "1:3"
+    assert '第1行 ["部门  名称","","已完成"]' in a.text and '第3行 ["研发","","17"]' in a.text
+    assert b.location["table"] == 2 and '第1行 ["","待交付"]' in b.text
+    assert any("合并单元格" in warning for warning in parsed.warnings)
+
+
 def test_whisper_decodes_pcm_recording_without_downloading_a_model(tmp_path: Path) -> None:
     """Exercise the actual PyAV boundary used before Whisper inference."""
     import wave

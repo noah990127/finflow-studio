@@ -20,7 +20,8 @@ public class TeamMeetingMatches {
             "|(?<!\\d)(?:\\d{4}[-/年])?\\d{1,2}[-/月]\\d{1,2}日?(?!\\d))" +
             "(?:早上|上午|中午|下午|晚上)?(?:\\d{1,2}(?:[:：]\\d{2}|[点时]半?))?之?前?");
     private static final Pattern BOILERPLATE = Pattern.compile(
-            "验收标准.*|交付标准.*|^(?:任务|待办|行动项|请|由|再)|继续|跟进|推进|安排|负责|落实|一下|尽快|牵头|你来|[\\p{P}\\p{Z}\\s]");
+            "验收标准.*|交付标准.*|^(?:任务|待办|行动项|请|由|再)|原(?:有|来)?(?:任务|工单|安排|分工|行动项)"
+            + "|(?:上次|上轮|上回|此前|之前)(?:已|已经)?(?:安排|交办|布置)过的?|这次继续|继续|接着|跟进|推进|安排|负责|落实|一下|尽快|牵头|你来|[\\p{P}\\p{Z}\\s]");
     private static final Pattern NUMBER = Pattern.compile("\\d+");
     private final JdbcTemplate db;
 

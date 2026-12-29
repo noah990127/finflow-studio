@@ -46,29 +46,39 @@ final class TeamIntakeRules {
     static List<DraftPart> draftParts(Segment source, ZonedDateTime base) {
         String text = source.text(), role = duty(text);
         var unsplit = List.of(new DraftPart(source, role, dueAt(text,base), false));
-        var dates = DATE.matcher(text);
-        if (!dates.find()) return unsplit;
-        String firstDate = dates.group();
-        int firstEnd = dates.end();
-        if (!dates.find()) return unsplit;
-        String secondDate = dates.group();
-        int secondStart = dates.start(), secondEnd = dates.end();
-        if (dates.find() || text.matches(".*(?:或|还是|可能|暂定|待定|取消|改为|改到|不要|不用|[?？]).*")) return unsplit;
-        int comma = Math.max(text.lastIndexOf('，',secondStart), text.lastIndexOf(',',secondStart));
-        if (comma < firstEnd || !text.substring(comma+1,secondStart).strip().matches("(?:并且|并|再|然后|同时|以及)?[于在]?")
-                || !DELIVERABLE.matcher(text.substring(firstEnd,comma)).find()
-                || !DELIVERABLE.matcher(text.substring(secondEnd)).find()) return unsplit;
-        var first = new Segment(source.id(),source.speaker(),source.at(),text.substring(0,comma).strip());
-        var second = new Segment(UUID.randomUUID().toString(),source.speaker(),source.at(),text.substring(comma+1).strip());
-        var start = dueAt(first.text(),base);
-        var end = dueAt(second.text(),base);
-        if (firstDate.matches("(?:下下|下|本|这)(?:周|星期|礼拜).") && secondDate.matches("(?:周|星期|礼拜).")) {
-            var week = firstDate.replaceFirst("(?:周|星期|礼拜).$", "");
-            end = dueAt(second.text().replaceFirst(secondDate,week+secondDate),base);
-            if (end != null) end = new Due(end.at(),"沿用前一项的周次，"+end.reason());
+        var dates = DATE.matcher(text).results().toList();
+        if (dates.size()<2 || dates.size()>100 ||
+                text.matches(".*(?:或|还是|可能|暂定|待定|取消|改为|改到|暂停|改期|不要|不用|[?？]).*")) return unsplit;
+        // Split only a sequence of independently stated deliverables. A range,
+        // a new assignee or a correction makes the whole sentence a single review.
+        var parts = new ArrayList<DraftPart>();
+        String week="";
+        Due previous=null;
+        int begin=0;
+        for (int i=0;i<dates.size();i++) {
+            var date=dates.get(i);
+            int end=text.length();
+            if (i+1<dates.size()) {
+                int next=dates.get(i+1).start();
+                end=Math.max(text.lastIndexOf('，',next),text.lastIndexOf(',',next));
+                if (end<date.end() || !text.substring(end+1,next).strip().matches("(?:并且|并|再|然后|同时|以及)?[于在]?"))
+                    return unsplit;
+            }
+            if (!DELIVERABLE.matcher(text.substring(date.end(),end)).find()) return unsplit;
+            var part=new Segment(i==0?source.id():UUID.randomUUID().toString(),source.speaker(),source.at(),
+                    text.substring(begin,end).strip());
+            String label=date.group();
+            boolean inherit=!week.isEmpty() && label.matches("(?:周|星期|礼拜).");
+            if (!inherit) week=label.matches("(?:下下|下|本|这)(?:周|星期|礼拜).")
+                    ? label.replaceFirst("(?:周|星期|礼拜).$", "") : "";
+            var deadline=dueAt(inherit?part.text().replaceFirst(label,week+label):part.text(),base);
+            if (i>0 && (previous==null || deadline!=null && deadline.at().isBefore(previous.at()))) deadline=null;
+            if (inherit && deadline!=null) deadline=new Due(deadline.at(),"沿用前一项的周次，"+deadline.reason());
+            parts.add(new DraftPart(part,role,deadline,true));
+            previous=deadline;
+            begin=end+1;
         }
-        if (start == null || end != null && end.at().isBefore(start.at())) end = null;
-        return List.of(new DraftPart(first,role,start,true),new DraftPart(second,role,end,true));
+        return parts;
     }
 
     static Extraction extract(List<Segment> segments, boolean meeting) {

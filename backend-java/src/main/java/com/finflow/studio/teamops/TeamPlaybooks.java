@@ -139,6 +139,12 @@ public class TeamPlaybooks {
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Knowledge knowledge(String tenant,String project,String keyword) {
+        return knowledge(tenant,project,keyword,1);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Knowledge knowledge(String tenant,String project,String keyword,int page) {
+        if (page<1 || page>1_000_000) throw new IllegalArgumentException("资料页码无效");
         var scope=directory.scope(tenant);
         if (!project.isEmpty() && !scope.inProject(project)) throw denied();
         if (scope.visibleProjects().isEmpty()) return new Knowledge(List.of(),false);
@@ -148,13 +154,14 @@ public class TeamPlaybooks {
         args.put("now",Timestamp.from(Instant.now()));
         String term=text(keyword,120,"关键词").toLowerCase(Locale.ROOT);
         args.put("term",term);
+        args.put("skip",(page-1L)*3);
         var flows=db.sql("""
                 select b.id,b.project_id,p.name,b.title,b.version,b.instructions
                 from team_flow_edition b join team_project p on p.tenant_id=b.tenant_id and p.id=b.project_id
                 where b.tenant_id=:tenant and b.project_id in (:ids) and b.state='PUBLISHED'
                   and position(:term in lower(b.title || ' ' || b.instructions))>0
                 order by case when position(:term in lower(b.title))>0 then 0 else 1 end,
-                         b.reviewed_at desc,b.id limit 4
+                         b.reviewed_at desc,b.id limit 4 offset :skip
                 """).params(args).query((r,i)->new Reference("standard",r.getString(1),r.getString(2),r.getString(3),
                         r.getString(4),r.getInt(5),r.getString(6))).list();
         var methods=db.sql("""
@@ -165,7 +172,7 @@ public class TeamPlaybooks {
                  and b.project_id in (:ids) and b.state='PUBLISHED' and b.expires_at>:now
                  and position(:term in lower(b.title || ' ' || b.scenario || ' ' || b.steps || ' ' || b.checks || ' ' || b.pitfalls))>0
                 order by case when position(:term in lower(b.title))>0 then 0 else 1 end,
-                         b.reviewed_at desc,b.id limit 4
+                         b.reviewed_at desc,b.id limit 4 offset :skip
                 """).params(args).query((r,i)->new Reference("method",r.getString(1),r.getString(2),r.getString(3),
                         r.getString(4),r.getInt(5),"适用 "+r.getString(6)+" 步骤 "+r.getString(7)
                         +" 核对 "+r.getString(8)+" 风险 "+r.getString(9))).list();

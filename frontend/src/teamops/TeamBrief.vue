@@ -137,7 +137,7 @@ async function submit() {
     const version = sequence
     const ready = available.value || await capability
     if (version !== sequence || text !== prompt.value.trim() || running.value || asking.value) return
-    const related = !!answer.value?.meetings && followup(text,true) !== text ||
+    const related = (!!answer.value?.meetings || answer.value?.filter === 'MEETINGS') && followup(text,true) !== text ||
       answer.value?.filter === 'WETASK_PROJECTS' && /绑定|关联/.test(text)
     if (ready && (mode.value === 'agent' || mode.value === 'auto' && !draft.value && workGoal(text) && !directQuestion(text)
         || mode.value === 'auto' && !draft.value && !related &&
@@ -149,7 +149,8 @@ async function submit() {
   prompt.value = ''
 }
 async function run(input: string, query = !draft.value, refresh = false) {
-  const text = workFollowup(input, query && !!answer.value?.meetings, query && answer.value?.filter === 'WETASK_PROJECTS')
+  const text = workFollowup(input, query && (!!answer.value?.meetings || answer.value?.filter === 'MEETINGS'),
+    query && answer.value?.filter === 'WETASK_PROJECTS')
   if (!text || asking.value) return
   if (!query) {
     emit('create', text, inferred.value)

@@ -90,12 +90,18 @@ public class AgentCrewRunController {
                 .body(files.archive(row.work().artifacts()));
     }
 
+    private static String destination(java.util.Map<String,Object> command) {
+        if (!command.containsKey("weTaskDestination")) return null;
+        if (command.get("weTaskDestination") instanceof String value && value.matches("[a-f0-9]{64}")) return value;
+        throw new IllegalArgumentException("请重新核对 WeTask 目标");
+    }
+
     @PostMapping("/{id}/submit")
     public ResponseEntity<Run> submit(@PathVariable String sessionId,@PathVariable String id,
                                       @RequestBody java.util.Map<String,Object> command) {
         if (!Boolean.TRUE.equals(command.get("confirmed")))
             throw new IllegalArgumentException("请确认将此版本成果副本提交到团队验收");
-        return privateResponse(runs.deliver(sessionId,id));
+        return privateResponse(runs.deliver(sessionId,id,null,destination(command)));
     }
 
     @PostMapping("/{id}/submit-files")
@@ -104,7 +110,7 @@ public class AgentCrewRunController {
         if (!Boolean.TRUE.equals(command.get("confirmed")) || !(command.get("reviewedArtifacts") instanceof List<?> reviewed)
                 || reviewed.size()<2 || reviewed.size()>4)
             throw new IllegalArgumentException("请逐份核对文件并确认提交整组成果");
-        return privateResponse(runs.deliver(sessionId,id,reviewed));
+        return privateResponse(runs.deliver(sessionId,id,reviewed,destination(command)));
     }
 
     @DeleteMapping("/{id}")

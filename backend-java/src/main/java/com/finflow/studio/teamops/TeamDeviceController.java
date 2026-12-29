@@ -100,6 +100,11 @@ class TeamDeviceController {
                                          @PathVariable String bindingId,@RequestParam(defaultValue="1") int page) {
         return series.history(tenant,id,bindingId,page);
     }
+    @GetMapping("/{id}/bindings/{bindingId}/recap")
+    TeamSeriesAutomation.Recap recap(@PathVariable String tenant,@PathVariable String id,
+                                     @PathVariable String bindingId,@RequestParam(required=false) java.time.Instant before) {
+        return series.recap(tenant,id,bindingId,before);
+    }
     @PostMapping(value="/{id}/bindings/{bindingId}/automation",consumes="application/json")
     Map<String,Boolean> automate(@PathVariable String tenant,@PathVariable String id,@PathVariable String bindingId,
                                  @RequestBody TeamSeriesAutomation.Edit body) {

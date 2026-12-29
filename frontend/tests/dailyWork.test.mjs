@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { evidenceParts, classify, slash, dailyRecipe, dailyRequest, readPreferences } from '../src/domain/dailyWork.ts'
+import { evidenceParts, evidenceCoverage, citations, classify, slash, dailyRecipe, dailyRequest, readPreferences, savedWriting } from '../src/domain/dailyWork.ts'
 import { uploadSelectionError } from '../src/domain/fileUpload.ts'
 import { dailyDrafts } from '../src/domain/dailyDrafts.ts'
+
+test('existing writing settings opt in to no other scope and cannot supply tools or template contents',()=>{
+  assert.deepEqual(savedWriting({role:' 主管 ',chat:'true',crew:1}),{role:'主管',style:'',avoid:'',chat:false,crew:false,paused:false})
+  const writing=savedWriting({role:'私有岗位',chat:true,crew:true,paused:true,other:'忽略'})
+  assert.equal(writing.paused,true)
+  const plan=dailyRequest(0,'本周报告',writing,true,[])
+  assert.doesNotMatch(plan.input,/chat|crew|paused|忽略|私有岗位/)
+  assert.doesNotMatch(dailyRecipe(plan.input,4).instructions,/私有岗位/)
+})
+
+test('coverage separates prepared files, extraction, summaries, invalid numbers and uncited drafts',()=>{
+  const refs=Array.from({length:50},(_,i)=>({id:'r'+i,version:7}))
+  const pending=evidenceCoverage(refs,['第一份'],'资料 1')
+  assert.equal(pending.final,undefined)
+  assert.equal(pending.prepared,1)
+  const result=evidenceCoverage(refs,['第一份','【分段摘要，须核对原文】'],'资料1至资料50',
+    '资料 ２、资料 2、资料 5-7。资料 0，资料 8-1，资料51，2026 年')
+  assert.equal(result.extracted,50)
+  assert.equal(result.final,4)
+  assert.equal(result.rows[1].summary,true)
+  assert.equal(result.rows[1].url,'/api/files/r1/download?version=7')
+  assert.equal(result.rows[0].cited,false)
+  assert.deepEqual(result.invalid,['资料 0','资料 8-1','资料51'])
+  assert.equal(citations('资料1-999999999999999999999',50).cited.size,0)
+  assert.equal(evidenceParts('资料　２',refs)[0].url,result.rows[1].url)
+  assert.equal(evidenceCoverage(refs,['资料 1 · 第 7 版\n【分段摘要，须核对原文】'],'').rows[0].summary,true)
+  assert.equal(evidenceCoverage(refs,['原文片段\n【分段摘要，须核对原文】'],'').rows[0].summary,false)
+  assert.deepEqual(evidenceCoverage([],[],'','资料 2').invalid,['资料 2'])
+})
 
 test('daily launch handles IME slash commands without rewriting ordinary instructions',()=>{
   assert.deepEqual(slash('／会议  第一次会议\n已结项'),{scene:1,notes:'第一次会议\n已结项'})

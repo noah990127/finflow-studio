@@ -188,6 +188,7 @@ export interface AgendaEntry {
   source: string
 }
 export interface MeetingResult {
+  topic?: string
   label: string
   zone: string
   start: string

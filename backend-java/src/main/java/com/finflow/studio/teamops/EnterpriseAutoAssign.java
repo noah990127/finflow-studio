@@ -62,6 +62,30 @@ public class EnterpriseAutoAssign {
     private static final Pattern RELAY = Pattern.compile(
             "转述|转达|转告|传达|复述|引用|引述|原话|听闻|照读|转发|举例|比如|例如|说[过了道：:]|[「」『』“”‘’\"']|提过|(?:提到|要求|交代|指示|嘱咐|表示)(?:如下)?[：:]");
     private static final Pattern REPORTED = Pattern.compile("说|提到|要求|交代|提议|让我|要我|嘱咐|传话|通知如下|指示|希望|提醒");
+    // Explicit carry-over must not depend on whether today's title still resembles the old task.
+    private static final Pattern CARRY = Pattern.compile(
+            "原(?:有|来)?(?:任务|工单|安排|分工|行动项)|沿用(?:原|之前|上)|(?:继续|接着|接续)(?:跟进|推进|落实|处理)"
+            + "|(?:已|上次|上轮|上回|此前|之前|前次).{0,10}(?:安排过|交办|派过|布置过|派单|分配过)");
+    private static final Pattern REVISION = Pattern.compile(
+            "(?:刚才|刚刚|前面|上面|这项|这个|该项|原定|负责人|截止日|期限).{0,20}(?:更正|有误|有变|调整为|改到|顺延|推迟|提前|延后|换为|变更|改交|另派|改派|接手)"
+            + "|(?:改派|改交|改由|改请|改让|换由|转由|转交给|调整为由|更正一下|更正刚才|延期至|延到|推迟到|顺延到)"
+            + "|(?:刚才|这个|这项|这件|该项).{0,20}(?:先不用做|另行安排|撤回|作废|先不做|还没决定|尚未决定)");
+    private static final Pattern PENDING = Pattern.compile("先讨论|尚未决定|还没决定|待决策|仅讨论|没有定论|待定|先不定");
+
+    static Map<String,String> reviewReasons(List<Segment> segments) {
+        var reasons=new LinkedHashMap<String,String>();
+        for (var segment:segments) {
+            String text=segment.text().replaceAll("\\h","");
+            String reason=null;
+            if (REVISION.matcher(text).find() || CORRECTION.matcher(text).find()) reason="指令有变，请核对最终分工和期限";
+            else if (HOLD.matcher(text).find()) reason="可能已暂停、撤回或未重新安排，请核对后处理";
+            else if (RELAY.matcher(text).find()) reason="可能是转述，请核对是否有新指令";
+            else if (CARRY.matcher(text).find()) reason="延续原安排，请优先核对并关联原任务";
+            else if (PENDING.matcher(text).find()) reason="仍在讨论，待决策";
+            if (reason!=null) reasons.put(segment.id(),reason);
+        }
+        return reasons;
+    }
     private final TeamDirectory directory;
     private final TeamEvents events;
     private final EnterprisePolicy policy;
@@ -195,7 +219,10 @@ public class EnterpriseAutoAssign {
         }
         if (!speakers.isEmpty() && (!Collections.disjoint(hostLines,speakers.keySet()) || CORRECTION.matcher(text).find()))
             return 0;
-        if (HOLD.matcher(text.replaceAll("\\h", "")).find()) return 0;
+        String compact=text.replaceAll("\\h", "");
+        if (HOLD.matcher(compact).find() || REVISION.matcher(compact).find()) return 0;
+        // A separate follow-up can reference an earlier instruction without naming it.
+        if (CARRY.matcher(compact).find()) return 0;
         var delegated = speakers.isEmpty() || RELAY.matcher(text).find()
                 ? Map.<String,Integer>of() : grants.active(tenant,meeting);
         // Splitting a line or dropping an apparent speaker prefix can change the meaning of a sentence.
@@ -285,6 +312,7 @@ public class EnterpriseAutoAssign {
     private static boolean explicit(String text,String owner,Map<String,String> people,boolean delegated) {
         if (owner == null || owner.isBlank() || !people.containsKey(owner) || text.length()>300
                 || CAUTION.matcher(text).find() || SECOND_ACTION.matcher(text).find()
+                || CARRY.matcher(text).find() || REVISION.matcher(text).find() || PENDING.matcher(text).find()
                 || !owner.equals(TeamIntakeRules.owner(text,people))) return false;
         String display = people.get(owner);
         String names = "@?" + Pattern.quote(owner);

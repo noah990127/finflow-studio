@@ -1,6 +1,7 @@
 package com.finflow.studio.assistant;
 
 import com.finflow.studio.assistant.AssistantCanvasController.Open;
+import com.finflow.studio.assistant.AssistantCanvasController.Export;
 import com.finflow.studio.assistant.AssistantCanvasController.Suggest;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
@@ -37,6 +38,9 @@ class AssistantCanvasTest extends TeamDatabaseTest {
     @Autowired AgentCrewRuns runs;
     @Autowired AgentCrewCatalog members;
     @Autowired AssistantService assistant;
+    @Autowired AgentMemoryService memory;
+    @Autowired WritingPreferences writing;
+    @Autowired AssistantPlanner planner;
     @Autowired ProjectService projects;
     @Autowired DeliverableService outputs;
     @Autowired JdbcTemplate db;
@@ -64,6 +68,124 @@ class AssistantCanvasTest extends TeamDatabaseTest {
                 .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
     }
     @AfterEach void close() { login.close(); }
+
+    private String preferences(Map<String,Object> values) {
+        return memory.save(new AssistantModels.MemoryRequest("USER_PREFERENCE",null,WritingPreferences.KEY,values,"")).id();
+    }
+
+    @Test void writingScopesAreExplicitPersonalRevocableAndExcludedFromOrdinaryMemory() {
+        var id=preferences(Map.of("style","先列关键数据"));
+        try {
+            assertThat(writing.chat(session,List.of())).isEmpty();
+            assertThat(writing.crew(session,Map.of())).isEmpty();
+            assertThat(memory.ordinary(project)).noneMatch(m->m.id().equals(id));
+            assertThatThrownBy(()->preferences(Map.of("crew","true"))).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(()->preferences(Map.of("tool","write"))).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(()->preferences(Map.of("role","长".repeat(161)))).isInstanceOf(IllegalArgumentException.class);
+            preferences(Map.of("style","先列关键数据","chat",true));
+            var history=List.of(Map.of("role","assistant","content","原消息"));
+            var chat=writing.chat(session,history);
+            assertThat(chat).hasSize(2);
+            assertThat(chat.getFirst()).containsEntry("role","user");
+            assertThat(chat.getFirst().get("content")).contains("先列关键数据");
+            var request=planner.continuousRequest("整理报告","project-home",AssistantPlanner.WorkspaceContext.empty(),
+                    session,"APPROVAL",key(),"http://127.0.0.1",key(),false,0,TacitAgentTask.OTHER);
+            assertThat(request.get("goal")).isEqualTo("整理报告");
+            assertThat(request.get("recent_messages")).isEqualTo(writing.chat(session,List.of()));
+            assertThat(history).hasSize(1);
+            assertThat(writing.crew(session,Map.of())).isEmpty();
+            preferences(Map.of("role","研发主管","crew",true,"chat",true));
+            assertThat(writing.crew(session,Map.of("目标","保持原文")))
+                    .containsEntry("目标","保持原文").containsKey("写作偏好");
+            try(var ignored=ActorContext.bind("elsewhere")) {
+                assertThat(writing.chat(session,List.of())).isEmpty();
+                assertThat(writing.crew(session,Map.of())).isEmpty();
+                assertThatThrownBy(()->memory.delete(id)).isInstanceOf(IllegalArgumentException.class);
+            }
+            var team=assistant.createSession(project,"团队委派").id();
+            db.update("insert into assistant_crew_task_session(owner_id,tenant_id,task_id,session_id) values(?,?,?,?)",
+                    "owner",key(),key(),team);
+            assertThat(writing.chat(team,List.of())).isEmpty();
+            assertThat(writing.crew(team,Map.of())).isEmpty();
+            preferences(Map.of("style","先列关键数据","chat",true,"crew",true,"paused",true));
+            assertThat(writing.chat(session,List.of())).isEmpty();
+            assertThat(writing.crew(session,Map.of())).isEmpty();
+        } finally {
+            memory.delete(id);
+        }
+        assertThat(db.queryForObject("select value_json from agent_memory where id=?",String.class,id)).isEqualTo("{}");
+        assertThat(writing.chat(session,List.of())).isEmpty();
+    }
+
+    @Test void exportUsesOnlyTheSavedVersionWithoutPublishingOrInvokingAModel() throws Exception {
+        var id=canvas.open(open).resourceId();
+        docs.save("deliverables",id,new NativeDocumentController.Save("第二版机密",1));
+        for(var invalid:List.of(new Export(1,"docx","true"),new Export(0,"docx",true),
+                new Export(3,"pdf",true),new Export(1,"html",true))) {
+            assertThatThrownBy(()->canvas.export(id,invalid)).isInstanceOf(IllegalArgumentException.class);
+        }
+        try(var ignored=ActorContext.bind("elsewhere")) {
+            assertThatThrownBy(()->canvas.export(id,new Export(1,"pdf",true))).isInstanceOf(AccessDeniedException.class);
+        }
+        verify(worker,never()).generateDeliverableArtifact(any(),any());
+        doAnswer(call->{
+            Map<?,?> payload=call.getArgument(1);
+            assertThat(payload.get("plan_mode")).isEqualTo("fixed");
+            assertThat(payload.get("sections").toString()).contains("技术评审","正文 17 项").doesNotContain("第二版机密");
+            return new WorkerClient.DeliverableArtifact(new byte[]{1,2,3},Map.of());
+        }).when(worker).generateDeliverableArtifact(eq("docx"),any());
+        var result=canvas.export(id,new Export(1,"docx",true));
+        assertThat(result.getHeaders().getContentDisposition().getFilename()).isEqualTo("canvas-v1.docx");
+        assertThat(result.getBody()).containsExactly(1,2,3);
+        assertThat(outputs.list(project)).hasSize(1);
+        assertThat(docs.read("deliverables",id).content()).isEqualTo("第二版机密");
+        verify(worker,never()).fixedWorkModel(any(),any(),any());
+    }
+
+    private void addEvidence(String file,int version,String content) {
+        var vid=key();
+        db.update("""
+            insert into file_version(id,resource_id,version_number,original_name,media_type,storage_path,size_bytes,checksum,
+                parse_status,created_at) values(?,?,?,?,'text/plain','unused',?,?,'READY',current_timestamp)
+            """,vid,file,version,"证据-"+version+".txt",content.length(),key());
+        db.update("""
+            insert into knowledge_ref(id,project_id,resource_id,file_version_id,version_number,chunk_index,source_name,
+                text_content,location_json,content_hash,created_at) values(?,?,?,?,?,0,'资料',?,'{}',?,current_timestamp)
+            """,key(),project,file,vid,version,content,key());
+    }
+
+    @Test void historicalEvidenceMustBePinnedAndKeywordSearchNeverSilentlyTruncatesOrSwitchesVersion() {
+        var id=canvas.open(open).resourceId();
+        var file=key();
+        db.update("""
+            insert into file_resource(id,project_id,name,media_type,status,current_version,created_at,updated_at)
+                values(?,?,'新版.txt','text/plain','READY',3,current_timestamp,current_timestamp)
+            """,file,project);
+        addEvidence(file,1,"开头内容"+"甲".repeat(14000)+"回款 17 元");
+        addEvidence(file,2,"未授权的历史版本");
+        addEvidence(file,3,"别的版本");
+        var first=new CrewArtifacts.Source(file,1);
+        var command=new Suggest(1,"CHECK","正文",first,true,"回款");
+        assertThatThrownBy(()->canvas.suggest(id,command)).isInstanceOf(IllegalStateException.class);
+        db.update("update assistant_canvas set sources_json=? where resource_id=?",
+                "[{\"id\":\""+file+"\",\"version\":1}]",id);
+        assertThat(canvas.evidence(id).available()).extracting(CrewArtifacts.Choice::version).containsExactly(3,1);
+        assertThatThrownBy(()->canvas.suggest(id,new Suggest(1,"CHECK","正文",new CrewArtifacts.Source(file,2),true)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->canvas.suggest(id,new Suggest(1,"CHECK","正文",first,true)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("定位词");
+        assertThatThrownBy(()->canvas.suggest(id,new Suggest(1,"CHECK","正文",first,true,"不存在")))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(worker,never()).fixedWorkModel(any(),any(),any());
+        doReturn(Map.of("content","检查完毕")).when(worker).fixedWorkModel(eq("execute"),any(),any());
+        assertThat(canvas.suggest(id,command).evidence()).contains("证据-1.txt","回款 17 元","首个匹配")
+                .doesNotContain("开头内容","别的版本");
+        doAnswer(call->{
+            db.update("update knowledge_ref set text_content='回款 99 元' where resource_id=? and version_number=1",file);
+            return Map.of("content","过期核对");
+        }).when(worker).fixedWorkModel(eq("execute"),any(),any());
+        assertThatThrownBy(()->canvas.suggest(id,command)).isInstanceOf(IllegalStateException.class);
+    }
 
     @Test void concurrentOpenSurvivesReloadAndRecoveryAddsANewVersion() throws Exception {
         var gate=new CyclicBarrier(2);

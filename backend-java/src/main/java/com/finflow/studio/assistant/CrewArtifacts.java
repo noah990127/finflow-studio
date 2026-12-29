@@ -81,9 +81,12 @@ public class CrewArtifacts {
             }
         }
 
-        void addInputs(Map<String,String> fields) {
+        void addInputs(Map<String,String> fields) { addInputs(fields,false); }
+
+        void addInputs(Map<String,String> fields,boolean daily) {
             if (inputs.size()!=sources.size()) throw unavailable();
-            for (int i=0;i<inputs.size();i++) {
+            if (daily && inputs.size()>4) DailyEvidence.addReports(inputs,fields);
+            else for (int i=0;i<inputs.size();i++) {
                 var item=inputs.get(i);
                 fields.put("资料 " + (i+1) + " · 第 " + item.version() + " 版",item.text());
             }
@@ -119,14 +122,31 @@ public class CrewArtifacts {
             throw new AccessDeniedException("当前项目不可用");
     }
 
-    private static final String AVAILABLE = """
-            select f.id,f.current_version,f.name,v.checksum from file_resource f
-            join file_version v on v.resource_id=f.id and v.version_number=f.current_version
+    private static final String PARSED = """
+            select f.id,v.version_number,case when v.version_number=f.current_version then f.name else v.original_name end,
+                   v.checksum from file_resource f
+            join file_version v on v.resource_id=f.id
             where f.project_id=:project and f.status='READY' and v.parse_status='READY'
               and exists (select 1 from knowledge_ref k where k.file_version_id=v.id and k.project_id=f.project_id)
               and not exists (select 1 from technical_artifact a where a.project_id=f.project_id and a.resource_id=f.id)
-              and (lower(f.name) not like '%.csv' and lower(f.name) not like '%.tsv' or v.size_bytes<=2097152)
+              and (lower(case when v.version_number=f.current_version then f.name else v.original_name end) not like '%.csv'
+               and lower(case when v.version_number=f.current_version then f.name else v.original_name end) not like '%.tsv'
+               or v.size_bytes<=2097152)
             """;
+    private static final String AVAILABLE=PARSED+" and v.version_number=f.current_version";
+
+    List<Choice> canvasChoices(String projectId,List<Source> original) {
+        var choices=new ArrayList<>(choices(projectId));
+        if (original.isEmpty()) return choices;
+        var hidden=visibility.internalIds(projectId);
+        var ids=original.stream().map(Source::id).toList();
+        jdbc.sql(PARSED+" and f.id in (:ids) and v.version_number<f.current_version")
+                .param("project",projectId).param("ids",ids)
+                .query((r,n)->new Choice(r.getString(1),r.getInt(2),r.getString(3))).list().stream()
+                .filter(c->!hidden.contains(c.id()) && original.contains(new Source(c.id(),c.version())))
+                .forEach(choices::add);
+        return choices;
+    }
 
     public List<Choice> choices(String projectId) {
         requireProject(projectId);
@@ -137,11 +157,15 @@ public class CrewArtifacts {
     }
 
     private File current(String projectId, Source source) {
+        return lookup(projectId,source,false);
+    }
+
+    private File lookup(String projectId,Source source,boolean original) {
         requireProject(projectId);
         if (source == null || source.id() == null || source.id().isBlank() || source.id().length() > 64
                 || source.version() < 1) throw new IllegalArgumentException("请选择资料和版本");
         if (visibility.internalIds(projectId).contains(source.id())) throw unavailable();
-        return jdbc.sql(AVAILABLE + " and f.id=:id and f.current_version=:version")
+        return jdbc.sql((original?PARSED:AVAILABLE) + " and f.id=:id and v.version_number=:version and v.version_number<=f.current_version")
                 .param("project",projectId).param("id",source.id()).param("version",source.version())
                 .query((rs,n) -> new File(new Choice(rs.getString(1),rs.getInt(2),rs.getString(3)),rs.getString(4)))
                 .optional().orElseThrow(CrewArtifacts::unavailable);
@@ -228,7 +252,37 @@ public class CrewArtifacts {
     }
 
     private Content content(String projectId, Source source) {
-        var file = current(projectId, source);
+        var result=content(source,current(projectId,source));
+        verify(projectId,source);
+        return result;
+    }
+
+    // A saved canvas can revisit the exact original version. A newly selected source must still be current.
+    Material canvasRead(String projectId,Source source,List<Source> original,String keyword) {
+        boolean pinned=original.contains(source);
+        var before=lookup(projectId,source,pinned);
+        var data=content(source,before);
+        if (!before.equals(lookup(projectId,source,pinned))) throw unavailable();
+        String header="资料　"+data.name()+"　第 "+source.version()+" 版\n";
+        String text=data.text();
+        if (keyword!=null && !keyword.isBlank()) {
+            var needle=keyword.strip();
+            if (needle.length()>100 || needle.chars().anyMatch(Character::isISOControl))
+                throw new IllegalArgumentException("定位词限 100 字，不能换行");
+            int hit=text.indexOf(needle);
+            if (hit<0) throw new IllegalArgumentException("已解析片段中没有该定位词，请核对原件或更换关键词");
+            int start=Math.max(0,hit-4800), end=Math.min(text.length(),hit+5000);
+            if (start>0 && Character.isLowSurrogate(text.charAt(start))) start--;
+            if (end<text.length() && Character.isLowSurrogate(text.charAt(end))) end++;
+            header+="仅核对首个匹配位置附近的解析片段，不代表全文。\n";
+            text=text.substring(start,end);
+        }
+        if (header.length()+text.length()>12000)
+            throw new IllegalArgumentException("资料超过 12000 字，请填写定位词，按首个匹配位置附近的片段核对");
+        return new Material(data.name(),header+text);
+    }
+
+    private Content content(Source source,File file) {
         String name = file.choice().name();
         String lower = name.toLowerCase(Locale.ROOT);
         String content;
@@ -253,7 +307,6 @@ public class CrewArtifacts {
             }
             content = text.toString();
         }
-        verify(projectId,source);
         return new Content(name,content,totals,file.checksum());
     }
 
@@ -294,6 +347,14 @@ public class CrewArtifacts {
         if (name.isBlank()) name = "工作成果";
         return deliverables.render(new CreateRequest(projectId,null,name,subtitle,
                 format,null,false,"IEEE",body,"fixed",Map.of("crewRun",runId)));
+    }
+
+    byte[] exportCanvas(String projectId,int version,String text,String format) {
+        requireProject(projectId);
+        if (!"docx".equals(format) && !"pdf".equals(format)) throw new IllegalArgumentException("请选择 Word 或 PDF");
+        if (text.isBlank() || text.length()>16000) throw new IllegalArgumentException("排版导出支持 1 至 16000 字，请精简或下载原稿");
+        return deliverables.renderDownload(new CreateRequest(projectId,null,"成果画布 · 第 "+version+" 版","",
+                format,null,false,"IEEE",sections(text),"fixed",Map.of()));
     }
 
     Output save(DeliverableService.Rendered rendered) {

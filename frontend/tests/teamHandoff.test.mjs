@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { handoffAction, handoffDraft, handoffRefs, colleagueAction } from '../src/teamops/taskActionDraft.ts'
+import { handoffAction, handoffDraft, handoffRefs, colleagueAction, handoffPassages, appendPassages, progressLine } from '../src/teamops/taskActionDraft.ts'
 import { actionBody, newAction } from '../src/teamops/formSupport.ts'
 
 const task={owner:'owner',reviewer:'reviewer',version:10,status:'BLOCKED',criteria:'确认明细一致',
@@ -60,4 +60,51 @@ test('long and multilingual excerpts are bounded without splitting Unicode chara
   assert.ok(text.length<=2000)
   assert.ok(text.isWellFormed())
   assert.match(text,/…/)
+})
+
+test('title, explicitly labelled work and conclusions remain distinct from acceptance',()=>{
+  const t={...task,title:'研发进展汇报'}
+  const draft=handoffDraft('HANDOVER',t,[...history,{version:10,action:'PROGRESS',progress:82,
+    note:'复核中\n已做事项：分析 8 份样本\n结论：仍有 2 项待确认'}])
+  assert.match(draft,/任务目标　研发进展汇报/)
+  assert.match(draft,/〔v10〕已报进展 82%　复核中/)
+  assert.match(draft,/〔v10〕已做事项（自报）　分析 8 份样本/)
+  assert.match(draft,/〔v10〕结论（自报）　仍有 2 项待确认/)
+  assert.doesNotMatch(draft,/已验收|个人文稿|私人消息/)
+})
+
+test('select explicit paragraphs from the authorized task and reject stale or duplicate references',()=>{
+  const t={...task,id:'one',actions:['HANDOVER','PROGRESS']}
+  const events=[...history,{version:10,action:'PROGRESS',note:'第一段仅内部\n核对 78%，下一步：不要自动带入\n电话 13812345678 /api/files/private/preview'}]
+  const list=handoffPassages('HANDOVER',t,events,'reviewer')
+  const selected=list.find(p=>p.version===10 && p.label.endsWith('第2段'))
+  const text=appendPassages('请跟进',list,[selected.id],2000)
+  assert.match(text,/请跟进\n〔v10〕已报进展 · 第2段　核对 78%/)
+  assert.doesNotMatch(text,/第一段|电话|个人文稿|协作/)
+  assert.deepEqual(progressLine(text,''),{note:text,nextStep:'',separate:false,percent:undefined})
+  assert.doesNotMatch(JSON.stringify(list),/13812345678|\/api\/files|abc123|私人约定|内部材料|前一任完成|来自未来|计划作废/)
+  for(const changed of [{id:'two'},{version:11},{actions:[]}]) {
+    const next=handoffPassages('HANDOVER',{...t,...changed},events,'reviewer')
+    assert.throws(()=>appendPassages('',next,[selected.id],2000))
+  }
+  assert.throws(()=>appendPassages(text,list,[selected.id],2000))
+  assert.throws(()=>appendPassages('',list,[selected.id,selected.id],2000))
+  assert.throws(()=>appendPassages('',list,[selected.id],10))
+})
+
+test('approval cannot rehydrate deleted passages and AI follow-up only sees the confirmed current handoff',()=>{
+  const t={...task,id:'one',version:11,actions:['APPROVE_TRANSFER'],transferPending:true}
+  const request={version:11,action:'REQUEST_TRANSFER',note:'只转交此段'}
+  assert.equal(handoffDraft('APPROVE_TRANSFER',t,history.slice(0,-1)),'')
+  assert.deepEqual(handoffPassages('APPROVE_TRANSFER',t,[...history.slice(0,-1),request],'manager').map(x=>x.quote),['只转交此段'])
+  const current={...t,owner:'bob',status:'PENDING_CLAIM',version:12,actions:['CLAIM'],transferPending:false,risks:[]}
+  const events=[...history,request,{version:12,action:'APPROVE_TRANSFER',note:'给新负责人\n请复核结论'}]
+  assert.deepEqual(handoffPassages('AI_FOLLOW_UP',current,events,'owner'),[])
+  assert.deepEqual(handoffPassages('AI_FOLLOW_UP',{...current,transferPending:true},events,'bob'),[])
+  const list=handoffPassages('AI_FOLLOW_UP',current,events,'bob')
+  assert.deepEqual(list.map(x=>x.quote),['给新负责人','请复核结论'])
+  const text=appendPassages('请处理',list,[list[1].id],2000,true)
+  assert.match(text,/仅供核对.*\n〔v12〕已确认交接 · 第2段　请复核结论/)
+  assert.deepEqual(handoffRefs(text,events),[12])
+  assert.doesNotMatch(text,/给新负责人|只转交此段|底稿|私人消息/)
 })

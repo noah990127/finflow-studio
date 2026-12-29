@@ -32,7 +32,8 @@ public class EnterprisePolicy {
 
     private record Tenant(Map<String, byte[]> digests, Map<String, String> usernames,
                           Map<String, String> employees, Map<String, String> emails, Map<String, String> projects,
-                          Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace, String taskBaseUrl) {}
+                          Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace,
+                          boolean teamFiles, String taskBaseUrl, boolean outlookMinutesAttachment) {}
     private final Map<String, Tenant> tenants;
     private final java.util.function.Predicate<String> employeeAllowed;
 
@@ -67,7 +68,8 @@ public class EnterprisePolicy {
 
     private static Tenant readTenant(JsonNode node, Set<String> tokens) {
         checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects",
-                "wetaskProjects", "chatEnabled", "wetaskWorkspace", "wetaskTaskBaseUrl"));
+                "wetaskProjects", "chatEnabled", "wetaskWorkspace", "wetaskTeamFiles", "wetaskTaskBaseUrl",
+                "outlookMinutesAttachment"));
         var digests = new HashMap<String, byte[]>();
         for (String provider : PROVIDERS) {
             var field = node.get(provider + "Token");
@@ -125,7 +127,14 @@ public class EnterprisePolicy {
         if (chat && !digests.containsKey("welink")) throw new IllegalArgumentException();
         if (node.has("wetaskWorkspace") && !node.get("wetaskWorkspace").isBoolean()) throw new IllegalArgumentException();
         boolean workspace = node.has("wetaskWorkspace") && node.get("wetaskWorkspace").booleanValue();
+        if (node.has("wetaskTeamFiles") && !node.get("wetaskTeamFiles").isBoolean()) throw new IllegalArgumentException();
+        boolean files = node.has("wetaskTeamFiles") && node.get("wetaskTeamFiles").booleanValue();
+        if (files && !workspace) throw new IllegalArgumentException();
         if (workspace && !digests.containsKey("wetask")) throw new IllegalArgumentException();
+        if (node.has("outlookMinutesAttachment") && !node.get("outlookMinutesAttachment").isBoolean())
+            throw new IllegalArgumentException();
+        boolean attachment = node.has("outlookMinutesAttachment") && node.get("outlookMinutesAttachment").booleanValue();
+        if (attachment && !digests.containsKey("outlook")) throw new IllegalArgumentException();
         String taskBaseUrl="";
         if (node.has("wetaskTaskBaseUrl")) {
             taskBaseUrl=node.get("wetaskTaskBaseUrl").stringValue();
@@ -138,7 +147,7 @@ public class EnterprisePolicy {
             if (!taskBaseUrl.endsWith("/")) taskBaseUrl+="/";
         }
         return new Tenant(Map.copyOf(digests), Map.copyOf(usernames), Map.copyOf(employees),
-                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat, workspace, taskBaseUrl);
+                Map.copyOf(emails), Map.copyOf(projects), Map.copyOf(wetaskProjects), chat, workspace, files, taskBaseUrl, attachment);
     }
 
     private static void checkFields(JsonNode node, Set<String> fields) {
@@ -168,6 +177,14 @@ public class EnterprisePolicy {
 
     public boolean enabled(String tenant, String provider) {
         return expectedDigest(tenant, provider) != DISABLED;
+    }
+
+    boolean minutesAttachment(String tenant) {
+        return enabled(tenant,"outlook") && tenants.get(tenant).outlookMinutesAttachment();
+    }
+
+    public boolean teamFiles(String tenant) {
+        return workspace(tenant) && tenants.get(tenant).teamFiles();
     }
 
     public boolean workspace(String tenant) {

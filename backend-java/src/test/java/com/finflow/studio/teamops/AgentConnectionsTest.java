@@ -25,6 +25,7 @@ class AgentConnectionsTest extends TeamDatabaseTest {
     private static final String SECRET=uuid(), ORG="north";
     @Autowired TeamAgent agent;
     @Autowired AgentConnections connections;
+    @Autowired CrewGoalSources crewSources;
     @Autowired AgentExchange exchange;
     @Autowired AgentDeliveries deliveries;
     @Autowired WeTaskInbox inbox;
@@ -66,6 +67,42 @@ class AgentConnectionsTest extends TeamDatabaseTest {
 
     AgentPermissions.View save(AgentPermissions.View old,String mode,String... selected) {
         return connections.change(ORG,new AgentPermissions.Change(true,old.revision(),mode,List.of(selected),old.catalog()));
+    }
+
+    @Test void oneOffCrewSearchRequiresCurrentRememberedScopeAndUsesRealReadReceipts() throws Exception {
+        var view=save(connections.permissions(ORG),"REMEMBER","wetask","outlook");
+        var grant=new CrewGoalSources.Grant(ORG,view.revision(),"采购核对",List.of("wetask","outlook"),true);
+        var unselected=new CrewGoalSources.Grant(ORG,view.revision(),"采购核对",List.of("notes"),true);
+        assertThatThrownBy(()->crewSources.check(unselected)).isInstanceOf(AccessDeniedException.class);
+        var logs=new ArrayList<String>();
+        try (var pool=Executors.newSingleThreadExecutor()) {
+            var job=pool.submit(()->{
+                try (var ignored=ActorContext.bind("host")) {
+                    return crewSources.collect(grant,()->{},logs::add);
+                }
+            });
+            for (var provider:List.of("wetask","outlook")) {
+                Map<String,Object> request=Map.of();
+                for (int i=0; i<200 && request.isEmpty() && !job.isDone(); i++) {
+                    Thread.sleep(20);
+                    request=exchange.claim(ORG,provider,Map.of());
+                }
+                if (job.isDone()) job.get();
+                assertThat(request).containsEntry("operation","SEARCH").containsEntry("employeeId","001");
+                assertThat(((AgentExchange.Payload)request.get("payload")).keyword()).isEqualTo("采购核对");
+                List<AgentExchange.Match> matches="wetask".equals(provider)
+                        ? List.of(new AgentExchange.Match("project","WT-42",7,"采购核对","已完成 host@example.org",List.of()))
+                        : List.of();
+                exchange.receipt(ORG,provider,new AgentExchange.Receipt((String)request.get("lease"),"READY","001",matches,null));
+            }
+            var result=job.get(10,TimeUnit.SECONDS).fields();
+            assertThat(result).hasSize(2);
+            assertThat(String.join(" ",result.values())).contains("WT-42","版本 7","已完成","无匹配").doesNotContain("host@example.org");
+            assertThat(String.join(" ",logs)).doesNotContain("采购核对","WT-42","已完成");
+        }
+        save(view,"REVOKE");
+        assertThatThrownBy(()->crewSources.check(grant)).isInstanceOf(AccessDeniedException.class);
+        assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
     }
 
     @Test void savedScopeIsACeilingAndRevokeInvalidatesTurnsAndCardsEvenAfterRegrant() {
@@ -313,6 +350,34 @@ class AgentConnectionsTest extends TeamDatabaseTest {
                 .containsExactlyInAnyOrder("CANCELLED","SENT");
         db.update("update team_member set version=version+1 where tenant_id=?",ORG);
         assertThat(deliveries.list(ORG,"").items()).isEmpty();
+    }
+
+    @Test void unknownWriteSurvivesHistoryExpiryButOnlyOriginalLeaseCanSettleIt() {
+        var scope=connections.scope(ORG,List.of("outlook"));
+        var plan=connections.invoke(ORG,new AgentConnections.State(scope,List.of(),List.of(),""),"workspace.prepare",
+                Map.of("action","SEND_MAIL","subject","复核","text","已确认"));
+        var card=connections.publish(ORG,plan.state()).getFirst();
+        var approved=new AgentConnections.Approval(true,"qa@example.org","复核","已确认",null);
+        connections.confirm(ORG,card.id(),approved);
+        var lease=(String)exchange.claim(ORG,"outlook",Map.of()).get("lease");
+        exchange.receipt(ORG,"outlook",new AgentExchange.Receipt(lease,"UNCERTAIN","001",null,null));
+        db.update("update team_agent_delivery set created_at=current_timestamp-interval '2' day where card_id=?",card.id());
+        db.update("update team_agent_exchange set created_at=current_timestamp-interval '2' day,deadline=current_timestamp-interval '2' day where lease=?",lease);
+        exchange.expire();
+        deliveries.expire();
+        assertThat(exchange.claim(ORG,"outlook",Map.of())).isEmpty();
+        assertThat(deliveries.list(ORG,"").items()).isEmpty();
+        var fresh=connections.publish(ORG,plan.state()).getFirst();
+        assertThatThrownBy(()->connections.confirm(ORG,fresh.id(),approved)).hasMessageContaining("未重复提交");
+        assertThatThrownBy(()->exchange.receipt(ORG,"outlook",new AgentExchange.Receipt(uuid(),"SENT","001",null,"late")))
+                .isInstanceOf(AccessDeniedException.class);
+        var late=new AgentExchange.Receipt(lease,"SENT","001",null,"late");
+        assertThat(exchange.receipt(ORG,"outlook",late)).containsEntry("accepted",true);
+        assertThat(exchange.receipt(ORG,"outlook",late)).containsEntry("accepted",true);
+        assertThatThrownBy(()->exchange.receipt(ORG,"outlook",new AgentExchange.Receipt(lease,"FAILED","001",null,null)))
+                .isInstanceOf(AccessDeniedException.class);
+        deliveries.expire();
+        assertThat(db.queryForList("select card_id from team_agent_delivery where card_id=?",card.id())).isEmpty();
     }
 
     @Test void privateLedgerPaginatesTiedTimestampsAndExpires() {

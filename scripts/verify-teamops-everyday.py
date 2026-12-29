@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import secrets
 import tempfile
+import time
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -17,6 +18,26 @@ checks = runpy.run_path(str(HERE / "verify-teamops-decisions.py"))
 helper = checks["helpers"]
 button, fits, process = checks["button"], checks["fits"], checks["process"]
 approved = helper["approved"]
+
+
+def measure(page, scenario, budget):
+    """Count real UI clicks and SPA transitions, without logging URLs or content."""
+    page.evaluate("""() => {
+      window.effort = {clicks:0, routes:0}
+      if (window.effortInstalled) return
+      window.effortInstalled = true
+      addEventListener('click', e => { if (e.isTrusted && e.detail) window.effort.clicks++ }, true)
+      addEventListener('hashchange', () => window.effort.routes++)
+    }""")
+    start = time.monotonic()
+
+    def complete():
+        effort = page.evaluate("window.effort")
+        assert effort and 0 < effort["clicks"] <= budget and effort["routes"] == 0, (scenario, effort)
+        print(f"EFFORT {scenario} clicks={effort['clicks']} route_changes={effort['routes']} "
+              f"automated_ms={round(1000*(time.monotonic()-start))}", flush=True)
+
+    return complete
 
 
 def verify(browser, port, passwords, dist):
@@ -32,9 +53,11 @@ def verify(browser, port, passwords, dist):
     lead.goto("/#/team?tenant=" + empty)
     expect(lead.locator(".listing")).to_contain_text("先添加一位成员")
     expect(lead.locator(".overall")).to_have_count(0)
+    member_form = measure(lead, "leader-open-member-form", 1)
     button(lead, "添加成员").click()
     dialog = lead.get_by_role("dialog", name="添加成员")
     expect(dialog).to_be_visible()
+    member_form()
     button(dialog, "取消").click()
     print("PASS no empty metrics, one click from new organization to member form", flush=True)
     # Explicit job responsibility, no employee name. Do not silently select a project
@@ -72,12 +95,14 @@ def verify(browser, port, passwords, dist):
     expect(prompt).to_be_visible()
     requests = []
     lead.on("request", lambda r: requests.append(r.url) if r.url.endswith("/intake") else None)
+    draft = measure(lead, "leader-prepare", 1)
     prompt.fill("请陈静明天下午3点前交付报表，验收标准：数据已复核。")
     button(lead, "生成任务草稿").click()
     criteria = lead.get_by_label("验收标准", exact=True)
     expect(criteria).to_have_value("数据已复核", timeout=20000)
     deadline = lead.get_by_label("截止时间", exact=True).input_value()
     assert deadline.endswith("T15:00")
+    draft()
     criteria.fill("报表金额逐行核对并签字")
     button(lead, "返回输入").click()
     button(lead, "继续核对").click()
@@ -88,6 +113,7 @@ def verify(browser, port, passwords, dist):
     expect(lead.locator(".el-message-box")).to_contain_text("15:00")
     button(lead, "继续修改").click()
     assert admin.call(base + "/tasks")["total"] == 0
+    dispatch = measure(lead, "leader-review-and-dispatch", 2)
     button(lead, "核对并派发").click()
     with lead.expect_response(lambda r: r.url.endswith("/tasks") and r.request.method == "POST") as assigned:
         button(lead, "确认派发").click()
@@ -95,6 +121,7 @@ def verify(browser, port, passwords, dist):
     assert task["owner"] == "alice" and task["criteria"] == "报表金额逐行核对并签字"
     assert "数据已复核" not in task["description"]
     expect(prompt).to_have_value("")
+    dispatch()
     print("PASS single intake, preserved review, cancellation did not write, explicit dispatch", flush=True)
 
     # Dispatch opens the task. Verify the receipt, then close it before using the list filters.
@@ -112,10 +139,13 @@ def verify(browser, port, passwords, dist):
     def inbox(page):
         return button(page.locator(".project-manager-toolbar"), "团队待办")
 
+    claim = measure(member, "member-claim-from-home", 3)
     inbox(member).click()
     member.locator(".inbox-task").filter(has_text="交付报表").click()
     panel = member.locator(".tf-drawer:visible").filter(has=member.locator(".task-progress"))
     button(panel, "认领任务").click()
+    expect(button(panel, "求助")).to_be_enabled()
+    claim()
     button(panel, "求助").click()
     expect(button(panel, "确认上报阻塞")).to_be_visible()
     button(panel, "返回").click()
@@ -136,9 +166,11 @@ def verify(browser, port, passwords, dist):
     button(panel, "更新进展").click()
     fits(member)
     assert admin.call(base + "/tasks/" + task["id"])["task"]["progress"] == 0
+    sync = measure(member, "member-confirm-to-leader-refresh", 1)
     button(panel, "确认更新进展").click()
     expect(panel.locator("progress")).to_have_attribute("value", "40")
     expect(lead.locator(".overall")).to_contain_text("总进展 40%", timeout=18000)
+    sync()
     print("PASS mobile progress, help and evidence drafts stayed local until submission", flush=True)
     member.keyboard.press("Escape")
     expect(panel).not_to_be_visible()

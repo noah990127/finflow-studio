@@ -2,6 +2,7 @@
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from inspect import iscoroutinefunction
 import json
 import re
@@ -12,14 +13,15 @@ from urllib.parse import urlencode
 from ._transport import BridgeError, Transport
 from .events import CalendarEvent, Meeting, Progress
 
-__version__ = "1.8.1"
+__version__ = "1.9.0"
 _PUBLIC_JOB = ("id", "leaseUntil", "idempotencyKey", "objectId", "version", "payload")
 _PAYLOAD_FIELDS = {
     "outlook": frozenset(("sender", "subject", "body", "recipients")),
     "wetask": frozenset(("title", "description", "criteria", "ownerEmployeeId", "projectKey", "dueAt", "priority")),
 }
 
-__all__ = ["Bridge", "BridgeError", "Receipt", "CalendarEvent", "Meeting", "Progress", "transcript_fields"]
+__all__ = ["Bridge", "BridgeError", "Receipt", "CalendarEvent", "Meeting", "Progress", "transcript_fields",
+           "accept_minutes_attachment"]
 
 # Match Java Pattern's \R. Python splitlines() recognizes extra separators.
 _LINE_BREAK = re.compile(r"\r\n|[\n\v\f\r\x85\u2028\u2029]")
@@ -96,8 +98,11 @@ class Receipt:
     """FAILED requires positive evidence that the downstream operation did not occur."""
     outcome: Literal["SENT", "FAILED", "UNCERTAIN"]
     external_id: str | None = None
+    attachment_sha256: str | None = None
 
     def __post_init__(self):
+        _check(self.attachment_sha256 is None or self.outcome == "SENT" and isinstance(self.attachment_sha256, str)
+               and re.fullmatch("[a-f0-9]{64}", self.attachment_sha256), "附件回执无效。")
         if self.outcome == "SENT":
             _check(_text(self.external_id) and re.fullmatch(r"[A-Za-z0-9_:.@/-]{1,160}", self.external_id),
                    "外部回执编号无效。")
@@ -105,8 +110,8 @@ class Receipt:
             _check(self.outcome in ("FAILED", "UNCERTAIN") and self.external_id is None, "回执状态无效。")
 
     @classmethod
-    def sent(cls, external_id: str) -> Self:
-        return cls("SENT", external_id)
+    def sent(cls, external_id: str, *, attachment_sha256: str | None = None) -> Self:
+        return cls("SENT", external_id, attachment_sha256)
 
     @classmethod
     def failed(cls) -> Self:
@@ -115,6 +120,12 @@ class Receipt:
     @classmethod
     def uncertain(cls) -> Self:
         return cls("UNCERTAIN")
+
+
+def accept_minutes_attachment(handler):
+    """Opt in only on adapters which deliver the reviewed TXT bytes and verify delivery."""
+    handler.__teamops_minutes_attachment__ = True
+    return handler
 
 
 def _validate_job(job: dict, provider: str):
@@ -128,11 +139,20 @@ def _validate_job(job: dict, provider: str):
     if "actorEmployeeId" in job:
         _check(provider == "wetask" and _text(job["actorEmployeeId"]) and len(job["actorEmployeeId"]) <= 256)
     payload = job.get("payload")
-    _check(isinstance(payload, dict) and payload.keys() == _PAYLOAD_FIELDS[provider])
+    _check(isinstance(payload, dict))
+    attach = provider == "outlook" and "attachment" in payload
+    _check(payload.keys() == _PAYLOAD_FIELDS[provider] | ({"attachment"} if attach else set()))
     if provider == "outlook":
         recipients = payload.get("recipients")
         _check(all(_text(payload.get(key)) for key in ("sender", "subject", "body")))
         _check(isinstance(recipients, list) and recipients and all(_text(r) for r in recipients))
+        if attach:
+            file = payload["attachment"]
+            content = payload["body"].encode("utf-8")
+            _check(isinstance(file, dict) and file.keys() == {"name", "size", "sha256"}
+                   and file["name"] == f"minutes-v{job['version']}.txt"
+                   and _positive(file["size"]) and file["size"] == len(content)
+                   and file["sha256"] == sha256(content).hexdigest(), "附件与确认内容不一致。")
         _check(all("\r" not in s and "\n" not in s for s in [payload["sender"], payload["subject"], *recipients]))
     else:
         _check(all(_text(payload.get(key)) for key in
@@ -497,6 +517,9 @@ class Bridge:
         data = {"id": job_id, "lease": lease, "outcome": receipt.outcome}
         if receipt.external_id is not None:
             data["externalId"] = receipt.external_id
+        if receipt.attachment_sha256 is not None:
+            self._allow("outlook")
+            data["attachmentSha256"] = receipt.attachment_sha256
         result = self._http.request(route, data)
         _check(result.get("state") == receipt.outcome)
         return result
@@ -520,9 +543,17 @@ class Bridge:
         public = {key: job[key] for key in _PUBLIC_JOB}
         if "actorEmployeeId" in job:
             public["actorEmployeeId"] = job["actorEmployeeId"]
+        file = job["payload"].get("attachment")
+        expected = file["sha256"] if file else None
+        if file:
+            if getattr(handler, "__teamops_minutes_attachment__", False) is not True:
+                return self.receipt(job["id"], job["lease"], Receipt.failed())["state"]
+            public["payload"] = {**job["payload"], "attachment": {
+                **file, "data": job["payload"]["body"].encode("utf-8")}}
         try:
             outcome = handler(public)
-            if not isinstance(outcome, Receipt):
+            if not isinstance(outcome, Receipt) or (
+                    outcome.outcome == "SENT" and outcome.attachment_sha256 != expected):
                 outcome = Receipt.uncertain()
         except Exception:
             outcome = Receipt.uncertain()

@@ -20,6 +20,7 @@ export function meetingLookup(input: string) {
   const text = input.normalize('NFKC').trim().replace(/[?!。！]+$/, '')
   // Leave less explicit management requests to the team Agent's proposal flow.
   if (meetingOperationRequest(text) || /(?:设置|设为|以后|今后|每次|配置|改成|打开).*自动|(?:挂到|归到|归入|连到|接到|接入).*项目/.test(text)) return false
+  if (!edit.test(text) && /^(?:请)?(?:帮我)?(?:查一下|看看)?(?:上次|上一场|上一次|上回).{0,80}(?:会议|例会|周会|晨会|早会|月会)(?:都|主要)?(?:讨论|说|讲|决定|聊)(?:过|了)?(?:什么|啥|哪些(?:事|议题|内容)?)$/.test(text)) return true
   if (/^(?:帮我)?(?:看看|看一下|查一下)?我?今天有哪些(?:会议和待办|待办和会议)[?。]*$/.test(text)) return true
   return text.length <= 120 && subject.test(text) && !edit.test(text) &&
     /^(?:我的|今天|今日|现在|明|这周|下周|本周|昨日|昨|上午|下午|最近|目前|周|接下来|下一|下个|日程|会议|例会|my |next |today)|[查问看列找览搜显几哪有时]|日程表|meetings?\b|calendar\b/i.test(text)
@@ -27,6 +28,8 @@ export function meetingLookup(input: string) {
 export function followup(input: string, meetings: boolean) {
   const text = input.trim()
   if (!meetings) return text
+  if (/^(?:今天|明天|昨天|本周|这周|上周|下周)?(?:和|与).{1,80}(?:有关|相关)的有哪些[？?。]*$/.test(text))
+    return text.replace(/有哪些[？?。]*$/, '会议有哪些')
   const date = text.replace(/^(?:那|那么|换成|再看看|再看下|再查一下|改查)/, '').replace(/[呢吗啊？?。！!\s]+$/, '')
   return /^(?:(?:今[天日早晚]|明[天日早晚]|昨天|后天|前天|(?:本|上|下|这)?(?:周|星期)[一二三四五六日天]?)(?:上午|下午|晚上)?|上午|下午|晚上|下一场|接下来|\d{4}-\d\d-\d\d)$/.test(date)
     ? date + '有哪些会议' : text
@@ -60,6 +63,7 @@ export function agendaItems(result: MeetingResult, local: AgendaEntry[]) {
   const from = Date.parse(result.start), until = Date.parse(result.end)
   const rows = result.items.map(row => ({ ...row }))
   for (const item of local) {
+    if (result.topic && !item.title.toLowerCase().includes(result.topic.toLowerCase())) continue
     const at = Date.parse(item.start)
     if (!(at >= from && at < until)) continue
     // Combine display labels only. Never infer a binding or merge distinct events from the same provider.

@@ -74,7 +74,7 @@ public class StudioMcpController {
             case "workflow.list" -> workflows.list(required(args, "projectId"));
             case "workflow.get" -> workflows.get(required(args, "workflowId"));
             case "run.get_status" -> runs.get(required(args, "runId"));
-            case "memory.search" -> memory.list(Objects.toString(args.get("projectId"), ""));
+            case "memory.search" -> memory.ordinary(Objects.toString(args.get("projectId"), ""));
             case "workflow.run" -> runs.start(required(args, "workflowId"));
             case "run.cancel" -> runs.cancel(required(args, "runId"));
             case "workflow.propose_patch" -> Map.of("accepted", true, "message", "建议已登记，应用前仍需进行版本与结构检查");

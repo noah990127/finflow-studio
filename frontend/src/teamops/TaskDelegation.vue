@@ -5,11 +5,12 @@ import AgentCrewDesk from '../components/AgentCrewDesk.vue'
 import { request } from '../api/client'
 import { message } from './formSupport'
 import { delegationLabel, dismissRequest, mayDelegate, sessionRequest, type DelegationSession } from './taskDelegation'
-import type { Task } from './types'
+import type { Activity, Task } from './types'
+import HandoffPassages from './HandoffPassages.vue'
 
 // Keyed by account, tenant and task. Version changes update this component in place.
 const props = defineProps<{
-  tenant: string; actor: string; task: Task; revision: number; projectId?: string; deliveryBlock?: string; disabled: boolean
+  tenant: string; actor: string; task: Task; revision: number; projectId?: string; deliveryBlock?: string; disabled: boolean; history:Activity[]
 }>()
 const emit = defineEmits<{ dialog: [open: boolean]; refresh: []; changed: []; running: [value: boolean] }>()
 const base = '/api/assistant/task-crew-session'
@@ -164,10 +165,15 @@ async function show(view: 'new' | 'latest' | 'history') {
     {{ issue }} <button type="button" class="tf-link" :disabled="opening || disabled" @click="read">刷新委派状态</button>
   </span>
   <AgentCrewDesk v-if="session?.sessionId" ref="desk" :key="session.sessionId" :session-id="session.sessionId"
-    :project-name="session.projectName"
+    :project-name="session.projectName" :quick-prepare="task.status === 'IN_PROGRESS' && latest?.status !== 'RUNNING'"
     :target="target" :criteria="task.criteria" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
     draft="请根据任务要求和验收标准完成工作，标注需要核对的信息。"
-    @change="emit('refresh')" @close="close" />
+    @change="emit('refresh')" @close="close">
+    <template #task-passages="{text,limit,blocked,insert}">
+      <HandoffPassages v-if="allowed && !blocked" :actor="actor" :task="task" :history="history" action="AI_FOLLOW_UP"
+        :disabled="disabled || blocked" :text="text" :limit="limit" @insert="insert"/>
+    </template>
+  </AgentCrewDesk>
 </template>
 
 <style scoped>

@@ -81,6 +81,17 @@ public final class CrewPlan {
         return resolve(intent(context),intent(input),null,pinned);
     }
 
+    // Member defaults are subordinate to both the request and task. Even a negative
+    // format instruction takes precedence. A pinned automatic run never changes shape.
+    static Deliverables forMember(String context,String input,List<String> pinned,String preferred) {
+        var task=intent(context);
+        var request=intent(input);
+        if (pinned==null && preferred!=null && task.wanted().isEmpty() && request.wanted().isEmpty()
+                && task.denied().isEmpty() && request.denied().isEmpty() && !request.exclusive() && !task.exclusive())
+            return resolve(task,intent(preferred),null,null);
+        return resolve(task,request,null,pinned);
+    }
+
     private static Deliverables resolve(Intent task,Intent request,String recommended,List<String> pinned) {
         var denied=new HashSet<>(task.denied());
         denied.addAll(request.denied());

@@ -43,6 +43,8 @@ public class AgentMemoryService {
     public MemoryResponse save(MemoryRequest request) {
         var scope = request.scope().toUpperCase();
         if (!SCOPES.contains(scope)) throw new IllegalArgumentException("不支持的记忆范围");
+        if ("USER_PREFERENCE".equals(scope) && WritingPreferences.KEY.equals(request.key().trim()))
+            WritingPreferences.validate(request.value());
         var projectId = "USER_PREFERENCE".equals(scope) ? "" : normalizeProject(request.projectId());
         if (!"USER_PREFERENCE".equals(scope) && projectId.isBlank()) throw new IllegalArgumentException("项目记忆必须属于一个项目");
         if (!projectId.isBlank()) projects.get(projectId);
@@ -72,9 +74,16 @@ public class AgentMemoryService {
     }
 
     public void delete(String id) {
-        get(id);
-        jdbc.sql("update agent_memory set status = 'DELETED', updated_at = :now where id = :id")
-                .param("now", Instant.now()).param("id", id).update();
+        var entry=get(id);
+        String erase=WritingPreferences.KEY.equals(entry.key()) && "USER_PREFERENCE".equals(entry.scope())
+                ? ", value_json='{}', source_ref=''" : "";
+        jdbc.sql("update agent_memory set status = 'DELETED', updated_at = :now"+erase+" where id = :id and actor_id=:actor")
+                .param("actor",ActorContext.current()).param("now", Instant.now()).param("id", id).update();
+    }
+
+    List<MemoryResponse> ordinary(String projectId) {
+        return list(projectId).stream().filter(m->!"USER_PREFERENCE".equals(m.scope())
+                || !WritingPreferences.KEY.equals(m.key())).toList();
     }
 
     private MemoryResponse get(String id) {

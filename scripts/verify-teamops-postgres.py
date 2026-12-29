@@ -24,6 +24,8 @@ def main():
                            help="Run multi-instance, scheduling, inbox and delivery regression tests")
     selection.add_argument("--collaboration", action="store_true",
                         help="Limit the run to enterprise login, meetings, member execution, inbox and playbooks")
+    selection.add_argument("--workbench", action="store_true",
+                           help="Verify workbench queries, delivery receipts, meetings, account isolation and leases")
     selection.add_argument("--assistant", action="store_true",
                            help="Verify employee enrollment, meeting tools, identity isolation and assistant queries")
     args = parser.parse_args()
@@ -65,6 +67,10 @@ def main():
                          "TeamPlaybooksTest,TeamExecutionTest,WorkTemplatesTest,AssistantCanvasTest,TeamImpactTest,"
                          "WeTaskPersonalActionsTest,WeTaskCrewSessionsTest,"
                          "WeTaskAutoDispatcherTest,WeTaskCrewRouterTest")
+            if args.workbench:
+                tests = ("EnterpriseAutoDispatchTest,WorkTemplatesTest,TeamMeetingReviewTest,TeamMeetingLookupTest,"
+                         "TeamTaskTest,TeamMeetingTest,TeamDeviceSocketTest,TeamCrewLeaseTest,AgentConnectionsTest,"
+                         "TeamSeriesDirectivesTest,WeTaskAutoDispatcherTest")
             if args.assistant:
                 tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
                          "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"

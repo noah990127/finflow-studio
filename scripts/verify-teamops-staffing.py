@@ -58,6 +58,12 @@ def verify(browser, port, passwords, dist):
     expect(detail.locator('[data-history-version="' + str(prior["version"]) + '"]')).to_be_focused()
     button(detail, "返回交接摘要").click()
     expect(draft).to_be_focused()
+    picker=detail.locator(".excerpts")
+    picker.locator("summary").click()
+    picker.get_by_role("checkbox",name="整理原始数据").check()
+    button(picker,"加入草稿（1）").click()
+    assert "已报进展 · 第1段" in draft.input_value()
+    assert admin.call(base + "/tasks/" + task["id"])["task"]["version"] == prior["version"]
     handoff = before + "\n请复核未结账单"
     draft.fill(handoff)
     assert admin.call(base + "/tasks/" + task["id"])["task"]["version"] == prior["version"]

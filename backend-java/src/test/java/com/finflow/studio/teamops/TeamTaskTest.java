@@ -493,7 +493,7 @@ class TeamTaskTest extends TeamDatabaseTest {
             assertThatThrownBy(() -> decisionBrief.validate(bad,"a")).isInstanceOf(IllegalArgumentException.class);
     }
 
-    @Test void todayPaginatesManagedRisksWithoutSamplingTheFirstTwoThousandOrLeakingOtherUnits() {
+    @Test void todayPaginatesManagedRisksWithoutSamplingTheFirstTwoThousandOrLeakingOtherUnits(@Autowired TeamAgent agent) {
         // A later disabled owner must outrank the earlier busy day, even in a large team.
         var rows=new ArrayList<Object[]>();
         for (int i=0;i<2011;i++) rows.add(new Object[]{
@@ -515,6 +515,14 @@ class TeamTaskTest extends TeamDatabaseTest {
         assertThat(signals.items()).hasSize(2);
         assertThat(((TeamFollowThrough.Signal)signals.items().getFirst()).title()).isEqualTo("任务2010");
         assertThat(((TeamFollowThrough.Signal)signals.items().getLast()).reason()).contains("2000 项交付");
+        var turn=agent.new Turn(tenant,new TeamAgent.Request("跨项目风险",List.of(),"","","",false,true));
+        turn.read(turn.decode(Map.of("tool","team.follow_up_risks","arguments",Map.of("page",2))));
+        assertThat(turn.evidence().getFirst().summary()).contains("共 12 项","第 2 页","2000 项交付","任务2010","末页");
+        turn.read(turn.decode(Map.of("tool","team.follow_up_tasks","arguments",Map.of("page",2))));
+        assertThat(turn.evidence().getLast().summary()).contains("共 11 项","任务2010");
+        var scoped=agent.new Turn(tenant,new TeamAgent.Request("项目风险",List.of(),project,"","",false,true));
+        assertThatThrownBy(()->scoped.decode(Map.of("tool","team.follow_up_risks","arguments",Map.of())))
+                .isInstanceOf(AccessDeniedException.class);
         var queue=today.followUp(tenant,"TASKS",2);
         assertThat(queue.total()).isEqualTo(11);
         assertThat(queue.items()).hasSize(1);

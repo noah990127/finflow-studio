@@ -27,6 +27,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
     @Autowired TeamSeriesAutomation series;
     @Autowired TeamDeviceResults results;
     @Autowired TeamMeetings meetings;
+    @Autowired TaskService tasks;
     @Autowired FixedAccountService accounts;
     @Autowired TeamOrgService org;
     @Autowired ObjectMapper json;
@@ -546,6 +547,45 @@ class TeamDevicesTest extends TeamDatabaseTest {
         try (var ignored=ActorContext.bind(other)) {
             assertThatThrownBy(()->meetings.detail(tenant,meeting.id)).isInstanceOf(AccessDeniedException.class);
         }
+    }
+
+    @Test void recapUsesThePreviousHeldTimeAndCurrentTaskStateForOnlyThisDeviceOwner() {
+        var c=pair();
+        var id=enableSeries(c);
+        var later=Instant.now().minusSeconds(120).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var earlier=later.minusSeconds(60);
+        for (var time:List.of(later,earlier)) {
+            series.ready(c.auth(),finished(id,time));
+            results.submit(c.auth(),response(queue.claim(c.auth()).job(),Map.of("text","决定：审查。\n主持人：员工跟进报价复核。")));
+        }
+        var item=series.recap(tenant,c.id(),id,later);
+        assertThat(item.heldAt()).isEqualTo(earlier);
+        assertThat(item.pending()).isEqualTo(1);
+        assertThat(series.recap(tenant,c.id(),id,null).heldAt()).isEqualTo(later);
+        assertThat(series.recap(tenant,c.id(),id,earlier).meetingId()).isEmpty();
+        var draft=meetings.detail(tenant,item.meetingId());
+        meetings.confirm(tenant,draft.id,new TeamMeetings.Confirmation(uuid(),draft.version,draft.minutes,true));
+        var task=tasks.create(tenant,new TaskModels.Input("复核合同","私人说明","",project,null,List.of(),other,
+                "default",List.of(),"P2",Instant.now().plusSeconds(86400),"提交结果",draft.id,
+                draft.items.getFirst().segmentId(),uuid(),true)).task();
+        try (var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->series.recap(tenant,c.id(),id,later)).isInstanceOf(AccessDeniedException.class);
+            var claimed=tasks.act(tenant,task.id,new TaskModels.Command("CLAIM",task.version,uuid(),true,null,
+                    null,null,null,null,null,null,null,null,null,null,null)).task();
+            tasks.act(tenant,task.id,new TaskModels.Command("PROGRESS",claimed.version,uuid(),true,null,
+                    60,"敏感进度说明",null,null,null,null,null,null,null,null,null));
+        }
+        var result=series.recap(tenant,c.id(),id,later);
+        assertThat(result.pending()).isZero();
+        assertThat(result.items()).singleElement().satisfies(row -> {
+            assertThat(row.id()).isEqualTo(task.id);
+            assertThat(row.progress()).isEqualTo(60);
+            assertThat(row.status()).isEqualTo("IN_PROGRESS");
+        });
+        assertThat(json.writeValueAsString(result)).doesNotContain("私人说明","敏感进度说明","报价复核");
+        assertThat(series.recap(tenant,c.id(),id,null).items()).isEmpty();
+        devices.revoke(tenant,c.id());
+        assertThatThrownBy(()->series.recap(tenant,c.id(),id,later)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test void historyKeepsBackfillsDistinctAndCollapsesRetriesWithoutExposingSources() {

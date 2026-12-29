@@ -5,6 +5,7 @@ uncertain delivery, reconciliation, and user-visible progress. No vendor service
 """
 import argparse
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 import http.client
 from importlib.metadata import version
 import json
@@ -16,7 +17,7 @@ import ssl
 import subprocess
 import tempfile
 
-from teamops_bridge.v1 import Adapter, Receipt, Reconciliation, contract
+from teamops_bridge.v1 import Adapter, Receipt, Reconciliation, contract, accept_minutes_attachment
 
 support = runpy.run_path(str(Path(__file__).resolve().parents[2] / "verify-teamops-enterprise.py"))
 
@@ -108,6 +109,28 @@ def verify(work, port, cert, tenant, project, tokens, password, member_password)
     personal, = member.call("/api/teamops/inbox?filter=OWNED")["items"]
     team, = admin.call(base + "/tasks?projectId=" + project)["items"]
     assert personal["id"] == team["id"] == task["id"] and team["progress"] == personal["progress"] == 65
+    mail_path = base + "/connectors/outlook/" + published["id"]
+    preview = admin.call(mail_path)
+    content = preview["body"].encode("utf-8")
+    assert "提交周报" in preview["body"] and "65%" in preview["body"] and "已汇总" not in preview["body"]
+    assert preview["attachment"]["sha256"] == sha256(content).hexdigest()
+    assert not member.call(mail_path)["canSend"]
+    sent = []
+
+    @accept_minutes_attachment
+    def deliver_minutes(job):
+        payload = job["payload"]
+        assert payload["recipients"] == ["alice@corp.example"]
+        assert payload["attachment"] == {**preview["attachment"], "data": content}
+        sent.append(job["idempotencyKey"])
+        return Receipt.sent("MAIL-1", attachment_sha256=sha256(payload["attachment"]["data"]).hexdigest())
+
+    sender = bind("outlook", deliver=deliver_minutes, lookup=lambda key: Receipt.uncertain())
+    assert sender.dispatch_once() is None
+    approval = approved(version=preview["version"], fingerprint=preview["fingerprint"])
+    assert admin.call(mail_path, approval)["state"] == "QUEUED"
+    assert sender.dispatch_once() == "SENT" and sender.dispatch_once() is None
+    assert sent == [preview["fingerprint"]] and admin.call(mail_path)["state"] == "SENT"
     admin.connection.close()
     member.connection.close()
 
@@ -134,6 +157,10 @@ def main():
     assert {p for p, v in contract()["providers"].items() if "evidence_once" in v["methods"]} == {"wetask", "outlook"}
     assert "workspace_once" in contract()["providers"]["wetask"]["methods"]
     assert callable(Adapter.workspace_once)
+    assert "workspace_files_once" in contract()["providers"]["wetask"]["methods"]
+    assert callable(Adapter.workspace_files_once)
+    assert contract()["providers"]["outlook"]["minutesAttachment"]["optIn"] == "accept_minutes_attachment"
+    assert callable(accept_minutes_attachment)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         secrets_pair = [secrets.token_urlsafe(32) for _ in range(2)]
@@ -142,6 +169,9 @@ def main():
             tenant, project = support["bootstrap"](port, *secrets_pair)
         tokens = {p: secrets.token_hex(32) for p in support["PROVIDERS"]}
         policy = support["write_policy"](work, tenant, project, tokens)
+        settings = json.loads(policy.read_text(encoding="utf-8"))
+        settings["tenants"][tenant]["outlookMinutesAttachment"] = True
+        policy.write_text(json.dumps(settings), encoding="utf-8")
         cert = work / "cert.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", work/"key.pem",
                         "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext",
@@ -156,6 +186,7 @@ def main():
         # separately from the manual dispatch approval flow above.
         settings = json.loads(policy.read_text(encoding="utf-8"))
         settings["tenants"][tenant]["wetaskWorkspace"] = True
+        settings["tenants"][tenant]["wetaskTeamFiles"] = True
         policy.write_text(json.dumps(settings), encoding="utf-8")
 
         def unexpected_read(job):
@@ -167,8 +198,9 @@ def main():
                 assert client.evidence_once(unexpected_read) is False
                 if provider == "wetask":
                     assert client.todo_files_once(unexpected_read, unexpected_read) is False
+                    assert client.workspace_files_once(unexpected_read, unexpected_read) is False
         print("PASS installed wheel, Spring HTTPS, meeting replay, approval, uncertain receipt, lookup, "
-              "personal/team progress, Outlook/WeTask evidence polling, multi-file queue")
+              "personal/team progress, Outlook minutes attachment, Outlook/WeTask evidence polling, multi-file queues")
 
 
 if __name__ == "__main__":

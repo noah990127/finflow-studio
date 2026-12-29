@@ -75,7 +75,7 @@ onBeforeUnmount(() => controller.abort())
     <p v-else-if="!loading && !issue && !choices.length">本项目暂无可用资料，可直接根据任务文字生成。</p>
     <CrewProjectTool v-if="!independent" v-model="report" :root="root" :team="team" :disabled="disabled" @update:model-value="autoSubmit = false"/>
     <p v-if="team && deliveryBlock">{{ deliveryBlock }}</p>
-    <p v-else-if="team && hasBrowser">使用常用系统或本机浏览器时，必须由你确认后再提交团队验收。</p>
+    <p v-else-if="team && hasBrowser">使用系统授权或成员验收标准时，必须由你确认后再提交团队验收。</p>
     <p v-else-if="team && (report || sources.length > 1)">使用项目统计或多份资料时，请先核对成果，再提交给团队。</p>
     <template v-else-if="team">
       <label class="auto">

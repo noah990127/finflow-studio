@@ -2,19 +2,22 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, Copy, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
 import { request } from '../api/client'
+import WeTaskFilesConsent from '../teamops/WeTaskFilesConsent.vue'
+const fileGrant = ref<InstanceType<typeof WeTaskFilesConsent>>()
 import { requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
-  canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
+  canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type CrewGrant, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
+import CrewGoalSources from './CrewGoalSources.vue'
 import CrewBrowserPermission from './CrewBrowserPermission.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
 import CanvasAction from './CanvasAction.vue'
 import { browserInputLimit, desktopConfirmation, requestsBrowser, suggestedBrowserPage, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  wetask?: {tenantId: string; title: string; description?: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string }>()
+  wetask?: {tenantId: string; title: string; description?: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string; initialTenant?: string; quickPrepare?: boolean }>()
 const emit = defineEmits<{ append: [text: string]; selectArtifact: [run: CrewRun]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
@@ -46,7 +49,12 @@ const sources = shallowRef<WorkSource[]>([])
 const report = shallowRef<TeamReport>()
 const autoSubmit = ref(false)
 const browser = ref<BrowserGrant | null>()
+const connections = ref<CrewGrant | null>()
+const needsReview = computed(() => members.value.some(member => member.roles[0]?.acceptance))
 const checkingSystems = ref(false)
+watch(connections, next => {
+  if (next !== undefined) { browser.value = undefined; autoSubmit.value = false }
+})
 watch(browser, next => {
   autoSubmit.value = false
   // Personal tasks can now start from a goal alone. Keep the explicit tools
@@ -64,13 +72,13 @@ const current = computed(() => props.wetask
   ? props.wetask.version === run.value?.work?.wetaskVersion
   : sameTaskVersion(props.target, run.value?.work?.target))
 const maySubmit = computed(() => !props.disabled && !props.deliveryBlock && canSubmitArtifact(props.target, run.value))
-const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && !run.value.work?.browser && current.value
+const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && !run.value.work?.browser && !run.value.work?.connections && current.value
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
 
 function resetWork() {
   sources.value = []
   report.value = undefined
-  browser.value = undefined
+  browser.value = connections.value = undefined
   autoSubmit.value = tools.value = toolsPicked.value = false
   draftTarget.value = props.target ? { ...props.target } : undefined
 }
@@ -78,7 +86,7 @@ watch(tools, enabled => {
   if (!enabled) {
     sources.value = []
     report.value = undefined
-    browser.value = undefined
+    browser.value = connections.value = undefined
   }
 })
 watch([() => props.deliveryBlock, readOnly, stale], () => { autoSubmit.value = false })
@@ -93,10 +101,25 @@ const review = computed(() => run.value && output.value ? compareFigures(
     ...run.value.work?.batch?.inputs.map(item => item.text) ?? []].join('\n'),
 ) : undefined)
 const appendBlock = computed(() => appendIssue(props.draft, output.value))
+const quotedVersion=ref<number>()
+const reviewQuotes=computed(()=>quotedVersion.value!==undefined && quotedVersion.value!==props.target?.version)
+function insertTaskPassages(next:string) {
+  if (!props.target || stale.value || readOnly.value || posting.value || loading.value || reviewQuotes.value
+      || !next.startsWith(task.value) || next.length>crewInputLimit) return
+  const start=task.value.length
+  task.value=next
+  autoSubmit.value=false
+  dirty.value=true
+  quotedVersion.value=props.target.version
+  void nextTick(()=>{
+    taskBox.value?.focus()
+    taskBox.value?.setSelectionRange(start,next.length)
+  })
+}
 const prepared = computed(() => {
-  if (stale.value || autoSubmit.value && props.deliveryBlock) return
+  if (stale.value || reviewQuotes.value || autoSubmit.value && props.deliveryBlock) return
   return prepareCrewRun(members.value, task.value, working.value ? {
-    wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
+    connections: connections.value, wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
 const canStart = computed(() => prepared.value && !props.disabled && !posting.value && !loading.value && !checkingSystems.value)
@@ -108,7 +131,7 @@ const suggestion = computed(() => working.value && !readOnly.value && !stale.val
   ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target || !!props.wetask) : undefined)
 watch(task, () => {
   autoSubmit.value = false
-  if (!props.target && !props.wetask && !toolsPicked.value && (requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
+  if (!props.target && !props.wetask && !toolsPicked.value && (props.initialTenant || requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
 })
 function addBrief() {
   if (!suggestion.value || posting.value || props.disabled) return
@@ -121,6 +144,7 @@ function addBrief() {
   })
 }
 function useCurrentDraft() {
+  quotedVersion.value=undefined
   task.value = sourceDraft.value = props.draft
   dirty.value = false
 }
@@ -161,7 +185,7 @@ function compose() {
   if (readOnly.value) return
   reset()
   if (!dirty.value) useCurrentDraft()
-  if (!props.target && !props.wetask && !toolsPicked.value && (requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
+  if (!props.target && !props.wetask && !toolsPicked.value && (props.initialTenant || requestsCrewFile(task.value) || requestsBrowser(task.value))) tools.value = true
   if (!members.value.length) { editing.value = true; return }
   reveal('draft')
 }
@@ -174,6 +198,17 @@ function choose(value: Crew[]) {
   members.value = value
   if (!value.length) { close(); return }
   compose()
+}
+// Only offer the shortcut when starting from an already claimed team task.
+// Build the request synchronously before mounting any optional source picker.
+const quick = computed(() => editing.value && props.quickPrepare && !!props.target && !desk.value?.open && !dirty.value
+  && !props.disabled && !stale.value && !posting.value && !loading.value)
+function prepareMatched(member: Crew) {
+  if (desk.value?.open || !quick.value) return
+  resetWork()
+  editing.value = false
+  choose([member])
+  void act('start')
 }
 function editorClosed() {
   if (!editing.value) return
@@ -284,6 +319,7 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
   if (action === 'submit' && (!submission.value || !maySubmit.value || confirming.value !== 'submit')) return
   if (action === 'cancel' && active?.status !== 'RUNNING') return
   if (action === 'delete' && (!active || active.status === 'RUNNING' || confirming.value !== 'delete')) return
+  const fileConsent = action === 'submit' ? fileGrant.value?.selection() : undefined
   const seq = reset()
   const path = action === 'start' ? root : root + '/' + encodeURIComponent(active!.id)
   const command = action === 'start' ? prepared.value! : {}
@@ -303,11 +339,12 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
     const endpoint = action === 'submit' ? submission.value!.action : action
     const data = await request<CrewRun>(action === 'start' ? path : path + '/' + endpoint, {
       method: 'POST', body: id ? JSON.stringify({ ...command, requestId: id }) :
-        action === 'submit' ? JSON.stringify(submission.value!.body) : undefined,
+        action === 'submit' ? JSON.stringify({...submission.value!.body,...fileConsent}) : undefined,
     })
     if (id) pending.acknowledge(id)
     if (seq === ticket) {
       if (action === 'start') {
+        quotedVersion.value=undefined
         dirty.value = false
         resetWork()
       }
@@ -392,6 +429,13 @@ function append() {
           <textarea ref="taskBox" :id="id + '-task'" v-model="task" :disabled="posting" rows="7"
             :maxlength="crewInputLimit" placeholder="写下要完成的工作，粘贴所需资料，说明希望得到的结果。"
             :aria-describedby="id + '-scope'" @input="dirty = true"/>
+          <div v-if="reviewQuotes && !stale && !readOnly" class="line">
+            <span role="alert">所引记录来自任务 v{{quotedVersion}}，请先核对当前任务和草稿内容。</span>
+            <button type="button" @click="quotedVersion=target?.version;autoSubmit=false">已重新核对摘录</button>
+            <button type="button" @click="useCurrentDraft">恢复默认任务要求</button>
+          </div>
+          <slot v-if="target" name="task-passages" :text="task" :limit="crewInputLimit"
+            :blocked="stale || readOnly || posting || loading || reviewQuotes" :insert="insertTaskPassages"/>
           <p v-if="task.length > crewInputLimit" class="danger" role="alert">原草稿较长，请精简至 {{ crewInputLimit }} 字以内。原草稿保留不变。</p>
           <p v-if="task.includes('\0')" class="danger" role="alert">请移除内容中的空字符。</p>
           <div class="line" v-if="dirty && sourceDraft !== draft && draft">
@@ -401,14 +445,17 @@ function append() {
           <label v-if="!target && !wetask" class="tools">
             <input v-model="tools" type="checkbox" aria-label="用工具完成" @change="toolsPicked = true" :disabled="posting"/>
             用工具完成
-            <span>使用常用系统、操作本机网页、生成文件</span>
+            <span>查询邮件和纪要、使用常用系统、操作网页、生成文件</span>
           </label>
+          <p v-if="working && needsReview">已设置成员验收标准，请在成果生成后逐项核对。</p>
           <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewBrowserPermission v-if="working || !toolsPicked" v-model="browser" @busy="checkingSystems = $event"
-            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? report?.tenantId" :disabled="posting || readOnly || stale"
+          <CrewGoalSources v-if="working" v-model="connections" :members="members" :goal="task" :disabled="posting || readOnly || stale"
+            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? initialTenant ?? report?.tenantId"/>
+          <CrewBrowserPermission v-if="connections === undefined && (working || !toolsPicked)" v-model="browser" @busy="checkingSystems = $event"
+            :tenant-id="target?.tenantId ?? wetask?.tenantId ?? initialTenant ?? report?.tenantId" :disabled="posting || readOnly || stale"
             :suggested="suggestBrowser" :suggested-page="suggestedBrowserPage(task)"/>
-          <CrewWorkOptions v-if="working" :has-browser="browser !== undefined" v-model:report="report"
+          <CrewWorkOptions v-if="working" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
             v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
           <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将任务描述精简至 {{ browserInputLimit }} 字以内。</p>
@@ -452,6 +499,7 @@ function append() {
           </section>
           <p v-if="run.status === 'RUNNING'">关闭后会在后台继续，可在「协作记录」查看。</p>
           <p v-if="run.status === 'FAILED' || run.error" class="danger" role="alert">{{ run.error || '本次未完成，请检查工作台模型服务。' }}</p>
+          <p v-if="run.work?.connections">本次查询主题「{{ run.work.connections.keyword }}」，仅用于本次协作。请对照来源和资料缺口核对成果。</p>
           <p v-if="run.status === 'FAILED' && run.work?.browser">本次浏览器授权已结束。请先核对原网站的操作结果，如需继续，请新建协作并重新授权。</p>
           <p v-else-if="run.status === 'FAILED' && run.work?.batch">如资料已更新、不可用或超出限制，请新建协作并重新选择资料。</p>
           <p v-else-if="run.status === 'FAILED'">{{ current ? '继续时会保留已完成的结果。若成员或资料已修改，请新建协作。' : '任务版本已变化，请回到最新任务核对。' }}</p>
@@ -487,12 +535,17 @@ function append() {
           <details v-for="(role, index) in run.crew.roles" :key="index" class="crew-stage">
             <summary>{{ index + 1 }}. {{ role.name }} · {{ stageStatus(run, index) }}</summary>
             <p class="instructions">{{ role.instructions }}</p>
+            <p v-if="role.deliverable" class="instructions">预期交付　{{ role.deliverable }}</p>
+            <p v-if="role.acceptance" class="instructions">验收标准　{{ role.acceptance }}</p>
             <p v-if="run.outputs[index]" class="crew-result">{{ run.outputs[index] }}</p>
           </details>
           <template v-if="output">
+            <template v-for="(role,index) in run.crew.roles" :key="index">
+              <p v-if="role.acceptance" class="crew-result criteria"><strong>{{ role.name }} · 验收标准</strong>　{{ role.acceptance }}</p>
+            </template>
             <div class="line">
               <h4 class="ux-section-title">最终结果</h4>
-              <CanvasAction v-if="!target && !wetask && !run.work?.target && !run.work?.report && !run.work?.browser && run.status==='SUCCEEDED'"
+              <CanvasAction v-if="!target && !wetask && !run.work?.target && !run.work?.report && !run.work?.browser && !run.work?.connections && run.status==='SUCCEEDED'"
                 :session-id="sessionId" :run-id="run.id" />
               <button type="button" class="flat" @click="copy"><Copy :size="15"/>复制结果</button>
             </div>
@@ -507,7 +560,7 @@ function append() {
             <p ref="resultText" class="crew-final crew-result" tabindex="0">{{ output }}</p>
             <p role="status" v-if="copied">{{ copied }}</p>
             <p v-if="wetask && artifact">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? (multiple ? '选用后可添加说明，确认后会一并提交全部 ' + artifacts.length + ' 份附件。' : '选用后可添加说明，确认后才会提交。') : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
-            <p v-else-if="!target && !wetask && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
+            <p v-else-if="!initialTenant && !target && !wetask && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
           </template>
         </article>
         <p role="status" v-if="loading">正在读取记录…</p>
@@ -525,6 +578,8 @@ function append() {
             <button type="button" class="danger" :disabled="posting || loading" @click="act('cancel')"><Square :size="14"/>停止协作</button>
           </div>
           <template v-else-if="confirming === 'submit' || confirming === 'retry'">
+            <WeTaskFilesConsent v-if="confirming==='submit' && target" :key="run.id" ref="fileGrant"
+              :tenant="target.tenantId" :task-id="target.taskId" :revision="target.version" :count="artifacts.length" :disabled="posting"/>
             <p role="alert">
               <template v-if="confirming === 'retry'">继续执行后，单份文件可自动提交，多份附件仍需手动确认。</template>
               <template v-else-if="multiple">确认将 {{ formats }} 共 {{ artifacts.length }} 份附件一并提交验收？</template>
@@ -552,14 +607,14 @@ function append() {
             <button v-if="maySubmit" type="button" class="primary" :disabled="posting || loading" @click="confirming = 'submit'">提交验收</button>
             <button v-if="wetask?.canSubmit && output && run.work?.wetaskVersion && artifact && !run.work.target" type="button" class="primary"
               :disabled="posting || loading || disabled" @click="selectArtifact"><Check :size="16"/>{{ multiple ? '选用全部 ' + artifacts.length + ' 份成果' : '选用这份成果' }}</button>
-            <button v-if="output && !target && !wetask && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
+            <button v-if="output && !initialTenant && !target && !wetask && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
               <Check :size="16"/>追加到个人草稿
             </button>
           </div>
         </template>
       </footer>
     </dialog>
-    <AgentCrewEditor v-if="editing" :selected="members" :team="!!target || !!wetask" @choose="choose" @updated="members = $event" @close="editorClosed"/>
+    <AgentCrewEditor v-if="editing" :quick-prepare="quick" @prepare="prepareMatched" :goal="[task || draft, target?.title, criteria, wetask?.title, wetask?.description].join(' ')" :selected="members" :team="!!target || !!wetask" @choose="choose" @updated="members = $event" @close="editorClosed"/>
   </Teleport>
 </template>
 

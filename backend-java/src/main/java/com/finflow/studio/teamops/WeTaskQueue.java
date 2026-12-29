@@ -45,6 +45,54 @@ class WeTaskQueue {
     }
 
     record Progress(String externalId,String employeeId,String action,String status,int progress) {}
+    record Destination(String projectKey,String externalId,long version,String proof) {}
+    Destination destination(TeamDirectory.Scope scope,TaskModels.Task task,long version) {
+        String tenant=scope.tenant();
+        if (!policy.teamFiles(tenant) || !task.owner.equals(scope.actor())) return null;
+        String employee=policy.employeeId(tenant,scope.actor());
+        long current=version(db,tenant,task.id);
+        if (current<1) return null;
+        return db.query("""
+                select project_key,external_id from team_connector_link
+                where tenant_id=? and task_id=? and employee_id=?
+                """,(r,i)->new Destination(r.getString(1),r.getString(2),current,
+                    hash(json.writeValueAsString(List.of(tenant,scope.actor(),identity(tenant,scope.actor()),task.id,version,
+                        r.getString(1),r.getString(2),current)))),tenant,task.id,employee)
+                .stream().findFirst().orElse(null);
+    }
+
+    // Copies are already in the team evidence tables. Keep only immutable references and digests
+    // in the outbox. One transaction with SUBMIT, never an independent second progress write.
+    void files(TeamDirectory.Scope scope,TaskModels.Task task,String proof,int count) {
+        String tenant=scope.tenant();
+        var destination=destination(scope,task,task.version-1);
+        if (destination==null || !destination.proof().equals(proof) || pending(db,tenant,task.id))
+            throw new IllegalStateException("WeTask 工单、权限或回执已变化，请刷新并重新核对提交目标。");
+        var files=manifest(tenant,task.id,task.version);
+        var hashes=files.stream().map(WeTaskPersonalBridge.Attachment::sha256).toList();
+        if (files.size()!=count || count<1 || count>4 || new HashSet<>(hashes).size()!=count
+                || files.stream().anyMatch(f->f.mediaType()==null || f.size()<1 || f.size()>10485760))
+            throw new IllegalStateException("本次成果不符合 WeTask 附件要求，请核对格式和内容。");
+        String id=insert(scope,"PROGRESS",task.id,destination.projectKey(),task.version,
+                new Progress(destination.externalId(),policy.employeeId(tenant,task.owner),"SUBMIT",task.status,task.progress));
+        db.update("update team_wetask_work set file_hashes=?,approved_revision=? where tenant_id=? and id=?",
+                String.join(",",hashes),destination.version(),tenant,id);
+    }
+
+    List<WeTaskPersonalBridge.Attachment> manifest(String tenant,String task,long version) {
+        return db.query("""
+                select file_name,file_format,size_bytes,checksum,0 as ord from team_output_evidence
+                where tenant_id=? and task_id=? and version=?
+                union all select file_name,file_format,size_bytes,checksum,file_index from team_output_evidence_file
+                where tenant_id=? and task_id=? and version=? order by ord
+                """,(r,i)->{
+                    String digest=r.getString(4);
+                    if (r.getInt(5)!=i || !digest.matches("sha256:[a-f0-9]{64}")) throw TeamDirectory.denied();
+                    return new WeTaskPersonalBridge.Attachment(r.getString(1),
+                        com.finflow.studio.deliverable.DeliverableModels.OFFICE_TYPES.get(r.getString(2)),r.getInt(3),digest.substring(7));
+                },tenant,task,version,tenant,task,version);
+    }
+
     void progress(TeamDirectory.Scope scope,TaskModels.Task task,String action) {
         if (!policy.workspace(scope.tenant()) ||
                 !Set.of("CLAIM","PROGRESS","BLOCK","RESUME","SUBMIT","ACCEPT","RETURN").contains(action)) return;

@@ -13,8 +13,11 @@ import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidenceFiles, personalTaskPath, type OutputChoice } from './personalEvidence'
 import TaskComposer from './TaskComposer.vue'
 import TaskDelegation from './TaskDelegation.vue'
+import HandoffPassages from './HandoffPassages.vue'
 import ImpactSample from './ImpactSample.vue'
 import { showSource } from './taskComposer'
+import WeTaskFilesConsent from './WeTaskFilesConsent.vue'
+const fileGrant = ref<InstanceType<typeof WeTaskFilesConsent>>()
 import ConnectorAction from './ConnectorAction.vue'
 import ExecutionAid from './ExecutionAid.vue'
 import StagePanel from './StagePanel.vue'
@@ -112,6 +115,11 @@ async function inspect(version:number) {
   row?.scrollIntoView({block:'center'})
 }
 const editedProgress = ref(false)
+function insertPassages(text:string) {
+  if (busy.value || latest.value || !actions.value.includes(action.value)) return
+  if (action.value==='PROGRESS') editedProgress.value=true
+  form.value.note=text
+}
 const report = computed(() => progressLine(form.value.note, form.value.nextStep))
 const rechecked = ref(false)
 const editor = ref<HTMLElement>()
@@ -286,6 +294,8 @@ async function execute() {
     const values = id === 'PROGRESS' && report.value.separate
       ? { ...form.value, note: report.value.note, nextStep: report.value.nextStep } : form.value
     const body = actionBody(id, task.value, values, personalEvidence.value ? output.value : undefined)
+    if (id==='SUBMIT' && personalEvidence.value && body.output && fileGrant.value)
+      Object.assign(body.output,fileGrant.value.selection())
     if (id === 'HANDOVER') {
       const next = form.value
       const prior = task.value
@@ -362,7 +372,7 @@ function historyLabel(entry: Activity) {
             :title="colleague === 'HANDOVER' ? '选择协作人，核对后才会变更权限' : '建议接手人，提交后由管理者决定'"
             @click="begin(colleague)">@同事 · {{ colleague === 'HANDOVER' ? '邀请协作' : '申请转派' }}</button>
           <TaskDelegation v-if="!action && task.owner === actor && !['DRAFT','PENDING_CONFIRMATION'].includes(task.status)"
-            :key="JSON.stringify([actor, tenant, task.id])" :actor="actor" :tenant="tenant" :task="task"
+            :key="JSON.stringify([actor, tenant, task.id])" :actor="actor" :tenant="tenant" :task="task" :history="history"
             :revision="revision" :project-id="personalProjectId" :disabled="busy || !!failure" :delivery-block="block"
             @dialog="delegating = $event" @running="aiRunning = $event" @changed="emit('delegationChanged')" @refresh="load"/>
         </div>
@@ -548,7 +558,10 @@ function historyLabel(entry: Activity) {
               <textarea v-model="form.note" aria-label="交接摘要" rows="6" maxlength="2000" :disabled="busy || !!latest"
                 placeholder="交代已确认的结论、尚待解决的问题和下一步" />
             </label>
-            <p class="ux-caption">仅摘录本任务记录，省略号表示截断。提交后任务可见者可读，清空后仍保留原活动。请先核对内容与可见范围。</p>
+            <p class="ux-caption">提交后本任务可见者都能阅读，新增成员也可查看历史记录。清空摘要仍保留原活动。私人对话和未提交附件不会随交接转移。</p>
+            <p v-if="action==='REQUEST_TRANSFER'" class="tf-meta">建议接手人不会因此获得访问权限，须由管理者确认转派。</p>
+            <p v-if="(action==='ASSIGN' || action==='APPROVE_TRANSFER') && form.owner" class="tf-meta">接手人 {{accountLabel(form.owner)}} 可在认领前查看任务与交接内容。</p>
+            <p class="tf-meta">{{form.note.length}} / 2000 字 · 请核对已做事项、结论、阻塞和下一步，省略号表示截断。</p>
             <div v-if="form.note" class="tf-row">
               <button v-for="v in handoffRefs(form.note,history)" :key="v" class="tf-link" type="button"
                 @click="inspect(v)">核对 v{{ v }}</button>
@@ -559,6 +572,9 @@ function historyLabel(entry: Activity) {
             <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '例如，已完成 65%，下一步：核对余额' : action === 'GUIDANCE' ? '写明决定、可用资源或下一步安排。负责人会收到通知。' : ''"
               rows="3" maxlength="2000" />
           </label>
+          <HandoffPassages v-if="handoff || action==='GUIDANCE' || action==='PROGRESS'"
+            :task="task" :actor="actor" :history="history" :action="action" :disabled="busy || !!latest || !!failure"
+            :text="form.note" :limit="2000" @insert="insertPassages"/>
           <PrivateSnippet v-if="action === 'PROGRESS' || action === 'SUBMIT'" :tenant="tenant" :key="task.id + action"
             :chat="connectors?.chat" :project-id="task.projectId" :targets="directory.projects" :disabled="busy || !!latest" :current="form.note" :max="2000" @insert="form.note = $event" />
           <div v-if="action === 'PROGRESS'" class="tf-stack quick-progress">
@@ -595,6 +611,8 @@ function historyLabel(entry: Activity) {
             </button>
             <PersonalEvidenceField v-if="personalEvidence" v-model="output" :tenant="tenant" :task-id="task.id"
               :project-id="personalProjectId" :resources="personalOutputs || []" :disabled="busy" />
+            <WeTaskFilesConsent v-if="action==='SUBMIT' && personalEvidence && output?.consent && connectors?.wetask"
+              ref="fileGrant" :key="output.checksum" :tenant="tenant" :task-id="task.id" :revision="task.version" :count="1" :disabled="busy"/>
           </div>
           <label v-if="showEvidence && !personalEvidence" class="tf-field"><span>成果链接{{ action === 'SUBMIT' ? '' : '（可选）' }}</span>
             <input v-model="form.evidenceUrl" type="url" maxlength="1800" placeholder="https://" />

@@ -48,6 +48,7 @@ public class TeamMeetings {
         public boolean canTakeOver, matchesLimited;
         public List<String> deputies = List.of(), inactiveParticipants = List.of();
         public Map<String,List<TeamMeetingMatches.Match>> matches = Map.of();
+        public Map<String,String> reviewReasons = Map.of();
         public Map<String,String> referenceIds = Map.of();
         public boolean canEdit, recordingAvailable;
         public Instant createdAt, heldAt, recordingExpiresAt;
@@ -345,16 +346,42 @@ public class TeamMeetings {
     }
 
     @Transactional(readOnly = true)
-    public List<TeamMeetingLookup.Entry> scheduled(TeamDirectory.Scope scope, Instant start, Instant end, String project, String unit) {
+    public List<TeamMeetingLookup.Entry> scheduled(TeamDirectory.Scope scope, Instant start, Instant end,
+                                                    String project, String unit, String topic) {
         var filter = visibility(scope);
         return jdbc.sql("select m.title,m.held_at,m.id,m.status from team_meeting m " + filter.where() + """
                 and m.held_at>=:start and m.held_at<:end
+                and lower(m.title) like :keyword escape '!'
                 and (:project='' or m.project_id=:project) and (:unit='' or m.unit_id=:unit)
                 order by m.held_at,m.id limit 51
                 """).params(filter.params()).param("start",Timestamp.from(start)).param("end",Timestamp.from(end))
+                .param("keyword",CrewNativeSources.containsLiteral(topic))
                 .param("project",project).param("unit",unit).query((r,n) -> new TeamMeetingLookup.Entry(
                         r.getString(1),r.getTimestamp(2).toInstant(),null,r.getString(3),
                         "CONFIRMED".equals(r.getString(4)) ? "会议记录" : "我的草稿")).list();
+    }
+
+    Optional<String> latestPublished(TeamDirectory.Scope scope,Instant now,String project,String unit,String title) {
+        var filter=visibility(scope);
+        return jdbc.sql("""
+                select m.title,m.held_at,m.version,d.minutes_json from team_meeting m
+                join team_meeting_minutes d on d.tenant_id=m.tenant_id and d.meeting_id=m.id and d.version=m.version
+                """+filter.where()+"""
+                and m.status='CONFIRMED' and m.held_at<=:now and lower(m.title) like :keyword escape '!'
+                and (:project='' or m.project_id=:project) and (:unit='' or m.unit_id=:unit)
+                order by m.held_at desc,m.id limit 1
+                """).params(filter.params()).param("keyword",CrewNativeSources.containsLiteral(title))
+                .param("now",Timestamp.from(now)).param("project",project).param("unit",unit).query((r,n)->{
+                    var notes=json.readValue(r.getString(4),Minutes.class);
+                    var summary=new StringBuilder(r.getString(1)).append(" · ").append(r.getTimestamp(2).toInstant())
+                            .append(" · 已发布纪要 v").append(r.getInt(3));
+                    for (var section : List.of(Map.entry("议题",notes.topics()), Map.entry("事实",notes.facts()),
+                            Map.entry("观点",notes.opinions()), Map.entry("决策",notes.decisions()),
+                            Map.entry("风险",notes.risks()), Map.entry("待澄清",notes.questions())))
+                        if (!section.getValue().isEmpty()) summary.append("\n").append(section.getKey()).append(" ")
+                                .append(String.join("，",section.getValue()));
+                    return summary.toString();
+                }).optional();
     }
 
     @Transactional(readOnly = true)
@@ -439,6 +466,38 @@ public class TeamMeetings {
         return meeting;
     }
 
+    record ActionItem(String id, String title, String owner, String status, int progress, Instant dueAt,
+                      Instant updatedAt, long version) {}
+
+    // The importing host still needs management rights to this exact scope. For a group email
+    // additionally require a direct task relationship for every current, eligible recipient.
+    List<ActionItem> actionItems(String tenant, Meeting meeting, boolean mail) {
+        var scope=directory.scope(tenant);
+        if (!meeting.canEdit || !scope.actor().equals(meeting.host)) throw denied();
+        scope.requireManage(meeting.unitId,meeting.projectId);
+        String visibility=mail ? """
+                and t.status not in ('DRAFT','PENDING_CONFIRMATION','CANCELLED')
+                and not exists (
+                    select 1 from team_meeting_participant p
+                    where p.tenant_id=t.tenant_id and p.meeting_id=? and p.username<>?
+                      and p.username<>t.owner and p.username<>t.reviewer
+                      and not exists(select 1 from team_collaborator c where c.tenant_id=t.tenant_id
+                          and c.task_id=t.id and c.username=p.username))
+                """ : " and t.status not in ('ACCEPTED','CANCELLED') ";
+        var args=new ArrayList<Object>(List.of(tenant,meeting.unitId,meeting.projectId,meeting.id,meeting.id));
+        if (mail) args.addAll(List.of(meeting.id,meeting.host));
+        return db.query("""
+                select t.id,t.title,coalesce(nullif(u.display_name,''),t.owner),t.status,t.progress,t.due_at,
+                       t.updated_at,t.version
+                from team_task t left join team_member u on u.tenant_id=t.tenant_id and u.username=t.owner
+                where t.tenant_id=? and t.unit_id=? and t.project_id=?
+                  and (t.meeting_id=? or exists(select 1 from team_meeting_reference r where r.tenant_id=t.tenant_id
+                       and r.meeting_id=? and r.task_id=t.id))
+                """+visibility+" order by t.due_at nulls last,t.id limit 101",
+                (r,n)->new ActionItem(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getInt(5),
+                        TaskQuery.instant(r,"due_at"),TaskQuery.instant(r,"updated_at"),r.getLong(8)),args.toArray());
+    }
+
     private Meeting readMinutes(String tenant, String id) {
         var meeting = authorized(tenant, id);
         meeting.participants = participants(tenant, id);
@@ -489,6 +548,7 @@ public class TeamMeetings {
                         return references.put(rs.getString(1),rs.getString(3));
                     }).list();
             meeting.referenceIds = references;
+            meeting.reviewReasons = EnterpriseAutoAssign.reviewReasons(meeting.segments);
             meeting.linkedTasks = links;
             meeting.items = draft.items().stream().map(s -> s.linked(links.get(s.segmentId()))).toList();
             matches.annotate(tenant, meeting);

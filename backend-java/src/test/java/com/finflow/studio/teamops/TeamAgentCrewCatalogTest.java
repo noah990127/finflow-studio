@@ -45,6 +45,23 @@ class TeamAgentCrewCatalogTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void versionedMemberPreservesItsDeliveryAndReviewCriteria() {
+        try (var ignored=ActorContext.bind(newAccount())) {
+            var saved=catalog.save(new Crew(null,"分析",0,List.of(new Role("分析",DUTY," 明细表 "," 保留来源版本 ",List.of("wetask","device")))));
+            var read=catalog.require(saved.id(),saved.version()).roles().getFirst();
+            assertThat(read.allowsQuery("wetask")).isTrue();
+            assertThat(read.allowsQuery("device/abcd/2")).isTrue();
+            assertThat(read.allowsQuery("outlook")).isFalse();
+            assertThatThrownBy(()->new Role("分析",DUTY,null,null,List.of("SEND_MAIL"))).isInstanceOf(IllegalArgumentException.class);
+            assertThat(read.deliverable()).isEqualTo("明细表");
+            assertThat(read.acceptance()).isEqualTo("保留来源版本");
+            assertThat(read.brief()).contains(DUTY,"明细表","保留来源版本","不可代替人工验收");
+            assertThatThrownBy(()->catalog.save(new Crew(saved.id(),"分析",saved.version(),
+                    List.of(new Role("分析",DUTY,null,"过".repeat(601)))))).isInstanceOf(IllegalArgumentException.class);
+            assertThat(new Role("旧成员",DUTY).brief()).isEqualTo(DUTY);
+        }
+    }
+
     @Test void authenticatesAndKeepsDefinitionsPrivateEvenFromOtherAdministrators() throws Exception {
         var actor = newAccount();
         var user = new Cookie(AuthController.COOKIE_NAME, tokens.issue(actor));

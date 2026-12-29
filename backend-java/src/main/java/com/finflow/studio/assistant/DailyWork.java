@@ -27,7 +27,7 @@ public class DailyWork {
 
     static List<Role> resolve(List<Member> refs,CrewJobs.Work work) {
         if (refs.stream().noneMatch(m->m!=null && m.id()!=null && m.id().startsWith("daily-"))) return List.of();
-        if (work==null || work.browser()!=null || work.report()!=null || work.target()!=null || work.wetaskVersion()!=null
+        if (work==null || work.browser()!=null || work.connections()!=null || work.report()!=null || work.target()!=null || work.wetaskVersion()!=null
                 || refs.stream().anyMatch(m->m==null || m.version()!=1 || m.id()==null))
             throw new IllegalArgumentException("日常起草仅支持本项目的资料，不能代为提交");
         var ids=refs.stream().map(Member::id).toList();

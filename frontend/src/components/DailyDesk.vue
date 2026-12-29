@@ -4,7 +4,7 @@ import { Layers, Paperclip } from 'lucide-vue-next'
 import { api, request, type FileResource, type Project, type WorkspaceResource } from '../api/client'
 import { useProjectsStore } from '../stores/projects'
 import type { PendingDaily } from '../domain/dailyDrafts'
-import { evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, type DailyInput, type Preferences } from '../domain/dailyWork'
+import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, savedWriting, type DailyInput, type Writing } from '../domain/dailyWork'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
 import { requestId } from '../teamops/api'
@@ -15,9 +15,10 @@ const props=defineProps<{actor:string;project?:Project|null;loadedProject?:strin
 const projects=useProjectsStore()
 const emit=defineEmits<{refresh:[];notice:[string]}>()
 type Entry = RunSummary & {sessionId:string}
-type Memory = {id:string;key:string;scope:string;actorId:string;value:Preferences}
+type Memory = {id:string;key:string;scope:string;actorId:string;value:Writing}
 const key='daily-writing-v1'
-const memory=ref<Memory>(), preferences=ref(readPreferences()), usePrefs=ref(true), loadingPrefs=ref(false)
+const memory=ref<Memory>(), preferences=ref(savedWriting()), usePrefs=ref(true), loadingPrefs=ref(false)
+const usingPrefs=computed(()=>usePrefs.value && !preferences.value.paused && !memory.value?.value.paused)
 const open=ref(false), scene=ref(5), notes=ref(''), review=ref(true), busy=ref(false)
 const issue=ref(''), activity=ref(''), completed=ref(false), preferenceInfo=ref('')
 const files=shallowRef<File[]>([]), input=ref<HTMLInputElement>()
@@ -39,6 +40,14 @@ const coverage=computed(()=>{
     return warning ? ['资料 '+(i+1)+' · '+warning] : []
   })
 })
+const references=computed(()=>{
+  const r=run.value, w=r?.work
+  const texts=w?.sourceText?[w.sourceText]:(w?.batch?.inputs??[]).map(input=>input.text)
+  return evidenceCoverage(evidence.value,texts,r?.outputs[0]??'',r?.status==='SUCCEEDED'?r.outputs[r.total-1]:undefined)
+})
+const filter=ref('all')
+watch(()=>run.value?.id,()=>{filter.value='all'})
+const shown=computed(()=>references.value.rows.filter(row=>filter.value==='missing'?!row.cited:filter.value==='summary'?row.summary:true))
 const running=computed(()=>history.value.some(r=>r.status==='RUNNING') || open.value && run.value?.status==='RUNNING')
 const eligible=(r:WorkspaceResource)=>r.projectId===props.project?.id && r.resourceType.endsWith('_FILE') && r.status==='READY'
 const options=computed(()=>props.materials.filter(eligible).filter(item=>!selected.value.some(s=>s.id===item.id)))
@@ -91,14 +100,18 @@ async function sync(){
 function visible(){ if(!document.hidden){ void sync(); if(open.value && run.value?.status==='RUNNING') follow(run.value.id,epoch) } }
 onMounted(()=>{ void sync(); document.addEventListener('visibilitychange',visible) })
 onBeforeUnmount(()=>{remember();destroyed=true; stop();document.removeEventListener('visibilitychange',visible)})
+async function currentPreference(){
+  const list=await request<Memory[]>('/api/assistant/memory',{cache:'no-store'},8000)
+  return list.find(v=>v.actorId===props.actor && v.key===key && v.scope==='USER_PREFERENCE')
+}
 async function loadPreference(token:number){
   loadingPrefs.value=true
   try {
-    const list=await request<Memory[]>('/api/assistant/memory',{},8000)
+    const entry=await currentPreference()
     if(!live(token)) return
-    memory.value=list.find(v=>v.actorId===props.actor && v.key===key && v.scope==='USER_PREFERENCE')
-    preferences.value=readPreferences(memory.value?.value)
-  } catch { if(live(token)) { memory.value=undefined; preferenceInfo.value='偏好读取失败，本次只按已填写的内容起草。' } }
+    memory.value=entry
+    preferences.value=savedWriting(entry?.value)
+  } catch { if(live(token)) { memory.value=undefined; preferences.value=savedWriting(); preferenceInfo.value='偏好读取失败，本次只按已填写的内容起草。' } }
   finally {if(live(token)) loadingPrefs.value=false}
 }
 async function save(remove=false) {
@@ -110,15 +123,16 @@ async function save(remove=false) {
       await request('/api/assistant/memory/'+encodeURIComponent(memory.value.id),{method:'DELETE'})
       if(!live(token)) return
       memory.value=undefined
-      preferences.value=readPreferences()
+      preferences.value=savedWriting()
       preferenceInfo.value='以后不再套用此偏好，已生成的历史记录保留。'
     } else if (!remove) {
-      const value=readPreferences(preferences.value)
-      if(!Object.values(value).some(Boolean)) throw new Error('请填写需要记住的偏好')
+      const value=savedWriting(preferences.value)
+      if(!Object.values(readPreferences(value)).some(Boolean)) throw new Error('请填写需要记住的偏好')
       const saved=await request<Memory>('/api/assistant/memory',{method:'PUT',body:JSON.stringify({key,scope:'USER_PREFERENCE',value})})
       if(!live(token)) return
       memory.value=saved
-      preferenceInfo.value='已记住，之后个人场景起草会自动带入。'
+      preferenceInfo.value=value.paused?'已暂停使用偏好。取消勾选并再次保存即可恢复。':'已记住，将用于'+
+        ['场景起草',value.chat?'个人项目对话':'',value.crew?'私人 AI 协作':''].filter(Boolean).join('、')+'。'
       usePrefs.value=true
     }
   } catch(e) {if (live(token)) preferenceInfo.value=describe(e)}
@@ -182,7 +196,7 @@ function prepare(initial?:DailyInput){
     addSource(props.current)
     scene.value=classify([props.current.name])
   }
-  preferences.value=readPreferences()
+  preferences.value=savedWriting()
   open.value=true
   void loadPreference(epoch)
   void sync()
@@ -282,7 +296,16 @@ async function start(){
     const sources=await collect(project.id,token)
     if(!live(token)) return
     if(files.value.length) emit('refresh')
-    const data=dailyRequest(scene.value,notes.value,usePrefs.value?preferences.value:readPreferences(),review.value,sources)
+    if(usingPrefs.value && memory.value){
+      const latest=await currentPreference()
+      if(!live(token)) return
+      if(!latest || latest.id!==memory.value.id || JSON.stringify(savedWriting(latest.value))!==JSON.stringify(savedWriting(memory.value.value))){
+        memory.value=latest
+        preferences.value=savedWriting(latest?.value)
+        throw new Error('写作偏好已在其他页面修改或删除，已更新，请核对后再起草。')
+      }
+    }
+    const data=dailyRequest(scene.value,notes.value,usingPrefs.value?preferences.value:readPreferences(),review.value,sources)
     const body=JSON.stringify(data)
     activity.value='正在提交起草任务'
     if(!pending || pending.project!==project.id || pending.body!==body){
@@ -295,6 +318,7 @@ async function start(){
     if(!live(token)) return
     run.value=result
     pending=undefined
+    usePrefs.value=true
     notes.value=''
     files.value=[]
     selected.value=[]
@@ -367,11 +391,16 @@ function command() {
           <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1)">{{file.name}} · 第 {{file.version}} 版 · 移除</button>
           <p v-if="loadingPrefs" role="status">正在读取个人偏好…</p>
           <details v-else>
-            <summary>个人写作偏好{{memory ? ' · 已记住' : ''}}</summary>
-            <label><input type="checkbox" v-model="usePrefs"/> 本次使用偏好</label>
+            <summary>个人写作偏好{{memory?.value.paused?' · 已暂停':memory ? ' · 已记住' : ''}}</summary>
+            <label><input type="checkbox" v-model="usePrefs" :disabled="preferences.paused || memory?.value.paused"/> 本次使用偏好</label>
             <label>岗位或读者<input type="text" v-model="preferences.role" maxlength="160" placeholder="研发负责人，向部门主管汇报"/></label>
             <label>表达与格式<input type="text" v-model="preferences.style" maxlength="160" placeholder="先结论再列数据，用表格展示差距"/></label>
             <label>避免<input type="text" v-model="preferences.avoid" maxlength="160" placeholder="空话和未经验证的归因"/></label>
+            <p>记住后用于场景起草。可另选工作台模型使用偏好的范围。</p>
+            <label><input type="checkbox" v-model="preferences.chat"/> 个人项目对话（默认模型）</label>
+            <label><input type="checkbox" v-model="preferences.crew"/> 私人 AI 成员协作（不含连接器和浏览器任务）</label>
+            <label><input type="checkbox" v-model="preferences.paused"/> 暂停在所有范围使用，保留偏好</label>
+            <p class="ux-caption">范围和暂停设置在点击「记住偏好」后生效。不会自动带入团队、共享工作或 WeTask 委派。</p>
             <div class="pills"><button type="button" @click="save()">记住偏好</button>
               <button v-if="memory" type="button" @click="save(true)">忘记偏好</button></div>
             <p role="status">{{preferenceInfo}}</p>
@@ -388,6 +417,24 @@ function command() {
         <details v-if="coverage.length" class="coverage">
           <summary>{{coverage.length}} 份资料有解析提示，请先核对原件</summary>
           <p v-for="item in coverage" :key="item">{{item}}</p>
+        </details>
+        <p v-if="!evidence.length && references.invalid.length" role="alert">本次未选资料，终稿中的 {{references.invalid.join('、')}} 没有对应原件，请核对。</p>
+        <details v-if="evidence.length">
+          <summary>资料覆盖 · 已整理 {{references.prepared}} / {{evidence.length}} · 提取时标注 {{references.extracted}}
+            <template v-if="references.final!==undefined"> · 终稿标注 {{references.final}}</template></summary>
+          <p class="ux-caption">按“资料 1”等明确编号统计，含连续编号范围。请核对引用是否准确、解析是否完整。</p>
+          <p v-if="references.invalid.length" role="alert">终稿编号无法对应原件，请检查 {{references.invalid.join('、')}}</p>
+          <select v-model="filter" aria-label="筛选资料覆盖">
+            <option value="all">全部资料</option>
+            <option v-if="references.final!==undefined" value="missing">终稿未标注</option>
+            <option value="summary">使用了分段摘要</option>
+          </select>
+          <p v-if="!shown.length">没有符合条件的资料。</p>
+          <p v-for="item in shown" :key="item.number">
+            <a :href="item.url" download>资料 {{item.number}} · {{run.work?.batch?.inputs[item.number-1]?.name}} 第 {{item.version}} 版</a>
+            {{item.summary?'分段摘要':item.prepared?'已整理':'尚未整理'}} · {{item.extracted?'提取时标注':'提取时未标注'}}
+            <template v-if="references.final!==undefined"> · {{item.cited?'终稿已标注':'终稿未标注'}}</template>
+          </p>
         </details>
         <ol>
           <li v-for="(role,i) in run.crew.roles" :key="role.name">

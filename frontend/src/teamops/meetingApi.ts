@@ -25,6 +25,7 @@ export type AccessChange = 'TAKE_OVER' | 'PRUNE' | 'DEPUTY'
 export type Meeting = MeetingSummary & DraftResult & {
   segments: Segment[]; linkedTasks: Record<string, string>
   matches?: Record<string, MeetingMatch[]>; matchesLimited?: boolean; referenceIds?: Record<string, string>
+  reviewReasons?: Record<string, string>
   accessVersion?: number; deputy?: string; deputies?: string[]; canTakeOver?: boolean; inactiveParticipants?: string[]
 }
 export type MeetingLink = { meetingId: string; segment: Segment; suggestion?: Suggestion }

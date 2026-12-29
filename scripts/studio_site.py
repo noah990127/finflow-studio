@@ -254,10 +254,15 @@ def validate_connectors(policy):
     providers = {"welinkToken", "wetaskToken", "outlookToken"}
     maps = {"people", "projects", "wetaskProjects"}
     for tenant, entry in policy["tenants"].items():
-        require(identifier(tenant) and isinstance(entry, dict) and set(entry) <= providers | maps | {"chatEnabled","wetaskWorkspace","wetaskTaskBaseUrl"}
+        require(identifier(tenant) and isinstance(entry, dict) and set(entry) <= providers | maps | {
+                    "chatEnabled", "wetaskWorkspace", "wetaskTeamFiles", "wetaskTaskBaseUrl", "outlookMinutesAttachment"}
                 and all(isinstance(entry.get(k, {}), dict) for k in maps)
                 and type(entry.get("wetaskWorkspace", False)) is bool
                 and (not entry.get("wetaskWorkspace") or "wetaskToken" in entry)
+                and type(entry.get("wetaskTeamFiles", False)) is bool
+                and (not entry.get("wetaskTeamFiles") or entry.get("wetaskWorkspace"))
+                and type(entry.get("outlookMinutesAttachment", False)) is bool
+                and (not entry.get("outlookMinutesAttachment") or "outlookToken" in entry)
                 and type(entry.get("chatEnabled", False)) is bool
                 and (not entry.get("chatEnabled") or "welinkToken" in entry),
                 "连接策略租户字段、映射或聊天授权无效")

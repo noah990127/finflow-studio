@@ -191,7 +191,7 @@ async function confirmSend() {
                   @click="selectMeeting(row)">导入转写</button>
               </div>
               <WeLinkSeriesAutomation v-if="row.seriesBinding?.automation" :key="row.seriesBinding.id"
-                :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding"
+                :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding" :before="row.source.heldAt"
                 @refresh="emit('refresh')" @meeting="emit('meeting', $event)"/>
             </div>
           </div>

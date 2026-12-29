@@ -58,11 +58,28 @@ public class AgentDeliveries {
             throw new IllegalStateException("该操作已按之前确认的内容提交，请查看操作回执。");
     }
 
+    // Keep the fingerprint of an unresolved write after the private history has
+    // disappeared. This predicate must not require a still-visible session.
+    private static final String PENDING = """
+            (exists (select 1 from team_agent_exchange e where e.id=a.job_id and e.tenant_id=a.tenant_id
+                     and e.username=a.username and e.operation=a.operation and a.source in ('ISSUES','PROJECTS','SEND_MAIL')
+                     and (e.state in ('LEASED','UNCERTAIN') or (e.state='QUEUED' and e.deadline>current_timestamp)))
+             or exists (select 1 from team_wetask_personal_action p where p.id=a.job_id and p.tenant_id=a.tenant_id
+                        and p.actor=a.username and a.source='TODOS' and p.state in ('QUEUED','LEASED','UNCERTAIN','VERIFYING'))
+             or exists (select 1 from team_device_job j where j.id=a.job_id and j.kind='SEND' and a.source='SEND_WELINK'
+                        and (j.state in ('RUNNING','UNCERTAIN') or (j.state='QUEUED' and j.expires_at>current_timestamp))))
+            """;
+
     // Called inside the member-locked confirmation transaction. Separate tabs and
     // independent replans can produce different review ids for exactly the same work.
     void checkDuplicate(String tenant,String fingerprint) {
         var now=Instant.now();
         var previous=rows(ActorContext.current(),tenant,"","",fingerprint,1);
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from team_agent_delivery a where a.tenant_id=? and a.username=?
+                    and a.fingerprint=? and a.created_at>? and
+                """+PENDING+")",Boolean.class,tenant,ActorContext.current(),fingerprint,Timestamp.from(now.minusSeconds(30L*86400)))))
+            throw new IllegalStateException("已有相同操作，未重复提交。请先核实原操作的上游回执。");
         if (previous.isEmpty()) return;
         Item last=previous.getFirst().item();
         if (Set.of("CANCELLED","EXPIRED","FAILED","REVOKED","CONFLICT").contains(last.state())) return;
@@ -204,6 +221,8 @@ public class AgentDeliveries {
 
     @Scheduled(fixedDelay=3600000)
     void expire() {
-        db.update("delete from team_agent_delivery where created_at<=?",Timestamp.from(Instant.now().minusSeconds(86400)));
+        var now=Instant.now();
+        db.update("delete from team_agent_delivery a where a.created_at<=? or (a.created_at<=? and not "+PENDING+")",
+                Timestamp.from(now.minusSeconds(30L*86400)),Timestamp.from(now.minusSeconds(86400)));
     }
 }

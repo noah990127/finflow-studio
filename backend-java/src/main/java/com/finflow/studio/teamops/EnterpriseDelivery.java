@@ -22,8 +22,14 @@ import static com.finflow.studio.teamops.EnterpriseDispatch.Plan;
 public class EnterpriseDelivery {
     public record Approval(String requestId, long version, String fingerprint, boolean confirmed) {}
     public record Preview(String state, boolean canSend, String reason, long version, String fingerprint,
-                          List<String> recipients, String subject, String body, String projectKey, Instant updatedAt) {}
-    public record Receipt(String id, String lease, String outcome, String externalId) {}
+                          List<String> recipients, String subject, String body, String projectKey, Instant updatedAt,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) EnterpriseDispatch.Attachment attachment) {}
+    public record Receipt(String id, String lease, String outcome, String externalId,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String attachmentSha256) {
+        public Receipt(String id, String lease, String outcome, String externalId) {
+            this(id, lease, outcome, externalId, null);
+        }
+    }
     public record Result(String state) {}
     public record Job(String id, String lease, Instant leaseUntil, String idempotencyKey, String objectId,
                       long version, Object payload,
@@ -33,7 +39,7 @@ public class EnterpriseDelivery {
     private record ApprovalOf(String provider, String objectId, Approval approval) {}
     private record Entry(String id, String objectId, long version, int attempt, String fingerprint, String actor,
                          String employee, String project, String state, String lease, Instant until,
-                         String externalId, Instant updated, String identity) {
+                         String externalId, Instant updated, String identity, String attachmentSha256) {
         boolean automatic() { return identity != null; }
         boolean expired() { return "LEASED".equals(state) && !until.isAfter(Instant.now()); }
         String effective() { return expired() ? "UNCERTAIN" : state; }
@@ -42,7 +48,7 @@ public class EnterpriseDelivery {
             r.getLong("object_version"),r.getInt("attempt"),r.getString("fingerprint"),r.getString("actor"),
             r.getString("employee_id"),r.getString("project_key"),r.getString("state"),r.getString("lease_id"),
             TaskQuery.instant(r,"lease_until"),r.getString("external_id"),r.getTimestamp("updated_at").toInstant(),
-            r.getString("workspace_identity"));
+            r.getString("workspace_identity"),r.getString("attachment_sha256"));
     private static final String SELECT = "select * from team_connector_job where tenant_id=? and provider=? ";
     private final JdbcTemplate db;
     private final EnterpriseDispatch dispatch;
@@ -90,7 +96,7 @@ public class EnterpriseDelivery {
         var last = latest(tenant,provider,object);
         Plan plan = dispatch.prepare(tenant,provider,object,last != null && last.automatic());
         if (!plan.available() && plan.reason().isEmpty())
-            return new Preview("UNAVAILABLE",false,"",0,"",List.of(),"","","",null);
+            return new Preview("UNAVAILABLE",false,"",0,"",List.of(),"","","",null,null);
         String state = last == null ? "READY" : last.effective();
         String project = plan.project();
         if ("wetask".equals(provider)) {
@@ -107,7 +113,7 @@ public class EnterpriseDelivery {
         if (!plan.available() && state.equals("READY")) state = "UNAVAILABLE";
         return new Preview(state,canSend,plan.reason(),plan.version(),canSend ? approvalFingerprint(plan,last) : "",
                 canSend ? plan.recipients() : List.of(),canSend ? plan.subject() : "",canSend ? plan.body() : "",
-                project,last == null || "READY".equals(state) ? null : last.updated());
+                project,last == null || "READY".equals(state) ? null : last.updated(),canSend ? plan.attachment() : null);
     }
 
     @Transactional
@@ -161,10 +167,11 @@ public class EnterpriseDelivery {
         var now = Timestamp.from(Instant.now());
         db.update("""
                 insert into team_connector_job(tenant_id,id,provider,object_id,object_version,attempt,
-                    fingerprint,actor,employee_id,project_key,state,created_at,updated_at,workspace_identity)
-                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    fingerprint,actor,employee_id,project_key,state,created_at,updated_at,workspace_identity,attachment_sha256)
+                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,tenant,id,provider,object,plan.version(),last == null ? 1 : last.attempt()+1,plan.fingerprint(),
-                directory.actor(),plan.employee(),plan.project(),state,now,now,plan.identity());
+                directory.actor(),plan.employee(),plan.project(),state,now,now,plan.identity(),
+                plan.attachment()==null ? null : plan.attachment().sha256());
         history(tenant,id,action,state);
         return id;
     }
@@ -233,6 +240,8 @@ public class EnterpriseDelivery {
         var entry = db.query(SELECT + "and id=?",ENTRY,tenant,provider,receipt.id())
                 .stream().findFirst().orElseThrow(TeamDirectory::denied);
         if (!receipt.lease().equals(entry.lease())) throw TeamDirectory.denied();
+        if (!Objects.equals(sent ? entry.attachmentSha256() : null,receipt.attachmentSha256()))
+            throw new IllegalStateException("附件回执与已确认内容不符，请核实外部记录");
         if (entry.state().equals(receipt.outcome()) && (!sent || Objects.equals(entry.externalId(),external)))
             return new Result(entry.state());
         if (!(reconcile ? "UNCERTAIN" : "LEASED").equals(entry.effective()))

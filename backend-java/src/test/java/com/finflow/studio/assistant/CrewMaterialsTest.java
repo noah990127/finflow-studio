@@ -4,6 +4,7 @@ import com.finflow.studio.assistant.CrewArtifacts.Batch;
 import com.finflow.studio.assistant.CrewArtifacts.Input;
 import com.finflow.studio.assistant.CrewArtifacts.Source;
 import com.finflow.studio.teamops.TeamCrewTasks.Target;
+import com.finflow.studio.teamops.CrewGoalSources.Grant;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -16,6 +17,26 @@ import static org.assertj.core.api.Assertions.*;
 
 class CrewMaterialsTest {
     private final Source a=new Source("a",1), b=new Source("b",2);
+
+    @Test void manualSearchScopeSurvivesCheckpointsButCannotAuthorizeAutomaticDelivery() {
+        var revision="a".repeat(64);
+        var selected=List.of("wetask","notes","outlook","device/abc/2");
+        var grant=new Grant("north",revision,"预算核对",selected,true);
+        var target=new Target("north","task",1,"REVIEW");
+        var request=new CrewJobs.Request(null,target,null,null,null,null,grant);
+        var work=CrewJobs.Work.requested(request).prepared(target,"说明","").step("准备","核对");
+        var mapper=JsonMapper.builder().build();
+        String wire=mapper.writeValueAsString(work);
+        assertThat(mapper.readValue(wire,CrewJobs.Work.class).connections()).isEqualTo(grant);
+        assertThatThrownBy(()->mapper.readValue(wire.replace("\"confirmed\":true","\"confirmed\":\"true\""),CrewJobs.Work.class))
+                .isInstanceOf(RuntimeException.class);
+        for (var invalid:List.of(new Target("south","task",1,"REVIEW"),new Target("north","task",1,"SUBMIT")))
+            assertThatThrownBy(()->new CrewJobs.Request(null,invalid,null,null,null,null,grant)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->new Grant("north","once-abcd","预算核对",selected,true)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(()->new Grant("north",revision,"预算核对",selected,false)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(()->new Grant("north",revision,"预算核对",List.of("SEND_MAIL"),true)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(()->new Grant("north",revision,"全部邮件",selected,true)).isInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test void largeIntakeResumesByFileAndNeverUsesAPartialSnapshotAsComplete() {
         var refs=java.util.stream.IntStream.range(0,50).mapToObj(i->new Source("file-"+i,i+1)).toList();
@@ -30,6 +51,26 @@ class CrewMaterialsTest {
         var excess=new java.util.ArrayList<>(refs);
         excess.add(new Source("another",1));
         assertThatThrownBy(()->new Batch(excess,List.of(),"")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void repeatedStatusReportsPreserveIdentifiersExceptionsAndOriginalEvidence() {
+        var refs=java.util.stream.IntStream.range(1,9).mapToObj(i->new Source("file-"+i,i==8?2:1)).toList();
+        var inputs=new java.util.ArrayList<Input>();
+        for(int i=1;i<=8;i++) inputs.add(new Input("private",i==8?2:1,"hash",
+                "批次 00"+i+"，"+(i==4?"阻塞，待审批":"已审核")));
+        var batch=new Batch(refs,inputs,"");
+        var grouped=new LinkedHashMap<String,String>();
+        batch.addInputs(grouped,true);
+        assertThat(grouped).hasSize(4).containsEntry("资料 4 · 第 1 版","批次 004，阻塞，待审批")
+                .containsEntry("资料 8 · 第 2 版","批次 008，已审核");
+        assertThat(grouped.get("资料 1 至资料 3 · 第 1 版")).contains("001、002、003","已审核");
+        assertThat(grouped.get("资料 5 至资料 7 · 第 1 版")).contains("005、006、007");
+        var original=new LinkedHashMap<String,String>();
+        batch.addInputs(original);
+        assertThat(original).hasSize(8).containsEntry("资料 2 · 第 1 版","批次 002，已审核");
+        var warnings=new LinkedHashMap<String,String>();
+        DailyEvidence.addReports(java.util.Collections.nCopies(4,new Input("private",1,"hash","解析提示　部分缺失")),warnings);
+        assertThat(warnings).hasSize(4);
     }
 
     @Test void summariesCoverTheLastPieceAndRejectUnboundedOrEmptyEvidence() {

@@ -141,18 +141,20 @@ def _parse_docx(path: Path) -> Tuple[List[LocatedText], List[str]]:
     return result, warnings
 
 
-def _slide_text(shapes, parts: list[str]) -> bool:
+def _slide_text(shapes, parts: list[str], tables: list[list[list[str]]]) -> bool:
     incomplete = False
     for shape in shapes:
         if shape.element.xpath(".//a:blip"):
             # Includes photographs placed into PowerPoint picture placeholders.
             incomplete = True
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-            if _slide_text(shape.shapes, parts):
+            if _slide_text(shape.shapes, parts, tables):
                 incomplete = True
         elif shape.has_table:
-            for row in shape.table.rows:
-                parts.append("\t".join(cell.text for cell in row.cells))
+            # Merged cells in OOXML keep their text in the first position.
+            # Retain every grid column, including empty and spanned cells.
+            tables.append([["" if cell.is_spanned else cell.text for cell in row.cells]
+                           for row in shape.table.rows])
         elif shape.has_text_frame and shape.text.strip():
             parts.append(shape.text)
         elif shape.element.tag in (qn("p:pic"), qn("p:graphicFrame")):
@@ -164,22 +166,34 @@ def _slide_text(shapes, parts: list[str]) -> bool:
 def _parse_pptx(path: Path) -> Tuple[List[LocatedText], List[str]]:
     presentation = Presentation(str(path))
     result: List[LocatedText] = []
-    blank, mixed = [], []
+    blank, mixed, merged = [], [], []
     for slide_index, slide in enumerate(presentation.slides, start=1):
         text_parts: List[str] = []
-        has_visual = _slide_text(slide.shapes, text_parts)
+        tables: list[list[list[str]]] = []
+        has_visual = _slide_text(slide.shapes, text_parts, tables)
         text = "\n".join(text_parts)
+        before = len(result)
         if text.strip():
             result.append(LocatedText(text, {"type": "powerpoint", "slide": slide_index}))
-            if has_visual:
-                mixed.append(slide_index)
-        else:
+        for table, rows in enumerate(tables, 1):
+            location = {"type": "powerpoint_table", "slide": slide_index, "table": table}
+            if len(rows) == 1 and len(rows[0]) == 1 and rows[0][0].strip():
+                result.append(LocatedText(rows[0][0], {**location, "rows": "1:1"}))
+            else:
+                result.extend(_table_text(rows, location))
+        if tables and slide.element.xpath(".//a:tc[@hMerge='1' or @vMerge='1' or @hMerge='true' or @vMerge='true']"):
+            merged.append(slide_index)
+        if before == len(result):
             blank.append(slide_index)
+        elif has_visual:
+            mixed.append(slide_index)
     warnings = []
     if blank:
         warnings.append(_page_warning(blank, "张幻灯片", "未提取到文字"))
     if mixed:
         warnings.append(_page_warning(mixed, "张幻灯片", "仅提取文字和表格，图像、图表或嵌入对象未经核对"))
+    if merged:
+        warnings.append(_page_warning(merged, "张幻灯片", "合并单元格仅保留左上角内容，其他位置留空"))
     return result, warnings
 
 
@@ -376,7 +390,7 @@ def _transcribe_media(path: Path) -> List[LocatedText]:
 def _chunk_located_text(items: Iterable[LocatedText]) -> List[ParsedChunk]:
     result: List[ParsedChunk] = []
     for item in items:
-        if item.location["type"] in {"word_table", "table", "excel"}:
+        if item.location["type"] in {"word_table", "powerpoint_table", "table", "excel"}:
             normalized = item.text
         else:
             normalized = re.sub(r"[ \t]+", " ", item.text).strip()

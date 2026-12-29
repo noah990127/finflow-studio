@@ -229,6 +229,14 @@ class TeamMeetingTest extends TeamDatabaseTest {
         assertThat(cards).extracting(TeamIntake.Suggestion::dueAt)
                 .containsExactly(Instant.parse("2026-12-23T07:00:00Z"),Instant.parse("2026-12-25T10:00:00Z"));
         assertThat(cards).allMatch(item -> "财务核算".equals(item.duty()));
+        var longer=TeamMeetingTranscript.parse("下周一前准备预算，周三上午9点前提交方案，然后在周五前完成评审，下下周二前发布结论",false).segments();
+        var four=intake.generate(longer,false,false,Map.of(),base,"").draft().items();
+        assertThat(four).extracting(TeamIntake.Suggestion::dueAt).containsExactly(
+                Instant.parse("2026-12-21T10:00:00Z"),Instant.parse("2026-12-23T01:00:00Z"),
+                Instant.parse("2026-12-25T10:00:00Z"),Instant.parse("2026-12-29T10:00:00Z"));
+        assertThat(four).extracting(TeamIntake.Suggestion::segmentId).doesNotHaveDuplicates();
+        var changed=TeamMeetingTranscript.parse(words+"，第三项改到下周六完成",false).segments();
+        assertThat(intake.generate(changed,false,false,Map.of(),base,"").draft().items()).hasSize(1);
         var meeting = intake.generate(source,true,false,Map.of(),base,"").draft().items();
         assertThat(meeting).hasSize(1);
         assertThat(meeting.getFirst().dueAt()).isNull();

@@ -83,11 +83,14 @@ create table if not exists team_wetask_work (
     lease_id varchar(36) unique, lease_until timestamp with time zone, remote_version bigint,
     finished_at timestamp with time zone
 );
+alter table team_wetask_work add column if not exists approved_revision bigint;
+alter table team_wetask_work add column if not exists file_hashes varchar(260);
 create index if not exists team_wetask_work_pending on team_wetask_work(tenant_id,state,created_at);
 create index if not exists team_wetask_work_target on team_wetask_work(tenant_id,target,local_version);
 
 -- NULL preserves version-pinned manual approvals. Automatic jobs also pin both employee identities.
 alter table team_connector_job add column if not exists workspace_identity varchar(64);
+alter table team_connector_job add column if not exists attachment_sha256 varchar(64);
 
 -- Private, short-lived personal WeTask snapshots. Never materialize external tasks as team assignments.
 -- Each pull stages pages under a unique lease. A completed snapshot becomes visible atomically.

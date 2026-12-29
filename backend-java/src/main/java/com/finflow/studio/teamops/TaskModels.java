@@ -24,7 +24,13 @@ public final class TaskModels {
         public Input { confirmed = Boolean.TRUE.equals(confirmed); }
     }
 
-    public record OutputSelection(String projectId, String resourceId, Integer version, String checksum, Boolean consent) {}
+    public record OutputSelection(String projectId, String resourceId, Integer version, String checksum, Boolean consent,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String weTaskDestination) {
+        public OutputSelection(String projectId,String resourceId,Integer version,String checksum,Boolean consent) {
+            this(projectId,resourceId,version,checksum,consent,null);
+        }
+    }
     public record Attachment(String name, String format, int version, long sizeBytes, String checksum) {}
 
     public record Command(String action, long version, String requestId, Boolean confirmed, String reason,
