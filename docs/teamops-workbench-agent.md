@@ -4,7 +4,7 @@
 
 目标是让领导提出目标和做决策，管理者协调风险，员工与 AI 完成任务，组织能复用已验证的方法。最终需证明一场真实会议可以产生可追踪的任务、成果和验收记录，并能在下一次会议回顾。把交付结果、真实上游记录和权限边界作为依据。
 
-**部署前先读[第四轮原件共编、桌面提醒与升级顺序](teamops-workbench-round4.md)、[第三轮功能、升级和复测要求](teamops-workbench-round3.md)与[32 项实现范围和已知缺口](teamops-workbench-readiness.md)。** 下列条目是验收目标。对平台缺项、企业适配缺项和环境受阻分别记账，不能把分步完成记为端到端自动完成。第一轮使用批准的隔离环境，保留真实凭据和配对的原有边界。
+**部署前先读[个人与团队连接助手的升级顺序](teamops-desktop-welcome.md)、[第四轮原件共编、桌面提醒与升级顺序](teamops-workbench-round4.md)、[第三轮功能、升级和复测要求](teamops-workbench-round3.md)与[32 项实现范围和已知缺口](teamops-workbench-readiness.md)。** 下列条目是验收目标。对平台缺项、企业适配缺项和环境受阻分别记账，不能把分步完成记为端到端自动完成。第一轮使用批准的隔离环境，保留真实凭据和配对的原有边界。
 
 - [升级与架构约束](#升级与架构约束)
 - [验收环境与三轮执行](#验收环境与三轮执行)
@@ -19,7 +19,7 @@
 1. 确认源仓库为 [noah990127/finflow-studio](https://github.com/noah990127/finflow-studio) 或其经核实的内网镜像。只操作 `codex/teamops`，保留 `codex/manual-recording`。读[根目录约束](../AGENTS.md)、[前端规范](../frontend/AGENTS.md)、[README](../README.md)、[本版改造和已测范围](teamops-workbench-release.md)、[快速上手](workbench-quickstart.md)。
 2. 只读盘点原分支、提交、工作树、未跟踪和忽略的文件、仓外适配、容器与卷、数据库、对象存储、环境配置、证书与代理、网关、回调、组织映射、模型、定时任务、设备配对和企业打包方式。不要打印配置值和敏感日志。用已有获准工号依次实测 SSO、员工本机查询会议、WeTask 查询本人任务和站点模型推理，记录升级前结果。
 3. 在内网受控位置备份上述现场，包括名册、密钥引用、授权、去重台账、同步游标、成果和未提交代码。在禁止外发及消费真实队列的副本验证可恢复性。禁止覆盖原目录、硬重置、清理忽略文件、删除卷、重建账号或重置已有配对。
-4. 获取分支最新提交并固定本轮实际测试的完整 SHA。`1b2b02732af52c88c807939c552622706b3daeb5` 是首轮基线，第二轮验收版本为 `0bfeeea`。本轮须包含第三轮功能 `8cef736`、第四轮功能 `9746daad10c3b8723c272a924b07df967687493c` 及第四轮验收文档。先确认镜像同步和来源。浅克隆先补齐所需历史，无法证明包含基线时先查清原因。镜像经过变基或导入时用内部可追溯的版本映射核对。
+4. 获取分支最新提交并固定本轮实际测试的完整 SHA。`1b2b02732af52c88c807939c552622706b3daeb5` 是首轮基线，第二轮验收版本为 `0bfeeea`。本轮须包含第三轮功能 `8cef736`、第四轮功能 `9746daad10c3b8723c272a924b07df967687493c`、第四轮验收文档 `0ed7933` 和个人工作台桌面助手功能 `366efaa306aac8193513194356add0e72a63ba7f`。先确认镜像同步和来源。浅克隆先补齐所需历史，无法证明包含基线时先查清原因。镜像经过变基或导入时用内部可追溯的版本映射核对。
 5. 已有站点按[站点升级](teamops-site.md#以后升级)执行。首次迁移按[独立适配迁移任务](teamops-site-agent.md)保留原目录，在新工作树迁移。以下命令适用于已有站点、历史一致的获准上游。`REMOTE` 取已核对的远端名，`STUDIO_SITE` 取已有站点绝对路径，`NEXT` 取原仓库外尚未创建的新工作树绝对路径。优先从内网部署记录确定，不假定默认目录。
 
 ```sh
@@ -33,6 +33,8 @@ git merge-base --is-ancestor aa47e97411ebb4311f444960b41f108c4dacd55e "$SHA"
 git merge-base --is-ancestor 0bfeeea313a4861399dedf9a41c868e38d53947c "$SHA"
 git merge-base --is-ancestor 8cef7365bd18bf4388e6fc80434d35d4079a57be "$SHA"
 git merge-base --is-ancestor 9746daad10c3b8723c272a924b07df967687493c "$SHA"
+git merge-base --is-ancestor 366efaa306aac8193513194356add0e72a63ba7f "$SHA"
+git cat-file -e "$SHA:scripts/verify-personal-desktop.py"
 git cat-file -e "$SHA:docs/teamops-workbench-round2.md"
 git cat-file -e "$SHA:docs/teamops-workbench-round3.md"
 git cat-file -e "$SHA:docs/teamops-workbench-round4.md"
@@ -69,7 +71,7 @@ git status --porcelain
 - 全部 Java 副本更新后核对[桥接协议](teamops-bridge.md)。本轮 SDK 为 1.9.0，使用当前源码构建安装。检查新工作树包含 scripts/verify-teamops-device-cluster.py 且 contract 列出 workspace_files_once、agent_reconcile 和纪要附件能力。若镜像不完整先同步，运行 `python -I -m teamops_bridge contract`，复核已有 `agent_once`、MCP 及回执对账。最后更新 Web、清缓存。网关保持同源认证，私人响应禁止共享缓存，桥接路由与员工浏览器隔离。按[本版接口清单](teamops-workbench-release.md#可直接给内网-agent-的任务)检查新增路由。
 - 检查 `team_wetask_work.file_hashes`、`team_wetask_work.approved_revision`、`team_connector_job.attachment_sha256`，以及新版 [bridge.conf](../deploy/internal/bridge.conf)。恢复原有进度、个人办理队列及去重记录后，按[团队工单协议](teamops-wetask-files.md#团队关联工单)接入 `workspace_files_once` 的整组条件写入和只读对账。按[纪要外发协议](teamops-meeting-followup.md)接入 Outlook 正文与 TXT 附件摘要、确认及对账。仅在全部副本升级、旧消费者停止、各自上游能力已验证后，逐组织分别启用 `wetaskTeamFiles`、`outlookMinutesAttachment`。禁止把无附件能力的适配器标成已支持。
 - 校验[未决对账](teamops-agent-connections.md#未决写入的只读对账)的桥接检查点和原始回执。校验网关允许本文链接中画布的 evidence、export、会议 recap、附件 files-target 和内部 files-claim、files-read、files-receipt 路由。外部浏览器不得持有内部令牌。回退前暂停新投递，保留新版消费者和适配器直到未决项全部对清，禁止把含附件的待处理工作切回旧 Java。
-- 本轮涉及本机通知能力，须通过企业发行流程打包签名并灰度更新[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、后台升级、手动检查、失败重试、更新状态、运行中任务保护、重启后配对和授权延续，见[升级说明](teamops-desktop-update.md)。
+- 按[个人与团队入口升级说明](teamops-desktop-welcome.md)先升级 Java 再发布前端。若内网还未发布支持快速连接和本机通知的标准版，须通过企业发行流程打包签名并灰度更新[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、后台升级、手动检查、失败重试、更新状态、运行中任务保护、重启后配对和授权延续，见[升级说明](teamops-desktop-update.md)。
 - 发现越权、重复外发、错误成功回执或数据损坏，立即停用受影响的写入和消费者，保留脱敏证据。按已核实的恢复方案整体切回程序、配置和匹配数据，核实外部副作用及去重台账。切换 Git 版本无法撤回已发邮件和已创建工单，禁止清空队列重放。
 
 ## 验收环境与三轮执行
@@ -98,7 +100,7 @@ git status --porcelain
 
 | 编号 | 操作与验收 |
 | --- | --- |
-| P01 首次登录 | 依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
+| P01 首次登录 | 先用未入组工号，在「我的项目」和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再用多组织工号从个人页配对，同组织团队页应复用，对方工号和其他组织不可见。验证未入组工号后来加入组织时旧设备仍为个人专用。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
 | P02 无提示词起草 | 逐项点写周报、整理会议、审合同、分析数据、活动方案、整理资料，再试 `/周报`、`/会议`、`/合同`、`/分析`、`/方案`、`/整理`。只给必要材料即可得到可用初稿。验证无项目首次启动、当前项目与打开文件的版本、移除和切换项目后的隔离 |
 | P03 多模态资料 | 从个人目标输入框和起草面板分别主动粘贴截图，确认未提交可撤销。用带引号内换行、空值和小数的 10 万行以上 UTF-8 CSV 对照全表统计，超限和编码错误须清楚提示。实测中文录音、截图、已获准的聊天记录、PDF、Word、PPTX、Excel、CSV 和混合输入。检查分类、主题、结论、待办、负责人、时间、歧义提示及来源。逐项比对姓名、工号、金额、日期、页码、表格、时间段。报告不可读或部分解析，禁止静默遗漏、自动抓取私聊 |
 | P04 批量后台处理 | 用 50 份内容不同的资料，在首、中、末分别放独立事实。要求提炼管理摘要、共性风险、分歧和行动建议。核对每份覆盖、长文末段、分段摘要与原件。上传时保持页面，提交成功后立即关页。分别延迟解析、重启节点、耗尽执行名额、切换到其他个人项目或团队，核对后台进度、受限系统通知、未读计数、历史恢复及断点续跑。已查看的结果不重复提醒。设备提醒未开启时，关页后重进看未读。开启后完全退出浏览器，核对系统仅发通用提示，点击后仍需以本人身份查看，系统已送交不等于已读。核实成功步骤未被重复执行，另一账号不能下载末份文件 |
@@ -195,7 +197,7 @@ git status --porcelain
 | 组织与工作流 | `verify-teamops-workspace.py`、`verify-teamops-everyday.py`、`verify-teamops-sso.py`、`verify-teamops-workflows.py`、`verify-teamops-impact.py`、`verify-teamops-staffing.py`、`verify-teamops-inbox-search.py`、`verify-teamops-goals.py` |
 | 工具与会议 | `verify-teamops-connections.py`、`verify-teamops-series.py`、`verify-teamops-native.py`、`verify-teamops-meeting-actions.py` |
 | 原件与回调 | 按第四轮说明运行 `verify-office-loopback.py`（隔离容器）、`verify-office-collaboration.py`、`verify-office-formats.py`，随后实测内网网关 |
-| 桌面 | `verify-desktop-notifications.py`、`verify-desktop-welcome.py`、`verify-desktop-update-ui.py`、`verify-desktop-update.ps1`、`verify-browser-desktop.py` |
+| 桌面 | `verify-personal-desktop.py`、`verify-desktop-notifications.py`、`verify-desktop-welcome.py`、`verify-desktop-update-ui.py`、`verify-desktop-update.ps1`、`verify-browser-desktop.py` |
 | 数据库与容量 | `verify-teamops-postgres.py --native`、`verify-teamops-postgres.py --workbench`、`verify-teamops-postgres.py`、`verify-teamops-cluster.py`、`verify-teamops-capacity.py` |
 
 ### 五项验收与输出

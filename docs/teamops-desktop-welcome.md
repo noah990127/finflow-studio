@@ -1,13 +1,21 @@
 # 交给内网 Agent 的首次连接验收任务
 
-在批准的内网验收环境拉取 `codex/teamops` 最新提交，保留公司工号 SSO、企业签名与仓外适配。先升级 Java 和前端，再按[企业发行](enterprise-desktop-release.md)重新构建并发布 Windows x64 标准版安装包。旧版前端、桌面助手或仅更新后端无法完成此流程。旧版如已具备自动更新能力，验证空闲升级后可直接识别。其他旧版保留手动连接流程。不得向外网推送或未经批准发布到生产。
+在批准的内网验收环境拉取 `codex/teamops` 最新提交，保留公司工号 SSO、企业签名与仓外适配。个人页入口和未入组配对没有改变标准助手安装包或配对协议。已部署支持首次引导和关页通知的标准版，无须重新打包或让员工重装。尚未部署时，按[企业发行](enterprise-desktop-release.md)构建、签名并发布 Windows x64 标准版，验证空闲自动更新和首次安装。不得向外网推送或未经批准发布到生产。
 
 完成[工作账号适配](teamops-work-accounts.md)后，同时验证 WeLink 本机扫码与 WeTask 个人委托。
 
+## 从 `0ed7933` 升级
+
+1. 在隔离副本验证数据库备份可恢复，保留企业账号映射、设备和授权。按[发行配置](teamops-device-install.md#给-it-的分发说明)确认设备服务开启，所有节点挂载相同的只读安装包目录和已核准清单。入口可见不代表已有可分发安装包。
+2. 在维护窗口停用旧 Java 实例，先启新版单实例执行 `team-devices.sql`，再启动其余新版实例并发布匹配的前端资源。核对原组织设备、指纹和授权仍在。新个人设备用 `personal_owner` 绑定本人，`tenant_id` 为空，配对码、事件和个人网页执行记录与组织分开。不要混跑依赖非空组织字段的旧实例。有个人设备后不要直接恢复旧约束或丢表。回退时先停止写入，保全新增记录，再从已验证的配套快照恢复。
+3. 网关透传已登录用户的 `GET /api/teamops/personal/devices/available`、设备和常用系统接口。禁止缓存账号状态、配对和设备响应。`personal` 只标记个人设备范围，不能写进组织名册，也不能用来替代组织鉴权。验证未登录请求被拒绝，切换账号、停用账号及撤销权限后旧请求不能继续访问。
+4. 先用未入组工号从个人「我的项目」标题旁安装、连接、授权、测试、刷新、撤销。不选择会议、发送和网页权限时确认「指纹一致，确认授权」禁用。选「指纹一致，仅配对」，验证三项权限均关闭，提醒仍需独立开启。再测已入组工号从个人项目顶部打开，团队页同组织能直接管理该电脑。草稿输入一半时从「场景起草」和「网站授权与审计」打开助手，关闭后应保留编辑内容。分别检查桌面宽度和 360 像素窄屏。
+5. 将已配对的未入组工号加入两个测试组织。已有个人设备可管理，不可导入团队会议、读取组织数据或自动获得项目权限。新配对选择真实组织。验证切换组织不会复用另一范围的配对码、同事信息或执行授权。原个人设备需要改作团队设备时，按[配对范围说明](teamops-device-install.md#这台电脑连到哪里)操作。
+
 ## 环境准备
 
-- 配置真实 HTTPS 工作台根地址，企业包中的 Studio 来源必须和员工浏览器最终打开的来源一致。使用个人工号账号，并赋予测试组织的成员资格。多个组织时核对目标组织，禁止自动创建组织或代替用户选择新的授权范围。
-- Java 新增 `GET /api/teamops/{tenant}/devices/summary` 和 `POST /api/teamops/{tenant}/devices/quick-pair`，沿用网页鉴权和组织权限，禁止缓存。沿用原设备注册、确认、撤销接口。配对码由助手随机生成，网页仅提交一次性摘要和账号校验值。服务端核对当前工号，真正的配对码通过原设备注册 HTTPS 接口单次使用。网页不能获得设备密钥。
+- 配置真实 HTTPS 工作台根地址，企业包中的 Studio 来源必须和员工浏览器最终打开的来源一致。准备两个独立测试工号，一个尚未加入组织，另一个已有组织成员资格。多个组织时核对目标组织，禁止自动创建组织或代替用户选择新的授权范围。
+- Java 新增 `GET /api/teamops/{tenant}/devices/summary` 和 `POST /api/teamops/{tenant}/devices/quick-pair`，沿用网页鉴权，组织设备校验当前成员资格，个人设备校验本人账号和会话版本，禁止缓存。沿用原设备注册、确认、撤销接口。配对码由助手随机生成，网页仅提交一次性摘要和账号校验值。服务端核对当前工号，真正的配对码通过原设备注册 HTTPS 接口单次使用。网页不能获得设备密钥。
 - 新企业助手仅在本人图形桌面上的配对和运行期间绑定 `127.0.0.1:47831`。只接受包内指定的 HTTPS Origin、固定 Host 和受限的 JSON 请求。`/v1/discover` 和 `/v1/connect` 仅用于识别和首次配对。`/v1/account` 只允许对匹配的设备执行固定身份核验，不接收命令、业务数据、账号密码或权限参数。禁止开放至网卡、代理或通过服务端转发。服务端不得运行 WeLink CLI 或员工浏览器。
 - 站点如配置 CSP，核对 `connect-src` 是否允许 `http://127.0.0.1:47831`。按公司审批策略仅为 Studio 来源配置浏览器本机网络访问权限，或由员工在提示中允许。不要全局关闭浏览器安全检查。端口冲突、代理拦截或受限环境下保留手动配对。URI 处理程序只允许固定的 `databuddy-assistant://open/` 和 `databuddy-assistant://welink/`，不带账号、凭据、配对码、域名或参数。禁止用 URL 注入安装地址或命令。
 - 本机探测仅作连接辅助，不能替代终端身份认证。其他本机程序也可能访问回环地址或抢占端口。保留电脑和网页双端确认。企业如需强制终端认证，请使用受管证书与应用控制策略。
@@ -20,13 +28,27 @@
 4. 阻止浏览器本机访问，确认提供手动配对和重新检测。在未预装 Python 或 Chrome 的 Windows x64 电脑上实测新装、重装、升级和卸载。另测手动关闭助手、端口占用、安装包未发布、网络中断和旧助手。卸载应清理本用户 URI 注册。
 5. 测试真实会议查询、转写和授权操作。记录各项是否实测通过、失败或未验证。提交脱敏的版本、结果、失败原因、修复清单，不记录配对摘要、指纹、账号、Cookie 或会议内容。
 
+## 仓库侧验收记录
+
+| 场景 | 本轮验证范围 |
+| --- | --- |
+| 个人页和团队页 | Chromium 在 360 和 1360 像素下验证入口、安装包下载、手动配对、权限变更、账号隔离与撤销。Linux amd64 在临时用户目录安装标准助手，通过文件夹模式读回会议列表。切换页面或打开面板后，未提交的个人目标和场景草稿保留 |
+| 首登与按需授权 | Chromium 以 Windows 浏览器配置下载标准 EXE，使用 Go 协议测试进程和真实 Java 接口配对。未入组用户选择「指纹一致，仅配对」，网页设备列表与桌面端领取结果都确认会议、发送、浏览器三项关闭。已入组用户选中会议时仅授予会议权限 |
+| 旧库和权限 | H2 和 PostgreSQL 都验证旧组织设备保留、个人设备写入、重放迁移和拒绝异常归属。入组不转移个人设备。另测会话失效、授权版本变化、跨账号和跨组织拒绝、重复请求、个人网页授权范围 |
+| 关页与更新 | Linux 图形测试会话实测退出浏览器后送达系统提醒、离线恢复和去重。界面实测立即检查更新、失败重试、下载进度、等待空闲和重启结果 |
+| 仍需内网验证 | Windows 实机运行企业 EXE、登录自启、签名和更新策略、代理和证书、真实 SSO 与工号变更、员工本机 CLI、扫码及 WeTask 个人委托 |
+
 ## 通用回归
 
-在独立测试环境准备已构建的 Java、Vue 和包含标准版 EXE 及 `SHA256SUMS` 的分发目录，执行以下命令。最后一条在临时数据库上启动真实 Java、Chromium 和 Go 协议测试。使用测试进程验证发现、配对登记和权限接口，不会启动员工 CLI、不运行安装包，也不替代 Windows 实机验收。
+在独立 Linux amd64 测试机准备 Java 21 和已打包的后端、PostgreSQL 工具、Go、OpenSSL、Playwright、Chromium 及 Python 3.12 测试环境，后者安装 `worker-python/desktop-browser-requirements.txt`。以普通用户运行。将 `STUDIO_WINDOWS_PACKAGES` 指向已核准的标准版 EXE 和 `SHA256SUMS` 所在目录。Linux 测试包写入临时目录，不能混入正式发行清单。个人页脚本校验真实下载内容并启动隔离的标准助手，通过转写文件夹验证授权和队列。首次引导脚本使用 Go 协议测试进程，不能代替 Windows 安装、登录自启、员工本机 WeLink 和实际扫码验收。
 
 ```sh
 python3 -I scripts/check_welink_boundary.py
 (cd frontend && npm run build && node --test tests/*.test.mjs)
 (cd local-agent && go test ./... && go test -c -o /tmp/studio-enroll.test)
-python3 -B scripts/verify-desktop-welcome.py --protocol-test /tmp/studio-enroll.test --packages /path/to/approved/packages
+python3 -B scripts/verify-teamops-postgres.py --native
+release_dir="$(mktemp -d)"
+python3 -B scripts/package-teamops-device.py --target linux-amd64 --output "$release_dir"
+python3 -B scripts/verify-personal-desktop.py --packages "$release_dir" --desktop-python "$(command -v python3.12)" --chromium "$(command -v chromium)"
+python3 -B scripts/verify-desktop-welcome.py --protocol-test /tmp/studio-enroll.test --packages "${STUDIO_WINDOWS_PACKAGES:?请设置标准版验收目录}" --chromium "$(command -v chromium)"
 ```
