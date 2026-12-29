@@ -98,7 +98,7 @@ watch([active, () => props.revision], read, { immediate: true })
           </div>
         </div>
         <button v-if="connectorError" class="tf-link" @click="retryConnectors">重新读取会议服务</button>
-        <MeetingAgenda v-if="connectors?.welink || connectors?.outlook" :tenant="tenant" :directory="directory" :outlook="connectors.outlook"
+        <MeetingAgenda v-if="connectors" :tenant="tenant" :directory="directory" :outlook="connectors.outlook"
           :welink="connectors.welink" :active="active" :revision="revision" @open="active = $event" @task="emit('open', $event)" />
         <p v-if="loading" class="tf-meta" role="status">正在加载…</p>
         <p v-else-if="!records.length && !failure" class="tf-meta">{{ canCreate ? '可粘贴会议记录或上传录音，整理出议题、决策与行动项。' : '受邀参加的会议将在主持人发布后显示。' }}</p>

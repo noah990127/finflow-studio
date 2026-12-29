@@ -231,6 +231,49 @@ def verify(browser, port, passwords, dist):
     assert not errors, errors
     print("PASS eligible task selector second page with retained search", flush=True)
 
+    # Verify standing consent independently of WeTask, including a new claim that must stay manual.
+    worker = checks["workbench"](browser, origin, dist, "alice", passwords[1], 360, errors)
+    worker.goto("/#/")
+    inbox(worker).click()
+    drafts = worker.locator(".automatic-drafts")
+    drafts.locator("summary").click()
+    button(drafts, "添加 AI 成员").click()
+    editor = worker.get_by_role("dialog", name="AI 成员", exact=True)
+    button(editor, "添加 周报助手").click()
+    expect(button(editor, "编辑 周报助手")).to_be_visible()
+    button(editor, "完成").click()
+    button(drafts, "开启自动准备").click()
+    fits(worker)
+    endpoint = "/api/assistant/task-auto-drafts"
+    assert not staff.call(endpoint)["projects"][0]["enabled"]
+    button(drafts, "确认授权此项目").click()
+    expect(button(drafts, "暂停自动准备")).to_be_enabled()
+    enabled = staff.call(endpoint)
+    assert enabled["projects"][0]["enabled"] and not enabled["activity"]
+    assert not any(row["enabled"] for row in admin.call(endpoint)["projects"])
+    guarded = admin.call(base + "/tasks", approved(title="现场签字确认", owner="alice", reviewer="organizer",
+                         criteria="必须本人审批", projectId=project, dueAt=(datetime.now(UTC) + timedelta(hours=1)).isoformat()))["task"]
+    worker.locator(".inbox-task").filter(has_text=guarded["title"]).click(timeout=25000)
+    detail = worker.locator(".tf-drawer:visible").filter(has=worker.locator(".task-progress"))
+    button(detail, "认领任务").click()
+    expect(button(detail, "求助")).to_be_enabled()
+    expect(detail).to_contain_text("需要人工操作", timeout=20000)
+    worker.keyboard.press("Escape")
+    expect(detail).not_to_be_visible()
+    for _ in range(35):
+        activity = staff.call(endpoint)["activity"]
+        if activity and activity[0]["status"] == "MANUAL":
+            break
+        worker.wait_for_timeout(600)
+    assert len(activity) == 1 and activity[0]["taskId"] == guarded["id"] and activity[0]["status"] == "MANUAL"
+    button(drafts, "刷新记录").click()
+    expect(drafts).to_contain_text("需要人工操作")
+    button(drafts, "暂停自动准备").click()
+    expect(button(drafts, "开启自动准备")).to_be_enabled()
+    assert not staff.call(endpoint)["projects"][0]["enabled"]
+    assert not errors, errors
+    print("PASS 360px project-specific consent, old tasks excluded, unsafe task stays manual and pause", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

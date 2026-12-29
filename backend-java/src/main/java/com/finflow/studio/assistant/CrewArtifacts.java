@@ -131,8 +131,8 @@ public class CrewArtifacts {
               and not exists (select 1 from technical_artifact a where a.project_id=f.project_id and a.resource_id=f.id)
               and (lower(case when v.version_number=f.current_version then f.name else v.original_name end) not like '%.csv'
                and lower(case when v.version_number=f.current_version then f.name else v.original_name end) not like '%.tsv'
-               or v.size_bytes<=2097152)
-            """;
+               or v.size_bytes<=%d)
+            """.replace("%d",Integer.toString(CrewTable.MAX_BYTES));
     private static final String AVAILABLE=PARSED+" and v.version_number=f.current_version";
 
     List<Choice> canvasChoices(String projectId,List<Source> original) {
@@ -200,6 +200,32 @@ public class CrewArtifacts {
         if (locked.size()!=ids.size()) throw unavailable();
         if (batch==null) verify(projectId,source);
         else verifyBatch(projectId,batch);
+    }
+
+    // Preflight for private drafts only. The parse workers commit metadata before publishing
+    // evidence. Do not read any content or reserve an inference slot until all files are ready.
+    int pendingDaily(String projectId, List<Source> sources) {
+        requireProject(projectId);
+        var ids=sources.stream().map(Source::id).toList();
+        if (ids.isEmpty() || !java.util.Collections.disjoint(visibility.internalIds(projectId),ids))
+            throw unavailable();
+        var states=jdbc.sql("""
+                select f.id,f.current_version,f.status,v.parse_status from file_resource f
+                  join file_version v on v.resource_id=f.id and v.version_number=f.current_version
+                where f.project_id=:project and f.id in (:ids)
+                  and not exists (select 1 from technical_artifact a where a.project_id=f.project_id and a.resource_id=f.id)
+                """).param("ids",ids).param("project",projectId)
+                .query((r,n)->Map.entry(new Source(r.getString(1),r.getInt(2)),r.getString(3)+"/"+r.getString(4)))
+                .list().stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,Map.Entry::getValue));
+        int pending=0;
+        for (int i=0;i<sources.size();i++) {
+            var state=states.get(sources.get(i));
+            if ("PROCESSING/QUEUED".equals(state) || "PROCESSING/PROCESSING".equals(state)
+                    || "PROCESSING/READY".equals(state)) pending++;
+            else if (!"READY/READY".equals(state)) throw new DailyEvidence.Invalid(
+                    "资料 "+(i+1)+" 解析失败、不可用或已换版，请检查原件并重试。");
+        }
+        return pending;
     }
 
     public void verifyBatch(String projectId, Batch batch) {

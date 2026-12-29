@@ -128,3 +128,13 @@ test('a page without projects keeps its own local draft and never sends it to a 
   assert.equal(drafts.has('alice',''),false)
   assert.equal(drafts.has('alice','A'),false)
 })
+
+test('daily formats are optional, pinned in selection order, isolated from later user edits',()=>{
+  const selected=['xlsx','pptx','docx','pdf']
+  const request=dailyRequest(0,'工作周报',readPreferences(),true,[],selected)
+  selected.reverse()
+  assert.deepEqual(request.dailyFormats,['xlsx','pptx','docx','pdf'])
+  assert.equal('dailyFormats' in dailyRequest(0,'工作周报',readPreferences(),true,[]),false)
+  for(const invalid of [['docx','docx'],['zip'],['xlsx','xlsm']])
+    assert.throws(()=>dailyRequest(0,'工作周报',readPreferences(),true,[],invalid))
+})

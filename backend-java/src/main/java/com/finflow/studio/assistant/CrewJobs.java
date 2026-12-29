@@ -154,7 +154,13 @@ public class CrewJobs {
     public record Latest(String id,String name,String title,String status,int completed,int total,Instant createdAt,
                          boolean submitted,boolean hasArtifact,long taskVersion,
                          boolean submitFailed,boolean attentionDismissed) {}
-    public record TaskSession(String sessionId,String projectName,Latest latest) {}
+    public record DraftNotice(long version,boolean pending,String reason) {}
+    public record TaskSession(String sessionId,String projectName,Latest latest,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) DraftNotice automatic) {
+        public TaskSession(String sessionId,String projectName,Latest latest) {
+            this(sessionId,projectName,latest,null);
+        }
+    }
 
     private final JdbcTemplate db;
     private final JsonMapper json;
@@ -228,7 +234,16 @@ public class CrewJobs {
                   join user_account u on u.username=c.owner_id
                 where c.owner_id=? and c.tenant_id=? and c.task_id=? and s.status='ACTIVE' and not p.deleted and u.enabled
                 """,String.class,actor,tenant,task).stream().findFirst().orElse("");
-        if (session.isEmpty()) return new TaskSession("","",null);
+        if (session.isEmpty()) {
+            var notice=db.query("""
+                    select j.task_version,j.state,j.reason from team_draft_job j
+                      join team_task t on t.id=j.task_id and t.tenant_id=j.tenant_id and t.owner=j.actor
+                    where j.actor=? and j.tenant_id=? and j.task_id=? and j.task_version=t.version
+                      and t.status='IN_PROGRESS' and not t.transfer_pending and j.state in ('QUEUED','ROUTING','MANUAL')
+                    """,(r,n)->new DraftNotice(r.getLong(1),!"MANUAL".equals(r.getString(2)),r.getString(3)),
+                    actor,tenant,task).stream().findFirst().orElse(null);
+            return new TaskSession("","",null,notice);
+        }
         var latest=db.query("""
                 select id,name,title,status,completed,total,created_at,work_json,attention_dismissed from assistant_crew_run
                 where session_id=? and owner_id=? and work_json is not null order by created_at desc,id desc limit 1
@@ -283,6 +298,19 @@ public class CrewJobs {
 
     Work decode(String value) {
         return value==null ? null : json.readValue(value,Work.class);
+    }
+
+    record Preparation(Work work,boolean pending) {}
+    Preparation prepareDaily(String session, Work work) {
+        if (wetask.isBound(session) || Boolean.TRUE.equals(db.queryForObject(
+                "select exists(select 1 from assistant_crew_task_session where session_id=?)",Boolean.class,session)))
+            throw new AccessDeniedException("日常起草请使用个人对话");
+        if (work.source()!=null || work.batch()!=null) {
+            var sources=work.source()!=null ? List.of(work.source()) : work.batch().sources();
+            int pending=files.pendingDaily(project(session),sources);
+            if (pending>0) return new Preparation(work.step("后台解析资料 · 已就绪 "+(sources.size()-pending)+" / "+sources.size(),null),true);
+        }
+        return new Preparation(prepare(session,work),false);
     }
 
     Work prepare(String session, Work work) {

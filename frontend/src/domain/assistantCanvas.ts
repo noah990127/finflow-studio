@@ -22,3 +22,16 @@ export function editedBody(current: string,edit: DraftEdit) {
   if (new Blob([next]).size>2*1024*1024) throw new Error('修改后超过 2 MiB，请精简内容。')
   return next
 }
+
+// A passage is never silently widened to the whole document if its position is stale.
+export function reviewExcerpt(body:string, selected?:Passage):Passage | undefined {
+  const passage=selected ? selectPassage(body,selected.start,selected.end) : selectPassage(body,0,body.length)
+  if (!passage || passage.text.length>8000 || selected && selected.text!==passage.text) return
+  if (/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u.test(passage.text)) return
+  return passage
+}
+
+// Keep untrusted comments as inert text when explicitly adding them to a draft.
+export function reviewNote(answer:string,version:number) {
+  return '第 '+version+' 版评审意见\n\n'+answer.replace(/\r\n?/g,'\n').split('\n').map(line=>'    '+line).join('\n')
+}

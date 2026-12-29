@@ -52,12 +52,12 @@ function apply(change:DraftEdit){
     void nextTick(()=>editor.value?.setSelectionRange(change.selection.start+change.text.length,change.selection.start+change.text.length))
   }catch(e){ error.value=e instanceof Error?e.message:'编辑失败' }
 }
-function restore(text:string){
+function restore(text:string,origin?:'review'){
   if (dirty.value || !editable.value) return
   content.value=text
   mode.value='split'
   persist()
-  notice.value='已将历史版本恢复到草稿，保存后会生成新版本。'
+  notice.value=origin==='review'?'已追加评审意见，请核对后再保存。':'已将历史版本恢复到草稿，保存后会生成新版本。'
 }
 let finishInline:(()=>void)|undefined
 function inlineEdit(event:MouseEvent){

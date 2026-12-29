@@ -239,6 +239,90 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void pendingDraftIsPrivateCancelableAndChecksTheOriginalVersionOnAnotherNode() {
+        try (var root=ActorContext.bind("default"); var second=peer()) {
+            var actor=user();
+            var stranger=user();
+            var daily=app.getBean(DailyWork.class);
+            try (var mine=ActorContext.bind(actor)) {
+                String project=projects.create("异步资料","").id(), file=key(), version=key();
+                db.update("""
+                    insert into file_resource(id,project_id,name,media_type,status,current_version,created_at,updated_at)
+                    values(?,?,'报告.txt','text/plain','PROCESSING',1,current_timestamp,current_timestamp)
+                    """,file,project);
+                db.update("""
+                    insert into file_version(id,resource_id,version_number,original_name,media_type,storage_path,
+                    size_bytes,checksum,parse_status,created_at)
+                    values(?,?,1,'报告.txt','text/plain','unused',8,'sha256:unused','QUEUED',current_timestamp)
+                    """,version,file);
+                var session=assistant.createSession(project,"私人资料").id();
+                var input=new Start(List.of(new Member("daily-evidence",1),new Member("daily-draft",1)),
+                        "仅核对已选择的文件",key(),new CrewJobs.Request(new CrewArtifacts.Source(file,1),null));
+                var first=runs.submit(session,input.requestId(),input,null);
+                assertThat(first.status()).isEqualTo("RUNNING");
+                assertThat(first.work().phase()).contains("后台解析资料");
+                assertThat(runs.submit(session,input.requestId(),input,null).id()).isEqualTo(first.id());
+                assertThat(daily.attention().getBody().running()).isTrue();
+                assertThat(daily.attention().getBody().results()).isEmpty();
+                var node=second.getBean(AgentCrewRuns.class);
+                assertThat(node.cancel(session,first.id()).status()).isEqualTo("CANCELED");
+                var next=new Start(input.members(),input.input(),key(),input.work());
+                var run=runs.submit(session,next.requestId(),next,null);
+                db.update("update file_resource set current_version=2 where id=?",file);
+                db.update("update assistant_crew_run set daily_due=current_timestamp where id=?",run.id());
+                node.startReadyDrafts();
+                assertThat(runs.get(session,run.id()).status()).isEqualTo("FAILED");
+                assertThat(daily.attention().getBody().results()).extracting(DailyWork.Result::id).containsExactly(run.id());
+                try (var account=ActorContext.bind(stranger)) {
+                    assertThat(daily.attention().getBody().results()).isEmpty();
+                    daily.seen(run.id());
+                }
+                assertThat(daily.attention().getBody().results()).hasSize(1);
+                daily.seen(run.id());
+                assertThat(daily.attention().getBody().results()).isEmpty();
+                assertThat(charges(actor)).isZero();
+            }
+        }
+    }
+
+    @Test void queuedDailyDraftSurvivesCapacityPressureAndHasOneOwner() throws Exception {
+        try (var root=ActorContext.bind("default"); var second=peer(); var pool=Executors.newVirtualThreadPerTaskExecutor();
+             var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var mine=ActorContext.bind(user())) {
+            var pending=session();
+            String id;
+            var calls=new AtomicInteger();
+            try(var late=new Late()){
+                var occupied=session();
+                var other=new Start(List.of(member()),"正在处理另一项",key());
+                doAnswer(i->{
+                    if(calls.incrementAndGet()==1) late.hold();
+                    return Map.of("content","核实完毕");
+                }).when(worker).fixedWorkModelStreaming(any(),any());
+                var held=runs.submit(occupied,other.requestId(),other,null);
+                late.started();
+                var start=new Start(List.of(new Member("daily-evidence",1),new Member("daily-draft",1)),
+                        "第二项",key(),new CrewJobs.Request(null,null));
+                var draft=runs.submit(pending,start.requestId(),start,null);
+                id=draft.id();
+                assertThat(draft.work().phase()).contains("等待空闲");
+                doc.createParagraph().createRun().setText("核实完毕");
+                doc.write(bytes);
+                doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of())).when(worker)
+                        .generateDeliverableArtifact(eq("docx"),any());
+                runs.cancel(occupied,held.id());
+            }
+            db.update("update assistant_crew_run set daily_due=current_timestamp where id=?",id);
+            var a=pool.submit(runs::startReadyDrafts);
+            var b=pool.submit(second.getBean(AgentCrewRuns.class)::startReadyDrafts);
+            a.get(20,TimeUnit.SECONDS);
+            b.get(20,TimeUnit.SECONDS);
+            await().pollInSameThread().atMost(20,TimeUnit.SECONDS).until(()->!"RUNNING".equals(runs.get(pending,id).status()));
+            var result=runs.get(pending,id);
+            assertThat(result.status()).describedAs(result.error()).isEqualTo("SUCCEEDED");
+            assertThat(calls).hasValue(3);
+        }
+    }
+
     @Test void dailyWritingHasFourPersistedStagesAndOwnerOnlyHistory() throws Exception {
         try (var doc=new XWPFDocument(); var bytes=new ByteArrayOutputStream(); var admin=ActorContext.bind("default")) {
             doc.createParagraph().createRun().setText("起草结果");
@@ -252,10 +336,15 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 var selected=List.of("daily-evidence","daily-draft","daily-check","daily-revise")
                         .stream().map(s->new Member(s,1)).toList();
                 var work=new CrewJobs.Request(null,null);
+                assertThatThrownBy(()->new Start(selected,"错误文件",key(),work,List.of("docx","docx")))
+                        .isInstanceOf(IllegalArgumentException.class);
+                var normal=new Start(List.of(member()),"非场景用例",key(),work,List.of("xlsx"));
+                assertThatThrownBy(()->runs.submit(session,normal.requestId(),normal,null))
+                        .isInstanceOf(IllegalArgumentException.class);
                 var invalid=new Start(selected.subList(1,4),"坏顺序",key(),work);
                 assertThatThrownBy(()->runs.submit(session,invalid.requestId(),invalid,null))
                         .isInstanceOf(IllegalArgumentException.class);
-                var input=new Start(selected,"本周工作，独立核查后修订。",key(),work);
+                var input=new Start(selected,"本周工作，独立核查后修订。",key(),work,List.of("docx"));
                 AtomicInteger stages=new AtomicInteger();
                 AtomicBoolean truncated=new AtomicBoolean();
                 doAnswer(i->{
@@ -268,6 +357,7 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 await().pollInSameThread().atMost(java.time.Duration.ofSeconds(25)).until(()->!"RUNNING".equals(runs.get(session,id).status()));
                 var done=runs.get(session,id);
                 assertThat(done.status()).describedAs(done.error()).isEqualTo("SUCCEEDED");
+                assertThat(done.dailyFormats()).containsExactly("docx");
                 assertThat(done.outputs()).containsExactly("起草结果1","起草结果2","起草结果3","起草结果4");
                 assertThat(truncated).isTrue();
                 assertThat(done.work().log()).anyMatch(entry->entry.contains("丢弃残稿"));

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useDailyResults } from './stores/dailyResults'
 import ProjectWorkbench from './views/ProjectWorkbench.vue'
 import LoginView from './views/LoginView.vue'
 import { useAssistantStore } from './stores/assistant'
@@ -19,6 +20,8 @@ const projects = useProjectsStore()
 const assistant = useAssistantStore()
 const user = ref<AuthUser | null>(null)
 const resolvingSession = ref(true)
+const drafts=useDailyResults()
+watch(()=>user.value?.username,actor=>drafts.start(actor ?? ''),{flush:'sync'})
 
 async function resolveSession() {
   try {
@@ -59,9 +62,12 @@ function unauthorized() {
 onMounted(() => {
   window.addEventListener('hashchange', syncTeamRoute)
   window.addEventListener('finflow:unauthorized', unauthorized)
+  document.addEventListener('visibilitychange',drafts.sync)
   void resolveSession()
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange',drafts.sync)
+  drafts.stop()
   window.removeEventListener('hashchange', syncTeamRoute)
   window.removeEventListener('finflow:unauthorized', unauthorized)
 })

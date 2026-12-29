@@ -214,6 +214,16 @@ create table if not exists file_version (
     constraint uq_resource_version unique (resource_id, version_number)
 );
 
+alter table file_version add column if not exists parse_lease_id varchar(36);
+alter table file_version add column if not exists parse_lease_until timestamp with time zone;
+create index if not exists idx_file_parse_queue on file_version(parse_status,parse_lease_until,created_at);
+-- Complete the resource half of a pre-lease parse interrupted after publishing its version.
+update file_resource set status=(select v.parse_status from file_version v
+    where v.resource_id=file_resource.id and v.version_number=file_resource.current_version)
+where status='PROCESSING' and exists(select 1 from file_version v
+    where v.resource_id=file_resource.id and v.version_number=file_resource.current_version
+      and v.parse_status in ('READY','FAILED'));
+
 create table if not exists knowledge_ref (
     id varchar(128) primary key,
     project_id varchar(64) not null,
@@ -309,6 +319,31 @@ create table if not exists assistant_canvas (
     created_at timestamp with time zone not null,
     unique(project_id,session_id,origin_kind,origin_id)
 );
+
+-- A recipient may read a frozen excerpt only while both users still share the project.
+-- No document ACLs, grant propagation or link back to the sender's private session.
+create table if not exists assistant_canvas_review (
+    id varchar(64) primary key,
+    resource_id varchar(64) not null references assistant_canvas(resource_id) on delete cascade,
+    document_version integer not null,
+    start_pos integer not null,
+    owner_id varchar(64) not null,
+    recipient varchar(64) not null,
+    tenant_id varchar(64),
+    project_id varchar(64),
+    run_id varchar(64),
+    request_hash varchar(80) not null,
+    question text not null,
+    excerpt text not null,
+    answer text,
+    state varchar(16) not null check(state in ('AI','OPEN','ANSWERED','CLOSED','WITHDRAWN')),
+    created_at timestamp with time zone not null default current_timestamp,
+    check((run_id is null and tenant_id is not null and project_id is not null and state<>'AI')
+        or (run_id is not null and tenant_id is null and project_id is null and state='AI'))
+);
+create index if not exists idx_canvas_review_from on assistant_canvas_review(owner_id,state);
+create index if not exists idx_canvas_review_to on assistant_canvas_review(recipient,state);
+create index if not exists idx_canvas_review_history on assistant_canvas_review(resource_id,created_at);
 
 create table if not exists deliverable_version (
     id varchar(64) primary key,
@@ -1102,6 +1137,12 @@ alter table assistant_crew_run add column if not exists lease_owner varchar(36);
 alter table assistant_crew_run add column if not exists lease_until timestamp with time zone;
 alter table assistant_crew_run add column if not exists continued_as varchar(64);
 create index if not exists idx_crew_run_expiry on assistant_crew_run(status,lease_until);
+-- NULL = legacy or non-daily run. Never notify for an old or unrelated job on upgrade.
+alter table assistant_crew_run add column if not exists daily_formats varchar(24);
+alter table assistant_crew_run add column if not exists daily_seen boolean;
+alter table assistant_crew_run add column if not exists daily_due timestamp with time zone;
+create index if not exists idx_daily_due on assistant_crew_run(status,daily_due,created_at);
+create index if not exists idx_daily_attention on assistant_crew_run(owner_id,daily_seen,created_at);
 create table if not exists assistant_crew_capacity (id integer primary key);
 create table if not exists assistant_crew_task_session (
     owner_id varchar(64) not null references user_account(username),

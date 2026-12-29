@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.finflow.studio.auth.ActorContext;
+import com.finflow.studio.assistant.CanvasReviews;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -25,9 +26,9 @@ public class TeamInbox {
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
                        String projectId, String projectName, String owner, String role, String delegation) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
-                       TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts) {}
+                       TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts, int canvasReviews) {}
     private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations,
-                              long directoryRevision, boolean hasDeputy, boolean hasDecisions, boolean otherRoles) {}
+                              long directoryRevision, boolean hasDeputy, boolean hasDecisions, boolean otherRoles, boolean hasReviews) {}
 
     private final NamedParameterJdbcTemplate db;
     private final TeamNoticePolicy policy;
@@ -63,19 +64,32 @@ public class TeamInbox {
                 select m.tenant_id,m.role,m.unit_id,m.version,t.revision,
                        exists(select 1 from assistant_crew_task_session x where x.owner_id=:actor and x.tenant_id=m.tenant_id)
                 """ + routes + """
+                , (exists(select 1 from assistant_canvas_review r where r.recipient=:actor and r.state='OPEN')
+                   or exists(select 1 from assistant_canvas_review r where r.owner_id=:actor and r.state='ANSWERED'))
+
                 from user_account a left join team_member m on m.username=a.username and m.enabled=true
                 left join team_tenant t on t.id=m.tenant_id
                 where a.username=:actor and a.enabled=true order by m.tenant_id
                 """, Map.of("actor", actor), (rs,i) -> new Membership(rs.getString(1), rs.getString(2),
                 blank(rs.getString(3)), rs.getInt(4), rs.getLong(5), rs.getBoolean(6), rs.getLong(7),
-                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10)));
+                rs.getBoolean(8), rs.getBoolean(9), rs.getBoolean(10),rs.getBoolean(11)));
         if (result.isEmpty()) throw denied();
         return result.getFirst().tenant() == null ? List.of() : result;
     }
 
     public String revision() {
         var actor = actor();
-        return revision(actor, memberships(actor,false), Instant.now());
+        var memberships = memberships(actor,false);
+        return withReviews(revision(actor,memberships,Instant.now()),reviewKeys(memberships,actor));
+    }
+
+    private List<String> reviewKeys(List<Membership> memberships,String actor) {
+        return memberships.stream().anyMatch(Membership::hasReviews)
+                ? CanvasReviews.pendingKeys(db,actor) : List.of();
+    }
+
+    private static String withReviews(String revision,List<String> keys) {
+        return keys.isEmpty()?revision:digest(new StringBuilder(revision).append("/reviews/").append(keys));
     }
 
     private String revision(String actor, List<Membership> memberships, Instant now) {
@@ -371,6 +385,8 @@ public class TeamInbox {
         boolean ownerOnly = !extra && !deputy;
         var revision = watch && ownerOnly && !runs && !decisionsPossible
                 ? personalRevision(actor,memberships,now,tenants) : revision(actor,memberships,now);
+        var reviews=reviewKeys(memberships,actor);
+        revision=withReviews(revision,reviews);
         if (!keyword.isEmpty())
             revision = digest(new StringBuilder(revision).append('/').append(selected).append('/').append(page)
                     .append('/').append(size).append('/').append(decisionPage).append('/').append(keyword));
@@ -379,7 +395,7 @@ public class TeamInbox {
         for (var f : Filter.values()) counts.put(f.name(), 0L);
         var pending = decisionsPossible ? decisions.personal(actor, tenants, countsOnly ? 0 : decisionPage, keyword)
                 : new TeamDecisions.PersonalPage(0,List.of(),0);
-        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending,null));
+        if (memberships.isEmpty()) return Optional.of(new Page(List.of(), 0, counts, now, revision, pending,null,0));
 
         var args = new HashMap<String,Object>();
         args.put("actor", actor);
@@ -416,13 +432,13 @@ public class TeamInbox {
                 }
                 return item(rs);
             });
-            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending,allCounts));
+            return Optional.of(new Page(rows,counts.get("ALL"),counts,now,revision,pending,allCounts,reviews.size()));
         }
         totals(where,args,counts);
         long total = counts.get(selected.name());
         List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
                 db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
-        return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts));
+        return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts,reviews.size()));
     }
 
     private void totals(String where,Map<String,Object> args,Map<String,Long> counts) {

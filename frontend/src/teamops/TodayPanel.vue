@@ -8,7 +8,7 @@ import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory } from './types'
-import { explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
+import { hostedDrafts, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 import ImpactPanel from './ImpactPanel.vue'
 
@@ -52,7 +52,8 @@ const error = ref('')
 const agendaIssue = ref('')
 const retry = ref(0)
 const names = computed(() => namesOf(props.directory))
-const drafts = computed(() => agenda.value?.imports.filter(m => m.status === 'DRAFT') || [])
+const drafts = computed(() => hostedDrafts(agenda.value))
+const mail = computed(() => agenda.value?.mailChecks ?? [])
 const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
@@ -159,7 +160,7 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else-if="expanded && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="expanded && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
       <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
       <button v-else class="team-link" @click="emit('decisions')">决策记录</button>
@@ -174,7 +175,7 @@ async function mark() {
         <ArrowUpRight :size="16" aria-hidden="true"/>
       </button>
     </div>
-    <div class="facts" v-if="agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
+    <div class="facts" v-if="agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
       <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="expanded && digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
@@ -183,7 +184,8 @@ async function mark() {
         {{ objectiveSummary(digest.objectives.activeCount, digest.objectives.metCount, digest.objectives.unreportedCount) }}
         <template v-if="digest.objectives.behindCount || digest.objectives.overdueCount"> · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</template>
       </span>
-      <button v-if="drafts.length" @click="emit('meetings')">待确认纪要 {{ drafts.length }}</button>
+      <button v-if="drafts.length" @click="emit('meeting',drafts[0].meetingId)">待确认纪要 {{ drafts.length }}</button>
+      <button v-if="mail.length" :class="{ warn: mail[0].state==='UNCERTAIN' }" @click="emit('meeting',mail[0].meetingId)">{{ mailLabel[mail[0].state] }} · {{mail.length}}</button>
     </div>
     <div v-if="expanded" class="briefing">
       <div>
@@ -236,6 +238,7 @@ async function mark() {
           <small class="ux-caption">{{ calendar.action.detail }}</small>
         </button>
         <button v-for="m in drafts.slice(0,3)" :key="m.meetingId" class="row" @click="emit('meeting',m.meetingId)">待确认纪要 · {{ m.title }}</button>
+        <button v-for="m in mail.slice(0,3)" :key="'mail-'+m.meetingId" class="row" @click="emit('meeting',m.meetingId)">{{ mailLabel[m.state] }} · {{m.title}}</button>
         <button class="team-link" @click="emit('meetings')">进入会议</button>
       </div>
     </div>

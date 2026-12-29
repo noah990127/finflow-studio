@@ -62,6 +62,26 @@ def first_personal(page, password, shots):
     expect(button(start, "团队待办")).not_to_be_visible()
     assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
     layout(page, "personal-first", shots)
+    # Exercise actual browser attachment handling without touching the operator's clipboard.
+    paste_image = """async (target, name) => {
+        const canvas = document.createElement('canvas')
+        const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+        const transfer = new DataTransfer()
+        transfer.items.add(new File([png], name, { type: 'image/png' }))
+        target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+    }"""
+    goal.evaluate(paste_image,"目标截图.png")
+    pasted = page.locator(".daily")
+    expect(button(pasted, "目标截图.png · 移除")).to_be_visible()
+    pasted.get_by_label("本次工作内容", exact=True).evaluate(paste_image, "补充截图.png")
+    expect(pasted.locator("button.file")).to_have_count(2)
+    for name in ("目标截图.png", "补充截图.png"):
+        button(pasted, name + " · 移除").click()
+    expect(pasted.locator("button.file")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(pasted).not_to_be_visible()
+    assert not get(page, "projects")
+    print("PASS pasted screenshots from both entry points stay local and removable before submit", flush=True)
     goal.fill("我有哪些 WeTask 项目")
     button(start, "直接查询").click()
     expect(start.locator(".personal-answer")).to_contain_text("还没有可用的团队数据")

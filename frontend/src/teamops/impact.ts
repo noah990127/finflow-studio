@@ -5,11 +5,15 @@ export const edits:Record<string,string> = { NONE:'直接采用', MINOR:'局部�
 export const origins:Record<string,string> = {
   MEETING:'会议行动项', METHOD:'项目方法交办', AGENT:'Agent 交办', PLAN:'执行计划', EXTERNAL:'外部来源', DIRECT:'日常交办',
 }
-export type Sample = { version:number; workflow?:string|null; manual?:number|null; assisted?:number|null; changes?:string|null }
+export type Edition = { id:string; title:string; version:number }
+export type Page<T> = { items:T[]; more:boolean }
+export type Flow = { edition:Edition; project:string; uses:number; forks:number; comparison?:Comparison|null }
+export type Returned = { id:string; title:string; status:string; returns:number; lastReturn:string }
+export type Sample = { version:number; editionId?:string|null; editions?:Edition[]; workflow?:string|null; manual?:number|null; assisted?:number|null; changes?:string|null }
 export type Delivery = { source:string; submitted:number; assisted:number; approved:number; returned:number }
 export type Comparison = { workflow:string; samples:number; manual:number; assisted:number; modified:number; rewritten:number }
 type Reuse = { category:string; name:string; project:string; version:number; uses:number; forks:number }
-export type Impact = { asOf:string; since:string; deliveries:Delivery[]; methods:Reuse[]; templates:Reuse[];
+export type Impact = { asOf:string; flows?:Page<Flow>; since:string; deliveries:Delivery[]; methods:Reuse[]; templates:Reuse[];
   comparisons:Comparison[]; incidents:{label:string; attempts:number; failures:number}[]; admin:boolean }
 
 export function percentage(part:number,total:number) {
@@ -27,4 +31,20 @@ export function validMinutes(value:string,min:number) {
 export function totals(rows:Delivery[]) {
   return rows.reduce((a,b)=>({submitted:a.submitted+b.submitted,assisted:a.assisted+b.assisted,
     approved:a.approved+b.approved,returned:a.returned+b.returned}),{submitted:0,assisted:0,approved:0,returned:0})
+}
+
+
+export function flowOption(sample: Sample) {
+  if (sample.workflow!=='STANDARD') return sample.workflow??''
+  return sample.editions?.some(e=>e.id===sample.editionId) ? 'edition/'+sample.editionId : ''
+}
+
+export function flowSelection(value: string, choices: Edition[] = []) {
+  if (Object.hasOwn(workflows,value)) return { workflow:value }
+  const choice=choices.find(e=>'edition/'+e.id===value)
+  return choice ? { workflow:'STANDARD', editionId:choice.id } : undefined
+}
+
+export function taskHref(tenant:string,id:string) {
+  return '#/team?' + new URLSearchParams({tenant,task:id})
 }

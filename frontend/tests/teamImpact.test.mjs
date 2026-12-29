@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { totals, validMinutes, percentage, timeDelta } from '../src/teamops/impact.ts'
+import { totals, validMinutes, percentage, timeDelta, flowSelection, flowOption, taskHref } from '../src/teamops/impact.ts'
 
 test('manual comparisons preserve losses and have no synthetic savings for missing observations', () => {
   assert.equal(timeDelta({samples:0,manual:0,assisted:0}),'暂无数据')
@@ -19,4 +19,18 @@ test('comparison minutes require integers and a nonzero manual baseline', () => 
 test('pending submissions do not count as failed or accepted', () => {
   assert.deepEqual(totals([{submitted:5,assisted:4,approved:1,returned:1},{submitted:2,assisted:1,approved:1,returned:0}]),
     {submitted:7,assisted:5,approved:2,returned:1})
+})
+
+test('edition attribution requires the current version list, never implicitly selects a template', () => {
+  const editions=[{id:'approved',version:1,title:'年度计划'}]
+  assert.equal(flowOption({editions}),'')
+  assert.equal(flowOption({editions,workflow:'STANDARD',editionId:'old'}),'')
+  assert.equal(flowOption({editions,workflow:'STANDARD',editionId:'approved'}),'edition/approved')
+  assert.equal(flowSelection('edition/old',editions),undefined)
+  assert.equal(flowSelection('constructor',editions),undefined)
+  assert.deepEqual(flowSelection('edition/approved',editions),{workflow:'STANDARD',editionId:'approved'})
+  assert.deepEqual(flowSelection('PLAN',editions),{workflow:'PLAN'})
+})
+test('returned work links keep identifiers in their own organization and query field', () => {
+  assert.equal(taskHref('east&task=foreign','id/1#'), '#/team?tenant=east%26task%3Dforeign&task=id%2F1%23')
 })

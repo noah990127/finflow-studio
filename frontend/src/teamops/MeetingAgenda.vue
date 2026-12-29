@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { CalendarClock, ChevronRight, FilePenLine, Link2 } from 'lucide-vue-next'
-import { get } from './api'
+import { hostedDrafts, mailLabel, type Agenda, type MailCheck } from './todayFocus'
+import { get, post } from './api'
 import { message, timeZone } from './formSupport'
 import { dateTime } from './labels'
 import type { CalendarEvent } from './connectors'
@@ -9,8 +10,7 @@ import type { Directory } from './types'
 import MeetingPrep from './MeetingPrep.vue'
 import CalendarBindingDialog from './CalendarBindingDialog.vue'
 
-type Imported = { meetingId: string; title: string; heldAt: string; status: 'DRAFT' | 'CONFIRMED'; assignedCount: number }
-type Agenda = { upcoming: CalendarEvent[]; imports: Imported[] }
+
 
 const props = defineProps<{ tenant: string; directory: Directory; outlook: boolean; welink: boolean; active: string; revision: number }>()
 defineEmits<{ open: [meetingId: string]; task: [id: string] }>()
@@ -21,7 +21,18 @@ const retry = ref(0)
 const metaId = useId()
 const allDrafts = ref(false)
 const allEvents = ref(false)
-const drafts = computed(() => props.welink ? agenda.value?.imports.filter(m => m.status === 'DRAFT') ?? [] : [])
+const drafts = computed(() => hostedDrafts(agenda.value))
+const checks = computed(() => props.outlook ? agenda.value?.mailChecks ?? [] : [])
+const skipping = ref(false)
+async function skip(row:MailCheck){
+  if(skipping.value || row.state==='UNCERTAIN') return
+  skipping.value=true
+  try {
+    await post(props.tenant,'/agenda/'+encodeURIComponent(row.meetingId)+'/skip-mail',{version:row.version})
+    retry.value++
+  } catch(e) { error.value=message(e) }
+  finally { skipping.value=false }
+}
 const upcoming = computed(() => props.outlook ? agenda.value?.upcoming ?? [] : [])
 const selected = shallowRef<CalendarEvent>()
 const current = computed(() => upcoming.value.find(event => event.externalId === selected.value?.externalId))
@@ -58,7 +69,7 @@ watch([() => props.tenant, () => props.revision, retry], async ([tenant], previo
 </script>
 
 <template>
-  <div v-if="error || drafts.length || upcoming.length" class="meeting-agenda ux-surface">
+  <div v-if="error || drafts.length || upcoming.length || checks.length" class="meeting-agenda ux-surface">
     <p v-if="error" class="tf-error" role="alert">未能读取会议安排。{{ error }}
       <button type="button" class="tf-link" @click="retry++">重试</button>
     </p>
@@ -76,11 +87,25 @@ watch([() => props.tenant, () => props.revision, retry], async ([tenant], previo
           <span :id="metaId + index" class="tf-row ux-caption import-meta">
             <time :datetime="m.heldAt">{{ dateTime(m.heldAt) }}</time>
             <span>纪要仅自己可见</span>
-            <span v-if="m.assignedCount > 0" class="tf-chip done">已派 {{ m.assignedCount }} 项</span>
+            <span v-if="(m.assignedCount ?? 0) > 0" class="tf-chip done">已派 {{ m.assignedCount }} 项</span>
           </span>
           <ChevronRight :size="16" />
         </button>
       </div>
+    </section>
+    <section v-if="checks.length" aria-label="会后邮件">
+      <details :open="checks[0].state==='UNCERTAIN'">
+        <summary>纪要邮件 · {{checks.length}}{{checks.length===50?'+':''}}</summary>
+        <p class="ux-caption">近 30 天的邮件建议和待对账记录。打开纪要核对收件人、正文和实际回执。</p>
+        <div class="agenda-items">
+          <div v-for="m in checks" :key="m.meetingId">
+            <button type="button" class="tf-link" @click="$emit('open',m.meetingId)">{{m.title}} · 第 {{m.version}} 版</button>
+            <div class="tf-row ux-caption">{{mailLabel[m.state]}}
+              <button v-if="m.state!=='UNCERTAIN'" :disabled="skipping" type="button" class="tf-link" @click="skip(m)">本版不再提醒</button>
+            </div>
+          </div>
+        </div>
+      </details>
     </section>
     <section v-if="upcoming.length" aria-label="Outlook 日程">
       <div class="tf-row tf-between">
@@ -116,6 +141,8 @@ watch([() => props.tenant, () => props.revision, retry], async ([tenant], previo
 
 <style scoped>
 .meeting-agenda { padding: 10px; margin-bottom: 6px; background: var(--surface-subtle); border-radius: 8px; }
+summary { cursor:pointer }
+.agenda-items .tf-link { overflow-wrap:anywhere; white-space:normal; text-align:left }
 section + section { border-top: 1px solid #e2eaf4; margin-top: 6px; padding-top: 10px; }
 .meeting-agenda .ux-section-title { gap: 6px; }
 .meeting-agenda :is(.tf-link, .tf-error) { font-size: var(--font-body); line-height: 1.5; }

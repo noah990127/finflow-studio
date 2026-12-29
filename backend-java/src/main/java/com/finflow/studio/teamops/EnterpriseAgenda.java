@@ -47,7 +47,9 @@ public class EnterpriseAgenda {
                            long instanceVersion, long seriesVersion) { }
     public record Imported(String externalId, String title, Instant heldAt, String timeZone, String calendarId,
                            String meetingId, String status, int assignedCount) { }
-    public record Agenda(List<Upcoming> upcoming, List<Imported> imports) { }
+    public record Draft(String meetingId,String title,Instant heldAt,String status,int assignedCount) {}
+    public record MailCheck(String meetingId,String title,Instant heldAt,int version,String state) {}
+    public record Agenda(List<Upcoming> upcoming, List<Imported> imports, List<Draft> desktopDrafts, List<MailCheck> mailChecks) { }
 
     // Never turn a fractional line number into a different speaker's authorization.
     static class HostLine extends ValueDeserializer<Integer> {
@@ -250,19 +252,78 @@ public class EnterpriseAgenda {
         }
     }
 
+    // Locally imported minutes already belong to the workbench. They do not depend on
+    // having a separate server-side WeLink transcript adapter or an Outlook employee map.
+    private List<Draft> desktopDrafts(TeamDirectory.Scope scope) {
+        record Candidate(String unit,String project,Draft draft) {}
+        return jdbc.sql("""
+                select m.unit_id,m.project_id,m.id,m.title,m.held_at,j.assigned
+                from team_meeting m join team_device_job j on j.meeting_id=m.id
+                join team_device d on d.id=j.device_id and d.tenant_id=m.tenant_id and d.username=m.host
+                where m.tenant_id=? and m.host=? and m.status='DRAFT'
+                and j.kind='IMPORT' and j.state='SUCCEEDED' and j.unit_id=m.unit_id and j.project_id=m.project_id
+                order by m.created_at desc,m.id limit 50
+                """).params(scope.tenant(),scope.actor()).query((r,n)->new Candidate(r.getString(1),r.getString(2),
+                new Draft(r.getString(3),r.getString(4),r.getTimestamp(5).toInstant(),"DRAFT",r.getInt(6))))
+                .list().stream().filter(c->scope.manages(c.unit(),c.project())).map(Candidate::draft).distinct().toList();
+    }
+
+    // Only suggest a review. No addresses or content in this feed. Opening the meeting
+    // re-evaluates the real delivery plan, including a new fingerprint after corrections.
+    private List<MailCheck> mailChecks(TeamDirectory.Scope scope) {
+        record Candidate(String unit,String project,MailCheck check) {}
+        return jdbc.sql("""
+                select m.unit_id,m.project_id,m.id,m.title,m.held_at,m.version,
+                    case when j.state='UNCERTAIN' or (j.state='LEASED' and j.lease_until<=current_timestamp)
+                              then 'UNCERTAIN'
+                         when j.state='FAILED' then 'FAILED'
+                         when j.id is not null then 'UPDATED' else 'REVIEW' end as delivery_state
+                from team_meeting m left join team_connector_job j
+                  on j.tenant_id=m.tenant_id and j.object_id=m.id and j.provider='outlook'
+                  and j.attempt=(select max(c.attempt) from team_connector_job c
+                    where c.tenant_id=m.tenant_id and c.object_id=m.id and c.provider='outlook')
+                where m.tenant_id=? and m.host=? and m.status='CONFIRMED'
+                  and (j.state='UNCERTAIN' or (j.state='LEASED' and j.lease_until<=current_timestamp)
+                    or (m.created_at>=current_timestamp-interval '30' day and m.mail_skipped_version<>m.version
+                      and (j.id is null or j.state='FAILED' or (j.state in ('SENT','CANCELLED') and j.object_version<m.version))
+                      and exists(select 1 from team_meeting_participant p where p.tenant_id=m.tenant_id
+                        and p.meeting_id=m.id and p.username<>m.host)))
+                order by case when j.state in ('LEASED','UNCERTAIN') then 0 when j.state='FAILED' then 1 else 2 end,
+                    m.created_at desc,m.id limit 50
+                """).params(scope.tenant(),scope.actor()).query((r,n)->new Candidate(r.getString(1),r.getString(2),
+                    new MailCheck(r.getString(3),r.getString(4),r.getTimestamp(5).toInstant(),r.getInt(6),r.getString(7))))
+                .list().stream().filter(c->scope.manages(c.unit(),c.project())).map(Candidate::check).toList();
+    }
+
+    public record DismissMail(int version) {}
+    @PostMapping("/api/teamops/{tenant}/agenda/{id}/skip-mail")
+    @Transactional
+    public void skipMail(@PathVariable String tenant,@PathVariable String id,@RequestBody DismissMail input) {
+        var scope=directory.scope(tenant);
+        var m=meetings.detail(tenant,id);
+        if (!scope.actor().equals(m.host) || !scope.manages(m.unitId,m.projectId)) throw denied();
+        if (jdbc.sql("""
+                update team_meeting set mail_skipped_version=version
+                where tenant_id=? and id=? and host=? and version=? and status='CONFIRMED'
+                """).params(tenant,id,scope.actor(),input.version()).update()!=1)
+            throw new IllegalStateException("纪要版本已变化，请刷新后核对");
+    }
+
     @GetMapping("/api/teamops/{tenant}/agenda")
     @Transactional(readOnly = true)
     public Agenda agenda(@PathVariable String tenant) {
         var scope = directory.scope(tenant);
+        var drafts=desktopDrafts(scope);
         String employee;
         try {
             employee = digest(policy.employeeId(tenant, scope.actor()));
         } catch (AccessDeniedException unmapped) {
-            return new Agenda(List.of(), List.of());
+            return new Agenda(List.of(), List.of(), drafts, List.of());
         }
         boolean calendar = policy.enabled(tenant, "outlook");
         List<Upcoming> upcoming = calendar ? bindings.upcoming(scope, employee) : List.of();
-        if (!policy.enabled(tenant, "welink")) return new Agenda(upcoming, List.of());
+        List<MailCheck> checks=calendar?mailChecks(scope):List.of();
+        if (!policy.enabled(tenant, "welink")) return new Agenda(upcoming, List.of(),drafts,checks);
 
         record Candidate(String unit, String project, Imported item) { }
         var imports = jdbc.sql("""
@@ -276,7 +337,7 @@ public class EnterpriseAgenda {
                         new Imported(r.getString(3), r.getString(4), r.getTimestamp(5).toInstant(), r.getString(6),
                                 calendar ? r.getString(7) : null, r.getString(8), r.getString(9), r.getInt(10)))).list();
         return new Agenda(upcoming, imports.stream().filter(row -> scope.manages(row.unit(), row.project()))
-                .map(Candidate::item).toList());
+                .map(Candidate::item).toList(),drafts,checks);
     }
 
     static void checkId(String id) {

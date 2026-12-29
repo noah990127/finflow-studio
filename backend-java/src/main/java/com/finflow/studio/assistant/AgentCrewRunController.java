@@ -13,7 +13,20 @@ import java.util.List;
 @RequestMapping("/api/assistant/sessions/{sessionId}/crew-runs")
 public class AgentCrewRunController {
     public record Member(String id, int version) {}
-    public record Start(List<Member> members, String input, String requestId,CrewJobs.Request work) {
+    public record Start(List<Member> members, String input, String requestId,CrewJobs.Request work,
+                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                        List<String> dailyFormats) {
+        public Start(List<Member> members,String input,String requestId,CrewJobs.Request work) {
+            this(members,input,requestId,work,null);
+        }
+        public Start {
+            if (dailyFormats!=null) {
+                if (dailyFormats.isEmpty() || dailyFormats.size()>4 || dailyFormats.stream().distinct().count()!=dailyFormats.size()
+                        || dailyFormats.stream().anyMatch(f->f==null || !CrewPlan.FORMATS.contains(f)))
+                    throw new IllegalArgumentException("请选择不重复的 Word、Excel、PPT 或 PDF");
+                dailyFormats=List.copyOf(dailyFormats);
+            }
+        }
         public Start(List<Member> members, String input, String requestId) { this(members,input,requestId,null); }
     }
     public record Retry(String requestId) {}

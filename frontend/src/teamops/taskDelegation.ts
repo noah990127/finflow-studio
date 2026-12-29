@@ -9,7 +9,10 @@ export type Delegation = RunSummary & {
   taskVersion: number
 }
 
-export type DelegationSession = { sessionId: string; projectName: string; latest?: Delegation | null }
+export type DelegationSession = {
+  sessionId: string; projectName: string; latest?: Delegation | null
+  automatic?: { version: number; pending: boolean; reason: string }
+}
 
 type Assignment = Pick<Task, 'id' | 'version' | 'owner' | 'status' | 'actions' | 'transferPending' | 'risks'>
 

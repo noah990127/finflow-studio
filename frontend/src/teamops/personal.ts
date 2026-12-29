@@ -26,6 +26,7 @@ export interface InboxItem extends TaskRef {
 }
 export type PersonalDecision = DecisionSummary & { tenantId: string; tenantName: string }
 export interface InboxPage {
+  canvasReviews?: number
   decisions?: { total: number; allTotal?: number; items: PersonalDecision[] }
   items: InboxItem[]
   total: number

@@ -74,9 +74,11 @@ function quick(index:number, files?:File[]){
   const notes=goal.value.trim()
   emit('daily',{scene:index,notes:slash(notes)?.notes ?? (suggestions.some(s=>s.text===notes)?'':notes),files})
 }
-function dropped(e:DragEvent){
-  const files=Array.from(e.dataTransfer?.files??[])
+function dropped(e:DragEvent | ClipboardEvent){
+  if(props.busy || working.value || active.value) return
+  const files=Array.from(('clipboardData' in e?e.clipboardData:e.dataTransfer)?.files??[])
   if(!files.length) return
+  e.preventDefault()
   const current=suggestions.findIndex(s=>s.text===goal.value)
   quick(slash(goal.value)?.scene ?? (current===0?0:current===2?1:classify(files.map(f=>f.name))),files)
 }
@@ -119,7 +121,7 @@ function choose(text: string) {
 </script>
 
 <template>
-  <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent @drop.prevent.stop="dropped">
+  <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent @drop.prevent.stop="dropped" @paste="dropped">
     <header>
       <h2 v-if="first" class="ux-section-title">想完成什么？</h2>
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>

@@ -41,6 +41,23 @@ class CrewTableTest {
         assertThatThrownBy(() -> CrewTable.summarize(file,checksum(file),',')).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test void largeTableSumsAllRowsWithQuotedNewlinesAndVerifiesTheLastByte(@TempDir Path dir) throws Exception {
+        var file=dir.resolve("large.csv");
+        try (var out=Files.newBufferedWriter(file)) {
+            out.write("业务记录,金额\n");
+            for (int i=0;i<120000;i++) out.write("\"记录\"\",数据\n行\",0.25\n");
+            out.write("尾行,-5.00");
+        }
+        assertThat(Files.size(file)).isGreaterThan(2*1024*1024);
+        var hash=checksum(file);
+        assertThat(CrewTable.summarize(file,hash,',')).contains("120001 行","合计 29995.00","最小 -5.00",
+                "最大 0.25","仅提供全表统计").doesNotContain("尾行");
+        Files.writeString(file,"1",java.nio.file.StandardOpenOption.APPEND);
+        assertThatThrownBy(()->CrewTable.summarize(file,hash,',')).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->CrewTable.analyze("字段\n\""+"x\n".repeat(135000)+"\"",','))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("单条记录");
+    }
+
     private static String checksum(Path file) throws Exception {
         return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
     }

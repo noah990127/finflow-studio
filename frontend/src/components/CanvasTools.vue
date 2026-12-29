@@ -1,19 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { History, Sparkles } from 'lucide-vue-next'
 import { api, request } from '../api/client'
 import {compareCanvasFigures,figureSummary} from '../domain/agentCrewRun'
 import type { Passage, DraftEdit } from '../domain/assistantCanvas'
 import { citations } from '../domain/dailyWork'
 
+const CanvasReviews=defineAsyncComponent(()=>import('./CanvasReviews.vue'))
 type Source={id:string;version:number}
 type Evidence={sources:Source[];available:Array<Source & {name:string}>}
 type Answer={text:string;evidence?:string}
 const props=defineProps<{id:string;version:number;body:string;passage?:Passage;dirty:boolean;disabled:boolean}>()
-const emit=defineEmits<{edit:[change:DraftEdit];restore:[body:string];clear:[]}>()
+const emit=defineEmits<{edit:[change:DraftEdit];restore:[body:string,origin?:'review'];clear:[]}>()
 const root='/api/assistant/canvases/'+encodeURIComponent(props.id)
 const sources=ref<Evidence>(), source=ref(''), evidenceError=ref('')
-const opened=ref<'history'|'review'|'suggestion'>(), chosen=ref(1), previous=ref('')
+const selected=ref<Passage>()
+const opened=ref<'history'|'review'|'suggestion'|'handoff'>(), chosen=ref(1), previous=ref('')
 const error=ref(''), busy=ref(false), suggestion=ref<Answer>(), edit=ref<DraftEdit>()
 const review=ref(false)
 const changes=computed(()=>!review.value && edit.value ? compareCanvasFigures(edit.value.selection.text,edit.value.text):undefined)
@@ -35,6 +37,7 @@ function dismiss(){
   suggestion.value=edit.value=undefined
   previous.value=''
   exporting.value=false
+  selected.value=undefined
   opened.value=undefined
   source.value=''
 }
@@ -123,11 +126,16 @@ function toggleReview(){
         <button type="button" @click="emit('clear')">取消选区</button>
       </template>
       <span v-else-if="!opened" class="ux-caption">选中文字请 AI 修改，双击预览文字可直接编辑。</span>
+      <button v-if="!opened && sources" type="button" :disabled="dirty || disabled"
+        :title="dirty?'请先保存最新修改':'把选区或已保存全文交给 AI 成员或同事评审'"
+        @click="selected=passage;opened='handoff'">@ 评审</button>
       <button v-if="!opened" type="button" class="history" :disabled="disabled" @click="historical">
         <History :size="15"/>原文与版本
       </button>
       <button v-else type="button" class="history" @click="dismiss">收起</button>
     </div>
+    <CanvasReviews v-if="opened==='handoff'" :id="id" :version="version" :selection="selected"
+      :body="body" @append="emit('restore',body+'\n\n'+$event,'review');dismiss()"/>
     <template v-if="opened==='review' && passage">
       <p>核对这 {{ passage.text.length }} 字。选择资料后会同时发送指定版本的已解析片段。</p>
       <p v-if="sources?.sources.length && cited.cited.size">选区标注了资料 {{[...cited.cited].join('、')}}，请对照编号选择。</p>

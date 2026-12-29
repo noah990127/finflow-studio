@@ -110,6 +110,7 @@ alter table team_device_job add column if not exists series_binding varchar(36);
 alter table team_device_job add column if not exists series_version integer default 0 not null;
 alter table team_device_job add column if not exists auto_source varchar(64);
 alter table team_device_job add column if not exists auto_result varchar(16);
+create index if not exists team_device_import_meeting on team_device_job(meeting_id,kind,state);
 alter table team_device_job add column if not exists assigned integer default 0 not null;
 -- A redacted, occurrence-level receipt survives cleanup of the private import payload.
 alter table team_device_job add column if not exists auto_held_at timestamp with time zone;
@@ -174,5 +175,6 @@ create table if not exists team_impact_sample (
     check (manual_minutes between 1 and 10080),
     check (assisted_minutes between 0 and 10080)
 );
+alter table team_impact_sample add column if not exists edition_id varchar(36) references team_flow_edition(id);
 create index if not exists team_impact_recent on team_impact_sample(tenant_id,sampled_at);
 create index if not exists team_impact_submissions on team_event(tenant_id,kind,action,created_at);

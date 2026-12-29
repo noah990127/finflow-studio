@@ -37,6 +37,38 @@ public class DailyWork {
         return ids.stream().map(ROLES::get).toList();
     }
 
+    // A per-owner feed survives reloads, project changes and a second signed-in browser.
+    // Read only routing metadata. Never scan or return evidence, prompts or model output here.
+    record Result(String projectId,String projectName,String sessionId,String id,String title,String status,Instant createdAt) {}
+    record Attention(String actor,List<Result> results,boolean more,boolean running) {}
+    private static final String VISIBLE="""
+            from assistant_crew_run r
+            join assistant_session s on s.id=r.session_id and s.default_user_id=r.owner_id and s.status='ACTIVE'
+            join project p on p.id=s.project_id and p.owner_id=r.owner_id and not p.deleted and p.status='ACTIVE'
+            join user_account u on u.username=r.owner_id and u.enabled
+            where r.owner_id=? and r.daily_seen=false and r.continued_as is null
+            """;
+
+    @GetMapping("/attention")
+    public ResponseEntity<Attention> attention() {
+        var actor=ActorContext.current();
+        var rows=db.query("select p.id,p.name,r.session_id,r.id,r.title,r.status,r.created_at "+VISIBLE+"""
+                and r.status in ('SUCCEEDED','FAILED') order by r.created_at desc,r.id desc limit 21
+                """,(r,n)->new Result(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
+                        r.getString(5),r.getString(6),r.getTimestamp(7).toInstant()),actor);
+        var running=Boolean.TRUE.equals(db.queryForObject("select exists(select 1 "+VISIBLE+
+                " and r.status in ('WAITING','RUNNING'))",Boolean.class,actor));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new Attention(actor,rows.stream().limit(20).toList(),rows.size()>20,running));
+    }
+
+    @PostMapping("/{id}/seen")
+    public ResponseEntity<Void> seen(@PathVariable String id) {
+        db.update("update assistant_crew_run set daily_seen=true where id in (select r.id "+VISIBLE+
+                " and r.id=? and r.status in ('SUCCEEDED','FAILED'))",ActorContext.current(),id);
+        return ResponseEntity.noContent().build();
+    }
+
     record Item(String sessionId,String id,String title,String status,int completed,int total,Instant createdAt) {}
     @GetMapping
     public ResponseEntity<List<Item>> history(@RequestParam String projectId) {
@@ -49,8 +81,8 @@ public class DailyWork {
                 join project p on p.id=s.project_id and p.owner_id=s.default_user_id and not p.deleted
                 join user_account u on u.username=r.owner_id and u.enabled
                 where p.id=? and r.owner_id=? and r.members_json like '%"daily-evidence"%'
-                order by case when r.status='RUNNING' then 0 else 1 end,r.created_at desc,r.id desc limit 20
-                """,(r,n)->new Item(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
+                order by case when r.status in ('WAITING','RUNNING') then 0 else 1 end,r.created_at desc,r.id desc limit 20
+                """,(r,n)->new Item(r.getString(1),r.getString(2),r.getString(3),AgentCrewRuns.clientStatus(r.getString(4)),
                         r.getInt(5),r.getInt(6),r.getTimestamp(7).toInstant()),projectId,actor);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows);
     }

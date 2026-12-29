@@ -19,6 +19,7 @@ const desk = ref<InstanceType<typeof AgentCrewDesk>>()
 const resultButton = ref<HTMLButtonElement>()
 const session = shallowRef<DelegationSession>()
 const latest = computed(() => session.value?.latest)
+const automatic = computed(() => session.value?.automatic?.version === props.task.version ? session.value.automatic : undefined)
 const label = computed(() => latest.value && delegationLabel(latest.value, props.task.version))
 const dismissal = computed(() => dismissRequest(props.tenant, props.task, props.actor, latest.value))
 const dismissed = ref('')
@@ -45,8 +46,8 @@ function failure(error: unknown) {
 
 function poll() {
   // Other tabs can dismiss a reminder or finish a private run without editing the task.
-  if (signal.aborted || opened || !session.value?.sessionId) return
-  const delay = latest.value?.status === 'RUNNING' ? (issue.value ? 8000 : 3000) : 30000
+  if (signal.aborted || opened || (!session.value?.sessionId && !automatic.value?.pending)) return
+  const delay = latest.value?.status === 'RUNNING' || automatic.value?.pending ? (issue.value ? 8000 : 3000) : 30000
   timer = window.setTimeout(() => document.hidden ? poll() : void read(), delay)
 }
 async function read() {
@@ -153,6 +154,9 @@ async function show(view: 'new' | 'latest' | 'history') {
     <BellOff :size="16"/>
   </button>
   <span v-else-if="latest?.attentionDismissed && latest.id === dismissed" class="ux-caption" role="status">已移除提醒，保留委派记录</span>
+  <span v-if="allowed && automatic" class="ux-caption" role="status">
+    AI 自动准备 · {{ automatic.reason }}{{ automatic.pending ? '，手动委派将接管本单' : '' }}
+  </span>
   <button v-if="allowed && latest?.status !== 'RUNNING'" class="tf-link" type="button"
     :disabled="disabled || opening" aria-label="委派 AI 成员" title="选择 AI 成员，确认后开始协作" @click="show('new')">
     <Bot v-if="!latest" :size="16"/>{{ opening ? '正在打开…' : '@AI 成员' }}

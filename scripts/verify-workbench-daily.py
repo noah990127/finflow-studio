@@ -3,6 +3,9 @@ Uses synthetic task text only. No enterprise accounts. Requires a local chat mod
 a local Worker configured for it, and the built Studio JAR and Vue assets.
 """
 import argparse
+from io import BytesIO
+from zipfile import ZipFile
+from hashlib import sha256
 from pathlib import Path
 import runpy
 import secrets
@@ -49,6 +52,10 @@ def verify(browser, port, passwords, args):
         name=f"工作记录-{n}.txt", mimeType="text/plain", buffer=source(n).encode())
         for n in range(1,args.files+1)])
     print("PASS zero-project slash launch and private preference, 360px", flush=True)
+    if args.formats:
+        desk.locator("summary").filter(has_text="成果格式").click()
+        for kind in args.formats:
+            desk.locator(f'input[type=checkbox][value="{kind}"]').check()
     button(desk,"开始起草").click()
     expect(desk).to_contain_text("核对原始输入与依据",timeout=180000)
     page.keyboard.press("Escape")
@@ -59,9 +66,14 @@ def verify(browser, port, passwords, args):
     assert not get(other,url)
     detail = f'assistant/sessions/{row["sessionId"]}/crew-runs/{row["id"]}'
     assert other.request.get("/api/"+detail).status in (400,403,404)
+    # Close the entire originating tab. Only use the authenticated API context
+    # to observe progress until completion. No live Vue timer can advance the job.
+    ctx=page.context
+    page.close()
+    page=ctx.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_viewport_size(dict(width=1280,height=820))
-    page.reload()
-    expect(page.locator(".daily-button")).to_be_visible()
+    desk=page.locator(".daily")
     observed=None
     for _ in range(600):
         result = get(page,detail)
@@ -85,12 +97,41 @@ def verify(browser, port, passwords, args):
             assert not absent, f"Missing distinct risk codes in final draft for sources {absent}"
             print("PASS first, middle and last risk identifiers appear in final draft",flush=True)
     assert get(page,url)[0]["id"]==row["id"]
-    print("PASS actual parsing, four inference steps, private file and recovery after reload",flush=True)
+    print("PASS actual parsing, four inference steps, private file and completion with the workbench tab closed",flush=True)
+    entries=get(page,"assistant/daily/attention")
+    assert [m["id"] for m in entries["results"]]==[row["id"]]
+    assert not get(other,"assistant/daily/attention")["results"]
+    other.request.post("/api/assistant/daily/"+row["id"]+"/seen",data={})
+    assert get(page,"assistant/daily/attention")["results"]==entries["results"]
+    page.goto("/#/")
+    expect(page.locator(".daily-button .unread")).to_have_text("1")
     page.locator(".daily-button").click()
     if desk.get_by_text("最近的起草记录",exact=False).is_visible() and not button(desk,"在画布中编辑").is_visible():
         desk.locator("summary").filter(has_text="最近的起草记录").click()
         desk.locator("button.file").filter(has_text="协作完成").first.click()
     expect(button(desk,"在画布中编辑")).to_be_visible(timeout=15000)
+    expect(page.locator(".daily-button .unread")).to_have_count(0)
+    assert not get(page,"assistant/daily/attention")["results"]
+    print("PASS persistent owner-only result, visible acknowledgement, and cross-account read protection",flush=True)
+    if args.formats:
+        assert result["dailyFormats"]==args.formats
+        outputs=result["work"]["artifacts"]
+        assert [f["format"] for f in outputs]==args.formats
+        with page.expect_download() as download:
+            desk.get_by_text("下载全部",exact=True).click()
+        office_parts={"docx":"word/document.xml","xlsx":"xl/workbook.xml","pptx":"ppt/presentation.xml"}
+        with ZipFile(download.value.path()) as archive:
+            assert len(archive.namelist())==len(outputs)
+            for name,f in zip(archive.namelist(),outputs):
+                data=archive.read(name)
+                assert name.lower().endswith("."+f["format"]) and f["checksum"]=="sha256:"+sha256(data).hexdigest()
+                if f["format"]=="pdf":
+                    assert data.startswith(b"%PDF-")
+                else:
+                    with ZipFile(BytesIO(data)) as content:
+                        assert office_parts[f["format"]] in content.namelist()
+        assert other.request.get("/api/"+detail+"/artifacts.zip").status in (400,403,404)
+        print("PASS ordered, checksummed multi-format delivery and private ZIP download",flush=True)
     coverage=desk.locator("details").filter(has=page.locator("summary").filter(has_text="资料覆盖"))
     expect(coverage).to_contain_text(f"已整理 {args.files} / {args.files}")
     coverage.locator("summary").click()
@@ -136,7 +177,10 @@ def main():
     parser.add_argument("--files",type=int,default=1,choices=range(1,51))
     parser.add_argument("--worker-port",type=int,default=18494)
     parser.add_argument("--model-port",type=int,default=18493)
+    parser.add_argument("--formats",nargs="+",choices=["docx","xlsx","pptx","pdf"])
     args=parser.parse_args()
+    if args.formats and not 2<=len(set(args.formats))==len(args.formats):
+        parser.error("Choose 2 to 4 distinct formats for the archive check")
     if not __debug__ or not all(1<=p<=65535 for p in [args.worker_port,args.model_port]):
         parser.error("Run with assertions and valid local ports")
     expect.set_options(timeout=15000)

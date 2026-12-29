@@ -30,7 +30,10 @@ export function classify(names:string[]) {
   if (names.length && names.every(n=>/\.(?:csv|tsv|xlsx|xlsm|parquet)$/i.test(n))) return 3
   return 5
 }
-export function dailyRequest(scene:number, notes:string, preferences:Preferences & {paused?:boolean}, review:boolean, sources:WorkSource[]) {
+export const draftFormats = ['docx','xlsx','pptx','pdf'] as const
+export type DraftFormat = typeof draftFormats[number]
+export function dailyRequest(scene:number, notes:string, preferences:Preferences & {paused?:boolean}, review:boolean, sources:WorkSource[],formats:DraftFormat[]=[]) {
+  if(new Set(formats).size!==formats.length || formats.some(f=>!draftFormats.includes(f))) throw new Error('请重新选择成果格式')
   if (!scenes[scene]) throw new Error('请选择场景')
   if (sources.length>50 || new Set(sources.map(s=>s.id)).size !== sources.length ||
     sources.some(s=>!s.id || !Number.isSafeInteger(s.version) || s.version<1)) throw new Error('请重新核对资料和版本')
@@ -46,7 +49,7 @@ export function dailyRequest(scene:number, notes:string, preferences:Preferences
   if (input.length>12000) throw new Error('内容过长，请将长记录改为上传文件')
   const files = sources.map(({id,version})=>({id,version}))
   const roles=['daily-evidence','daily-draft',...(review?['daily-check','daily-revise']:[])]
-  return {input,members:roles.map(id=>({id,version:1})),work:files.length>1?{sources:files}:files.length?{source:files[0]}:{}}
+  return {input,...(formats.length?{dailyFormats:formats.slice()}:{}),members:roles.map(id=>({id,version:1})),work:files.length>1?{sources:files}:files.length?{source:files[0]}:{}}
 }
 
 // A reusable recipe starts from public scene rules. Never copy notes, model

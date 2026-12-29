@@ -10,6 +10,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -22,6 +27,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.*;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 
 @Service
 public class KnowledgeService {
@@ -33,10 +41,15 @@ public class KnowledgeService {
     private final BlobStore blobStore;
     private final long maxFileBytes;
     private final long maxDataOutputBytes;
+    private final TransactionTemplate parseTx;
+    private final Set<String> activeParses=ConcurrentHashMap.newKeySet();
+    private final Semaphore parseSlots;
+    private static final String LEASE_DEADLINE="current_timestamp + interval '90' second";
 
     public KnowledgeService(JdbcClient jdbc, ProjectService projects, WorkerClient worker,
                             @Qualifier("applicationTaskExecutor") TaskExecutor taskExecutor,
-                            ObjectMapper objectMapper, BlobStore blobStore,
+                            ObjectMapper objectMapper, BlobStore blobStore, PlatformTransactionManager transactions,
+                            @Value("${finflow.knowledge.concurrent-parses:8}") int concurrentParses,
                             @Value("${finflow.storage.max-file-bytes}") long maxFileBytes,
                             @Value("${finflow.transform.max-output-bytes:107374182400}") long maxDataOutputBytes) {
         this.jdbc = jdbc;
@@ -47,6 +60,9 @@ public class KnowledgeService {
         this.blobStore = blobStore;
         this.maxFileBytes = maxFileBytes;
         this.maxDataOutputBytes = maxDataOutputBytes;
+        this.parseSlots = new Semaphore(Math.max(1,Math.min(32,concurrentParses)));
+        this.parseTx = new TransactionTemplate(transactions);
+        this.parseTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Transactional
@@ -252,7 +268,7 @@ public class KnowledgeService {
         if (terms.isEmpty()) return List.of();
         return jdbc.sql("""
                         select k.* from knowledge_ref k
-                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number
+                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number and r.status='READY'
                         where k.project_id = :projectId order by k.created_at desc limit 5000
                         """).param("projectId", projectId)
                 .query((rs, rowNum) -> {
@@ -316,19 +332,25 @@ public class KnowledgeService {
     }
 
     private boolean queueVersion(String resourceId,int version,String versionId,String expectedStatus) {
-        var changed=jdbc.sql("update file_version set parse_status='QUEUED',parse_message='' where id=:id and parse_status=:status")
-                .param("id",versionId).param("status",expectedStatus).update();
-        if(changed==0)return false;
-        jdbc.sql("update file_resource set status='PROCESSING',updated_at=:now where id=:id and current_version=:version")
-                .param("now",Instant.now()).param("id",resourceId).param("version",version).update();
-        return true;
+        return Boolean.TRUE.equals(parseTx.execute(status->{
+            if (!lockResource(resourceId)) return false;
+            var changed=jdbc.sql("""
+                    update file_version set parse_status='QUEUED',parse_message='',parse_lease_id=null,parse_lease_until=null
+                    where id=:id and resource_id=:resource and version_number=:version and parse_status=:status
+                    """).param("id",versionId).param("resource",resourceId).param("version",version)
+                    .param("status",expectedStatus).update();
+            if(changed==0)return false;
+            jdbc.sql("update file_resource set status='PROCESSING',updated_at=current_timestamp where id=:id and current_version=:version")
+                    .param("id",resourceId).param("version",version).update();
+            return true;
+        }));
     }
 
     public List<RefResponse> currentRefs(String resourceId, int limit) {
         get(resourceId);
         return jdbc.sql("""
                         select k.* from knowledge_ref k
-                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number
+                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number and r.status='READY'
                         where k.resource_id = :resourceId order by k.chunk_index limit :limit
                         """).param("resourceId", resourceId).param("limit", Math.max(1, Math.min(limit, 50)))
                 .query((rs, rowNum) -> new RefResponse(rs.getString("id"), rs.getString("project_id"),
@@ -341,7 +363,7 @@ public class KnowledgeService {
         get(resourceId);
         var refs = jdbc.sql("""
                         select k.* from knowledge_ref k
-                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number
+                        join file_resource r on r.id = k.resource_id and r.current_version = k.version_number and r.status='READY'
                         where k.resource_id = :resourceId order by k.chunk_index limit 5000
                         """).param("resourceId", resourceId)
                 .query((rs, rowNum) -> new RefResponse(rs.getString("id"), rs.getString("project_id"),
@@ -374,44 +396,121 @@ public class KnowledgeService {
         return get(resourceId);
     }
 
-    private void parse(String versionId) {
-        var version = jdbc.sql("""
-                        select v.*, r.project_id from file_version v join file_resource r on r.id = v.resource_id
-                        where v.id = :id
-                        """).param("id", versionId).query((rs, rowNum) -> new VersionRow(rs.getString("id"),
-                        rs.getString("resource_id"), rs.getString("project_id"), rs.getInt("version_number"),
-                        rs.getString("original_name"), rs.getString("storage_path"))).single();
-        if(jdbc.sql("update file_version set parse_status = 'PROCESSING' where id = :id and parse_status='QUEUED'")
-                .param("id",versionId).update()==0)return;
+    private boolean lockResource(String resourceId) {
+        return jdbc.sql("select id from file_resource where id=:id for update")
+                .param("id",resourceId).query(String.class).optional().isPresent();
+    }
+
+    // The persisted file version is the queue. Reclaim only immutable document parsing, never
+    // downstream inference or external actions. A fresh token fences every attempt, even on one JVM.
+    private static final String CLAIMABLE="""
+            (parse_status='QUEUED' or (parse_status='PROCESSING'
+                and (parse_lease_until is null or parse_lease_until<=current_timestamp)))
+            """;
+    private static final String VISIBLE="""
+            from file_resource r join project p on p.id=r.project_id and p.status='ACTIVE' and not p.deleted
+            join user_account u on u.username=p.owner_id and u.enabled
+            """;
+
+    @Scheduled(initialDelayString="${finflow.knowledge.scan-start-ms:6000}",fixedDelay=2500)
+    void resumeParses() {
+        if (parseSlots.availablePermits()==0) return;
+        // Give just-committed uploads a chance to dispatch locally first.
+        var jobs=jdbc.sql("select v.id,u.username "+VISIBLE+"""
+                join file_version v on v.resource_id=r.id where
+                """+CLAIMABLE+"""
+                and v.created_at<=current_timestamp-interval '5' second
+                order by v.created_at,v.id limit 32
+                """).query((r,n)->Map.entry(r.getString(1),r.getString(2))).list();
+        for (var job:jobs) if (!submitParse(job.getKey(),job.getValue())) break;
+    }
+
+    @Scheduled(scheduler="leaseScheduler",initialDelay=15000,fixedDelay=15000)
+    void renewParses() {
+        var tokens=List.copyOf(activeParses);
+        if (!tokens.isEmpty()) jdbc.sql("update file_version set parse_lease_until="+LEASE_DEADLINE+"""
+                 where parse_status='PROCESSING' and parse_lease_id in (:tokens) and parse_lease_until>current_timestamp
+                """).param("tokens",tokens).update();
+    }
+
+    private boolean submitParse(String versionId,String actor) {
+        if (!parseSlots.tryAcquire()) return false;
         try {
-            var parsed = worker.parse(blobStore.materialize(version.location()), version.originalName());
-            jdbc.sql("delete from knowledge_ref where file_version_id = :id").param("id", versionId).update();
-            for (var chunk : parsed.chunks()) {
-                var refId = version.resourceId() + ":v" + version.version() + ":" + chunk.index();
-                jdbc.sql("""
-                        insert into knowledge_ref(id, project_id, resource_id, file_version_id, version_number,
-                            chunk_index, source_name, text_content, location_json, content_hash, created_at)
-                        values (:id, :projectId, :resourceId, :versionId, :version, :chunkIndex, :sourceName,
-                            :text, :location, :contentHash, :now)
-                        """).param("id", refId).param("projectId", version.projectId()).param("resourceId", version.resourceId())
-                        .param("versionId", versionId).param("version", version.version()).param("chunkIndex", chunk.index())
-                        .param("sourceName", version.originalName()).param("text", chunk.text())
-                        .param("location", writeJson(chunk.location())).param("contentHash", chunk.contentHash())
-                        .param("now", Instant.now()).update();
-            }
-            var warning = parsed.warnings() == null ? "" : String.join("；", parsed.warnings());
-            jdbc.sql("update file_version set parse_status = 'READY', parse_message = :message, parsed_at = :now where id = :id")
-                    .param("message", warning).param("now", Instant.now()).param("id", versionId).update();
-            jdbc.sql("update file_resource set status = 'READY', updated_at = :now where id = :id and current_version=:version")
-                    .param("now", Instant.now()).param("id", version.resourceId()).param("version",version.version()).update();
-        } catch (RuntimeException exception) {
-            var message = exception.getMessage() == null ? "资料解析失败" : exception.getMessage();
-            message = message.substring(0, Math.min(message.length(), 1800));
-            jdbc.sql("update file_version set parse_status = 'FAILED', parse_message = :message where id = :id")
-                    .param("message", message).param("id", versionId).update();
-            jdbc.sql("update file_resource set status = 'FAILED', updated_at = :now where id = :id and current_version=:version")
-                    .param("now", Instant.now()).param("id", version.resourceId()).param("version",version.version()).update();
+            taskExecutor.execute(()->{
+                try { ActorContext.runAs(actor,()->parse(versionId)); }
+                finally { parseSlots.release(); }
+            });
+            return true;
+        } catch (RejectedExecutionException busy) {
+            // Upload has already committed. The durable queue is picked up by the next scan.
+            parseSlots.release();
+            return false;
         }
+    }
+
+    private void parse(String versionId) {
+        String token=UUID.randomUUID().toString(), actor=ActorContext.current();
+        var version=parseTx.execute(status->{
+            int claimed=jdbc.sql("update file_version set parse_status='PROCESSING',parse_lease_id=:token,parse_lease_until="
+                    +LEASE_DEADLINE+" where id=:id and "+CLAIMABLE+" and exists(select 1 "+VISIBLE+
+                    " where r.id=file_version.resource_id and u.username=:actor)")
+                    .param("token",token).param("id",versionId).param("actor",actor).update();
+            if (claimed!=1) return null;
+            return jdbc.sql("""
+                    select v.id,v.resource_id,r.project_id,v.version_number,v.original_name,v.storage_path
+                    from file_version v join file_resource r on r.id=v.resource_id where v.id=:id
+                    """).param("id",versionId).query((rs,n)->new VersionRow(rs.getString(1),rs.getString(2),
+                    rs.getString(3),rs.getInt(4),rs.getString(5),rs.getString(6))).single();
+        });
+        if (version==null) return;
+        activeParses.add(token);
+        try {
+            var result=Objects.requireNonNull(worker.parse(blobStore.materialize(version.location()),version.originalName()));
+            var warnings=result.warnings()==null ? "" : String.join("；",result.warnings());
+            publish(version,token,result,warnings);
+        } catch (RuntimeException failure) {
+            // A failed insert rolls back the entire new index. Never expose SQL or partial content.
+            String message=failure instanceof DataAccessException ? "资料索引未能保存，请重新解析"
+                    : Objects.toString(failure.getMessage(),"资料解析失败");
+            publish(version,token,null,message);
+        } finally {
+            activeParses.remove(token);
+        }
+    }
+
+    private void publish(VersionRow version,String token,WorkerClient.ParsedDocument result,String message) {
+        String state=result==null ? "FAILED" : "READY";
+        parseTx.executeWithoutResult(status->{
+            // Resource -> version, the same order as deletion, requeue and replacement.
+            if (!lockResource(version.resourceId())) return;
+            int changed=jdbc.sql("""
+                    update file_version set parse_status=:status,parse_message=:message,parsed_at=:parsed,
+                        parse_lease_id=null,parse_lease_until=null
+                    where id=:id and parse_status='PROCESSING' and parse_lease_id=:token
+                      and parse_lease_until>current_timestamp and exists(select 1
+                    """+VISIBLE+" where r.id=file_version.resource_id and u.username=:actor)")
+                    .param("status",state).param("message",message.substring(0,Math.min(1800,message.length())))
+                    .param("parsed",result==null?null:Instant.now()).param("id",version.id()).param("token",token)
+                    .param("actor",ActorContext.current()).update();
+            if (changed!=1) return;
+            if (result!=null) {
+                jdbc.sql("delete from knowledge_ref where file_version_id=:id").param("id",version.id()).update();
+                for (var chunk:result.chunks()) {
+                    var refId=version.resourceId()+":v"+version.version()+":"+chunk.index();
+                    jdbc.sql("""
+                            insert into knowledge_ref(id,project_id,resource_id,file_version_id,version_number,
+                                chunk_index,source_name,text_content,location_json,content_hash,created_at)
+                            values (:id,:projectId,:resourceId,:versionId,:version,:chunkIndex,:sourceName,
+                                :text,:location,:contentHash,current_timestamp)
+                            """).param("id",refId).param("projectId",version.projectId()).param("resourceId",version.resourceId())
+                            .param("versionId",version.id()).param("version",version.version()).param("chunkIndex",chunk.index())
+                            .param("sourceName",version.originalName()).param("text",chunk.text())
+                            .param("location",writeJson(chunk.location())).param("contentHash",chunk.contentHash()).update();
+                }
+            }
+            jdbc.sql("update file_resource set status=:status,updated_at=current_timestamp where id=:id and current_version=:version")
+                    .param("status",state).param("id",version.resourceId()).param("version",version.version()).update();
+        });
     }
 
     private BlobStore.StoredObject store(String projectId, String resourceId, int version, String name, MultipartFile file) {
@@ -431,13 +530,8 @@ public class KnowledgeService {
     }
 
     private void scheduleParse(String versionId) {
-        var actor = ActorContext.current();
-        var task = (Runnable) () -> ActorContext.runAs(actor, () -> parse(versionId));
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { taskExecutor.execute(task); }
-            });
-        } else taskExecutor.execute(task);
+        var actor=ActorContext.current();
+        afterCommit(()->submitParse(versionId,actor));
     }
 
     private void afterCommit(Runnable action) {

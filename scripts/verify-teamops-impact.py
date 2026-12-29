@@ -31,6 +31,15 @@ def verify(browser, dist, port, tenant, passwords):
                                               unitId="", enabled=True, version=0))
     project = admin.call(base + "/projects", approved(name="改进日常工作", owner="organizer", memberIds=people))
     due = (datetime.now(UTC) + timedelta(days=5)).isoformat()
+    workflow = "/api/teamops/my-workflows"
+    alice = Client(port).login("alice", passwords[1])
+    draft = alice.call(workflow + "/personal", approved(actor="alice", action="SAVE", version=0, id="",
+                     title="预算复核标准", instructions="先核对原始票据再校验小计"))["id"]
+    def act(client, person, action, target):
+        return client.call(workflow + "/actions", approved(actor=person, action=action, id=target,
+                           tenant=tenant, projectId=project["id"], version=1))["id"]
+    edition = act(alice, "alice", "SUBMIT", draft)
+    act(admin, "organizer", "APPROVE", edition)
     ids = []
     for index, person in enumerate(people, 1):
         employee = Client(port).login(person, passwords[index])
@@ -40,6 +49,7 @@ def verify(browser, dist, port, tenant, passwords):
         ids.append(task["id"])
         path = base + "/tasks/" + task["id"] + "/actions"
         task = employee.call(path, approved(version=task["version"], action="CLAIM"))["task"]
+        act(employee, person, "USE", edition)
         task = employee.call(path, approved(version=task["version"], action="SUBMIT",
                              note="已核对", noEvidenceReason="现场展示"))["task"]
         admin.call(path, approved(version=task["version"], action="ACCEPT"))
@@ -49,6 +59,8 @@ def verify(browser, dist, port, tenant, passwords):
         admin.call(sample, expect=403)
     overview = admin.call(root)
     assert not overview["comparisons"]
+    flow, = overview["flows"]["items"]
+    assert flow["uses"] == 3 and not flow.get("comparison") and flow["edition"]["id"] == edition
     assert sum(item["submitted"] for item in overview["deliveries"]) == 3
     assert not any(item["assisted"] for item in overview["deliveries"])
     errors = []
@@ -86,12 +98,37 @@ def verify(browser, dist, port, tenant, passwords):
         assert panel.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     button(form, "这次用 AI 省时了吗？").click()
     expect(form.get_by_label("本次人工用时")).to_have_value("30")
+    for index, person in enumerate(people[1:], 2):
+        employee = Client(port).login(person, passwords[index])
+        employee.call(root + "/tasks/" + ids[index-1],
+                      dict(version=1, confirmed=True, workflow="STANDARD", editionId=edition,
+                           remove=False, changes="NONE", manual=35, assisted=15))
+    assert not admin.call(root)["flows"]["items"][0].get("comparison")
+    form.get_by_label("AI 参与的流程").select_option("edition/" + edition)
+    button(form, "保存反馈").click()
+    expect(form).to_contain_text("已记录")
+    button(panel, "刷新").click()
+    row = panel.locator("article").filter(has=button(lead, "查看流程与版本")).filter(has_text="预算复核标准")
+    expect(row).to_contain_text("3 份反馈")
+    expect(row).to_contain_text("平均节省 10 分钟")
+    expect(row).to_contain_text("人工修改 33.3%")
+    expect(panel).to_contain_text("暂无达到汇总条件的反馈")
+    button(row, "查看流程与版本").click()
+    standard = lead.locator(".tf-drawer:visible .flow")
+    expect(standard).to_contain_text("先核对原始票据再校验小计")
+    lead.keyboard.press("Escape")
+    expect(standard).not_to_be_visible()
+    button(form, "这次用 AI 省时了吗？").click()
+    expect(form.get_by_label("AI 参与的流程")).to_have_value("edition/" + edition)
     button(form, "撤回记录").click()
     button(form, "确认撤回").click()
     expect(form).to_contain_text("已撤回")
     button(panel, "刷新").click()
     expect(panel).to_contain_text("暂无达到汇总条件的反馈")
-    assert not admin.call(root)["comparisons"] and not errors
+    expect(row).not_to_contain_text("份反馈")
+    assert not admin.call(root)["comparisons"] and not admin.call(root)["flows"]["items"][0].get("comparison")
+    assert not errors, errors
+    print("PASS actual template uses, separate explicit attribution, scope threshold, review exact template and retract feedback")
     print("PASS AI impact paired comparisons, three distinct owners, no per-person access, withdrawal, keyboard and 360/1280")
 
 

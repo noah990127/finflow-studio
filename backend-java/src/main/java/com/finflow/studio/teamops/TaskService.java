@@ -452,6 +452,17 @@ public class TaskService {
             for (int i=0;i<extra.size();i++) evidence.attach(scope,t,extra.get(i),i+1);
         }
         var saved=save(scope,t,c.requestId(),c.action(),mode);
+        if (!inbound && mode==null && "CLAIM".equals(c.action()) && !t.projectId.isEmpty()
+                && scope.actor().equals(t.owner)) {
+            // Reserve only new personal claims. The grant is revalidated before routing and execution.
+            db.update("""
+                    insert into team_draft_job(id,tenant_id,actor,project_id,task_id,task_version,
+                        revision,state,reason,created_at,due_at)
+                    select ?,tenant_id,actor,project_id,?,?,revision,'QUEUED','等待匹配',current_timestamp,current_timestamp
+                    from team_draft_policy where tenant_id=? and actor=? and project_id=? and enabled=true
+                      and not exists (select 1 from team_draft_job where tenant_id=? and actor=? and task_id=?)
+                    """,UUID.randomUUID().toString(),t.id,t.version,tenant,t.owner,t.projectId,tenant,t.owner,t.id);
+        }
         if (!inbound) {
             if (c.output()!=null && c.output().weTaskDestination()!=null) {
                 if (!"SUBMIT".equals(c.action())) throw TeamDirectory.denied();

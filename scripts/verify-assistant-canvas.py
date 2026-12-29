@@ -136,8 +136,62 @@ def verify(browser, port, passwords, args):
     expect(button(panel, "替换选区")).not_to_be_visible()
     expect(editor).to_have_value(original)
     print("PASS pinned source, real parser and check-only model review with visible evidence", flush=True)
+    verify_reviews(page, lead, panel, editor, resource, original)
     assert not errors, errors
     print("PASS 360px, selected text only, explicit acceptance, restore without rewriting history, reopen", flush=True)
+
+
+def verify_reviews(page, lead, panel, editor, resource, original):
+    button(panel, "收起").click()
+    editor.focus()
+    editor.evaluate("el=>el.setSelectionRange(0,Math.min(10,el.value.length))")
+    excerpt = original[:10]
+    button(panel, "@ 评审").click()
+    reviews = panel.get_by_role("region", name="画布评审")
+    button(reviews, "@ 同事").click()
+    reviews.get_by_label("选择评审同事").select_option("organizer")
+    expect(reviews.locator("pre")).to_have_text(excerpt)
+    expect(button(reviews, "发起评审")).to_be_disabled()
+    reviews.get_by_role("checkbox").check()
+    with page.expect_response(lambda r: r.url.endswith(resource + "/reviews") and r.request.method == "POST") as created:
+        button(reviews, "发起评审").click()
+    assert created.value.ok, created.value.status
+    assert created.value.request.post_data_json["text"] == excerpt
+    review = created.value.json()["id"]
+    endpoint = "/api/assistant/canvases/reviews/" + review
+    expect(reviews).to_contain_text("待评审")
+    assert lead.request.get("/api/assistant/canvases/" + resource + "/reviews").status in (400,403,404)
+    lead.goto("/#/")
+    button(lead.locator(".project-manager-toolbar"), "团队待办").click()
+    inbox = lead.get_by_role("region", name="画布评审")
+    button(inbox,"画布评审 · 1 项待处理").click()
+    inbox.locator(".review-entry").click()
+    expect(inbox.locator("pre")).to_have_text(excerpt)
+    assert resource not in lead.request.get(endpoint).text()
+    inbox.get_by_label("我的评审意见").fill("请补充报告来源")
+    lead.once("dialog", lambda d: d.accept())
+    button(inbox, "仅回复发起人").click()
+    expect(inbox).not_to_be_visible()
+    assert lead.request.get(endpoint).status in (400,403,404)
+    button(reviews, "返回评审列表").click()
+    reviews.locator(".review-entry").filter(has_text="已反馈").click()
+    expect(reviews).to_contain_text("请补充报告来源")
+    button(reviews, "标为已阅").click()
+    expect(reviews.locator(".review-entry")).to_contain_text("已阅")
+    expect(editor).to_have_value(original)
+    print("PASS exact excerpt, private inbox review, reply and acknowledge, no document access", flush=True)
+
+    button(reviews, "@ AI 成员").click()
+    reviews.get_by_label("选择 AI 评审成员").select_option(label="核对员")
+    reviews.get_by_role("checkbox").check()
+    button(reviews, "发起评审").click()
+    expect(reviews.locator(".review-result")).to_contain_text("AI 已完成",timeout=180000)
+    expect(editor).to_have_value(original)
+    web["fits"](page)
+    button(reviews, "追加意见到草稿").click()
+    assert editor.input_value().startswith(original+"\n\n第 4 版评审意见")
+    expect(button(panel, "保存文档")).to_be_enabled()
+    print("PASS private AI review, visible feedback and explicit append only to the draft", flush=True)
 
 
 def main():

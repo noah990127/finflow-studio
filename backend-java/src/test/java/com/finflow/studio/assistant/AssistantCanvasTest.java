@@ -34,6 +34,10 @@ import static org.mockito.Mockito.*;
         "finflow.crew.model-base-url=http://127.0.0.1:17493/v1","finflow.worker.base-url=http://127.0.0.1:1"})
 class AssistantCanvasTest extends TeamDatabaseTest {
     @Autowired AssistantCanvasController canvas;
+    @Autowired CanvasReviews reviews;
+    @Autowired com.finflow.studio.teamops.TeamInbox inbox;
+    @Autowired com.finflow.studio.teamops.TeamOrgService org;
+    @Autowired com.finflow.studio.auth.FixedAccountService accounts;
     @Autowired NativeDocumentController docs;
     @Autowired AgentCrewRuns runs;
     @Autowired AgentCrewCatalog members;
@@ -254,6 +258,93 @@ class AssistantCanvasTest extends TeamDatabaseTest {
         assertThatThrownBy(()->canvas.suggest(id,new Suggest(2,"EXPAND","另一窗口",null,true)))
                 .isInstanceOf(IllegalStateException.class);
         verify(worker,times(2)).fixedWorkModel(eq("execute"),any(),any());
+    }
+
+    @Test void reviewCopiesOnlyTheConfirmedSnapshotAndRequiresBothLiveMemberships() throws Exception {
+        String resource=canvas.open(open).resourceId();
+        String body=docs.read("deliverables",resource).content();
+        String user=accounts.accept(accounts.invite("u"+key(),false).token(),key());
+        String tenant=org.create(new com.finflow.studio.teamops.TeamOrgService.CreateTenant("协作",key(),true)).id();
+        org.member(tenant,new com.finflow.studio.teamops.TeamOrgService.EditMember(user,"某同事","MEMBER","",
+                "",List.of(),"",true,List.of(),0,key(),true));
+        String p=org.project(tenant,new com.finflow.studio.teamops.TeamOrgService.EditProject(null,"测试项目","",
+                "owner","","ACTIVE",List.of(user),null,null,List.of(),0,0,key(),true)).id();
+        String k=key();
+        var input=new CanvasReviews.Request(k,1,body.indexOf("正文"),"正文","核对",tenant,p,user,null,true);
+        assertThat(reviews.projects(tenant)).extracting(CanvasReviews.Project::id).containsExactly(p);
+        assertThat(reviews.reviewers(tenant,p)).extracting(CanvasReviews.Reviewer::username).containsExactly(user);
+        String before;
+        try(var ignored=ActorContext.bind(user)) {
+            assertThatThrownBy(()->reviews.share(resource,input)).isInstanceOf(AccessDeniedException.class);
+            before=inbox.read("ALL",1,15,1,true,true,"").orElseThrow().revision();
+        }
+        assertThatThrownBy(()->reviews.share(resource,new CanvasReviews.Request(k,1,0,"正文","核对",
+                tenant,p,user,null,true))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->reviews.share(resource,new CanvasReviews.Request(k,1,0,"#","核对",
+                tenant,p,user,null,"true"))).isInstanceOf(IllegalArgumentException.class);
+        reviews.share(resource,input);
+        reviews.share(resource,input);
+        assertThat(reviews.history(resource,1).items()).hasSize(1);
+        assertThatThrownBy(()->reviews.decide(k,new CanvasReviews.Decision("REPLY","伪造",true)))
+                .isInstanceOf(AccessDeniedException.class);
+        docs.save("deliverables",resource,new NativeDocumentController.Save("新内容",1));
+        assertThatThrownBy(()->reviews.share(resource,input)).isInstanceOf(IllegalStateException.class);
+        try(var ignored=ActorContext.bind(user)) {
+            assertThat(inbox.read("ALL",1,15,1,true,true,before).orElseThrow().canvasReviews()).isOne();
+            assertThat(reviews.inbox(1).items()).hasSize(1);
+            assertThat(reviews.detail(k).text()).isEqualTo("正文");
+            assertThatThrownBy(()->reviews.history(resource,1)).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reviews.decide(k,new CanvasReviews.Decision("WITHDRAW",null,true)))
+                    .isInstanceOf(AccessDeniedException.class);
+            reviews.decide(k,new CanvasReviews.Decision("REPLY","确认",true));
+            reviews.decide(k,new CanvasReviews.Decision("REPLY","确认",true));
+            assertThatThrownBy(()->reviews.decide(k,new CanvasReviews.Decision("REPLY","换意见",true)))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThat(reviews.inbox(1).items()).isEmpty();
+            assertThatThrownBy(()->reviews.detail(k)).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThat(inbox.list("ALL",1,10).canvasReviews()).isOne();
+        assertThat(reviews.detail(k).answer()).isEqualTo("确认");
+        reviews.decide(k,new CanvasReviews.Decision("CLOSE",null,true));
+        assertThat(inbox.list("ALL",1,10).canvasReviews()).isZero();
+        String second=key();
+        reviews.share(resource,new CanvasReviews.Request(second,2,0,"新内容","再核对",tenant,p,user,null,true));
+        org.project(tenant,new com.finflow.studio.teamops.TeamOrgService.EditProject(p,"测试项目","",
+                "owner","","ACTIVE",List.of(),null,null,List.of(),0,1,key(),true));
+        try(var ignored=ActorContext.bind(user)) {
+            assertThat(reviews.projects(tenant)).isEmpty();
+            assertThat(inbox.list("ALL",1,10).canvasReviews()).isZero();
+            assertThatThrownBy(()->reviews.detail(second)).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->reviews.decide(second,new CanvasReviews.Decision("REPLY","不应交付",true)))
+                    .isInstanceOf(AccessDeniedException.class);
+        }
+        reviews.decide(second,new CanvasReviews.Decision("WITHDRAW",null,true));
+        assertThatThrownBy(()->reviews.detail(second)).isInstanceOf(AccessDeniedException.class);
+        verify(worker,never()).fixedWorkModelStreaming(any(),any());
+    }
+
+    @Test void privateMemberReviewIsReplaySafeAndToolFree() throws Exception {
+        String id=canvas.open(open).resourceId(), name="审核"+key().substring(0,6);
+        var crew=members.save(new AgentCrewCatalog.Crew(null,name,0,List.of(
+                new AgentCrewCatalog.Role(name,"只核对选区"))));
+        var member=new AgentCrewRunController.Member(crew.id(),crew.version());
+        var q=new CanvasReviews.Request(key(),1,2,"技术评审","核对标题",null,null,null,member,true);
+        doReturn(Map.of("content","措辞明确")).when(worker).fixedWorkModelStreaming(any(),any());
+        var receipt=reviews.ai(id,q);
+        assertThat(reviews.ai(id,q)).isEqualTo(receipt);
+        await().atMost(Duration.ofSeconds(20)).until(()->{
+            try(var ignored=ActorContext.bind("owner")) {
+                return "措辞明确".equals(reviews.detail(receipt.id()).answer());
+            }
+        });
+        assertThat(reviews.history(id,1).items()).hasSize(1);
+        var run=runs.get(session,runs.recent(session).getFirst().id());
+        assertThat(run.input()).contains("技术评审").doesNotContain("正文");
+        assertThat(run.work()).isNull();
+        assertThat(inbox.list("ALL",1,10).canvasReviews()).isZero();
+        try(var ignored=ActorContext.bind("another")) {
+            assertThatThrownBy(()->reviews.detail(receipt.id())).isInstanceOf(AccessDeniedException.class);
+        }
     }
 
     @Test void crewUsesOnlyFinalTextAndPreservesItsOriginal() throws Exception {

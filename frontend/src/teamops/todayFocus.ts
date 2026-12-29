@@ -16,10 +16,23 @@ export type Digest = {
     unreportedCount: number
     unreported: (Pick<Objective,'id'|'projectId'|'name'|'reporter'|'canReport'|'dueAt'> & { projectName: string })[] }
 }
+type Imported = { title: string; status: string; meetingId: string; heldAt: string; assignedCount?: number }
+export type MailCheck = { title:string; meetingId:string; version:number; heldAt:string;
+  state:'REVIEW'|'UPDATED'|'FAILED'|'UNCERTAIN' }
 export type Agenda = {
   upcoming: CalendarEvent[]
-  imports: { title: string; status: string; meetingId: string; heldAt: string }[]
+  imports: Imported[]
+  desktopDrafts?: Imported[]
+  mailChecks?: MailCheck[]
 }
+export function hostedDrafts(agenda?:Agenda) {
+  const rows=[...(agenda?.desktopDrafts ?? []),...(agenda?.imports ?? [])]
+  return [...new Map(rows.filter(m=>m.status==='DRAFT').map(m=>[m.meetingId,m])).values()]
+    .sort((a,b)=>Date.parse(b.heldAt)-Date.parse(a.heldAt))
+}
+export const mailLabel = {
+  REVIEW:'可核对纪要邮件', UPDATED:'纪要已更正，核对新版', FAILED:'邮件发送失败', UNCERTAIN:'发送结果待核实，请勿重发'
+} as const
 export type TodayAction = {
   target: 'task' | 'decision' | 'project' | 'meeting' | 'brief' | 'agenda'
   id: string; label: string; title: string; detail: string

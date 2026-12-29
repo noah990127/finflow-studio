@@ -206,6 +206,11 @@ def verify(page, employee, desktop, key, tenant, project):
     assert current["meetingId"] != review["meetingId"]
     meetings = base + "/meetings"
     assert page.request.get(meetings).json()["total"] == 2
+    host_drafts=page.request.get(base + "/agenda").json()["desktopDrafts"]
+    assert {m["meetingId"] for m in host_drafts}=={current["meetingId"],review["meetingId"]}
+    assert not member.get(base + "/agenda").json()["desktopDrafts"]
+    assert all(text not in str(host_drafts) for text in ["预算复核","客户回访",SERIES,"attestation"])
+    print("PASS local imports appear in the host agenda without an enterprise event adapter",flush=True)
     detail = meetings + "/" + current["meetingId"]
     draft = page.request.get(detail).json()
     assert draft["status"] == "DRAFT" and draft["projectId"] == project and draft["title"] == item["title"]

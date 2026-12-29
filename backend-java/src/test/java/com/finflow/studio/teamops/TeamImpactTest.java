@@ -22,6 +22,7 @@ class TeamImpactTest extends TeamDatabaseTest {
     @Autowired TeamOrgService org;
     @Autowired TeamImpact impact;
     @Autowired TaskService tasks;
+    @Autowired WorkTemplates library;
     @Autowired JdbcTemplate db;
     @Autowired JsonMapper json;
     String tenant,unit,project,manager,outsider;
@@ -91,6 +92,15 @@ class TeamImpactTest extends TeamDatabaseTest {
         var view=result.getBody();
         assertThat(view.deliveries()).containsExactly(new TeamImpact.Deliveries("DIRECT",3,2,1,1));
         assertThat(view.templates()).containsExactly(new TeamImpact.Reuse("FLOW",published,"交付项目",1,7,2));
+        var returned=impact.returns(tenant,"DIRECT",1).getBody();
+        assertThat(returned.more()).isFalse();
+        assertThat(returned.items()).singleElement().satisfies(item->{
+            assertThat(item.id()).isEqualTo(first.id);
+            assertThat(item.returns()).isOne();
+            assertThat(item.status()).isEqualTo("ACCEPTED");
+        });
+        assertThat(impact.returns(tenant,"MEETING",1).getBody().items()).isEmpty();
+        assertThatThrownBy(()->impact.returns(tenant,"DIRECT",0)).isInstanceOf(IllegalArgumentException.class);
         assertThat(view.incidents()).hasSize(1);
         assertThat(view.incidents().getFirst().failures()).isOne();
         assertThat(view.toString()).doesNotContain("unpublished","private instructions",first.id,manager,people.getFirst());
@@ -103,12 +113,82 @@ class TeamImpactTest extends TeamDatabaseTest {
             var hidden=impact.overview(tenant).getBody();
             assertThat(hidden.deliveries()).isEmpty();
             assertThat(hidden.templates()).isEmpty();
+            assertThat(impact.returns(tenant,"DIRECT",1).getBody().items()).isEmpty();
         }
         try (var ignored=ActorContext.bind(people.getFirst())) {
+            assertThatThrownBy(()->impact.returns(tenant,"DIRECT",1)).isInstanceOf(AccessDeniedException.class);
+            assertThatThrownBy(()->impact.moreFlows(tenant,1)).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(()->impact.overview(tenant)).isInstanceOf(AccessDeniedException.class);
         }
         db.update("update team_event set created_at=current_timestamp-interval '31' day where tenant_id=?",tenant);
         assertThat(impact.overview(tenant).getBody().deliveries()).isEmpty();
+    }
+
+    String flow(String action,String id) {
+        var c=new WorkTemplates.Action(ActorContext.current(),key(),tenant,project,action,id,1,"",true);
+        var result=library.act(c).getBody().id();
+        if ("USE".equals(action)) library.act(c); // replay must count once
+        return result;
+    }
+
+    @Test void editionMetricsRequireRealUseBeforeSubmissionAndOwnerOptIn() {
+        String edition;
+        try (var ignored=ActorContext.bind(people.getFirst())) {
+            var draft=library.personal(new WorkTemplates.Personal(ActorContext.current(),key(),"SAVE","",0,
+                    "审阅流程","私密的步骤内容",true)).getBody().id();
+            edition=flow("SUBMIT",draft);
+        }
+        flow("APPROVE",edition);
+        var sample=new TeamImpact.Update(0,"STANDARD",40,10,"MINOR",false,true,edition);
+        var old=deliver(people.getFirst(),false);
+        try (var ignored=ActorContext.bind(people.getFirst())) {
+            flow("USE",edition);
+            assertThat(impact.read(tenant,old.id).getBody().editions()).isEmpty();
+            assertThatThrownBy(()->impact.save(tenant,old.id,sample)).isInstanceOf(IllegalStateException.class);
+        }
+        var ids=new ArrayList<String>();
+        for (int n:List.of(0,0,1,2)) {
+            var actor=people.get(n);
+            var created=tasks.create(tenant,new Input("审阅","说明",unit,project,null,List.of(),actor,manager,List.of(),
+                    "P1",due,"核实",null,null,key(),true)).task();
+            var claimed=act(created,"CLAIM",actor,false);
+            try(var ignored=ActorContext.bind(actor)) {
+                flow("USE",edition);
+                if (n==1) flow("FORK",edition);
+            }
+            var task=act(act(claimed,"SUBMIT",actor,true),"ACCEPT",manager,false);
+            ids.add(task.id);
+            assertThat(impact.overview(tenant).getBody().flows().items().getFirst().comparison()).isNull();
+            try (var ignored=ActorContext.bind(actor)) {
+                assertThat(impact.read(tenant,task.id).getBody().editions()).containsExactly(new TeamImpact.Edition(edition,"审阅流程",1));
+                assertThatThrownBy(()->impact.save(tenant,task.id,new TeamImpact.Update(0,"REPORT",40,10,"MINOR",false,true,edition)))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThat(impact.save(tenant,task.id,sample).getBody().editionId()).isEqualTo(edition);
+                assertThat(impact.save(tenant,task.id,sample).getBody().version()).isOne();
+            }
+        }
+        var results=impact.overview(tenant).getBody();
+        assertThat(results.comparisons()).isEmpty();
+        assertThat(results.flows().items()).singleElement().satisfies(row->{
+            assertThat(row.uses()).isEqualTo(5);
+            assertThat(row.forks()).isOne();
+            assertThat(row.comparison()).isEqualTo(new TeamImpact.Comparison("STANDARD",4,4,0,160,40));
+        });
+        assertThat(results.flows().toString()).doesNotContain("私密的步骤内容",people.getFirst(),ids.getFirst());
+        try(var ignored=ActorContext.bind(outsider)) {
+            assertThat(impact.moreFlows(tenant,1).getBody().items()).isEmpty();
+        }
+        try(var ignored=ActorContext.bind(people.getLast())) {
+            impact.save(tenant,ids.getLast(),new TeamImpact.Update(1,null,null,null,null,true,true));
+        }
+        assertThat(impact.moreFlows(tenant,1).getBody().items().getFirst().comparison()).isNull();
+        flow("WITHDRAW",edition);
+        assertThat(impact.moreFlows(tenant,1).getBody().items()).isEmpty();
+        try(var ignored=ActorContext.bind(people.getFirst())) {
+            assertThat(impact.read(tenant,ids.getFirst()).getBody().editions()).isEmpty();
+            assertThatThrownBy(()->impact.save(tenant,ids.getFirst(),sample)).isInstanceOf(IllegalStateException.class);
+            impact.save(tenant,ids.getFirst(),new TeamImpact.Update(1,null,null,null,null,true,true));
+        }
     }
 
     @Test void pairedVoluntarySamplesUseDistinctOwnersAndSupportWithdrawalAndRetries() {

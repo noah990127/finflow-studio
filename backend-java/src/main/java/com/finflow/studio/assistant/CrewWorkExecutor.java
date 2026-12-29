@@ -28,6 +28,7 @@ public class CrewWorkExecutor {
     static final class InvalidToolRequest extends RuntimeException {}
     static final class MissingToolResult extends RuntimeException {}
     private final CrewJobs jobs;
+    private final TeamDraftPolicy drafts;
     private final CrewArtifacts files;
     private final TeamCrewTasks tasks;
     private final CrewToolbox tools;
@@ -42,7 +43,8 @@ public class CrewWorkExecutor {
 
     public CrewWorkExecutor(CrewJobs jobs,CrewArtifacts files,TeamCrewTasks tasks,CrewToolbox tools,WorkerClient worker,
                             CrewLeases leases,JdbcTemplate db,JsonMapper json,TransactionTemplate tx,WeTaskResearch research,CrewDesktop desktop,
-                            WritingPreferences writing) {
+                            WritingPreferences writing,TeamDraftPolicy drafts) {
+        this.drafts=drafts;
         this.writing=writing;
         this.desktop=desktop;
         this.research=research;
@@ -74,6 +76,8 @@ public class CrewWorkExecutor {
             var current=state.getFirst();
             // Fence late model replies, checkpoint writes and publication after opt-out, even
             // when the run outlives the connection that initiated automation.
+            if (current.target()!=null && "RUNNING".equals(expected) && drafts.checkRun(id))
+                jobs.verify(session,current);
             if (current.connections()!=null) jobs.verify(session,current);
             if (current.automationId()!=null) {
                 jobs.verify(session,current);
@@ -176,6 +180,7 @@ public class CrewWorkExecutor {
                     """,Boolean.class,session,run.id(),ActorContext.current(),leases.node(),project)))
                 throw new CancellationException();
             jobs.verify(session,work);
+            if (work.target()!=null) drafts.checkRun(run.id());
             if (desktopInputs!=null) desktop.check(work.browser(),desktopInputs);
             if (connectedInputs!=null) connectedInputs.check().run();
         }
@@ -268,7 +273,7 @@ public class CrewWorkExecutor {
         private CrewPlan.Deliverables deliverables() {
             String request=work.browser()==null || WebObjective.planned(work.browser().tools()) ? run.input()
                     :CrewWebSteps.from(run.input()).map(CrewWebSteps.Plan::business).orElse(run.input());
-            var pinned=work.automationId()==null ? null : research.formats(work.automationId());
+            var pinned=work.automationId()==null ? run.dailyFormats() : research.formats(work.automationId());
             return CrewPlan.forMember(work.context(),request,pinned,run.crew().roles().getLast().deliverable());
         }
 

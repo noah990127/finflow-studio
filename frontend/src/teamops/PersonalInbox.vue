@@ -14,9 +14,11 @@ import AgentReceipts from './AgentReceipts.vue'
 import WeTaskInbox from './WeTaskInbox.vue'
 import type { Directory, Task } from './types'
 import TeamPager from './TeamPager.vue'
+import TeamAutoDrafts from './TeamAutoDrafts.vue'
 import './team.css'
 import './forms.css'
 
+const CanvasReviews = defineAsyncComponent(() => import('../components/CanvasReviews.vue'))
 const InboxDecision = defineAsyncComponent(() => import('./InboxDecision.vue'))
 const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue'))
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
@@ -237,6 +239,8 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
 <template>
   <el-drawer v-model="open" class="tf-drawer" append-to-body :title="combined ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
+      <CanvasReviews v-if="open && !issue && result?.canvasReviews" :revision="result.revision"
+        :count="result.canvasReviews" @changed="refresh(true)"/>
       <form class="find" role="search" aria-label="搜索个人待办" @submit.prevent="search(searchText)">
         <input v-model="searchText" type="search" maxlength="100" autocomplete="off" aria-label="待办关键词"
           placeholder="搜索任务、决策、项目或工单号" @keydown.esc.stop.prevent="search('')"/>
@@ -254,6 +258,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
         <AgentReceipts v-if="open" compact :actor="account"/>
         <button class="team-link" :disabled="loading" @click="refresh(true)"><RefreshCw :size="14"/>刷新</button>
       </header>
+      <TeamAutoDrafts v-if="open && account && account.toLowerCase() !== 'default' && !keyword" :key="account" @inspect="inspect"/>
       <div v-if="!issue && options && (taskTotal || filter !== 'ALL')" class="filters" role="group" aria-label="筛选待办">
         <button v-for="key in options.visible" :key="key" type="button" :aria-pressed="filter === key"
           @click="selectFilter(key)">{{ filters[key] }} <span>{{ result?.counts[key] }}</span></button>
@@ -284,7 +289,7 @@ defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; o
         </template>
         <p v-else-if="keyword">没有匹配的团队任务或待处理决策。</p>
         <p v-else-if="weTask?.enabled || weTaskFailed">暂无团队任务或待处理决策。</p>
-        <p v-else>暂时没有待办。新分派的任务会自动出现在这里。</p>
+        <p v-else-if="!result.canvasReviews">暂时没有待办。新分派的任务会自动出现在这里。</p>
       </div>
       <template v-else>
         <button v-for="item in result.items" :key="inboxKey(item)" type="button" class="inbox-task"

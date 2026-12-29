@@ -73,10 +73,12 @@ export function inboxBadge(team: InboxPage | undefined, teamFailed: boolean, rem
   const counts = team?.allCounts ?? team?.counts
   const decisions = team?.decisions?.allTotal ?? team?.decisions?.total ?? 0
   const reviews = remote?.allReviews ?? remote?.reviews
-  const total = (teamFailed ? 0 : (counts?.ALL ?? 0) + decisions) + extra
+  const canvas = team?.canvasReviews ?? 0
+  const total = (teamFailed ? 0 : (counts?.ALL ?? 0) + decisions + canvas) + extra
   const hint = teamFailed ? '团队待办待重试'
     : remoteFailed || remote?.sources.some(s => sourceIssue(s.state)) ? 'WeTask 待重试'
       : remote?.enabled && reviews ? 'AI 成果待审核 ' + reviews + ' 项'
+      : canvas ? '画布评审 ' + canvas + ' 项'
       : (counts && inboxHint({ counts, decisions:{ total:decisions,items:[] } })) || (extra ? 'WeTask ' + extra + ' 项'
         : remote?.sources.some(s => s.state === 'CHECKING') ? 'WeTask 同步中' : '')
   return { count: teamFailed && !total ? null : total, hint, enabled }

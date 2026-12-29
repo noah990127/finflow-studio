@@ -107,3 +107,24 @@ alter table team_task add column if not exists source_id varchar(128) not null d
 -- Retain the criteria that were actually reviewed, without exposing old drafts in member activity feeds.
 alter table team_activity add column if not exists planned_start_at timestamp with time zone;
 alter table team_activity add column if not exists criteria text;
+
+-- Opt-in, per employee and project. This permission only prepares private drafts.
+create table if not exists team_draft_policy (
+    tenant_id varchar(64) not null, actor varchar(64) not null, project_id varchar(64) not null,
+    revision bigint not null, enabled boolean not null, scope_hash varchar(72) not null,
+    primary key(tenant_id,actor,project_id),
+    foreign key(tenant_id,actor) references team_member(tenant_id,username),
+    foreign key(tenant_id,project_id) references team_project(tenant_id,id)
+);
+create table if not exists team_draft_job (
+    id varchar(64) primary key, tenant_id varchar(64) not null, actor varchar(64) not null,
+    project_id varchar(64) not null, task_id varchar(64) not null, task_version bigint not null,
+    revision bigint not null, state varchar(12) not null, reason varchar(200) not null,
+    created_at timestamp with time zone not null, due_at timestamp with time zone not null,
+    started_at timestamp with time zone, run_id varchar(64) unique, lease_id varchar(64),
+    unique(tenant_id,actor,task_id),
+    foreign key(tenant_id,actor,project_id) references team_draft_policy(tenant_id,actor,project_id),
+    foreign key(tenant_id,task_id) references team_task(tenant_id,id)
+);
+create index if not exists idx_team_draft_scan on team_draft_job(state,due_at);
+create index if not exists idx_team_draft_actor on team_draft_job(actor,started_at);

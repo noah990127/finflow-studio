@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { get, post } from './api'
 import { message } from './formSupport'
-import { edits, workflows, validMinutes, type Sample } from './impact'
+import { edits, workflows, validMinutes, flowOption, flowSelection, type Sample } from './impact'
 
 const props=defineProps<{ tenant:string; taskId:string }>()
 const path='/impact/tasks/'+encodeURIComponent(props.taskId)
@@ -10,7 +10,8 @@ const expanded=ref(false), busy=ref(false), removing=ref(false)
 const saved=ref<Sample>()
 const workflow=ref(''), changes=ref(''), manual=ref(''), assisted=ref('')
 const issue=ref(''), note=ref('')
-const valid=computed(()=>workflow.value && changes.value && validMinutes(manual.value,1) && validMinutes(assisted.value,0))
+const selection=computed(()=>flowSelection(workflow.value,saved.value?.editions))
+const valid=computed(()=>!!selection.value && !!changes.value && validMinutes(manual.value,1) && validMinutes(assisted.value,0))
 let closed=false
 onBeforeUnmount(()=>{closed=true})
 async function sync(action:'read'|'save'|'remove') {
@@ -20,10 +21,10 @@ async function sync(action:'read'|'save'|'remove') {
   try {
     const next=action==='read' ? await get<Sample>(props.tenant,path) :
       await post<Sample>(props.tenant,path,{confirmed:true,version:saved.value?.version,remove:action==='remove',
-        ...(action==='save'?{workflow:workflow.value,manual:Number(manual.value),assisted:Number(assisted.value),changes:changes.value}:{})})
+        ...(action==='save'?{...selection.value,manual:Number(manual.value),assisted:Number(assisted.value),changes:changes.value}:{})})
     if (closed) return
     saved.value=next
-    workflow.value=next.workflow??''
+    workflow.value=flowOption(next)
     changes.value=next.changes??''
     manual.value=String(next.manual??'')
     assisted.value=String(next.assisted??'')
@@ -57,8 +58,18 @@ function toggle() {
       <p v-if="issue" class="tf-error" role="alert">{{ issue }} <button type="button" class="tf-link" :disabled="busy" @click="sync('read')">重新读取</button></p>
       <template v-if="saved">
         <label class="tf-field">AI 参与的流程
-          <select v-model="workflow" :disabled="busy"><option value="">请选择</option><option v-for="(label,key) in workflows" :key="key" :value="key">{{ label }}</option></select>
+          <select v-model="workflow" :disabled="busy">
+            <option value="">请选择</option>
+            <optgroup v-if="saved.editions?.length" label="项目标准流程">
+              <option v-for="ed in saved.editions" :key="ed.id" :value="'edition/'+ed.id">{{ ed.title }} · v{{ ed.version }}</option>
+            </optgroup>
+            <optgroup label="通用场景">
+              <option v-for="(label,key) in workflows" :key="key" :value="key">{{ label }}</option>
+            </optgroup>
+          </select>
         </label>
+        <p v-if="saved.workflow==='STANDARD' && !flowOption(saved)" class="tf-hint">原版本已不可用，可重选或撤回。</p>
+        <p v-if="saved.editions?.length" class="tf-hint">只选实际用于此任务的版本。选择项目标准后仅按该版本汇总，未使用则选择通用场景。</p>
         <label class="tf-field">同类工作纯人工用时（分钟）
           <input v-model="manual" inputmode="numeric" maxlength="5" :disabled="busy" placeholder="1 到 10080" />
         </label>

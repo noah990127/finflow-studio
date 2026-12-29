@@ -191,7 +191,34 @@ public class WeTaskCrewRouter {
         return new Decision(expert,"工单给出了计算要求和数值，成员职责包括计算核对。");
     }
 
+    // Team authorization covers preparation, never private source retrieval or external operations.
+    Decision chooseDraft(String tenant,String task,List<Crew> members,Runnable verify) {
+        verify.run();
+        var normalizedTask=normalized(task);
+        if (members.isEmpty() || UNSAFE.matcher(normalizedTask).find()) return MANUAL;
+        if (REFERENCES.matcher(normalizedTask).find() || normalizedTask.contains("://")
+                || !CrewPlan.sources(task,List.of()).isEmpty()) return MISSING;
+        if (NEEDS_FIGURES.matcher(normalizedTask).find() && !FIGURES.matcher(normalizedTask).find()) return MISSING;
+        var batch=new StringJoiner(SEPARATOR).add(task);
+        members.forEach(m->batch.add(duties(m)));
+        String[] clean;
+        try { clean=tasks.minimized(tenant,batch.toString()).split(SEPARATOR,-1); }
+        catch (IllegalArgumentException suspectCredential) { return MANUAL; }
+        if (clean.length!=members.size()+1) return MANUAL;
+        var direct=explicitCalculation(normalized(clean[0]),members);
+        if (direct!=null) return direct;
+        var result=infer(tenant,"team_draft_match",members,clean,verify,
+                PROMPT+"\n本次是团队任务，只有任务正文可用。如果还需要查询资料、操作网页或其他外部行为，必须返回 member=0 和 fit=MISSING。");
+        return result.sources().isEmpty()?result:MISSING;
+    }
+
     private Decision infer(WeTaskInbox.Item item,List<Crew> members,String[] clean) {
+        return infer(item.tenantId(),"private_wetask_match",members,clean,()->{
+            if (!item.equals(current(item))) throw new IllegalStateException("工单已变化，请重新匹配");
+        },PROMPT);
+    }
+
+    private Decision infer(String tenant,String operation,List<Crew> members,String[] clean,Runnable check,String prompt) {
         // Cap all profiles together, retaining both the primary duties and trailing constraints.
         int budget=Math.min(1300,12000/members.size());
         var fields=new LinkedHashMap<String,String>();
@@ -205,13 +232,13 @@ public class WeTaskCrewRouter {
         }
         var snapshot=call("snapshot",Map.of(),5);
         if (!runtime.approvedText(snapshot,endpoint)) throw new IllegalStateException("工作台模型配置暂不可用");
-        try (var run=governance.start(item.tenantId(),TeamGovernance.ROUTE,"private_wetask_match")) {
+        try (var run=governance.start(tenant,TeamGovernance.ROUTE,operation)) {
             run.model(snapshot);
-            if (Thread.currentThread().isInterrupted() || !item.equals(current(item))
-                    || !new HashSet<>(catalog.list()).containsAll(members))
+            check.run();
+            if (Thread.currentThread().isInterrupted() || !new HashSet<>(catalog.list()).containsAll(members))
                 throw new IllegalStateException("工单或成员已变化，请重新匹配");
             capacity.admit(ActorContext.current());
-            var result=call("execute",Map.of("snapshot",snapshot,"inputs",fields,"prompt",PROMPT,
+            var result=call("execute",Map.of("snapshot",snapshot,"inputs",fields,"prompt",prompt,
                     "jsonOutput",true,"includeUsage",true),45);
             run.receipt(result);
             if (!(result.get("content") instanceof String content) || content.isBlank())

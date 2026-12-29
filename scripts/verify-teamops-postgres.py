@@ -70,7 +70,9 @@ def main():
             if args.workbench:
                 tests = ("EnterpriseAutoDispatchTest,WorkTemplatesTest,TeamMeetingReviewTest,TeamMeetingLookupTest,"
                          "TeamTaskTest,TeamMeetingTest,TeamDeviceSocketTest,TeamCrewLeaseTest,AgentConnectionsTest,"
-                         "TeamSeriesDirectivesTest,WeTaskAutoDispatcherTest")
+                         "TeamSeriesDirectivesTest,WeTaskAutoDispatcherTest,TeamDraftDispatcherTest,"
+                         "EnterpriseDeliveryTest,EnterpriseAgendaTest,AssistantCanvasTest,TeamImpactTest,"
+                         "TeamInboxTest,TeamCrewTasksTest,KnowledgeParseLeaseTest")
             if args.assistant:
                 tests = ("OidcLoginTest,TeamRosterTest,TeamOrgTest,TeamMeetingLookupTest,TeamMeetingTest,"
                          "TeamTaskTest,TeamExecutionTest,TeamGovernanceTest,EnterprisePolicyTest,"

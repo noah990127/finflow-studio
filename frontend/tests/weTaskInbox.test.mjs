@@ -349,3 +349,9 @@ test('autonomous website work requires an explicit new grant in this organizatio
     ['BROWSER_GOAL','BROWSER_GOAL'], ['BROWSER_UPLOAD']])
     assert.equal(grantCommand(source, { tools, browserUrl }), undefined)
 })
+
+test('reviewers and authors get a private count separate from tasks without personal details',()=>{
+  const combined=inboxBadge({...team,canvasReviews:2},false,external,false)
+  assert.deepEqual(combined,{count:47,hint:'画布评审 2 项',enabled:true})
+  assert.equal(inboxBadge({...team,canvasReviews:2},true,undefined,false).count,null)
+})

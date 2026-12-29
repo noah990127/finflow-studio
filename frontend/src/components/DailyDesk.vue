@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Layers, Paperclip } from 'lucide-vue-next'
-import { api, request, type FileResource, type Project, type WorkspaceResource } from '../api/client'
+import { api, request, type Project, type WorkspaceResource } from '../api/client'
+import { useDailyResults, type DraftResult } from '../stores/dailyResults'
 import { useProjectsStore } from '../stores/projects'
 import type { PendingDaily } from '../domain/dailyDrafts'
 import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, savedWriting, type DailyInput, type Writing } from '../domain/dailyWork'
+import { draftFormats, type DraftFormat } from '../domain/dailyWork'
+import { formatLabel } from '../domain/deliverableFile'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
 import { requestId } from '../teamops/api'
@@ -13,6 +16,17 @@ import CanvasAction from './CanvasAction.vue'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
 const props=defineProps<{actor:string;project?:Project|null;loadedProject?:string;current?:WorkspaceResource;materials:WorkspaceResource[];ensure:()=>Promise<Project>}>()
 const projects=useProjectsStore()
+const results=useDailyResults()
+const viewedProject=ref('')
+function markVisible(){
+  const value=run.value
+  if(open.value && !document.hidden && (value?.status==='FAILED'||value?.status==='SUCCEEDED'))
+    void results.seen(value.id)
+}
+function received(value:CrewRun){
+  run.value=value
+  markVisible()
+}
 const emit=defineEmits<{refresh:[];notice:[string]}>()
 type Entry = RunSummary & {sessionId:string}
 type Memory = {id:string;key:string;scope:string;actorId:string;value:Writing}
@@ -20,6 +34,7 @@ const key='daily-writing-v1'
 const memory=ref<Memory>(), preferences=ref(savedWriting()), usePrefs=ref(true), loadingPrefs=ref(false)
 const usingPrefs=computed(()=>usePrefs.value && !preferences.value.paused && !memory.value?.value.paused)
 const open=ref(false), scene=ref(5), notes=ref(''), review=ref(true), busy=ref(false)
+const formats=ref<DraftFormat[]>([])
 const issue=ref(''), activity=ref(''), completed=ref(false), preferenceInfo=ref('')
 const files=shallowRef<File[]>([]), input=ref<HTMLInputElement>()
 const selected=ref<WorkSource[]>([])
@@ -54,13 +69,13 @@ const options=computed(()=>props.materials.filter(eligible).filter(item=>!select
 let epoch=0, refreshId=0, timer=0, poll=0, destroyed=false
 let pending:PendingDaily|undefined
 const describe=(e:unknown)=>e instanceof Error?e.message:'未能完成，请重试'
-const title=computed(()=>busy.value?'准备中':running.value?'起草中':completed.value?'查看结果':'场景起草')
+const title=computed(()=>busy.value?'准备中':results.count?'查看结果':running.value?'起草中':completed.value?'查看结果':'场景起草')
 const draftReady=computed(()=>notes.value.trim() || files.value.length || selected.value.length)
 function live(token:number){ return token===epoch && !destroyed }
 function stop(){ window.clearTimeout(timer);window.clearTimeout(poll);refreshId++;epoch++ }
 function remember(project=props.project?.id ?? ''){
   if (!draftReady.value) return
-  projects.daily.remember(props.actor,project,{scene:scene.value, notes:notes.value, review:review.value,
+  projects.daily.remember(props.actor,project,{scene:scene.value, notes:notes.value, formats:formats.value,review:review.value,
     usePrefs:usePrefs.value, files:files.value, selected:selected.value, pending})
 }
 function stored(){return projects.daily.has(props.actor,props.project?.id ?? '')}
@@ -70,6 +85,7 @@ watch(()=>props.project?.id,(_,previous)=>{
   stop()
   open.value=busy.value=completed.value=false
   scene.value=5
+  formats.value=[]
   review.value=usePrefs.value=true
   run.value=undefined
   session.value=notes.value=issue.value=activity.value=''
@@ -86,6 +102,7 @@ async function sync(){
     if (seq!==refreshId) return
     const done=rows.find(r=>r.status!=='RUNNING' && history.value.some(h=>h.id===r.id && h.status==='RUNNING'))
     if (done) {
+      void results.sync()
       completed.value=true
       emit('notice',done.status==='SUCCEEDED'?'起草已完成，可在「查看结果」核对成果。':'起草已结束，请在「查看结果」核对进度。')
       emit('refresh')
@@ -97,7 +114,7 @@ async function sync(){
     if(seq===refreshId && running.value && !document.hidden) timer=window.setTimeout(sync,8000)
   }
 }
-function visible(){ if(!document.hidden){ void sync(); if(open.value && run.value?.status==='RUNNING') follow(run.value.id,epoch) } }
+function visible(){ if(!document.hidden){ markVisible(); void sync(); if(open.value && run.value?.status==='RUNNING') follow(run.value.id,epoch) } }
 onMounted(()=>{ void sync(); document.addEventListener('visibilitychange',visible) })
 onBeforeUnmount(()=>{remember();destroyed=true; stop();document.removeEventListener('visibilitychange',visible)})
 async function currentPreference(){
@@ -166,6 +183,8 @@ function prepare(initial?:DailyInput){
   epoch++
   window.clearTimeout(poll)
   run.value=undefined
+  viewedProject.value=''
+  void results.sync()
   issue.value=preferenceInfo.value=activity.value=''
   const draft=projects.daily.take(props.actor,props.project?.id ?? '',props.loadedProject,props.materials)
   if(draft){
@@ -173,6 +192,7 @@ function prepare(initial?:DailyInput){
     notes.value=draft.notes
     selected.value=draft.selected
     files.value=draft.files
+    formats.value=draft.formats??[]
     review.value=draft.review
     usePrefs.value=draft.usePrefs
     pending=draft.pending
@@ -187,6 +207,7 @@ function prepare(initial?:DailyInput){
   if(initial) {
     issue.value=''
     usePrefs.value=true
+    formats.value=[]
     scene.value=initial.scene
     notes.value=initial.notes ?? ''
     files.value=[]
@@ -205,6 +226,8 @@ defineExpose({prepare})
 function show(){
   if (busy.value) {open.value=true;return}
   if (stored() || draftReady.value) return prepare()
+  if (results.rows.length===1) return inspect(results.rows[0])
+  if (results.rows.length>1) return prepare()
   if (run.value || running.value || completed.value) {
     const item=history.value[0]
     if(item) return inspect(item)
@@ -216,29 +239,30 @@ function follow(id:string,token:number) {
   if(!live(token) || !open.value || document.hidden) return
   const target=root()+'/'+encodeURIComponent(id)
   poll=window.setTimeout(async()=>{
-    if(!live(token) || !open.value || busy.value) return
+    if(!live(token) || !open.value || busy.value || document.hidden) return
     try{
       const value=await request<CrewRun>(target)
       if(!live(token)) return
-      run.value=value
+      received(value)
       issue.value=''
       if(value.status!=='RUNNING') {void sync(); emit('refresh'); return}
     } catch(e) {if(live(token)) issue.value='状态核对失败，请勿重复提交。'+describe(e)}
     follow(id,token)
   },3000)
 }
-async function inspect(item:Entry){
+async function inspect(item:Entry|DraftResult){
   if(busy.value) return
   const token=++epoch
   open.value=busy.value=true
   issue.value=activity.value=''
   completed.value=false
+  viewedProject.value='projectName' in item ? item.projectName : ''
   session.value=item.sessionId
   run.value=undefined
   try {
     const result=await request<CrewRun>(root()+'/'+encodeURIComponent(item.id))
     if(!live(token)) return
-    run.value=result
+    received(result)
     if(result.status==='RUNNING') follow(item.id,token)
   } catch(e) {if(live(token)) issue.value=describe(e)}
   finally {if(live(token)) busy.value=false}
@@ -252,36 +276,30 @@ function abortPreparation(){
 }
 async function collect(projectId:string,token:number) {
   const cache=projects.daily.uploads
-  const refs=[...selected.value]
-  const uploaded:{file:File;row:FileResource}[]=[]
-  for (const file of files.value) {
+  const refs=[...selected.value], total=files.value.length
+  for (const [index,file] of files.value.entries()) {
     if(!live(token)) throw new Error('项目已切换')
     let row=cache.get(file)
     if(!row || row.projectId!==projectId) {
-      activity.value='正在上传 '+(uploaded.length+1)+' / '+files.value.length+' · '+file.name
-      row=await api.uploadFile(projectId,file)
+      const progress=(percent:number)=>{
+        if(live(token)) activity.value='正在上传 '+(index+1)+' / '+total+' · '+percent+'% · '+file.name
+      }
+      progress(0)
+      row=await api.uploadFile(projectId,file,undefined,progress)
       cache.set(file,row)
       if(!live(token)) throw new Error('已停止')
     }
-    uploaded.push({file,row})
-  }
-  if(uploaded.length) emit('refresh')
-  const deadline=Date.now()+600000
-  for(const item of uploaded){
-    const file=item.file,version=item.row.currentVersion
-    let row=await request<FileResource>('/api/files/'+encodeURIComponent(item.row.id))
-    while(row.status==='PROCESSING' && live(token) && Date.now()<deadline) {
-      activity.value='正在解析 '+file.name+'，完成后自动起草'
-      await new Promise(resolve=>window.setTimeout(resolve,1800))
-      if(!live(token)) throw new Error('项目已切换')
-      row=await request<FileResource>('/api/files/'+encodeURIComponent(row.id))
-    }
-    if(!live(token)) throw new Error('已停止')
-    if(row.status!=='READY' || row.currentVersion!==version || row.projectId!==projectId)
-      throw new Error(file.name+' 解析尚未完成、失败或版本发生变化，未发送给模型。请检查项目资料后重试。')
-    refs.push({id:row.id,version,name:row.name})
+    if(row.projectId!==projectId || !row.id || row.currentVersion<1)
+      throw new Error('资料项目或版本不匹配，请重新核对。')
+    refs.push({id:row.id,version:row.currentVersion,name:row.name})
   }
   return refs
+}
+function paste(event:ClipboardEvent){
+  const pasted=Array.from(event.clipboardData?.files??[])
+  if(!pasted.length || busy.value || run.value) return
+  event.preventDefault()
+  attach(pasted)
 }
 async function start(){
   if(busy.value || loadingPrefs.value) return
@@ -305,7 +323,7 @@ async function start(){
         throw new Error('写作偏好已在其他页面修改或删除，已更新，请核对后再起草。')
       }
     }
-    const data=dailyRequest(scene.value,notes.value,usingPrefs.value?preferences.value:readPreferences(),review.value,sources)
+    const data=dailyRequest(scene.value,notes.value,usingPrefs.value?preferences.value:readPreferences(),review.value,sources,formats.value)
     const body=JSON.stringify(data)
     activity.value='正在提交起草任务'
     if(!pending || pending.project!==project.id || pending.body!==body){
@@ -316,8 +334,10 @@ async function start(){
     session.value=pending.session
     const result=await request<CrewRun>(root(),{method:'POST',body:JSON.stringify({...data,requestId:pending.requestId})})
     if(!live(token)) return
-    run.value=result
+    received(result)
+    void results.sync()
     pending=undefined
+    formats.value=[]
     usePrefs.value=true
     notes.value=''
     files.value=[]
@@ -336,7 +356,8 @@ async function action(name:'cancel'|'retry'){
   try {
     const result=await request<CrewRun>(path.value+'/'+name,{method:'POST',body:JSON.stringify({requestId:requestId()})})
     if(!live(token)) return
-    run.value=result
+    received(result)
+    void results.sync()
     void sync()
   } catch(e) { if(live(token)) issue.value=describe(e) }
   finally {
@@ -365,13 +386,23 @@ function command() {
 
 <template>
   <button type="button" class="daily-button" :title="title" :aria-label="title" @click="show">
-    <Layers :size="15"/><span>{{title}}</span>
+    <Layers :size="15"/><span>{{title}}</span><b v-if="results.count" class="unread">{{results.count}}</b>
   </button>
   <el-dialog v-model="open" append-to-body width="min(680px,96vw)" :title="run ? run.title : '场景起草'"
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" top="6vh">
     <div class="ux-surface daily" aria-label="个人场景">
+      <section v-if="!run && results.rows.length" class="ready-drafts" aria-label="跨项目待查看">
+        <strong>待查看 · {{results.count}}</strong>
+        <div v-for="row in results.rows" :key="row.id">
+          <button type="button" class="file" :disabled="busy" @click="inspect(row)">
+            {{row.projectName}} · {{row.title}} · {{row.status==='SUCCEEDED'?'核对成果':'需要处理'}}
+          </button>
+          <button type="button" @click="results.seen(row.id)">已读</button>
+        </div>
+      </section>
+      <p v-if="results.issue" role="status">{{results.issue}} <button type="button" @click="results.sync()">刷新提醒</button></p>
       <template v-if="!run">
-        <fieldset :disabled="busy" @dragover.prevent @drop.prevent.stop="attach(Array.from($event.dataTransfer?.files ?? []))">
+        <fieldset :disabled="busy" @paste="paste" @dragover.prevent @drop.prevent.stop="attach(Array.from($event.dataTransfer?.files ?? []))">
           <div class="pills">
             <button v-for="(item,i) in scenes" :key="item.code" type="button" :aria-pressed="scene===i" @click="scene=i">{{item.title}}</button>
           </div>
@@ -406,13 +437,24 @@ function command() {
             <p role="status">{{preferenceInfo}}</p>
           </details>
           <p v-if="files.length || selected.length" class="ux-caption">已选 {{files.length+selected.length}} / 50 份。长资料会分段摘要，额外消耗模型额度。请核对数字与原文。</p>
+          <details>
+            <summary>成果格式 · {{formats.length ? formats.map(formatLabel).join(' + ') : '按任务自动选择'}}</summary>
+            <div class="pills">
+              <label v-for="filetype in draftFormats" :key="filetype">
+                <input type="checkbox" v-model="formats" :value="filetype"/> {{formatLabel(filetype)}}
+              </label>
+              <button v-if="formats.length" type="button" @click="formats=[]">恢复自动</button>
+            </div>
+            <p class="ux-caption">可多选。以勾选顺序为准，第一份可在画布修改。多份会增加模型调用，全部成功后一起交付。</p>
+          </details>
           <label><input type="checkbox" v-model="review"/> 独立核查并修订初稿</label>
           <p class="ux-caption">新资料保存到「{{project?.name || '个人空间'}}」。仅将本次内容、选中资料和启用的偏好交给工作台模型。不会外发或自动交办。</p>
-          <p v-if="files.length" class="ux-caption">准备资料时请保持页面打开。提交后可关窗，随时返回查看进度。</p>
+          <p v-if="files.length" class="ux-caption">上传时请保持页面打开。提交成功后可关闭网页，后台将等待全部资料就绪再起草。</p>
           <button type="button" class="primary" :disabled="!draftReady || busy || loadingPrefs" @click="start">开始起草</button>
         </fieldset>
       </template>
       <template v-else>
+        <p v-if="viewedProject" class="ux-caption">结果来自个人项目「{{viewedProject}}」，当前项目未切换。</p>
         <p role="status">{{runStatus[run.status]}} · {{run.completed}} / {{run.total}} {{run.status==='RUNNING'?run.work?.phase:run.status==='SUCCEEDED'?'· 待你确认':''}}</p>
         <details v-if="coverage.length" class="coverage">
           <summary>{{coverage.length}} 份资料有解析提示，请先核对原件</summary>
@@ -464,6 +506,11 @@ function command() {
       </template>
       <button v-if="busy && activity && !pending && !activity.includes('正在提交')" type="button" @click="abortPreparation">停止准备</button>
       <p v-if="issue" role="alert">{{issue}}</p><p v-if="activity" role="status">{{activity}}</p>
+      <div v-if="results.supported">
+        <label><input type="checkbox" :checked="results.enabled" @change="results.toggle()"/> 离开标签页时用系统通知提醒我</label>
+        <p class="ux-caption">仅在网页保持打开时生效，通知不含工作内容。</p>
+        <p v-if="results.preferenceIssue" role="status">{{results.preferenceIssue}}</p>
+      </div>
       <details v-if="history.length"><summary>最近的起草记录 · {{history.length}}</summary>
         <button type="button" v-for="item in history" :key="item.id" class="file" :disabled="busy" @click="inspect(item)">
           {{item.title}} · {{runStatus[item.status]}} · {{new Date(item.createdAt).toLocaleString('zh-CN')}}
@@ -475,6 +522,9 @@ function command() {
 
 <style scoped>
 .daily-button,.daily button,.daily select{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #d7e2ee;border-radius:7px;min-height:36px;background:white;color:#234970;cursor:pointer;font:inherit;text-align:left}
+.ready-drafts{display:grid;gap:6px;max-height:220px;overflow:auto}
+.ready-drafts>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
+.unread{font-size:12px;padding:2px 6px;color:white;background:#215fc8;border-radius:99px}
 .daily-button{flex:none;white-space:nowrap;font-size:var(--font-body,14px)}
 .daily{max-height:74vh;overflow:auto;overflow-wrap:anywhere;color:var(--text-strong);line-height:1.5;padding:3px}
 .daily,.daily fieldset,.daily details[open]{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}

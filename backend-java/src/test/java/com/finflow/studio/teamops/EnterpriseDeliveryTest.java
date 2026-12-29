@@ -65,6 +65,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
     @Autowired TeamOrgService org;
     @Autowired FixedAccountService accounts;
     @Autowired TeamMeetings meetings;
+    @Autowired EnterpriseAgenda agenda;
     @Autowired EnterpriseDelivery delivery;
     @Autowired TaskService tasks;
     @Autowired ObjectMapper json;
@@ -172,6 +173,25 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
         var verified=new Receipt(job.id(),job.lease(),"SENT","message",refreshed.attachment().sha256());
         assertThat(outbound.complete(TENANT,MAIL,verified,false).state()).isEqualTo("SENT");
         assertQueueContainsMetadataOnly(id,"SENT");
+    }
+
+    @Test void mailChecksAreHostOnlyAndDismissOnlyThisVersionWithoutSending() {
+        String id=published("peer");
+        var list=agenda.agenda(TENANT).mailChecks();
+        var item=list.stream().filter(m->id.equals(m.meetingId())).findFirst().orElseThrow();
+        assertThat(item.state()).isEqualTo("REVIEW");
+        assertThat(list.toString()).doesNotContain(TRANSCRIPT,DECISION,"@corp.example");
+        var skip=new EnterpriseAgenda.DismissMail(item.version());
+        try (var other=ActorContext.bind("peer")){
+            assertThat(agenda.agenda(TENANT).mailChecks()).extracting(EnterpriseAgenda.MailCheck::meetingId).doesNotContain(id);
+            assertThatThrownBy(()->agenda.skipMail(TENANT,id,skip)).isInstanceOf(AccessDeniedException.class);
+        }
+        agenda.skipMail(TENANT,id,skip);
+        assertThat(agenda.agenda(TENANT).mailChecks()).extracting(EnterpriseAgenda.MailCheck::meetingId).doesNotContain(id);
+        publish(id,item.version(),"更正后的纪要");
+        assertThatThrownBy(()->agenda.skipMail(TENANT,id,skip)).isInstanceOf(IllegalStateException.class);
+        assertThat(agenda.agenda(TENANT).mailChecks()).extracting(EnterpriseAgenda.MailCheck::meetingId).contains(id);
+        assertThat(delivery.claim(TENANT,MAIL)).isNull();
     }
 
     @Test void onlyOneConcurrentClaimGetsTheApprovedPayload() throws Exception {
@@ -308,6 +328,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
             assertThat(delivery.complete(TENANT, MAIL, unknown, false).state()).isEqualTo("UNCERTAIN");
         }
         assertThat(preview(id).state()).isEqualTo("UNCERTAIN");
+        assertThat(agenda.agenda(TENANT).mailChecks()).anyMatch(m->m.meetingId().equals(id) && m.state().equals("UNCERTAIN"));
         assertThat(preview(id).canSend()).isFalse();
         assertThatThrownBy(() -> delivery.approve(TENANT, MAIL, id, approval(plan))).isInstanceOf(IllegalStateException.class);
         assertThat(delivery.claim(TENANT, MAIL)).isNull();
@@ -319,6 +340,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
         assertThatThrownBy(() -> delivery.complete(TENANT, MAIL, sent, false)).isInstanceOf(IllegalStateException.class);
         assertThat(delivery.complete(TENANT, MAIL, sent, true).state()).isEqualTo("SENT");
         assertThat(delivery.uncertain(TENANT, MAIL, "", 10).items()).isEmpty();
+        assertThat(agenda.agenda(TENANT).mailChecks()).noneMatch(m->m.meetingId().equals(id));
         assertThat(delivery.claim(TENANT, MAIL)).isNull();
     }
 }

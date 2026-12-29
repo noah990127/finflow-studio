@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {selectPassage,renderedPassage,editedBody} from '../src/domain/assistantCanvas.ts'
+import {selectPassage,renderedPassage,editedBody,reviewExcerpt,reviewNote} from '../src/domain/assistantCanvas.ts'
 import {compareCanvasFigures} from '../src/domain/agentCrewRun.ts'
 
 test('a rewrite warns on exchanged amounts, changed counts and selected deadlines',()=>{
@@ -35,4 +35,17 @@ test('late, incorrect and oversized edits cannot overwrite the draft',()=>{
   assert.equal(selectPassage(original,2,2),undefined)
   assert.equal(selectPassage(original,-1,4),undefined)
   assert.equal(selectPassage(original,0,100),undefined)
+})
+
+test('review excerpt never widens a stale selection or truncates text, including surrogate boundaries',()=>{
+  const doc='私人🔑\n交付 42 件\n其他'
+  const selection=renderedPassage(doc,'交付 42 件')
+  assert.deepEqual(reviewExcerpt(doc,selection),selection)
+  assert.equal(reviewExcerpt(doc.slice(1),selection),undefined)
+  assert.equal(reviewExcerpt(doc,{start:2,end:3,text:doc.slice(2,3)}),undefined)
+  assert.equal(reviewExcerpt(doc,{start:3,end:4,text:doc.slice(3,4)}),undefined)
+  assert.equal(reviewExcerpt(doc)?.text,doc)
+  assert.equal(reviewExcerpt('A'.repeat(8001)),undefined)
+  assert.equal(reviewExcerpt('  '),undefined)
+  assert.equal(reviewNote('A\r\n<img>\n# 标题',3),'第 3 版评审意见\n\n    A\n    <img>\n    # 标题')
 })

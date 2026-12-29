@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { explain, meetingAction, todayActions } from '../src/teamops/todayFocus.ts'
+import { hostedDrafts, explain, meetingAction, todayActions } from '../src/teamops/todayFocus.ts'
 
 const asOf = '2026-06-08T10:00:00.000Z'
 const now = Date.parse(asOf)
@@ -83,4 +83,13 @@ test('members see their own next action first even with a decision, review and i
     assert.deepEqual(choices.map(item => item.id), [claim.id, decision.id, review.id])
     assert.equal(choices[0].label, reason === 'MY_NEXT' ? '请认领' : '查看协调意见')
   }
+})
+
+test('local device and enterprise drafts share a host list without requiring calendar integration',()=>{
+  const a={meetingId:'local',title:'项目周会',status:'DRAFT',heldAt:at(0)}
+  const b={...a,meetingId:'server',heldAt:at(-30)}
+  assert.deepEqual(hostedDrafts({desktopDrafts:[a],imports:[b,a,{...a,status:'CONFIRMED'}]}),[a,b])
+  assert.deepEqual(hostedDrafts({desktopDrafts:[a],imports:[]}),[a])
+  assert.deepEqual(hostedDrafts({imports:[b]}),[b])
+  assert.deepEqual(hostedDrafts(),[])
 })

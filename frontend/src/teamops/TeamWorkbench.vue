@@ -7,11 +7,13 @@ import { clearWrites, get, write } from './api'
 import { landingTenant } from './teamShortcuts'
 import { roleLabels } from './labels'
 import type { Tenant } from './types'
+import { useDailyResults } from '../stores/dailyResults'
 import TeamSpace from './TeamSpace.vue'
 import './team.css'
 
 const props = defineProps<{ account: string; admin?: boolean }>()
 defineEmits<{ logout: [] }>()
+const draftResults=useDailyResults()
 const link = new URLSearchParams(location.hash.split('?')[1])
 const space = ref<InstanceType<typeof TeamSpace>>()
 const activeId = ref(link.get('tenant') || '')
@@ -127,7 +129,7 @@ onBeforeUnmount(() => {
   <div class="team-workbench">
     <header class="mast">
       <div class="identity">
-        <a href="#/" class="personal" title="返回个人工作台"><ArrowLeft :size="16"/>个人工作台</a>
+        <a href="#/" class="personal" title="返回个人工作台"><ArrowLeft :size="16"/>个人工作台<sup v-if="draftResults.count" aria-hidden="true" title="有起草结果待查看">●</sup></a>
         <div class="team-brand"><span><UsersRound :size="17"/></span>团队工作台</div>
       </div>
       <div class="tools">

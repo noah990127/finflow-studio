@@ -2,16 +2,21 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { get } from './api'
 import { message } from './formSupport'
-import { dateTime } from './labels'
-import { percentage, origins, timeDelta, totals, workflows, type Impact } from './impact'
+import { dateTime, statusLabels } from './labels'
+import ImpactPages from './ImpactPages.vue'
+import PromptLibrary from './PromptLibrary.vue'
+import { percentage, origins, timeDelta, totals, workflows, taskHref, type Impact, type Returned } from './impact'
 const props=defineProps<{ tenant:string; actor:string; scopeKey:string }>()
 const open=ref(false), issue=ref(''), busy=ref(false)
 const data=shallowRef<Impact>()
+const expanded=ref('')
+const standards=ref<InstanceType<typeof PromptLibrary>>()
 const overview=computed(()=>totals(data.value?.deliveries??[]))
 let generation=0
 async function fetchImpact() {
   const id=++generation
   data.value=undefined
+  expanded.value=''
   issue.value=''
   busy.value=true
   try {
@@ -53,11 +58,40 @@ onBeforeUnmount(()=>{ generation++ })
           <article v-for="row in data.deliveries" :key="row.source">
             <strong>{{ origins[row.source] }}</strong>
             <p>共 {{ row.submitted }} 次提交，AI 提交 {{ row.assisted }} 次，通过 {{ row.approved }} 次，退回 {{ row.returned }} 次。</p>
-            <p v-if="row.returned" class="hint">已评审的 AI 成果退回率 {{ percentage(row.returned,row.approved+row.returned) }}。建议核对验收条件，补充合格样例。</p>
+            <template v-if="row.returned">
+              <p class="hint">已评审的 AI 成果退回率 {{ percentage(row.returned,row.approved+row.returned) }}。</p>
+              <button type="button" class="team-link" :aria-expanded="expanded===row.source"
+                @click="expanded=expanded===row.source?'':row.source">{{ expanded===row.source?'收起退回任务':'查看退回任务' }}</button>
+              <template v-if="expanded===row.source">
+                <p class="ux-caption">打开任务核对退回原因和最新处理情况，再补充验收条件或示例。多次退回按任务合并。</p>
+                <!-- @vue-generic {Returned} -->
+                <ImpactPages v-slot="{ item }" :source="row.source" :tenant="tenant" :actor="actor" :scope-key="scopeKey">
+                  <p :key="item.id"><a class="team-link" :href="taskHref(tenant,item.id)" target="_blank" rel="noopener">{{ item.title }}</a>
+                    · {{ statusLabels[item.status] }} · 退回 {{ item.returns }} 次 · 最近 {{ dateTime(item.lastReturn) }}</p>
+                </ImpactPages>
+              </template>
+            </template>
           </article>
         </template>
         <p v-else>暂无团队提交记录。委派后提交的成果会在这里与验收结果一起统计。</p>
-        <h3 class="ux-section-title">人工用时与修改</h3>
+        <template v-if="data.flows?.items.length">
+          <h3 class="ux-section-title">项目标准流程 · 近 30 天</h3>
+          <p class="ux-caption">仅列当前发布版本，按带入草稿次数排序。反馈由任务负责人确认使用后填写，每版满 3 人才显示，单独统计。</p>
+          <PromptLibrary ref="standards" inline-only :tenant="tenant" :actor="actor" />
+          <ImpactPages v-slot="{ item }" :initial="data.flows" :tenant="tenant" :actor="actor" :scope-key="scopeKey">
+            <article :key="item.edition.id">
+              <strong>{{ item.edition.title }} · v{{ item.edition.version }}</strong>
+              <p>{{ item.project }} · 带入 {{ item.uses }} 次，派生 {{ item.forks }} 份</p>
+              <template v-if="item.comparison">
+                <p><strong :class="item.comparison.assisted>item.comparison.manual?'hint':'gain'">{{ timeDelta(item.comparison) }}</strong>
+                  · {{ item.comparison.samples }} 份反馈 · 人工修改 {{ percentage(item.comparison.modified,item.comparison.samples) }}，含重做 {{ item.comparison.rewritten }} 份。</p>
+                <p v-if="item.comparison.rewritten || item.comparison.assisted>item.comparison.manual" class="hint">建议复核步骤与输入要求，用合格样例对照后再发布新版。</p>
+              </template>
+              <button type="button" class="team-link" @click="standards?.showStandard(item.edition.id)">查看流程与版本</button>
+            </article>
+          </ImpactPages>
+        </template>
+        <h3 class="ux-section-title">通用场景 · 人工用时与修改</h3>
         <article v-for="row in data.comparisons" :key="row.workflow">
           <div class="intro"><strong>{{ workflows[row.workflow] }}</strong><strong :class="row.assisted>row.manual?'hint':'gain'">{{ timeDelta(row) }}</strong></div>
           <p>{{ row.samples }} 份反馈 · 人工修改 {{ row.modified }} 份（{{ percentage(row.modified,row.samples) }}），含重做 {{ row.rewritten }} 份。</p>

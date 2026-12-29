@@ -18,6 +18,7 @@ create table if not exists team_meeting (
   media_type varchar(128) not null, retention_until timestamp with time zone,
   foreign key (tenant_id,id) references team_intake_run(tenant_id,id), unique(tenant_id,id)
 );
+alter table team_meeting add column if not exists mail_skipped_version integer not null default -1;
 create index if not exists team_meeting_host on team_meeting(tenant_id,host,created_at);
 create index if not exists team_meeting_retention on team_meeting(retention_until);
 create table if not exists team_meeting_participant (

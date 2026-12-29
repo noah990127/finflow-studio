@@ -3,6 +3,7 @@ import type { WorkSource } from './agentCrewRun'
 
 export type PendingDaily = {project:string; session:string; body:string; requestId:string}
 type Draft = {
+  formats?: import('./dailyWork').DraftFormat[]
   scene:number; notes:string; review:boolean; usePrefs:boolean
   files:File[]; selected:WorkSource[]; pending?:PendingDaily
 }
@@ -21,7 +22,7 @@ export function dailyDrafts(owner: string) {
     },
     remember(actor:string, project:string, draft:Draft) {
       if (!allowed(actor,project) || !(draft.notes.trim() || draft.files.length || draft.selected.length)) return
-      saved.set(project, {...draft, files:[...draft.files], selected:draft.selected.map(s=>({...s})),
+      saved.set(project, {...draft, ...(draft.formats?{formats:draft.formats.slice()}:{}), files:[...draft.files], selected:draft.selected.map(s=>({...s})),
         pending:draft.pending?.project===project ? draft.pending : undefined})
     },
     has(actor:string, project:string) {
