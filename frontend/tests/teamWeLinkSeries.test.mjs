@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { automationCommand, meetingOptions, seriesDraft, seriesGrant, seriesResult } from '../src/teamops/welink.ts'
+import { automationCommand, meetingOptions, seriesDraft, seriesGrant, seriesResult, upcomingRecap } from '../src/teamops/welink.ts'
 
 const device = { id: 'workstation', state: 'ACTIVE', meetingSource: 'CLI', capabilities: ['LIST', 'IMPORT'] }
 const project = { id: 'audit', unitId: 'east' }
@@ -84,4 +84,25 @@ test('series receipts distinguish pending suggestions from confirmed assignments
   assert.match(seriesResult({ lastState: 'REVIEW', review: 'UNVERIFIED' }), /未核实/)
   assert.match(seriesResult({ lastState: 'REVIEW', review: 'HISTORY', pending: 3 }), /未补派任务，另有 3 条建议待核对/)
   assert.match(seriesResult({ lastState: 'REVIEW', review: 'CHECK' }), /核对纪要/)
+})
+
+test('only the nearest upcoming enabled, authorized series prepares a reminder in the visible list', () => {
+  const now = Date.parse('2026-01-02T03:00:00Z')
+  const binding = { ...series, automation: { ...enabled, lastState: 'ASSIGNED' } }
+  const row = (id, minutes, b = binding) => {
+    const item = { ...source, id, heldAt: new Date(now + minutes * 60000).toISOString() }
+    return { source: item, ...meetingOptions(item, device.id, [project], [b]) }
+  }
+  const later = row('later', 60)
+  const next = row('next', 10)
+  assert.equal(upcomingRecap([later, next, row('earlier', -1)], device, now), 'next')
+  assert.equal(upcomingRecap([later], device, now), 'later')
+  assert.equal(upcomingRecap([later], device, now - 1), undefined)
+  for (const excluded of [
+    { ...next, occurrence: otherProject }, { ...next, unavailable: true }, { ...next, canImport: false },
+    { ...next, source: { ...next.source, bindingId: 'elsewhere' } },
+    { ...next, source: { ...next.source, heldAt: 'unknown' } }, row('missing', 3, series),
+    row('paused', 3, { ...binding, automation: { ...binding.automation, enabled: false } }),
+  ]) assert.equal(upcomingRecap([excluded], device, now), undefined)
+  assert.equal(upcomingRecap([next], { ...device, state: 'REVOKED' }, now), undefined)
 })

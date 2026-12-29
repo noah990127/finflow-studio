@@ -6,7 +6,7 @@ import { dateTime } from './labels'
 import WeLinkSeriesAutomation from './WeLinkSeriesAutomation.vue'
 import type { Directory } from './types'
 import {
-  bindingCommand, canUse, importCommand, importProjects, meetingOptions, pending, sendCommand, usableList,
+  bindingCommand, canUse, importCommand, importProjects, meetingOptions, pending, sendCommand, upcomingRecap, usableList,
   type DesktopDevice, type DesktopJob, type MeetingBinding, type MeetingSource, type MessagePreview,
 } from './welink'
 
@@ -25,6 +25,7 @@ const list = computed(() => props.jobs.find(job => job.date === date.value && us
 const rows = computed(() => list.value?.meetings.map(source => ({
   source, ...meetingOptions(source, props.device.id, projects.value, props.bindings, props.projectId),
 })) ?? [])
+const nextRecap = computed(() => upcomingRecap(rows.value, props.device, props.now))
 const fetching = computed(() => props.jobs.some(job => job.deviceId === props.device.id && job.kind === 'LIST'
   && job.date === date.value && pending(job)))
 const choice = shallowRef<{ listJobId: string; source: MeetingSource }>()
@@ -191,7 +192,7 @@ async function confirmSend() {
                   @click="selectMeeting(row)">导入转写</button>
               </div>
               <WeLinkSeriesAutomation v-if="row.seriesBinding?.automation" :key="row.seriesBinding.id"
-                :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding" :before="row.source.heldAt"
+                :tenant="directory.tenant.id" :device="device" :binding="row.seriesBinding" :before="row.source.heldAt" :upcoming="row.source.id === nextRecap"
                 @refresh="emit('refresh')" @meeting="emit('meeting', $event)"/>
             </div>
           </div>

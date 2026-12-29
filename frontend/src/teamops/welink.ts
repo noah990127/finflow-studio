@@ -186,6 +186,26 @@ export function seriesGrant(device: DesktopDevice | undefined, binding: MeetingB
       && canUse(device, 'LIST') && canUse(device, 'IMPORT')) return binding.automation ?? undefined
 }
 
+// Prefetch a count for just the nearest upcoming occurrence in the visible list.
+// A one-off override may belong to a different project, even for the same series.
+export function upcomingRecap(rows: Array<ReturnType<typeof meetingOptions> & { source: MeetingSource }>,
+  device: DesktopDevice, now: number) {
+  let nearest = Infinity
+  let id: string | undefined
+  for (const row of rows) {
+    const binding = row.seriesBinding
+    if (!binding || row.occurrence || row.unavailable || !row.canImport || row.source.bindingId !== binding.id) continue
+    const grant = seriesGrant(device, binding)
+    if (!grant?.enabled || !grant.lastState) continue
+    const delta = Date.parse(row.source.heldAt) - now
+    if (delta >= 0 && delta <= 3600000 && delta < nearest) {
+      nearest = delta
+      id = row.source.id
+    }
+  }
+  return id
+}
+
 export function seriesDraft(grant: SeriesAutomation): SeriesSettings {
   return {
     recover: grant.enabled && grant.recover === true,

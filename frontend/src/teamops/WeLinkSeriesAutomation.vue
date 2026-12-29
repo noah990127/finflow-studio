@@ -10,7 +10,7 @@ import {
 } from './welink'
 
 const props = defineProps<{
-  tenant: string; binding: MeetingBinding; device?: DesktopDevice; disabled?: boolean; before?: string
+  tenant: string; binding: MeetingBinding; device?: DesktopDevice; disabled?: boolean; before?: string; upcoming?: boolean
 }>()
 const emit = defineEmits<{ refresh: []; meeting: [id: string] }>()
 const rule = computed(() => seriesGrant(props.device, props.binding))
@@ -44,15 +44,24 @@ const recap = ref<Recap>()
 const reviewing = ref(false)
 const recapError = ref('')
 const taskLink = (task: string) => '#/team?' + new URLSearchParams({ tenant: props.tenant, task })
+const preview = ref('')
 let recapRequest = 0
 function closeRecap() {
   recapRequest++
   recap.value = undefined
+  preview.value = ''
   reviewing.value = false
   recapError.value = ''
 }
-watch(() => [props.tenant, props.binding.id, props.before, rule.value?.version, rule.value?.meetingId].join('/'), closeRecap)
-async function readRecap() {
+watch(() => [props.tenant, props.binding.id, props.binding.deviceId, props.before, rule.value?.version,
+  rule.value?.meetingId].join('/'), closeRecap)
+watch(() => [props.tenant, props.binding.id, props.binding.deviceId, props.before, rule.value?.version,
+  rule.value?.meetingId, props.upcoming].join('/'), () => {
+  if (recap.value || reviewing.value) return
+  preview.value = ''
+  if (props.upcoming && props.before && rule.value?.enabled && rule.value.lastState) void readRecap(true)
+}, { immediate: true })
+async function readRecap(countOnly = false) {
   closeRecap()
   reviewing.value = true
   const request = recapRequest
@@ -60,9 +69,14 @@ async function readRecap() {
   try {
     const response = await get<Recap>(props.tenant, '/devices/' + encodeURIComponent(binding.deviceId)
       + '/bindings/' + encodeURIComponent(binding.id) + '/recap', { before: props.before || '' })
-    if (request === recapRequest) recap.value = response
+    if (request !== recapRequest) return
+    if (!countOnly) recap.value = response
+    else if (props.upcoming && response.meetingId) {
+      preview.value = '会前提醒 · 上场未结 ' + response.items.length + (response.more ? '+' : '')
+        + ' 项' + (response.pending ? '，另有 ' + response.pending + ' 条建议待核对' : '')
+    }
   } catch (error) {
-    if (request === recapRequest) recapError.value = message(error)
+    if (!countOnly && request === recapRequest) recapError.value = message(error)
   } finally {
     if (request === recapRequest) reviewing.value = false
   }
@@ -120,10 +134,11 @@ async function save(enabled: boolean) {
 
 <template>
   <div v-if="rule?.lastState" class="tf-field series-recap">
+    <p v-if="preview" class="tf-meta" role="status">{{ preview }}</p>
     <div class="tf-row">
       <button type="button" class="tf-link" :disabled="reviewing || disabled" :aria-expanded="!!recap"
         @click="recap ? closeRecap() : readRecap()">{{ recap ? '收起上场回顾' : '回顾上场行动项' }}</button>
-      <button v-if="recap" type="button" class="tf-link" :disabled="disabled" @click="readRecap">刷新进展</button>
+      <button v-if="recap" type="button" class="tf-link" :disabled="disabled" @click="readRecap()">刷新进展</button>
     </div>
     <p v-if="reviewing" role="status">正在核对上场任务…</p>
     <p v-else-if="recapError" role="alert" class="tf-error">{{ recapError }}</p>
