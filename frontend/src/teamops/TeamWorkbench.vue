@@ -138,8 +138,8 @@ onBeforeUnmount(() => {
     <header class="mast">
       <div class="identity">
         <a href="#/" class="personal" title="返回个人工作台"><ArrowLeft :size="16"/>个人工作台<sup v-if="draftResults.count" aria-hidden="true" title="有起草结果待查看">●</sup></a>
-        <div class="team-brand"><span><UsersRound :size="17"/></span>团队工作台</div>
       </div>
+      <div id="team-navigation"/>
       <div class="tools">
         <el-dropdown v-if="tenants.length" trigger="click" @command="selectOrganizationAction">
           <button class="tenant-picker" type="button" aria-label="切换组织" title="切换组织或查看成员">
@@ -204,12 +204,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .team-workbench { min-height: 100dvh; background: #f5f7fa; }
-.mast, .identity, .tools, .team-brand, .personal, .tenant-picker, .account { display: flex; align-items: center; }
-.mast { justify-content: space-between; gap: 12px; padding: 0 clamp(16px, 3vw, 40px); height: 60px; background: #fff; border-bottom: 1px solid #e2e8ef; }
-.identity { gap: 18px; }
-.team-brand { gap: 9px; font-size: 16px; color: #172941; font-weight: 680; white-space: nowrap; }
-.team-brand > span { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: #215fc8; color: #fff; }
-.personal, .tenant-picker, .account { gap: 7px; border: 0; background: none; color: #56677e; font-size: 13px; }
+.mast { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:0 clamp(10px,1.6vw,24px); padding:0 clamp(16px,3vw,40px); min-height:56px; background:#fff; border-bottom:1px solid #e2e8ef; }
+.identity, .tools, .personal, .tenant-picker, .account { display:flex; align-items:center; }
+.identity, .tools { min-height:50px }
+#team-navigation { min-width:0 }
+.personal, .tenant-picker, .account { gap: 7px; border: 0; background: none; color: #56677e; font-size: var(--font-body, 14px); min-height: 36px; }
 .personal { text-decoration: none; padding-right: 18px; border-right: 1px solid var(--line); white-space: nowrap; }
 .tools { gap: 5px; }
 .tenant-picker, .account { padding: 8px; border-radius: 7px; }
@@ -221,11 +220,19 @@ onBeforeUnmount(() => {
 .welcome p { line-height: 1.8; color: #607188; margin: 10px 0 24px; overflow-wrap: anywhere; }
 .team-input { margin-top: 7px; }
 footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+@media (max-width: 1120px) {
+  .account span { display:none; }
+}
+@media (max-width: 840px) {
+  .mast { grid-template-columns: 1fr auto; min-height:50px; }
+  #team-navigation { grid-area: 2 / 1 / 3 / -1; }
+  #team-navigation:not(:empty) { border-top:1px solid var(--line); }
+  .tools { grid-area: 1 / 2 }
+}
 @media (max-width: 750px) {
-  .team-brand, .account span { display: none; }
   .personal { padding: 0; border: 0; }
-  .mast { gap: 4px; height: 52px; padding: 0 10px 0 14px; }
+  .mast { gap: 0 4px; padding: 0 10px 0 14px; }
   .tools { gap: 0; }
-  .tenant-picker > span { max-width: calc(100vw - 245px); }
+  .tenant-picker > span { max-width: calc(100vw - 264px); }
 }
 </style>

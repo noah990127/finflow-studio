@@ -472,7 +472,7 @@ def verify(args, root, cert, origin, browser, password):
 
     lead.reload()
     lead.get_by_label("个人工作目标", exact=True).fill(draft)
-    button(lead.locator(".project-manager-panel"), "准备草稿").click()
+    button(lead.locator(".project-shell.is-landing"), "准备草稿").click()
     composer = lead.get_by_label("向 Agent 发送消息", exact=True)
     expect(composer).to_have_value(draft)
     start = lead.url

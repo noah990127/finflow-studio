@@ -42,11 +42,35 @@ def verify(browser, port, passwords, args):
     expect(day).to_contain_text("验收项目")
     expect(day).not_to_contain_text("仅在团队任务内")
     assert not quick["get"](staff,"projects")
+    expect(staff.locator(".project-manager-panel")).to_have_count(0)
+    goal = staff.get_by_label("个人工作目标",exact=True)
+    expect(goal).to_be_visible()
+    personal_text = "我未发送的个人目标，不能出现在团队"
+    goal.fill(personal_text)
+    button(staff,"团队工作台").click()
+    back = staff.locator('a.personal[href="#/"]')
+    expect(back).to_be_visible()
+    expect(staff.locator("body")).not_to_contain_text(personal_text)
+    team_input = staff.get_by_label("查询团队进展",exact=True)
+    expect(team_input).to_have_value("")
+    team_text = "核实样品到货时间，先不交办"
+    team_input.fill(team_text)
+    back.click()
+    expect(goal).to_have_value(personal_text)
+    button(staff,"团队工作台").click()
+    expect(team_input).to_have_value(team_text)
+    assert not staff.evaluate("""markers=>[localStorage,sessionStorage].some(s=>
+        Object.keys(s).some(k=>markers.some(marker=>s.getItem(k)?.includes(marker))))""",[personal_text,team_text])
+    team_input.fill("")
+    back.click()
+    expect(goal).to_have_value(personal_text)
+    goal.fill("")
     hide = button(day,"隐藏详情")
     hide.focus()
     expect(hide).to_be_focused()
     fit(staff,day,args.screenshots,"home-mobile")
     hide.click()
+    expect(button(day,"AI 帮我收尾")).to_have_count(0)
     expect(day).not_to_contain_text(title)
     staff.reload()
     expect(button(day,"显示详情")).to_be_visible()
@@ -108,6 +132,21 @@ def verify(browser, port, passwords, args):
 
     staff.set_viewport_size({"width":1360,"height":920})
     fit(staff,day,args.screenshots,"home-desktop")
+    for attempt in range(2):
+        with staff.expect_response(lambda r: "/inbox/focus" in r.url and "watch=false" in r.url):
+            button(day, "AI 帮我收尾").click()
+        daily = staff.locator(".daily")
+        expect(daily.get_by_label("本次工作内容",exact=True)).to_have_value("整理今日收尾。分开列出已完成且有依据的成果、阻塞与待拍板、明天优先做的三件事。逐条写明下一步、负责人和期限，缺失写待确认。不要把收到的待办当作已完成，不足三件不要凑数。")
+        preview = daily.locator(".capture pre")
+        expect(preview).to_have_count(1)
+        expect(preview).to_contain_text(title)
+        expect(preview).to_contain_text("75%")
+        expect(preview).not_to_contain_text("仅在团队任务内")
+        staff.keyboard.press("Escape")
+        expect(daily).not_to_be_visible()
+    assert not quick["get"](staff,"projects")
+    assert admin.call(path)["task"]["version"] == saved["version"]
+    print("PASS fresh closeout read, one private source on repeat, no project, sends or task changes",flush=True)
     button(day,"AI 帮我准备").click()
     draft_input = staff.get_by_label("个人草稿内容", exact=True)
     expect(draft_input).to_be_visible()
@@ -139,8 +178,28 @@ def verify(browser, port, passwords, args):
     assert quick["unsent"](staff,personal["id"]) == session
     assert "尚未核实" not in str(admin.call(path))
     assert admin.call(path)["task"]["version"] == saved["version"]
+    verify_lead(browser, port, passwords, args, tenant, title, errors)
     assert not errors, errors
     print("PASS private working draft, original task link, private resume after switching, no automatic submission", flush=True)
+
+
+def verify_lead(browser, port, passwords, args, tenant, title, errors):
+    lead = web["workbench"](browser,f"http://127.0.0.1:{port}",args.dist.resolve(),"organizer",passwords[0],1366,errors)
+    lead.set_default_timeout(50000)
+    lead.goto("/#/team?tenant=" + tenant)
+    lead.locator("section.workload button.person").filter(has_text="alice").click()
+    with lead.expect_request(lambda r:r.url.endswith("/brief")) as read:
+        button(lead.locator("section.workload"),"生成个人日报").click()
+    assert read.value.post_data_json["owner"] == "alice"
+    report = lead.locator(".brief .response")
+    expect(report).to_contain_text("日报草稿")
+    expect(report).to_contain_text(title)
+    for width in (1366,1121,960,360):
+        lead.set_viewport_size({"width":width,"height":840})
+        fit(lead,report,args.screenshots,"report-"+str(width))
+        assert lead.evaluate("""()=>[...document.querySelectorAll(".mast,.nav-bar,.brief,.workload,.listing")]
+            .every(e=>e.scrollWidth<=e.clientWidth+1)""")
+    print("PASS team workload, member-only report without model, responsive widths",flush=True)
 
 
 def main():

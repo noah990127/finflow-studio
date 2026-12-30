@@ -319,7 +319,7 @@ def check_assistant(page,tenant,device,errors):
         expect(other.locator(".response h2")).to_contain_text("明天有哪些会议")
         expect(other.locator(".answer-list")).to_contain_text("已核对",timeout=18000)
         other.goto("/#/")
-        panel=other.locator(".project-manager-panel")
+        panel=other.locator(".project-shell.is-landing")
         panel.get_by_label("个人工作目标",exact=True).fill("只读日程核对")
         button(panel,"准备草稿").click()
         composer=other.get_by_label("向 Agent 发送消息",exact=True)

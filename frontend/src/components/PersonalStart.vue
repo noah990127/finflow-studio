@@ -44,7 +44,7 @@ function materialAction(file: WorkspaceResource) {
   return tabular(file) ? '分析数据' : '提炼摘要'
 }
 const field = ref<HTMLTextAreaElement>()
-const icons = [FileText, ClipboardList, MessageSquare]
+const shortcuts = [{scene:0,icon:FileText},{scene:1,icon:MessageSquare},{scene:3,icon:ChartColumn}]
 const filesInput = ref<HTMLInputElement>()
 function filesSelected() {
   const files = Array.from(filesInput.value?.files ?? [])
@@ -89,8 +89,8 @@ function dropped(e:DragEvent | ClipboardEvent){
   const scene=current===0?0:current===2?1:classify(result.files?.map(f=>f.name)??[])
   quick(slash(goal.value)?.scene ?? scene,result.files,result.clip)
 }
-function prepare() {
-  if (working.value) return
+function prepare(event?:KeyboardEvent) {
+  if (working.value || props.busy || event?.isComposing || (props.first && !goal.value.trim())) return
   const command=slash(goal.value)
   if(command && !active.value) return quick(command.scene)
   if (route.value === 'project') {
@@ -130,35 +130,35 @@ function choose(text: string) {
 <template>
   <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent @drop.prevent.stop="dropped" @paste="dropped">
     <header>
-      <h2 v-if="first" class="ux-section-title">想完成什么？</h2>
+      <h2 v-if="first" class="ux-page-title">想完成什么？</h2>
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
-      <p v-if="route === 'goal' || active">用你所在团队的资料处理，提交前由你核对。无需创建个人项目。</p>
-      <p v-else-if="route === 'read'">直接查询本人有权查看的内容，不会创建个人项目或写入对话。</p>
-      <p v-else-if="first">{{ projectCreated ? '个人项目已创建。' : '准备草稿或上传文件会创建个人项目「' + firstProjectName + '」。' }}草稿可再编辑，点发送后助手才开始处理。</p>
+      <p v-if="route === 'goal' || active">使用授权的团队资料，提交前由你核对。</p>
+      <p v-else-if="route === 'read'">仅查你有权限的内容，不写入对话。</p>
+      <p v-else-if="first">{{projectCreated?'草稿保存在当前个人项目。':'起草或上传时创建「' + firstProjectName + '」。'}}发送前可修改。</p>
       <p v-else>{{ hasDraft ? '草稿已留在当前对话中，确认内容后再发送。' : '直接告诉助手你想要的结果，或选择一种写法。发送前可修改。' }}</p>
     </header>
-    <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="3"
-      :disabled="busy" :placeholder="active ? '继续补充要求' : '问今天有哪些会议、我的 WeTask 项目，或描述想完成的工作'"/>
+    <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="2"
+      @keydown.ctrl.enter.prevent="prepare($event)" @keydown.meta.enter.prevent="prepare($event)" aria-keyshortcuts="Control+Enter Meta+Enter"
+      :disabled="busy" :placeholder="active ? '继续补充要求' : '问今天的会议，描述要交付的结果，或拖入文件、粘贴截图…'"/>
     <div v-if="!hasDraft && !active" class="choices">
-      <button v-for="(item, i) in suggestions" :key="item.label" type="button"
-        :disabled="busy || (!!append && (goal.includes(item.text) || fillGoal(goal, item.text).length > limit))"
-        @click="choose(item.text)">
-        <component :is="icons[i]" :size="16" aria-hidden="true"/>{{ append ? '追加' : '' }}{{ item.label }}
+      <button v-for="item in shortcuts" :key="item.scene" type="button" :disabled="busy || working"
+        aria-haspopup="dialog" @click="quick(item.scene)">
+        <component :is="item.icon" :size="16" aria-hidden="true"/>{{scenes[item.scene].title}}
       </button>
-      <button v-for="item in scenes.slice(2)" :key="item.code" type="button" :disabled="busy || working" @click="quick(scenes.indexOf(item))">{{item.title}}</button>
+      <button type="button" :disabled="busy || working || (!!append && (goal.includes(suggestions[1].text) || fillGoal(goal,suggestions[1].text).length>limit))"
+        @click="choose(suggestions[1].text)"><ClipboardList :size="16" aria-hidden="true"/>{{append?'追加':''}}制定计划</button>
     </div>
-    <p v-if="!hasDraft && !active" class="ux-caption">拖入文档、截图、表格或录音，或点「整理资料」逐条收集消息。也可以用 /周报、/会议。</p>
     <div class="actions">
-      <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
-        @click="prepare">
-        {{ busy ? '正在准备…' : !active && slash(goal) ? '打开场景' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
-      </button>
       <input ref="filesInput" hidden type="file" multiple accept=".csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg" @change="filesSelected"/>
       <button v-if="!active" class="upload" type="button" :disabled="busy" title="选择文件并上传到当前个人项目" @click="filesInput?.click()">
         <Paperclip :size="16"/>{{ first ? '先添加资料' : '添加资料' }}
       </button>
       <PromptLibrary v-if="actor && !active" :actor="actor" :seed="goal || seed || ''" :limit="limit" :disabled="busy || working" @use="choose"/>
       <AgentReceipts v-if="actor" :actor="actor"/>
+      <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
+        @click="prepare()">
+        {{ busy ? '正在准备…' : !active && slash(goal) ? '打开场景' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
+      </button>
     </div>
     <PersonalAnswer v-if="question && actor" ref="panel" :goal="active" @locked="working = $event" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
       :question="question" @selected="scope = $event" @answered="answered" @close="closeRead" />
@@ -179,8 +179,16 @@ function choose(text: string) {
 </template>
 
 <style scoped>
-.personal-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 580px; margin: clamp(20px, 9vh, 96px) auto 24px; }
-.personal-start.first { margin: 4px auto; max-width: none; }
+.personal-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 800px; margin: 16px auto 24px; }
+.personal-start.first { margin: 0 auto; max-width: none; }
+.choices button { color:#325779; border-color:transparent; background:var(--el-fill-color-light,#f4f7fc); }
+.actions { align-items:center }
+.actions .go { margin-left:auto; }
+@media(max-width:520px){
+  .personal-start .choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .choices button { justify-content:center; padding-inline:4px; }
+  .actions .go { margin:0; flex:1 0 100%; justify-content:center; }
+}
 header { display: grid; gap: 8px; }
 p { margin: 0; color: #54687f; overflow-wrap: anywhere; }
 p[role=alert], .problem { color: #aa3838; }

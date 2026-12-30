@@ -33,8 +33,8 @@ def examine(page, team, width, tenant, screenshots):
     else:
         sidebar = page.locator(".project-shell")
         expect(sidebar).to_be_visible()
-        # A newly provisioned employee starts with an empty project chooser.
-        web["button"](page, "关闭我的项目").click()
+        expect(page.get_by_label("个人工作目标", exact=True)).to_be_visible()
+        expect(page.locator(".project-manager-panel")).to_have_count(0)
         account = sidebar.locator('button[title="账号与隐私"]:visible, button[aria-label="账号与隐私"]:visible')
         if width == 360 and not account.count():
             web["button"](page, "项目导航").click()

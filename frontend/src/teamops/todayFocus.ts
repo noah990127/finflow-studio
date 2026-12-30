@@ -139,3 +139,24 @@ export function todayActions(digest: Digest, calendar: ReturnType<typeof meeting
   }
   return candidates.slice(0, 3)
 }
+
+// Keep a member's work in the current view. For a single item the daily card
+// already opens the task directly, so only add a shortcut for a longer queue.
+export function memberQueue(counts?: Record<string,number>) {
+  if (!counts) return
+  if (counts.MY_RESPONSE > 1) return {
+    filter:'MY_RESPONSE', label:'待我确认 ' + counts.MY_RESPONSE,
+    detail:'查看收到协调意见、待我确认的阻塞任务',
+  }
+  if (counts.MY_NEXT > 1) return {
+    filter:'MY_NEXT', label:'我能推进 ' + counts.MY_NEXT,
+    detail:'查看我可以认领、继续执行或按反馈修改的任务',
+  }
+}
+
+// Only omit a duplicate action if the deep link is actually visible. In the
+// expanded briefing just the first card remains, so re-evaluate the target.
+export function needsDraftLink(drafts: Agenda['imports'], cards: TodayAction[]) {
+  return drafts.length > 1 || (drafts.length === 1 &&
+    !cards.some(item => item.target === 'meeting' && item.id === drafts[0].meetingId))
+}

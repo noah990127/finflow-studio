@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Activity, Task } from './types'
+import { recentCorrection } from './taskDetailFlow'
 import { appendPassages, handoffPassages } from './taskActionDraft'
 
 const props=defineProps<{
@@ -10,13 +11,17 @@ const emit=defineEmits<{insert:[text:string]}>()
 const passages=computed(()=>handoffPassages(props.action,props.task,props.history,props.actor))
 const ai=computed(()=>props.action==='AI_FOLLOW_UP')
 const picked=ref<string[]>([]), issue=ref(''), query=ref(''), message=ref('')
+// Offer just the latest verified-scope return. The user still reviews the quote
+// and explicitly starts the run. Never add a passage in the background.
+const correction=computed(()=>ai.value && !picked.value.length
+  ? recentCorrection(props.task.status,passages.value,props.text) : undefined)
 const panel=ref<HTMLDetailsElement>()
 const shown=computed(()=>passages.value.filter(p=>picked.value.includes(p.id) || ('v'+p.version+' '+p.label+' '+p.quote).includes(query.value.trim())))
 watch([()=>props.task.id,()=>props.task.version,()=>props.actor,()=>props.action,()=>props.disabled],()=>{
   picked.value=[]
   issue.value=query.value=message.value=''
 })
-watch(picked,()=>{issue.value=''})
+watch(picked,()=>{issue.value=''}, {flush:'sync'})
 function insert(){
   if(props.disabled || !picked.value.length) return
   try {
@@ -26,12 +31,19 @@ function insert(){
     picked.value=[]
     query.value=''
     if(panel.value) panel.value.open=false
-  } catch(error) { issue.value=error instanceof Error ? error.message:'本次添加未完成' }
+  } catch(error) {
+    issue.value=error instanceof Error ? error.message:'本次添加未完成'
+    if(panel.value) panel.value.open=true
+  }
 }
 </script>
 
 <template>
   <div v-if="passages.length" class="excerpts">
+    <div v-if="correction">
+      <p>最近退回 · v{{correction.version}}　{{correction.quote}}</p>
+      <button type="button" :disabled="disabled" @click="picked=[correction.id]; insert()">把这段意见带入 AI 草稿</button>
+    </div>
     <details ref="panel">
       <summary>{{ai?'引用交接记录让 AI 跟进':'引用任务记录'}} · {{passages.length}} 段可选</summary>
       <p class="ux-caption">{{ai?'只追加到协作任务。开始协作后，模型会收到任务基本信息和你保留的摘录。':'只追加到当前草稿。提交后，任务可见者都可以阅读。'}}不带入私人对话和附件。省略号表示截断，请先核对敏感信息。</p>
@@ -45,8 +57,8 @@ function insert(){
       </div>
       <button type="button" :disabled="disabled || !picked.length" @click="insert">加入草稿（{{picked.length}}）</button>
       <button v-if="picked.length" type="button" @click="picked=[]">清除选择</button>
-      <p v-if="issue" role="alert">{{issue}}</p>
     </details>
+    <p v-if="issue" role="alert">{{issue}}</p>
     <p v-if="message" role="status" class="ux-caption">{{message}}</p>
   </div>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { briefDrafts, briefDraftKey } from './teamops/briefDrafts'
 import { useDailyResults } from './stores/dailyResults'
 import ProjectWorkbench from './views/ProjectWorkbench.vue'
 import LoginView from './views/LoginView.vue'
@@ -27,6 +28,15 @@ const invitation = ref(window.location.hash.startsWith('#/join?'))
 const projects = useProjectsStore()
 const assistant = useAssistantStore()
 const user = ref<AuthUser | null>(null)
+// An unsent personal goal can survive an in-tab visit to a team. Never put
+// personal text in a team prop, a URL or persistent browser storage.
+const personalGoal = ref('')
+const teamInputs = briefDrafts()
+provide(briefDraftKey,teamInputs)
+watch(() => user.value?.username, actor => {
+  personalGoal.value = ''
+  teamInputs.reset(actor ?? '')
+}, {flush:'sync'})
 const resolvingSession = ref(true)
 provideDesktopUpdates()
 provide(desktopManagerKey, (requested = '') => {
@@ -101,7 +111,7 @@ onBeforeUnmount(() => {
   <main v-if="resolvingSession" class="session-loading">正在打开工作台</main>
   <LoginView v-else-if="!user || invitation" @login="login" />
   <TeamWorkbench ref="team" v-else-if="teamRoute" :key="teamRoute" :account="user.username" :admin="user.admin" @logout="logout" />
-  <ProjectWorkbench v-else :project="projects.current" :loading="projects.loading" :error="projects.error" :account="user.username" :admin="user.admin" @logout="logout" />
+  <ProjectWorkbench v-else v-model:personal-goal="personalGoal" :project="projects.current" :loading="projects.loading" :error="projects.error" :account="user.username" :admin="user.admin" @logout="logout" />
   <WeLinkAssistant v-if="desktop && user && !invitation" :key="user.username + ':' + desktop.requested" :actor="user.username"
     :requested="desktop.requested" @close="desktop = undefined" @meeting="openMeeting" />
   <DesktopWelcome ref="welcome" v-if="!resolvingSession && user && !invitation" :key="user.username" :actor="user.username" />

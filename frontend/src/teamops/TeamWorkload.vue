@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
-import { ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Search, UsersRound, X } from 'lucide-vue-next'
+import { ArrowRight, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Search, UsersRound } from 'lucide-vue-next'
 import { get } from './api'
 import { indexUnits } from './directory'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
@@ -9,8 +9,8 @@ import { assignmentFor, categories, followActions, keyOf, ordering, peopleFor, r
 import type { Directory, Task, TaskScope } from './types'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ actor:string; directory:Directory; revision:number }>()
-const emit = defineEmits<{ open:[id:string]; act:[intent:TaskIntent]; create:[scope:TaskScope]; weekly:[scope:TaskScope] }>()
+const props = defineProps<{ actor:string; directory:Directory; revision:number; onboarding: boolean; assessmentLabel:string }>()
+const emit = defineEmits<{ open:[id:string]; act:[intent:TaskIntent]; create:[scope:TaskScope]; weekly:[scope:TaskScope]; assess:[scope:TaskScope] }>()
 const root = ref<HTMLElement>()
 const queue = ref<HTMLElement>()
 const data = shallowRef<Workload>()
@@ -33,7 +33,11 @@ const issue = ref('')
 const taskIssue = ref('')
 const busy = ref(false)
 const loading = ref(false)
-const collapsed = ref(false)
+const fold = ref<boolean>()
+const collapsed = computed({
+  get: () => fold.value ?? props.onboarding,
+  set: (value:boolean) => { fold.value = value },
+})
 const hint = ref('')
 const pendingOwner = ref('')
 const scope = computed(() => ({ projectId:project.value, unitId:unit.value }))
@@ -57,6 +61,13 @@ const scopeValue = computed({
 const members = computed(() => data.value ? peopleFor(data.value, order.value, search.value, props.directory) : [])
 const indexed = computed(() => new Map(props.directory.members.map(m=>[m.username,m])))
 const selected = computed(() => members.value.find(p => keyOf(p) === personKey.value))
+// An AI member is attributed to the delegating user. Never silently open a
+// report for that user when the selected row represents just one of their agents.
+const assessedOwner = computed(() => {
+  const p = selected.value
+  if (!p || 'name' in p || !p.open || p.inactive || !indexed.value.has(p.username)) return
+  return { ...scope.value, owner:p.username }
+})
 const assign = computed(() => selected.value && assignmentFor(selected.value, props.directory, scope.value))
 const visible = computed(() => members.value.slice((page.value-1)*rowCount.value,page.value*rowCount.value))
 const scale = computed(() => members.value.reduce((max,p) => Math.max(max,p.open),1))
@@ -71,14 +82,15 @@ const caption = (p:Person) => {
 }
 const metrics = computed(() => {
   const s = summary.value
-  return s ? [
+  return s ? ([
     { key:'OPEN', count:s.open, label:'在手任务' },
     { key:'OVERDUE', count:s.overdue, label:'已逾期' },
+    { key:'BLOCKED', count:s.blocked, label:'已阻塞' },
     { key:'NEEDS_HELP', count:s.feedback, label:'等我协调' },
     { key:'SUBMITTED', count:s.submitted, label:'待验收' },
     { key:'UNASSIGNED', count:s.unassigned, label:'待分派' },
     { key:'AI', count:s.ai, label:'AI 参与' },
-  ] as const : []
+  ] as const).filter(m => m.count || m.key === 'OPEN' || m.key === 'NEEDS_HELP' || selectedFilter.value === m.key) : []
 })
 function clearSearch() {
   search.value = hint.value = pendingOwner.value = personKey.value = ''
@@ -229,15 +241,15 @@ function changeOrder() {
           :title="scopeValue ? '按所选管理范围生成周报，同步切换任务明细范围' : '按全部可见团队任务生成周报'"
           @click="emit('weekly',scope)">{{project ? '项目周报' : unit ? '部门周报' : '团队周报'}}</button>
         <button class="team-icon" :aria-label="collapsed ? '展开团队分工' : '收起团队分工'" :aria-expanded="!collapsed" @click="collapsed=!collapsed">
-          <ChevronDown v-if="collapsed" :size="17"/><X v-else :size="16"/>
+          <ChevronDown v-if="collapsed" :size="17"/><ChevronUp v-else :size="17"/>
         </button>
       </div>
     </header>
     <p v-if="issue" class="team-alert" role="alert">{{ issue }} <button class="team-link" @click="retry++">重新读取</button></p>
     <p v-else-if="!data" role="status">正在汇总可管理的团队工作…</p>
     <template v-else>
-      <div class="metrics" role="group" aria-label="按任务状态查看分工">
-        <button v-for="m in metrics" :key="m.key" type="button" :data-kind="m.key" :class="{warn:m.count && ['NEEDS_HELP','OVERDUE'].includes(m.key)}"
+      <div v-if="!collapsed || summary?.open" class="metrics" role="group" aria-label="按任务状态查看分工">
+        <button v-for="m in metrics" :key="m.key" type="button" :data-kind="m.key" :class="{warn:m.count && ['NEEDS_HELP','OVERDUE','BLOCKED'].includes(m.key)}"
           :aria-pressed="!selected && !collapsed && selectedFilter === m.key" @click="byMetric(m.key)">
           <span>{{m.label}}</span><strong>{{m.count}}</strong>
         </button>
@@ -296,6 +308,9 @@ function changeOrder() {
           </div>
           <div v-if="selected" class="tools">
             <span class="ux-caption">{{caption(selected)}} · {{selected.overdue}} 逾期 · {{selected.blocked}} 阻塞 · {{selected.due}} 临期</span>
+            <button type="button" v-if="assessedOwner && assessmentLabel" class="team-link assess"
+              :title="'按当前部门或项目与负责人筛选任务，并在助手中核对 ' + title(selected) + ' 的工作'"
+              @click="emit('assess', assessedOwner)">{{ assessmentLabel }}</button>
             <button type="button" v-if="assign" class="team-link" @click="emit('create',assign)">安排新任务<ArrowRight :size="14"/></button>
           </div>
           <p v-if="taskIssue" role="alert">{{taskIssue}} <button class="team-link" @click="retry++">重试</button></p>
@@ -350,8 +365,8 @@ function changeOrder() {
 .workload :is(h2,.inline,.tools) { flex-wrap:wrap }
 .tools { justify-content:space-between }
 .inline.actions { max-width:100% }
-.metrics { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:4px; border-radius:10px; background:var(--surface-subtle); padding:4px; }
-.metrics button { display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap; text-align:left; padding:9px 12px; background:transparent; border:1px solid transparent; border-radius:8px; color:var(--text-body); }
+.metrics { display:flex; flex-wrap:wrap; gap:4px; border-radius:10px; background:var(--surface-subtle); padding:4px; }
+.metrics button { display:flex; flex:1 1 auto; min-height:36px; align-items:baseline; gap:4px 10px; flex-wrap:wrap; text-align:left; padding:9px 12px; background:transparent; border:1px solid transparent; border-radius:8px; color:var(--text-body); }
 .metrics button[aria-pressed=true] { color:#164f9c; background:white; border-color:#b1ccf0; box-shadow:0 1px 2px #193b8110 }
 .metrics button:hover,.person:hover,.task-info:hover { background:var(--surface-hover); }
 .metrics strong { font-size:var(--font-title); font-weight:600; line-height:1.2; font-variant-numeric:tabular-nums; }
@@ -397,7 +412,7 @@ details p { padding-top:6px }
 @container (max-width:850px) {
   .board { grid-template-columns:minmax(0,1fr) }
   .queue { border:none; border-top:1px solid #dfe6ee; padding:14px 0 0 }
-  .metrics { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) }
   .metrics button { flex-direction:row }
   .inline.follow { max-width:142px }
 }

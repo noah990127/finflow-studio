@@ -9,7 +9,7 @@ import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory } from './types'
 import { pendingMethodLabel, type ReviewHead, type MethodEntry } from './playbooks'
-import { hostedDrafts, mailPriority, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
+import { hostedDrafts, mailPriority, memberQueue, needsDraftLink, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 import DeliveryRisks from './DeliveryRisks.vue'
 import type { TaskIntent } from './workload'
@@ -57,7 +57,7 @@ const retry = ref(0)
 const names = computed(() => namesOf(props.directory))
 const drafts = computed(() => hostedDrafts(agenda.value))
 const mail = computed(() => mailPriority(agenda.value?.mailChecks))
-const immediate = computed(() => canLead(props.directory) ? primaryQueue(props.counts) : undefined)
+const immediate = computed(() => canLead(props.directory) ? primaryQueue(props.counts) : memberQueue(props.counts))
 const canCapture = computed(() => !!props.counts?.ACCEPTED_THIS_WEEK && !!props.directory.projects.length)
 const pendingMethods = ref('')
 const methodsIssue = ref(false)
@@ -80,6 +80,8 @@ const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
   id => id === props.actor ? '我负责' : names.value.person(id), !canLead(props.directory)) : [])
+const cards = computed(() => expanded.value ? focus.value.slice(0, 1) : focus.value)
+const moreDrafts = computed(() => needsDraftLink(drafts.value, cards.value))
 function follow(item: TodayAction) {
   switch (item.target) {
     case 'decision': return emit('decision', item.id)
@@ -182,7 +184,7 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else-if="expanded && !pendingMethods && !methodsIssue && !immediate && !agendaIssue && !digest.signalCount && !digest.blockers?.total && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="!pendingMethods && !methodsIssue && !immediate && !agendaIssue && !digest.signalCount && !digest.blockers?.total && !digest.queue.total && !digest.decisionCount && !digest.objectives.behindCount && !digest.objectives.overdueCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
       <button v-if="immediate" class="team-link priority" :title="immediate.detail" @click="emit('drill',immediate.filter)">{{ immediate.label }}</button>
       <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
@@ -191,7 +193,7 @@ async function mark() {
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
     <div v-if="focus.length" class="priorities">
-      <button v-for="(item, index) in (expanded ? focus.slice(0, 1) : focus)" :key="item.target + ':' + item.id"
+      <button v-for="(item, index) in cards" :key="item.target + ':' + item.id"
         type="button" :class="{ lead: index === 0 }" :title="[item.label, item.title, item.detail].join(' · ')" @click="follow(item)">
         <span class="action"><b>{{ item.label }}</b><span>{{ item.title }}</span></span>
         <small v-if="item.detail" class="ux-caption">{{ item.detail }}</small>
@@ -201,7 +203,7 @@ async function mark() {
     <DeliveryRisks v-if="digest.blockers" @refresh="retry++" :tenant="tenant" :actor="actor" :person="names.person"
       :initial="digest.blockers" :as-of="digest.asOf" :analyze="analyze" :key="tenant+':'+actor"
       @open="emit('open',$event)" @act="emit('act',$event)"/>
-    <div class="facts" v-if="pendingMethods || methodsIssue || canCapture || agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
+    <div class="facts" v-if="pendingMethods || methodsIssue || canCapture || agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || moreDrafts || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
       <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="expanded && digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
@@ -210,7 +212,7 @@ async function mark() {
         {{ objectiveSummary(digest.objectives.activeCount, digest.objectives.metCount, digest.objectives.unreportedCount) }}
         <template v-if="digest.objectives.behindCount || digest.objectives.overdueCount"> · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</template>
       </span>
-      <button v-if="drafts.length" @click="emit('meeting',drafts[0].meetingId)">待确认纪要 {{ drafts.length }}</button>
+      <button v-if="moreDrafts" @click="emit('meeting',drafts[0].meetingId)">待确认纪要 {{ drafts.length }}</button>
       <button v-if="mail.length" :class="{ warn: ['UNCERTAIN','FAILED'].includes(mail[0].state) }" @click="emit('meeting',mail[0].meetingId)">{{ mailLabel[mail[0].state] }}<template v-if="mail.length>1"> · 共 {{mail.length}} 封待核对</template></button>
       <button v-if="methodsIssue" type="button" class="warn" @click="methodsRetry++">方法审核未同步，重试</button>
       <button v-else-if="pendingMethods" type="button" class="priority" @click="emit('methods','REVIEW')">{{pendingMethods}}</button>
@@ -340,7 +342,7 @@ h2 svg { color: #c47717; }
   .priorities { flex-direction: column; gap: 0; }
   .priorities button { flex: auto; }
   .priorities button:not(.lead) { padding: 6px 12px; background: transparent; }
-  .priorities button:not(.lead) small { display: none; }
+  .priorities button:not(.lead) small { -webkit-line-clamp:1; }
   .briefing { grid-template-columns: minmax(0, 1fr); }
   .facts { gap: 0 12px; }
 }

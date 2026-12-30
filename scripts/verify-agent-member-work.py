@@ -186,7 +186,7 @@ def start_and_check(page, lead, args, tag):
 
 def personal_work(page, lead, args):
     page.goto("/#/")
-    starter = page.locator(".project-manager-panel")
+    starter = page.locator(".project-shell.is-landing")
     starter.get_by_label("个人工作目标", exact=True).fill(GOAL)
     with page.expect_file_chooser() as picker:
         button(starter, "先添加资料").click()

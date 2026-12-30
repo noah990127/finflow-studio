@@ -13,7 +13,8 @@ import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
 import { filters, inboxFilters, inboxKey, inboxStep, nextInboxTask, personalDestination,
   type Filter, type InboxItem, type InboxPage, type TaskRef } from './personal'
-import { inboxBadge } from './weTaskInbox'
+import { closingSnapshot } from './dayClosing'
+import { inboxBadge, weTaskPageSize, type WeTaskInboxPage } from './weTaskInbox'
 import { usePersonalWeTask } from './usePersonalWeTask'
 import AgentReceipts from './AgentReceipts.vue'
 import WeTaskInbox from './WeTaskInbox.vue'
@@ -33,7 +34,7 @@ const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean }>()
 const emit = defineEmits<{
   count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
-  assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  closing:[text:string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -52,6 +53,9 @@ const hidden = ref(hiddenByPreference())
 const preview = computed(()=>!!props.home && !open.value && !hidden.value)
 const loadedPreview = ref(false)
 const choicePending = ref(false)
+const closing = ref(false)
+let scopeRevision = 0
+watch([preview, () => props.projectId, () => props.account], () => { scopeRevision++ }, {flush:'sync'})
 const dayIssue = ref('')
 const ticket = ref('')
 const detailIssue = ref(''), revision = ref(0)
@@ -99,7 +103,7 @@ const day = computed(()=>{
       '部分 WeTask 待办暂不可用，请在全部待办核对连接。' : ''
   return {
     rows:preview.value ? dayRows(page,remote,Date.now()) : [], hidden:hidden.value,
-    pending:choicePending.value,issue:dayIssue.value || problem,
+    closing:closing.value,pending:choicePending.value || closing.value,issue:dayIssue.value || problem,
     count:pending.value + (weTask.value?.allTotal ?? weTask.value?.total ?? 0)
   }
 })
@@ -107,8 +111,33 @@ function toggleDay() {
   hidden.value=!hidden.value
   try { localStorage.setItem(privacyKey,hidden.value?'yes':'no') } catch { /* In this tab only. */ }
 }
+// Never build a report from a stale drawer, search results or a previous scope.
+// Reading does not refresh the external system, mutate tasks or start a model.
+async function closeDay() {
+  if (!preview.value || day.value.pending || !day.value.rows.length) return
+  const revision=scopeRevision
+  const active=()=>!disposed && preview.value && scopeRevision===revision
+  dayIssue.value=''
+  closing.value=true
+  try {
+    const [remote, page]=await Promise.all([
+      post<WeTaskInboxPage>('', '/my-wetask-inbox', {page:1,size:weTaskPageSize,refresh:false})
+        .catch((error)=>{ if ([401,403].includes(error?.status)) throw error }),
+      get<InboxPage>('', '/inbox/focus', {watch:'false'})
+    ])
+    if (!active()) return
+    const text=closingSnapshot(page,remote || undefined,Date.now())
+    if (text) emit('closing',text)
+    else {
+      dayIssue.value='当前没有可核实的待办。可打开全部待办核对，或直接用自己的资料起草。'
+      void refresh(true)
+    }
+  } catch {
+    if (active()) dayIssue.value='未能核对最新待办，未带入旧内容。请打开全部待办核对后重试。'
+  } finally { closing.value=false }
+}
 async function choose(row:DayChoice) {
-  if (choicePending.value || !preview.value || !currentChoice(day.value.rows,row)) return
+  if (day.value.pending || !preview.value || !currentChoice(day.value.rows,row)) return
   dayIssue.value=''
   if (row.key.startsWith('wetask:')) {
     ticket.value=row.key
@@ -334,7 +363,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ day, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
+defineExpose({ day, closeDay, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>

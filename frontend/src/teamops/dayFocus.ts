@@ -67,7 +67,12 @@ export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | und
       action:review ? '审核成果' : running ? '查看进度' : '处理工单'})
   }
   const deadline=(x:DayRow)=>x.due && Number.isFinite(Date.parse(x.due)) ? Date.parse(x.due) : Infinity
-  return rows.sort((a,b)=>a.rank-b.rank || deadline(a)-deadline(b))
+  // Keep decisions, active alerts and reviews first. A deadline before local
+  // midnight beats a later claim, but never turns a reminder into a write.
+  const end=new Date(now)
+  end.setHours(24,0,0,0)
+  const priority=(r:DayRow)=>r.rank>=4 && r.rank<=5 && deadline(r)<end.getTime() ? 3.5 : r.rank
+  return rows.sort((a,b)=>priority(a)-priority(b) || deadline(a)-deadline(b))
 }
 
 export function currentChoice(rows:DayRow[], choice:DayChoice) {

@@ -121,8 +121,7 @@ def verify(pw):
         detail = member.get("/api/" + path + "tasks/" + task["id"]).json()
         assert detail["source"]["speaker"] == "林总" and detail["source"]["at"].startswith("00:00:15")
         assert reviewer.get("/api/" + path + "tasks").json()["total"] == 0
-        button(drawer, "更多操作").click()
-        page.get_by_role("menuitem", name="交接验收与协作").click()
+        button(drawer, "交接验收与协作").click()
         change = drawer.get_by_label("交接后的验收人", exact=True)
         change.click()
         change.fill(approver)

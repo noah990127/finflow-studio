@@ -42,6 +42,7 @@ const filtered = computed(() => !!(search.value || scope.value.unitId || scope.v
 const assistant = ref<InstanceType<typeof TeamBrief>>()
 const listFilter = ref<HTMLSelectElement>()
 const empty = computed(() => !!result.value && !result.value.counts.ALL && !filtered.value)
+const starting = computed(() => empty.value && dashboard && manager.value)
 const firstMember = computed(() => props.directory.tenant.role === 'ADMIN' &&
   props.directory.members.filter(m => m.enabled && m.accountEnabled !== false).length < 2)
 const filterPanel = ref(false)
@@ -91,22 +92,30 @@ async function openQueue(status: string) {
   // Replacing even an empty scope clears the Agent's active conversation.
   if (filtered.value || query.value) reset()
   show(status)
+  await revealList()
+}
+async function revealList() {
   await nextTick()
   listFilter.value?.focus({ preventScroll: true })
   listFilter.value?.scrollIntoView({ block:'center' })
 }
 function drill(change: TaskScope, status: string) {
   breakdown.value = false
-  scope.value = { ...scope.value, ...change }
+  const next = { ...scope.value, ...change }
+  if (!sameScope(next, scope.value)) scope.value = next
   show(status)
+  void revealList()
 }
 function fromBrief(status: string, change: TaskScope) {
   search.value = query.value = ''
   drill({ unitId: change.unitId, projectId: change.projectId, owner: change.owner }, status)
 }
+function sameScope(a: TaskScope, b: TaskScope) {
+  return (a.unitId || '') === (b.unitId || '') && (a.projectId || '') === (b.projectId || '') && (a.owner || '') === (b.owner || '')
+}
 function reset() {
   search.value = query.value = ''
-  scope.value = {}
+  if (!sameScope(scope.value, {})) scope.value = {}
   filterPanel.value = false
   show('ALL')
 }
@@ -115,9 +124,21 @@ function create(seed = '', inferred: TaskScope = {}) {
   const projectId = scope.value.projectId === '~' ? '' : scope.value.projectId || inferred.projectId
   emit('create', {unitId, projectId, seed})
 }
+function selectScope(selected: TaskScope) {
+  search.value = query.value = ''
+  if (!sameScope(selected, scope.value)) scope.value = { ...selected }
+  show('OPEN')
+}
+async function assess(selected: TaskScope) {
+  if (!manager.value || !dashboard || !selected.owner || !assistant.value?.canAssess) return
+  selectScope(selected)
+  await nextTick()
+  if (sameScope(selected, scope.value)) assistant.value?.assess()
+}
 async function weekly(selected?: TaskScope) {
+  if (assistant.value && !assistant.value.canReport) return assistant.value.focusDraft()
   if (selected) {
-    fromBrief('OPEN',selected)
+    selectScope(selected)
     await nextTick()
   }
   return assistant.value?.weekly()
@@ -127,13 +148,16 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
 
 <template>
   <div class="explorer ux-surface">
-    <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL || filtered" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
+    <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL" :searching="!!(search.trim() || query)" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')" @changed="emit('changed')"/>
-    <slot name="today" :counts="dailyCounts" :openQueue="openQueue"
+    <div v-if="starting" class="team-box listing">
+      <TeamStart :directory="directory" :admin="!!admin" @shortcut="emit('shortcut', $event)"/>
+    </div>
+    <slot name="today" :onboarding="starting" :assess="assess" :assessment-label="assistant?.canAssess ? assistant.assessmentLabel : ''" :counts="dailyCounts" :openQueue="openQueue"
           :analyze="!filtered && assistant?.canAnalyze ? assistant.analyzeDependencies : undefined"/>
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
-    <template v-if="result">
+    <template v-if="result && !starting">
       <div class="team-box listing" :aria-busy="busy">
         <div v-if="dashboard && !empty" class="overall" aria-live="polite" aria-atomic="true">
           <b>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</b>
@@ -174,10 +198,12 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
               @click="filterPanel = !filterPanel">
               <SlidersHorizontal :size="15"/><span>{{ filterPanel ? '收起筛选' : '搜索与筛选' }}</span>
             </button>
-            <button v-for="(value,key) in layouts" :key="key" type="button" class="team-icon" :title="value.name"
-              :aria-label="value.name" :aria-pressed="layout === key" @click="layout = key">
-              <component :is="value.icon" :size="16"/>
-            </button>
+            <div class="view-switch" role="group" aria-label="任务视图">
+              <button v-for="(value,key) in layouts" :key="key" type="button" class="team-icon" :title="value.name"
+                :aria-label="value.name" :aria-pressed="layout === key" @click="layout = key">
+                <component :is="value.icon" :size="16"/>
+              </button>
+            </div>
           </div>
         </header>
         <div v-if="filterPanel || filtered" class="filters">
@@ -209,13 +235,11 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
           <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @act="emit('act',$event)" @open="emit('open', $event)"/>
           <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
         </template>
-        <TeamStart v-else-if="empty && dashboard && manager" :directory="directory" :admin="!!admin" @shortcut="emit('shortcut', $event)"/>
         <div v-else-if="empty" class="team-empty">
           <ClipboardCheck :size="30"/>
           <h3>{{ mine ? '暂无与你相关的任务' : '还没有任务' }}</h3>
           <template v-if="manager && !mine">
             <p v-if="firstMember">先添加一位成员，再交办第一项工作。可在「组织与成员」中邀请同事。</p>
-            <p v-else-if="dashboard">在上方输入谁在何时交付什么，核对后派发。也可以从会议中提取任务。</p>
             <p v-else>点击「新建任务」输入一句安排，或从会议中提取任务。</p>
             <div class="empty-actions">
               <button v-if="directory.tenant.role === 'ADMIN'" :class="firstMember ? 'team-btn primary' : 'team-link'" @click="emit('org')">添加成员</button>
@@ -260,9 +284,10 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
 .listing { overflow: hidden; }
 header, .list-title, .layouts, .empty-actions { display: flex; align-items: center; }
 header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14px 18px; }
-.list-title select { font-weight: 630; color: #20354e; border: 0; font-size: 16px; background: transparent; padding-right: 4px; cursor: pointer; max-width: 180px; }
+.list-title select { font-weight: 630; color: #20354e; border: 0; font-size: 16px; min-height:36px; background: transparent; padding-right: 4px; cursor: pointer; max-width: 180px; }
 .list-title option { font-size: 14px; }
 .layouts { gap: 2px; }
+.view-switch { display:flex; padding:2px; background:var(--surface-subtle); border-radius:10px; }
 .layouts button[aria-pressed=true] { background: #eaf2ff; color: #215fc8; }
 .attention { margin: -8px 18px 8px; color: #52647b; font-size: 14px; line-height: 1.9; }
 .attention strong, .attention .first-action { font-weight: 620; margin-right: 9px; }

@@ -402,7 +402,10 @@ async function prepareWork() {
 watch(() => props.project?.id, () => { showInternalFiles.value = false })
 watch(showInternalFiles, () => { selectedResources.value = [] })
 const projectManagerOpen = ref(false), projectFormOpen = ref(false), editingProjectId = ref(''), projectName = ref(''), projectDescription = ref(''), savingProject = ref(false)
-const firstGoal = ref(''), firstProject = ref('')
+const firstGoal = defineModel<string>('personalGoal',{default:''})
+const landing=computed(()=>!props.project && !sharedActive.value && !sharedRouteLoading.value)
+const tabBar=computed(()=>!sharedActive.value && !landing.value &&
+  (tabs.value.length>1 || calendarAvailable.value || inboxVisible.value || !!related.value))
 const fromTeam = ref(takePersonalDraft(props.account))
 const draftReview = ref(!!fromTeam.value)
 async function openPersonalDraft() {
@@ -441,7 +444,6 @@ async function preparePersonal({ goal, resource, files }: PersonalStartRequest, 
   const first = !props.project
   try {
     const project = props.project ?? await projectStore.create(firstProjectName)
-    if (first) firstProject.value = project.id
     await nextTick()
     const left = () => disposed || sharedActive.value || sharedRouteLoading.value || props.project?.id !== project.id
     if (left()) return
@@ -481,7 +483,7 @@ async function preparePersonal({ goal, resource, files }: PersonalStartRequest, 
       assistant.openWithSuggestion(text, resource
         ? { type: resource.resourceType, resourceId: resource.id, range: [resource.name] } : undefined)
     }
-    firstProject.value = firstGoal.value = ''
+    if (!independent && !resource) firstGoal.value = ''
     projectManagerOpen.value = navigationOpen.value = focusMode.value = false
     if (files) {
       assistant.open = false
@@ -1072,7 +1074,10 @@ watch(activeTab, tab => {
 watch(() => props.project?.id, (id, previousId) => {
   if (id !== previousId) {
     if (id) rememberProject(props.account, id)
-    if (!openingDraft.value) firstProject.value = firstGoal.value = personalIssue.value = ''
+    if (!openingDraft.value) {
+      personalIssue.value = ''
+      if (previousId !== undefined || !id) firstGoal.value = ''
+    }
     workspaceLoadSequence += 1
     workspace.value = null
     works.value = []; selectedWorkId.value = ''
@@ -1096,16 +1101,13 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
     }
     selectedWorkId.value = sessionId
   }, { immediate: true })
-watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) => {
-  if (!loading && !projectId && !window.location.hash.startsWith('#/work-share')) projectManagerOpen.value = true
-}, { immediate: true })
 </script>
 
 <template>
   <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
-    :home="activeTabId==='home' && (!projectManagerOpen || !project || firstProject===project.id)"
-    :outputs="personalOutputs" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
+    :home="activeTabId==='home' && !projectManagerOpen"
+    :outputs="personalOutputs" @closing="daily?.captureToday($event)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
     width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
     :close-on-press-escape="!openingDraft" @close="draftReview = false; fromTeam = ''">
@@ -1147,8 +1149,8 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     </template>
   </el-dialog>
   <AccountSettings v-if="accountSettingsOpen" :username="account" :admin="admin" @close="accountSettingsOpen = false"/>
-  <div class="project-shell" :class="{ 'assistant-open': assistant.open, 'sidebar-resizing': resizingSidebar, 'focus-mode': focusMode, 'navigation-open': navigationOpen, 'shared-selection': sharedActive }" :style="{ '--resource-sidebar-width': `${sidebarWidth}px` }">
-    <aside class="resource-sidebar">
+  <div class="project-shell" :class="{ 'is-landing': landing, 'assistant-open': !landing && assistant.open, 'sidebar-resizing': resizingSidebar, 'focus-mode': focusMode, 'navigation-open': navigationOpen, 'shared-selection': sharedActive }" :style="{ '--resource-sidebar-width': `${sidebarWidth}px` }">
+    <aside v-if="!landing" class="resource-sidebar">
       <div class="workbench-brand"><span>N</span><div><strong>Nexus studio</strong><button class="text-button" title="账号与隐私" @click="accountSettingsOpen = true">{{ account }}</button></div><button class="workbench-logout" type="button" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button></div>
       <button class="project-switcher" type="button" @click="openProjectManager"><div><small>当前项目</small><strong>{{ currentProjectName ?? (loading ? '正在打开' : '选择项目') }}</strong><span v-if="sharedActive" class="shared-origin" :title="currentSharedLabel"><UsersRound :size="12"/><span>{{ currentSharedLabel }}</span></span></div><ChevronDown :size="15"/></button>
       <section class="work-navigator workflow-picker" aria-label="我的工作">
@@ -1156,14 +1158,14 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <strong>我的工作</strong>
           <button v-if="!sharedActive" type="button" title="新建工作流" aria-label="新建工作流" :disabled="assistant.canInterrupt || startingAgentWork" @click="startAgentWork"><Plus :size="16"/></button>
         </div>
-        <div class="picker-row">
+        <div v-if="workflowOptions.length" class="picker-row">
           <WorkflowIcon class="picker-icon" :size="17" aria-hidden="true"/>
           <div class="picker-copy">
             <span aria-hidden="true">{{ currentWorkflow?.title ?? pickerPlaceholder }}</span>
             <small v-if="currentWorkflow?.status" id="workflow-picker-status">{{ currentWorkflow.status }}</small>
           </div>
-          <ChevronDown v-if="workflowOptions.length" :size="15" aria-hidden="true"/>
-          <select aria-label="选择工作流" :aria-describedby="currentWorkflow?.status ? 'workflow-picker-status' : undefined" :title="currentWorkflow?.title" :value="workflowKey" :disabled="!workflowOptions.length" @change="chooseWorkflow">
+          <ChevronDown :size="15" aria-hidden="true"/>
+          <select aria-label="选择工作流" :aria-describedby="currentWorkflow?.status ? 'workflow-picker-status' : undefined" :title="currentWorkflow?.title" :value="workflowKey" @change="chooseWorkflow">
             <option v-if="!currentWorkflow" value="" disabled>{{ pickerPlaceholder }}</option>
             <option v-for="option in workflowOptions" :key="option.key" :value="option.key">{{ option.title }}</option>
           </select>
@@ -1185,34 +1187,47 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
       <Teleport to="body"><div v-if="bulkMode" class="library-file-manager-mask" @click.self="!deletingResources&&(bulkMode=false)"><section class="library-file-manager" role="dialog" aria-modal="true" aria-label="管理原始文件"><header><strong>管理原始文件</strong><button type="button" :disabled="deletingResources" @click="bulkMode=false"><X :size="18"/></button></header><p>这里包含全部文件。删除会影响引用它们的工序，请谨慎选择。</p><div><label v-for="r in workspace?.resources??[]" :key="r.id"><input v-model="selectedResources" type="checkbox" :value="r.id" :disabled="deletingResources"/><span>{{r.name}}<small>{{resourceLocator(r)}}</small></span></label></div><footer><span>已选 {{selectedResources.length}} 项</span><button :disabled="!selectedResources.length||deletingResources" @click="deleteSelectedResources">{{deletingResources?'删除中…':'删除所选文件'}}</button></footer></section></div></Teleport>
       <input ref="uploadInput" hidden multiple type="file" :accept="uploadAccept" @change="upload">
     </aside>
-    <div class="resource-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整左侧来源区宽度" :aria-valuenow="sidebarWidth" aria-valuemin="220" aria-valuemax="440" tabindex="0" title="拖动调整宽度，双击恢复默认" @pointerdown="startSidebarResize" @dblclick="resetSidebarWidth" @keydown.left.prevent="resizeSidebar(sidebarWidth - 20)" @keydown.right.prevent="resizeSidebar(sidebarWidth + 20)" @keydown.home.prevent="resizeSidebar(220)" @keydown.end.prevent="resizeSidebar(440)"><span></span></div>
+    <div v-if="!landing" class="resource-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="调整左侧来源区宽度" :aria-valuenow="sidebarWidth" aria-valuemin="220" aria-valuemax="440" tabindex="0" title="拖动调整宽度，双击恢复默认" @pointerdown="startSidebarResize" @dblclick="resetSidebarWidth" @keydown.left.prevent="resizeSidebar(sidebarWidth - 20)" @keydown.right.prevent="resizeSidebar(sidebarWidth + 20)" @keydown.home.prevent="resizeSidebar(220)" @keydown.end.prevent="resizeSidebar(440)"><span></span></div>
 
-    <main class="project-main" :class="{ 'has-notice': !!notice, 'shared-work-mode': sharedActive }">
+    <main class="project-main" :class="{ 'single-tab': !tabBar && !sharedActive, 'has-notice': !!notice, 'shared-work-mode': sharedActive }">
       <header class="project-topbar" :class="{ 'source-preview-topbar': sharedActive && sharedSource }">
-        <button class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
+        <button v-if="!landing" class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
-        <div><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
+        <template v-if="landing">
+          <div class="welcome-brand"><span aria-hidden="true">N</span><strong>个人工作台</strong></div>
+          <button class="home-entry" type="button" aria-haspopup="dialog" @click="openProjectManager"><FolderOpen :size="16"/>我的项目</button>
+          <button v-if="calendarAvailable" class="home-entry" type="button" aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/>我的会议</button>
+          <button v-if="inboxVisible" class="home-entry inbox-entry" type="button" :aria-label="inboxLabel"
+            aria-haspopup="dialog" :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
+            <ListChecks :size="16"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
+          </button>
+        </template>
+        <div v-else><strong :title="sharedSource?.name">{{ sharedActive && sharedSource ? sharedSource.name : sharedActive || activeTab?.kind === 'home' ? '我的工作' : activeTab?.title }}</strong><small v-if="loadingWorkspace && !sharedActive">正在同步项目内容</small><small v-else>{{ currentProjectName }}</small></div>
         <DailyDesk v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="daily" :actor="account" :project="project" :current="activeTab?.resource"
-          :materials="starterMaterials" :loaded-project="workspace?.project.id" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
+          :materials="starterMaterials" :loading-project="loadingWorkspace" :loaded-project="workspace?.project.id" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
         <button v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
           aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
           <DesktopUpdateBadge :actor="account"/><span>桌面助手</span>
         </button>
         <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
-        <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
+        <template v-if="landing">
+          <button class="home-entry identity" type="button" aria-label="账号与隐私" title="账号与隐私" @click="accountSettingsOpen=true"><UserRound :size="16"/><span>{{ account }}</span></button>
+          <button class="icon-button home-exit" type="button" aria-label="退出登录" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button>
+        </template>
+        <button v-else class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
-      <nav v-if="!sharedActive" class="work-tabs">
-        <button type="button" v-if="calendarAvailable && !projectManagerOpen" class="agenda-entry"
+      <nav v-if="tabBar" class="work-tabs" aria-label="我的工作与待办">
+        <button type="button" v-if="calendarAvailable" class="agenda-entry"
           aria-label="我的会议" title="查看我的会议" aria-haspopup="dialog" @click="inbox?.agenda()">
           <CalendarDays :size="15"/>我的会议
         </button>
-        <button v-if="inboxVisible && !projectManagerOpen" class="inbox-entry" :aria-label="inboxLabel"
+        <button v-if="inboxVisible" class="inbox-entry" :aria-label="inboxLabel"
           :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
           <ListChecks :size="15"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
           <span v-if="inboxHint" class="inbox-hint">{{ inboxHint }}</span>
         </button>
         <button v-if="related" class="inbox-entry" @click="returnToTask">回到团队任务</button>
-        <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
+        <button v-for="tab in tabs.length>1 ? tabs : []" :key="tab.id" type="button" :class="{ active: tab.id === activeTabId }" @click="activeTabId = tab.id"><span>{{ tab.title }}</span><X v-if="tab.kind !== 'home'" :size="13" @click.stop="closeTab(tab)"/></button></nav>
       <p v-if="notice" class="project-notice">{{ notice }}<button type="button" @click="notice = ''"><X :size="14"/></button></p>
       <section class="project-stage">
         <template v-if="sharedState">
@@ -1220,17 +1235,22 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <AgentWorkOverview v-else :key="sharedState.id" :project="sharedState.project" :resources="sharedState.resources" :shared="sharedState" :work-id="sharedState.work.sessionId" @open-resource="showSharedSource" @resources-changed="refreshSharedState" />
         </template>
         <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
-        <div v-else-if="error" class="resource-state error">{{ error }}</div>
-        <div v-else-if="!project" class="resource-state">
-          <button class="primary-button" type="button" @click="openProjectManager">打开我的项目</button>
+        <div v-else-if="error" class="resource-state error" role="alert">{{ error }}
+          <button class="text-button" type="button" @click="projectStore.initialize(account)">重新加载</button>
+        </div>
+        <div v-else-if="!project" class="day-home">
+          <PersonalDay v-if="inbox" :day="inbox.day" @closing="inbox?.closeDay()"
+            @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
+          <PersonalStart v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)"
+            :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
           <template #today="{compact}">
-            <PersonalDay v-if="inbox && !projectManagerOpen" :compact="compact" :day="inbox.day"
+            <PersonalDay v-if="inbox && !projectManagerOpen" :compact="compact" :day="inbox.day" @closing="inbox?.closeDay()"
               @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           </template>
           <template #start>
-            <PersonalStart v-if="!projectManagerOpen" :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
+            <PersonalStart v-model="firstGoal" :first="(!assistant.open || !!firstGoal) && !hasPersonalDraft" project-created :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
               :has-draft="hasPersonalDraft" :materials="starterMaterials" @start="preparePersonal" @refresh="loadWorkspace()"/>
           </template>
         </AgentWorkOverview>
@@ -1294,34 +1314,18 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
       <footer v-if="addPanelMode !== 'choose'"><button class="secondary-button" type="button" :disabled="savingContent" @click="addPanelMode = 'choose'">返回</button><template v-if="addPanelMode === 'paste'"><button v-if="!pastePreview" class="primary-button" type="button" :disabled="savingContent" @click="previewPastedContent">{{ savingContent ? '正在识别' : '预览并检查' }}</button><button v-else class="primary-button" type="button" :disabled="savingContent" @click="savePastedContent">{{ savingContent ? '正在加入' : '确认无误，加入项目' }}</button></template><button v-else class="primary-button" type="button" :disabled="savingContent" @click="addPanelMode === 'url' ? saveUrl() : saveConnection()">{{ savingContent ? (addPanelMode === 'connection' ? '正在验证连接' : '正在保存') : '保存' }}</button></footer>
     </section></div>
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="!openingDraft && (projectManagerOpen = false)">
-      <section class="project-manager-panel">
+      <section class="project-manager-panel" role="dialog" aria-modal="true" aria-label="我的项目">
         <header>
-          <div><LayoutGrid :size="20"/><div><strong>{{project || sharedActive ? '我的项目' : '今天的工作'}}</strong><small>{{project || sharedActive ? '个人项目与共享给我的项目' : '直接处理待办，或从下方开始一项工作'}}</small></div></div>
-          <button v-if="!sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
-            aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
-            <DesktopUpdateBadge :actor="account"/>桌面助手
-          </button>
+          <div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div>
           <button class="icon-button" type="button" title="关闭" aria-label="关闭我的项目" :disabled="openingDraft" @click="projectManagerOpen = false"><X :size="18"/></button>
         </header>
         <div class="project-manager-toolbar">
           <span v-if="projectStore.projects.length + receivedProjects.length">{{ projectStore.projects.length + receivedProjects.length }} 个项目</span>
-          <button type="button" v-if="calendarAvailable" class="team-entry agenda-entry" aria-label="我的会议"
-            title="查看我的会议" aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/>我的会议</button>
-          <button v-if="inboxVisible && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel"
-            :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
-            <ListChecks :size="16"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
-            <span v-if="inboxHint" class="inbox-hint">{{ inboxHint }}</span>
-          </button>
-          <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
           <button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button>
         </div>
         <div class="project-groups">
-         <PersonalDay v-if="inbox && (!project || firstProject===project.id)" :day="inbox.day"
-              @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="error" role="alert">{{ error }} <button type="button" class="text-button" @click="projectStore.initialize(account)">重试</button></p>
-         <PersonalStart v-else-if="!sharedActive && !sharedRouteLoading && (!projectStore.projects.length || firstProject === project?.id)"
-            v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)" :project-created="!!firstProject" :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
          <p v-else-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
          <div v-else class="project-list">
           <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ item.id === project?.id && !sharedActive ? '当前项目' : '打开项目' }}</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>
@@ -1409,9 +1413,6 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .project-manager-panel { min-width: 0; max-width: 100%; max-height: min(720px, 94dvh); }
 .resume-work{padding:12px;border-radius:8px;background:#f2f7ff;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .resume-work p{flex:1 1 180px;margin:0}
-.project-manager-panel:has(.personal-start) > header small { font-size: var(--font-caption); }
-.project-manager-panel:has(.personal-start) .project-groups h3 { display: none; }
-.project-manager-panel:has(.personal-start) .project-groups section + section h3 { display: flex; }
 .project-form-backdrop{z-index:1110}
 
 .project-groups{min-height:0;overflow:auto;padding:16px 18px 20px}.project-groups>section+section{margin-top:22px}.project-groups h3{display:flex;align-items:center;gap:7px;margin:0 0 10px;color:#5d7086;font-size:12px;font-weight:500}.project-groups h3>span{color:#8b9bad;font-size:11px}.project-groups .project-list{padding:0;overflow:visible}.project-group-empty{margin:0;padding:8px 0;color:#8b9bad;font-size:12px}.project-list .shared-project-card{grid-template-columns:minmax(0,1fr)}.project-card-icon.shared{background:#edf5f2;color:#408474}.shared-origin{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%;font-size:11px;color:#548477}.shared-origin>svg,.shared-work-label>svg{flex-shrink:0}.shared-origin>span,.shared-work-label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-switcher .shared-origin{margin-top:6px}.shared-work-label{display:flex;align-items:center;gap:4px;max-width:42%;min-width:0;color:#548477}.project-groups .project-card-main strong{white-space:normal;overflow-wrap:anywhere;line-height:1.5}@media(max-width:600px){.project-groups .project-list{grid-template-columns:minmax(0,1fr)}}
@@ -1441,7 +1442,6 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .inbox-entry .inbox-hint { font-size: var(--font-caption); font-weight: 500; color: #385688; }
 @media (max-width: 640px) {
   .work-tabs .inbox-hint { display: none; }
-  .project-manager-toolbar :is(.inbox-entry, .agenda-entry) { max-width: 100%; margin-right: 0; flex-wrap: wrap; }
 }
 .personal-draft { display: grid; gap: 12px; line-height: 1.6; }
 .personal-draft p { margin: 0; }
@@ -1467,11 +1467,9 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .desktop-entry:hover { background: #eef5ff; }
 .desktop-entry:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 .desktop-entry + .team-entry { margin-left: 0; }
-.project-manager-panel > header .desktop-entry { margin-inline: auto 6px; }
 .project-topbar { container-type: inline-size; column-gap: 4px; }
 .project-topbar > div { margin-right: 6px; }
 @media (max-width: 450px) {
-  .project-manager-panel > header:has(.desktop-entry) small { display: none; }
   .project-manager-panel > header, .project-manager-toolbar { padding-inline: 12px; }
   .project-topbar { padding-inline: 8px; }
 }
@@ -1486,4 +1484,47 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .project-topbar > div { min-width: 0; }
 .project-topbar > div :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-manager-toolbar { gap: 6px; flex-wrap: wrap; }
+.project-shell.is-landing { display:block; min-width:0; width:100%; height:100dvh; overflow:hidden; }
+.project-shell.is-landing .project-main { height:100%; min-height:0; }
+.project-main.single-tab { grid-template-rows:auto minmax(0,1fr); }
+.project-main.single-tab.has-notice { grid-template-rows:auto auto minmax(0,1fr); }
+.single-tab .project-topbar { min-height:52px; }
+.is-landing .project-topbar {
+  flex-wrap:wrap; justify-content:flex-start; gap:4px; height:auto; min-height:60px;
+  padding:8px clamp(12px,3vw,52px);
+}
+.welcome-brand, .home-entry { display:inline-flex; align-items:center; gap:8px; }
+.is-landing .welcome-brand { margin-right:16px; }
+.welcome-brand > span { display:grid; place-items:center; width:32px; height:32px; color:white; background:#255db2; border-radius:9px; font-weight:600; }
+.home-entry { min-height:36px; cursor:pointer; border:0; background:none; padding:6px 9px; border-radius:7px; color:#304e72; font-size:var(--font-control); }
+.home-entry:hover { background:var(--surface-hover); }
+.home-entry:focus-visible { outline:2px solid var(--el-color-primary,#215fc8); }
+.home-entry.identity span { max-width:12ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.is-landing .project-topbar .desktop-entry { margin-inline:0; }
+.is-landing .project-topbar :deep(.daily-button) { margin-left:auto; }
+.day-home { width:min(880px,100%); padding:clamp(16px,4vh,48px) 16px 48px; box-sizing:border-box; margin-inline:auto; }
+.day-home :deep(.personal-start) { background:white; padding:20px; border:1px solid var(--el-border-color-light,#dfe6ee); border-radius:12px; box-shadow:0 4px 14px #2b4e7b08; }
+.day-home :deep(.personal-start:only-child) { margin-top:clamp(12px,11vh,132px); }
+@media(max-width:1110px) {
+  .is-landing .project-topbar { padding-inline:12px; }
+  .is-landing .identity span, .is-landing .desktop-entry span { display:none; }
+  .is-landing .identity { gap:0; }
+}
+@media(max-width:874px) {
+  .is-landing .welcome-brand { order:-2; margin-right:auto; }
+  .is-landing .team-entry,.is-landing .desktop-entry,.is-landing .identity,.home-exit { order:-1; }
+  .is-landing .project-topbar:before { content:""; width:100%; }
+  .is-landing .project-topbar :deep(.daily-button) { order:1; }
+  .home-entry { gap:4px; padding-inline:6px; }
+}
+@media(max-width:520px) {
+  .day-home { padding:10px 10px 32px; }
+  .day-home :deep(.personal-start) { padding:14px; }
+  .day-home :deep(.personal-day) { margin-bottom:10px; padding-inline:12px; }
+  .is-landing .project-topbar { padding:4px 8px; gap:2px; }
+  .is-landing .welcome-brand { gap:4px; }
+  .is-landing .welcome-brand > span { width:25px; height:25px; border-radius:6px; }
+  .is-landing .team-entry { margin-left:0; padding-inline:6px; }
+  .home-entry { padding-inline:4px; }
+}
 </style>

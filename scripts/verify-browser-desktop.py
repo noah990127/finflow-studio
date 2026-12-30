@@ -188,7 +188,7 @@ def verify(root,args,stack):
                     browser=pw.chromium.launch(executable_path=args.chromium,chromium_sandbox=True)
                     page=web["workbench"](browser,f"http://127.0.0.1:{api}",ROOT/"frontend/dist","organizer",password,1280,errors)
                     page.goto("/#/")
-                    panel=page.locator(".project-manager-panel")
+                    panel=page.locator(".project-shell.is-landing")
                     panel.get_by_label("个人工作目标",exact=True).fill("浏览器连接验收")
                     web["button"](panel,"准备草稿").click()
                     page.get_by_role("button",name="网站授权与审计").first.click()

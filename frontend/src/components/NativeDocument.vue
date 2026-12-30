@@ -9,7 +9,7 @@ import { renderNativeSections, linkResourceReferences } from '../domain/nativeDo
 import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus'
 import { workSharing } from '../api/workSharing'
 
-const props = defineProps<{ resourceId: string; kind: 'files' | 'deliverables'; requestedVersion?: number; projectId?: string; shareId?: string; canvas?: boolean }>()
+const props = defineProps<{ resourceId: string; kind: 'files' | 'deliverables'; requestedVersion?: number; projectId?: string; shareId?: string; canvas?: boolean; initialSelection?: string }>()
 const emit = defineEmits<{ saved: []; openReference: [href: string]; state: [state: { dirty: boolean; version: number; loading: boolean; saving: boolean; recoverable: boolean }] }>()
 const content = ref(''), original = ref<string>(), version = ref(0), format = ref('markdown')
 const mode = ref<'read' | 'edit' | 'split'>(props.canvas ? 'split' : 'read'), loading = ref(true), saving = ref(false), error = ref(''), notice = ref('')
@@ -150,6 +150,18 @@ async function load(restore = true) {
     }
   } catch (e) { error.value = e instanceof Error ? e.message : '文档打开失败' }
   finally { loading.value = false }
+  if (props.canvas && restore && props.initialSelection && !error.value) {
+    await nextTick()
+    if (!editable.value) return
+    const match=renderedPassage(content.value,props.initialSelection)
+    if(!match){
+      notice.value='当前版本无法唯一定位选段，请在左侧原文重新选取。'
+      return
+    }
+    editor.value?.focus()
+    editor.value?.setSelectionRange(match.start,match.end)
+    passage.value=match
+  }
 }
 async function save() {
   if (!version.value || locked.value || !dirty.value || readOnly.value || conflict.value) return

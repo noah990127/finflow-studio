@@ -351,8 +351,7 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
         expect(panel.locator("progress")).to_have_attribute("value", "76", timeout=12000)
         print("PASS one WeTask update reflected in both workbenches, replay ignored", flush=True)
 
-    button(task, "更多操作").click()
-    employee.get_by_role("menuitem", name="上报阻塞").click()
+    button(task, "求助").click()
     task.get_by_label("遇到什么困难，需要谁协助？").fill("缺少字段映射")
     button(task, "确认上报阻塞").click()
     expect(dashboard.locator(".attention")).to_contain_text("1 项等我协调", timeout=12000)

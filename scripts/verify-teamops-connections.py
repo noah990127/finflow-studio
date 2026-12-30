@@ -254,7 +254,7 @@ def verify(server, browser, args, passwords, tenant, tokens):
     print("PASS auto continuation only on verified receipt, next write requires a new confirmation", flush=True)
 
     page.goto("/#/")
-    start = page.locator(".project-manager-panel")
+    start = page.locator(".project-shell.is-landing")
     start.get_by_label("个人工作目标", exact=True).fill("在 WeTask 的审计项目里新建工单，跟进采购")
     button(start, "交给工作台 Agent").click()
     expect(cards).to_have_count(1, timeout=20000)

@@ -113,7 +113,7 @@ def verify(port, browser, args, passwords, server):
     print("PASS team consent, claim, reference, editable progress, 360/1280", flush=True)
     page.set_viewport_size(dict(width=1280, height=840))
     page.goto("/#/")
-    start = page.locator(".project-manager-panel")
+    start = page.locator(".project-shell.is-landing")
     goal = start.get_by_label("个人工作目标", exact=True)
     goal.fill("帮我更新我的任务进度，核对销售数据已完成60%")
     button(start, "交给工作台 Agent").click()

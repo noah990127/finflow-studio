@@ -354,8 +354,8 @@ function subtask(parent: Task) {
   </div>
   <main v-if="!directory && !issue" class="team-empty" role="status">正在同步团队信息…</main>
   <template v-if="directory">
-    <div class="nav-wrap">
-      <div class="frame nav-bar">
+    <Teleport to="#team-navigation">
+      <div class="nav-bar">
         <nav aria-label="团队工作台">
           <button v-for="item in topLinks" :key="item.key" type="button" :title="item.label"
             :aria-current="section === item.key ? 'page' : undefined" @click="navigate(item.key)">
@@ -373,7 +373,7 @@ function subtask(parent: Task) {
           @meeting="meeting" @decision="decide" @org="navigate('org')" @brief="briefProject = $event"
           @progress="navigate('tasks', { projectId: $event }, 'WEEK')" @risk="navigate('tasks', { projectId: $event }, 'RISK')" @project="navigate('projects'); projectId = $event"/>
       </div>
-    </div>
+    </Teleport>
     <QuickFind v-if="finding" :directory="directory" :admin="admin" :connections="finding === 'connections'"
       @choose="choose" @back="finding = 'menu'" @close="finding = undefined"/>
     <main class="frame">
@@ -383,9 +383,9 @@ function subtask(parent: Task) {
           <button v-if="related" class="team-link task-switch" type="button" @click="navigate(related.key)">{{ related.label }}</button>
         </div>
         <div class="actions">
-          <button class="sync" type="button" :title="issue ? '同步中断，点击重试' : '每 3 秒检查更新，点击立即刷新'"
+          <button class="sync" type="button" :title="issue ? '同步中断，点击重试' : '上次同步 ' + asOf + '，点击立即刷新'"
             aria-label="刷新团队数据" :disabled="syncing" @click="refresh()">
-            <RefreshCw :size="14"/><span>{{ issue ? '同步中断' : asOf + ' 同步' }}</span>
+            <RefreshCw :size="16"/><span v-if="issue">同步中断</span>
           </button>
           <ExecutionPlan ref="plan" v-if="canAssign && tab === 'overview'" :directory="directory" :actor="account" :revision="snapshot" @changed="refresh()"/>
           <button v-if="tab === 'meetings'" type="button" class="team-btn assistant"
@@ -414,12 +414,13 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
       <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
-        <template #today="{ counts, openQueue, analyze }">
+        <template #today="{ counts, openQueue, analyze, onboarding, assess, assessmentLabel }">
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
             :revision="snapshot" :counts="counts" :analyze="analyze" @act="prepareAction" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
-            @drill="tab === 'overview' ? openQueue($event) : navigate('tasks', {}, $event)"
+            @drill="tab === 'overview' || ['MY_NEXT','MY_RESPONSE'].includes($event) ? openQueue($event) : navigate('tasks', {}, $event)"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
           <TeamWorkload v-if="tab === 'overview' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
+            :onboarding="onboarding" :assessment-label="assessmentLabel" @assess="assess"
             @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="explorer?.weekly($event)"/>
         </template>
       </TaskExplorer>
@@ -442,28 +443,25 @@ function subtask(parent: Task) {
 <style scoped>
 .frame { max-width: 1420px; margin: 0 auto; padding-inline: clamp(16px, 3vw, 40px); }
 main.frame { padding-bottom: 60px; }
-.nav-wrap { background: #fff; border-bottom: 1px solid #dfe5ed; }
 .nav-bar, nav, nav button, .title, .heading, .actions, .sync { display: flex; align-items: center; }
 .nav-bar, .title { justify-content: space-between; gap: 12px; }
 .find { flex: none; border: 0; padding: 6px 8px; box-shadow: none; margin-left: auto; color: #526782; }
 nav { min-width: 0; gap: clamp(10px, 1.8vw, 26px); overflow: visible; }
-nav button { color: #58697e; gap: 7px; padding: 0 2px; height: 52px; background: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; }
+nav button { color: #58697e; gap: 7px; padding: 0 2px; height: 56px; background: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; }
 nav button[aria-current], nav button:hover { color: #215fc8; }
 nav button[aria-current] { border-color: currentColor; font-weight: 650; }
 nav button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 .task-switch { min-height:36px; padding: 4px; }
-.title { flex-wrap: wrap; padding-block: clamp(18px, 2vw, 28px); }
+.title { flex-wrap: wrap; padding-block: 14px; }
 .title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
 .heading { gap: 14px; flex-wrap: wrap; }
-.actions { gap: 18px; flex-wrap: wrap; justify-content: flex-end; }
+.actions { gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .assistant { line-height: 1.5; }
-.sync { font-size: 12px; padding: 8px 0; gap: 7px; color: #637589; background: transparent; border: none; font-variant-numeric: tabular-nums; }
-.sync:hover { color: #215fc8; }
+.sync { justify-content:center; min-width:36px; min-height:36px; font-size: 12px; padding: 8px; gap: 7px; color: #637589; background: transparent; border: none; font-variant-numeric: tabular-nums; }
+.sync:hover { color: #215fc8; background:var(--surface-hover); border-radius:8px; }
 @media (max-width: 950px) {
   .find { padding: 8px; width: 36px; }
-  .sync span, .find span, nav > button svg { display: none; }
-  .actions { gap: 10px; }
-  .sync { padding: 8px; }
+  .find span, nav > button svg { display: none; }
   nav { gap: 15px; }
   nav button { height: 46px; }
 }

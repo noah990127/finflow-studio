@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { briefDraftKey } from './briefDrafts'
+import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
 import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
+import { closingCheck, scopeSummary } from './explorer'
 import { loadIntent } from './workload'
 import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
 import ProjectAnswer from './ProjectAnswer.vue'
@@ -19,10 +21,11 @@ import { meetingOperationRequest } from './meetingOperation'
 import { dateTime, filterLabels, namesOf } from './labels'
 import type { Brief, Directory, TaskScope } from './types'
 
-const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; hasTasks: boolean; admin?: boolean; revision: number }>()
-const examples = computed(() => props.hasTasks ? ['生成日报', '生成周报'] : ['今天有哪些会议', '我的 WeTask 项目'])
+const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; hasTasks: boolean; searching?: boolean; admin?: boolean; revision: number }>()
 const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; create: [seed: string, inferred: TaskScope]; open: [id: string]; drill: [filter: string, scope: TaskScope]; changed: [] }>()
 const publications = ref<InstanceType<typeof TeamPublications>>()
+const drafts = inject(briefDraftKey,undefined)
+const draftKey = computed(()=>drafts?.key(props.actor,props.directory.tenant.id,props.scope) ?? '')
 const prompt = ref('')
 const dismissed = ref(false)
 const mode = ref<BriefMode | 'agent'>('auto')
@@ -60,6 +63,23 @@ const isReport = computed(() => ['WEEK', 'THIS_WEEK', 'DAILY'].includes(answer.v
 const reportScope = computed(() => props.directory.tenant.name + (props.scope.mine === 'true' ? ' · 与我相关的任务' : ' · 我可见的团队任务'))
 const response = ref<HTMLElement>()
 const names = computed(() => namesOf(props.directory))
+const scoped = computed(() => !!(props.scope.projectId || props.scope.owner || props.scope.unitId))
+const context = computed(() => scopeSummary(props.scope, names.value))
+const canReport = computed(() => !running.value && !asking.value && (!prompt.value.trim() || !!answer.value && prompt.value === question.value))
+const aiCheck = computed(() => available.value && mode.value !== 'query')
+const check = computed(() => closingCheck(props.scope, aiCheck.value))
+const showCheck = computed(() => props.hasTasks && !props.searching && mode.value !== 'draft'
+  && !prompt.value && !running.value && !asking.value && !answer.value)
+const examples = computed(() => props.hasTasks
+  ? showCheck.value && !aiCheck.value ? ['生成周报'] : ['生成日报', '生成周报']
+  : ['今天有哪些会议', '我的 WeTask 项目'])
+function closeDay() {
+  dismissed.value = true
+  if (!aiCheck.value) return void run(check.value.question, true)
+  clear()
+  prompt.value = ''
+  agent.value?.submit(check.value.question)
+}
 let sequence = 0
 function clear() {
   sequence++
@@ -77,6 +97,22 @@ function analyzeDependencies() {
 }
 defineExpose({
   canAnalyze, analyzeDependencies,
+  // The list can still be loading after choosing a person. The endpoint reads
+  // the authorized owner scope directly, it never uses a previous page of rows.
+  canAssess: computed(() => canReport.value && mode.value !== 'draft'),
+  assessmentLabel: computed(() => aiCheck.value ? 'AI 查漏' : '生成个人日报'),
+  assess() {
+    if (!props.scope.owner || props.scope.owner === '~' || !canReport.value) return
+    editor.value?.scrollIntoView({ block: 'center' })
+    closeDay()
+  },
+  canReport,
+  focusDraft() {
+    editor.value?.focus()
+    dismissed.value = true
+    editor.value?.scrollIntoView({ block: 'center' })
+    issue.value = running.value || asking.value ? '助手正在处理，请完成本次工作后再生成周报。' : '已保留未提交的内容。请先提交或清空，再生成周报。'
+  },
   async weekly() {
     await run('生成周报', true)
     await nextTick()
@@ -99,7 +135,25 @@ watch([() => props.directory.tenant.id, () => props.actor], ([tenant], _, onClea
   capability = get<{available:boolean}>(tenant,'/assistant')
     .then(r => current && (available.value = r.available)).catch(() => false)
 }, { immediate: true })
-watch(() => props.scope, resetDialog, { deep: true })
+// Keep only text typed by the employee. A report request or an answer
+// rendered into the input must not turn into a new draft on navigation.
+watch(draftKey, key => {
+  resetDialog()
+  const saved=drafts?.read(key)
+  prompt.value=saved?.text ?? ''
+  mode.value=saved?.mode === 'draft' && !props.canCreate ? 'auto' : saved?.mode ?? 'auto'
+}, {immediate:true})
+watch(prompt, text => {
+  if (!text) drafts?.save(draftKey.value,'',mode.value)
+}, {flush:'sync'})
+function rememberInput(event:Event) {
+  dismissed.value=false
+  drafts?.save(draftKey.value,(event.target as HTMLInputElement).value,mode.value)
+}
+function switchMode() {
+  resetDialog()
+  if (drafts?.read(draftKey.value)) drafts.save(draftKey.value,prompt.value,mode.value)
+}
 watch(() => props.revision, () => {
   if (answer.value && !asking.value && !answer.value.meetings && !answer.value.projects && !['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.value.filter))
     void run(question.value, true, true)
@@ -160,6 +214,10 @@ async function submit() {
     const version = sequence
     const ready = available.value || await capability
     if (version !== sequence || text !== prompt.value.trim() || running.value || asking.value) return
+    if (mode.value==='agent' && !ready) {
+      issue.value='当前 Agent 不可用，你的输入已保留。可切换到直接查询。'
+      return
+    }
     const related = (!!answer.value?.meetings || answer.value?.filter === 'MEETINGS') && followup(text,true) !== text ||
       answer.value?.filter === 'WETASK_PROJECTS' && /绑定|关联/.test(text)
     if (ready && (mode.value === 'agent' || mode.value === 'auto' && !draft.value && workGoal(text) && !directQuestion(text)
@@ -215,7 +273,10 @@ async function run(input: string, query = !draft.value, refresh = false) {
     const result = await post<Brief>(props.directory.tenant.id, '/brief', {
       unitId, projectId, owner, mine: mine === 'true', q: text,
     })
-    if (version === sequence) answer.value = result
+    if (version === sequence) {
+      answer.value = result
+      if (prompt.value===text) drafts?.save(draftKey.value,'',mode.value)
+    }
   } catch (e) {
     if (version === sequence) { issue.value = (e as Error).message; answer.value = undefined }
   } finally {
@@ -229,20 +290,22 @@ async function run(input: string, query = !draft.value, refresh = false) {
     <div class="composer" @keydown.esc="dismissed = true">
       <form @submit.prevent="submit" :aria-busy="asking || running">
         <Sparkles :size="19" aria-hidden="true"/>
-        <select v-if="canCreate || available" v-model="mode" :disabled="running" aria-label="工作助手模式" @change="resetDialog">
+        <select v-if="canCreate || available || mode!=='auto'" v-model="mode" :disabled="running" aria-label="工作助手模式" @change="switchMode">
           <option value="auto">自动识别</option>
-          <option v-if="available" value="agent">Agent</option>
+          <option v-if="available || mode==='agent'" value="agent" :disabled="!available">Agent</option>
           <option value="query">直接查询</option>
           <option v-if="canCreate" value="draft">拟任务</option>
         </select>
-        <input ref="editor" @focus="dismissed = false" @input="dismissed = false" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
+        <input ref="editor" @focus="dismissed = false" @input="rememberInput" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
           :aria-describedby="draft ? 'draft-scope' : undefined"
           :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? '说说目标，比如找出逾期任务并提醒负责人' : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
         <AgentReceipts v-if="!prompt.length" compact :tenant="directory.tenant.id" :actor="actor"/>
         <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
           <X :size="15"/>
         </button>
-        <button v-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
+        <button v-if="showCheck" type="button" class="closing" :title="check.detail"
+          :aria-describedby="scoped ? 'assistant-scope' : undefined" @click="showCheck && closeDay()">{{ check.label }}</button>
+        <button v-else-if="shortcut" type="submit" class="send" :aria-label="'打开' + shortcut.label" :title="shortcut.label" :disabled="asking || running">
           <ArrowRight :size="17"/>
         </button>
         <button v-else-if="meetingAction" type="submit" class="send" aria-label="核对会议操作" title="核对会议操作" :disabled="asking || running">
@@ -252,6 +315,9 @@ async function run(input: string, query = !draft.value, refresh = false) {
           <ArrowRight :size="17"/>
         </button>
       </form>
+      <p v-if="scoped || searching" id="assistant-scope" class="context ux-caption">
+        助手范围 · {{ context || '可见团队任务' }}（不含列表状态和关键词）
+      </p>
       <div v-if="meetingAction" class="suggest" role="status">
         <strong>核对 WeLink 会议</strong>确认后才会更改绑定或自动处理设置。
       </div>
@@ -328,7 +394,11 @@ form:focus-within { border-color: #6699ed; box-shadow: var(--focus-ring); }
 select { background: transparent; border: none; font-weight: 600; }
 input { flex: 1; min-width: 0; padding: 5px 8px; outline: 0; font: inherit; border: none; background: transparent; color: #1c2f49; }
 input::placeholder { color: #728198; }
-.send { background: #215fc8; color: white; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; }
+.send { background: #215fc8; color: white; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 8px; }
+.closing { flex:none; border:1px solid #c7d7ef; color:#164f9c; font-size:var(--font-body,14px); font-weight:600; background:#f2f7ff; border-radius:8px; min-height:36px; padding:4px 12px; }
+.closing:hover { background:#e4efff; }
+.closing:focus-visible { outline:2px solid #215fc8; outline-offset:2px; }
+.context { margin:4px 0 0; overflow-wrap:anywhere; }
 .send:disabled { background: #e6eefb; color: #6485b8; }
 .suggest { flex-wrap: wrap; gap: 4px 18px; padding: 4px 3px 0; color: #556b88; font-size: var(--font-body, 14px); }
 .suggest button { gap: 2px; padding: 1px 0; border: 0; background: transparent; font-size: var(--font-body, 14px); min-height: 36px; color: #526b90; }
@@ -353,6 +423,7 @@ details { flex: 1; min-width: min(100%,180px); }
 summary { cursor: pointer; }
 details button { display: flex; max-width: 100%; overflow-wrap: anywhere; margin-top: 10px; text-align: left; }
 @media(max-width:650px) {
+  .closing { padding-inline:7px; }
   .suggest { gap: 8px; }
   .suggest span, .suggest svg, form > svg { display: none; }
   .suggest button { white-space: nowrap; }

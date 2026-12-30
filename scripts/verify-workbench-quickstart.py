@@ -25,7 +25,7 @@ MARKER = "unsubmitted-" + secrets.token_hex(8)
 def layout(page, name, shots):
     web["fits"](page)
     overflow = page.evaluate("""() => [...document.querySelectorAll(
-        '.project-manager-panel, .project-groups, .personal-start, .inbox, .inbox-task, .personal-draft, .assistant-drawer'
+        '.is-landing .project-topbar, .day-home, .personal-start, .inbox, .inbox-task, .personal-draft, .assistant-drawer'
     )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => el.className)""")
     assert not overflow, (name, overflow)
     if shots:
@@ -142,7 +142,7 @@ def first_personal(page, password, shots):
     page.get_by_placeholder("请输入账号").fill("organizer")
     page.get_by_placeholder("请输入密码").fill(password)
     button(page, "登录").click()
-    start = page.locator(".project-manager-panel")
+    start = page.locator(".project-shell.is-landing")
     goal = start.get_by_label("个人工作目标", exact=True)
     prepare = button(start, "准备草稿")
     expect(goal).to_be_visible(timeout=15000)
@@ -158,7 +158,12 @@ def first_personal(page, password, shots):
     button(start.locator(".personal-answer"), "关闭").click()
     goal.fill("")
     button(start, "写周报").click()
-    expect(goal).not_to_have_value("")
+    daily = page.locator(".daily")
+    expect(daily.locator('button[aria-pressed="true"]')).to_have_text("写周报")
+    expect(daily.get_by_label("本次工作内容", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(daily).not_to_be_visible()
+    expect(goal).to_have_value("")
     goal.fill("整理我的调研结论 " + MARKER)
     button(start, "追加制定计划").click()
     expect(goal).to_have_value(re.compile(MARKER))
@@ -194,9 +199,36 @@ def first_personal(page, password, shots):
     expect(desk).not_to_be_visible()
     button(page.locator(".project-topbar"), "团队工作台").click()
     expect(page.get_by_text(scene_text, exact=True)).not_to_be_visible()
-    page.get_by_role("link", name="个人工作台", exact=True).click()
+    # Hold only the original workspace GET. No response is fabricated.
+    # The first click must wait for authorization and then reopen automatically.
+    page.evaluate("""path=>{
+        const original=window.fetch
+        let release
+        const gate=new Promise(resolve=>{release=resolve})
+        const state=window.workspaceCheck={started:false, finish(){
+            window.fetch=original
+            release()
+            delete window.workspaceCheck
+        }}
+        window.fetch=async(...args)=>{
+            const resource=args[0]
+            if(new URL(resource.url||resource,location.href).pathname===path){
+                state.started=true
+                await gate
+            }
+            return original.apply(window,args)
+        }
+    }""","/api/projects/"+project["id"]+"/workspace")
+    try:
+        page.get_by_role("link", name="个人工作台", exact=True).click()
+        page.wait_for_function("() => window.workspaceCheck.started")
+        launch = page.locator(".daily-button")
+        launch.click()
+        expect(launch).to_have_attribute("aria-busy","true")
+        expect(desk).not_to_be_visible()
+    finally:
+        page.evaluate("() => window.workspaceCheck.finish()")
     expect(composer).to_have_value(draft, timeout=15000)
-    page.locator(".daily-button").click()
     expect(desk.get_by_label("本次工作内容", exact=True)).to_have_value(scene_text)
     expect(desk).to_contain_text("仅在浏览器.txt")
     expect(desk.get_by_label("独立核查并修订初稿")).not_to_be_checked()
@@ -212,6 +244,11 @@ def first_personal(page, password, shots):
     assert unsent(page, project["id"]) == session
     composer.fill("")
     button(page, "整理会议").click()
+    expect(desk.locator('button[aria-pressed="true"]')).to_have_text("整理会议")
+    expect(composer).to_have_value("")
+    page.keyboard.press("Escape")
+    expect(desk).not_to_be_visible()
+    button(page, "制定计划").click()
     expect(composer).not_to_have_value("")
     expect(button(page, "继续草稿")).to_be_visible()
     button(page, "继续草稿").click()
@@ -250,7 +287,7 @@ def first_personal(page, password, shots):
 def mobile_member(page, lead, tenant, project, shots):
     base = "/api/teamops/" + tenant
     page.goto("/#/")
-    start = page.locator(".project-manager-panel")
+    start = page.locator(".project-shell.is-landing")
     expect(start.get_by_label("个人工作目标", exact=True)).to_be_visible(timeout=15000)
     entry = button(start, "团队待办")
     expect(entry).to_be_visible()
@@ -274,7 +311,10 @@ def mobile_member(page, lead, tenant, project, shots):
 
     low = create("整理下月预算核对清单", "P2")
     high = create("核对本月采购计划" + "与第一季度预算差异" * 4, "P1")
-    expect(entry).to_contain_text("2 项待认领", timeout=15000)
+    expect(entry.locator("b")).to_have_text("2", timeout=15000)
+    expect(entry).to_have_attribute("aria-description",re.compile("2 项待认领"))
+    expect(start.locator(".personal-day article")).to_have_count(2)
+    expect(start.locator(".personal-day article").filter(has_text="等你认领")).to_have_count(2)
     entry.click()
     cards = inbox.locator("button.inbox-task")
     expect(cards).to_have_count(2, timeout=15000)
@@ -324,7 +364,7 @@ def mobile_member(page, lead, tenant, project, shots):
 
 def mobile_upload(page, shots):
     page.goto("/#/")
-    start = page.locator(".project-manager-panel")
+    start = page.locator(".project-shell.is-landing")
     goal = start.get_by_label("个人工作目标", exact=True)
     text = "统计采购计划 " + MARKER
     goal.fill(text)
@@ -384,8 +424,9 @@ def verify(browser, args, port, passwords):
         return
     first_personal(organizer, passwords[0], args.screenshots)
     organizer.context.close()
-    tenant, project = helper["bootstrap"](port, *passwords)
-    lead = helper["Client"](port).login("organizer", passwords[0])
+    auth_timeout = web["test_auth_timeout"]() / 1000
+    tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=auth_timeout)
+    lead = helper["Client"](port, auth_timeout=auth_timeout).login("organizer", passwords[0])
     employee = open_page("alice", passwords[1], 360)
     session, personal_id, task = mobile_member(employee, lead, tenant, project, args.screenshots)
     employee.context.close()
@@ -406,7 +447,7 @@ def verify(browser, args, port, passwords):
     recovered.context.close()
     invite = lead.call("/api/auth/invitations", dict(username="reporter", reset=False))
     password = secrets.token_urlsafe(32)
-    helper["Client"](port).call("/api/auth/accept-invite", dict(token=invite["token"], password=password))
+    helper["Client"](port, auth_timeout=auth_timeout).call("/api/auth/accept-invite", dict(token=invite["token"], password=password))
     reporter = open_page("reporter", password, 360)
     mobile_upload(reporter, args.screenshots)
     reporter.context.close()

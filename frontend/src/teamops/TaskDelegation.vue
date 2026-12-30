@@ -12,7 +12,7 @@ import HandoffPassages from './HandoffPassages.vue'
 const props = defineProps<{
   tenant: string; actor: string; task: Task; revision: number; projectId?: string; deliveryBlock?: string; disabled: boolean; history:Activity[]
 }>()
-const emit = defineEmits<{ dialog: [open: boolean]; refresh: []; changed: []; running: [value: boolean] }>()
+const emit = defineEmits<{ dialog: [open: boolean]; refresh: []; changed: []; running: [value: boolean]; attention: [value: boolean] }>()
 const base = '/api/assistant/task-crew-session'
 const query = new URLSearchParams({ tenantId: props.tenant, taskId: props.task.id })
 const desk = ref<InstanceType<typeof AgentCrewDesk>>()
@@ -37,6 +37,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(timer)
   if (opened) emit('dialog', false)
   emit('running', false)
+  emit('attention', false)
 })
 
 function failure(error: unknown) {
@@ -66,6 +67,7 @@ async function read() {
   }
 }
 watch([() => props.task.version, () => props.revision], read, { immediate: true })
+watch(() => !!dismissal.value, attention => emit('attention', attention))
 watch(() => latest.value?.status === 'RUNNING', running => emit('running', running))
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void read() }, { signal })
 
@@ -171,7 +173,7 @@ async function show(view: 'new' | 'latest' | 'history') {
   <AgentCrewDesk v-if="session?.sessionId" ref="desk" :key="session.sessionId" :session-id="session.sessionId"
     :project-name="session.projectName" :quick-prepare="task.status === 'IN_PROGRESS' && latest?.status !== 'RUNNING'"
     :target="target" :description="task.description" :criteria="task.criteria" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
-    draft="请根据任务要求和验收标准完成工作，标注需要核对的信息。"
+    draft="按验收标准逐项写明交付内容、依据和缺口。没有证据的部分标为待确认，不要代替验收人判定通过。"
     @change="emit('refresh')" @close="close">
     <template #task-passages="{text,limit,blocked,insert}">
       <HandoffPassages v-if="allowed && !blocked" :actor="actor" :task="task" :history="history" action="AI_FOLLOW_UP"

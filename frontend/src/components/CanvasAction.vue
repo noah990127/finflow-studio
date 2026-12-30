@@ -29,9 +29,14 @@ watch([()=>props.sessionId,()=>props.messageId,()=>props.answerRunId,()=>props.r
   busy.value=dirty.value=false
 })
 watch(scope,()=>{pending.value=undefined})
-async function open(resume=false){
+// The selected text stays client-side. The editor resolves it against its
+// own current version after authorization and local draft recovery.
+const initialSelection=ref('')
+defineExpose({openSelection:(text:string)=>open(false,text)})
+async function open(resume=false,text=''){
   if (busy.value || panel.value?.open) return
   const mine=++seq
+  initialSelection.value=text
   issue.value=''
   busy.value=true
   try{
@@ -73,6 +78,7 @@ async function open(resume=false){
   }finally{ if (mine===seq) busy.value=false }
 }
 function closed(){
+  initialSelection.value=''
   const projectId=canvas.value?.projectId
   if (props.copy?.kind==='REPORT_COPY' && canvas.value && loaded.value && openedScope.value===scope()) {
     if (dirty.value && recoverable.value) pending.value=canvas.value
@@ -110,7 +116,7 @@ function close(){
           <button type="button" class="close-canvas" aria-label="关闭画布" :disabled="saving" @click="close"><X :size="18"/></button>
         </header>
         <NativeDocument :key="canvas.resourceId" canvas :resource-id="canvas.resourceId" :project-id="canvas.projectId"
-          kind="deliverables" @state="loaded=$event.version>0; dirty=$event.dirty; recoverable=$event.recoverable; saving=$event.saving" />
+          kind="deliverables" :initial-selection="initialSelection" @state="loaded=$event.version>0; dirty=$event.dirty; recoverable=$event.recoverable; saving=$event.saving" />
       </template>
     </dialog>
   </Teleport>
