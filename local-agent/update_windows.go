@@ -32,7 +32,12 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 		return updateQueue{}
 	}
 	dir := desktopDir(exe)
-	sum, err := readLimited(filepath.Join(dir, "app", "installed.sha256"), 64)
+	app, err := activeApp(dir)
+	if err != nil {
+		go (updateReporter{api: w.api}).status(ctx, "SETUP_REQUIRED")
+		return updateQueue{}
+	}
+	sum, err := readLimited(filepath.Join(app, "installed.sha256"), 64)
 	if err != nil || !installerHash.Match(sum) {
 		go (updateReporter{api: w.api}).status(ctx, "SETUP_REQUIRED")
 		return updateQueue{}

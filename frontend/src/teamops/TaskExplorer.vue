@@ -14,7 +14,7 @@ import { canAssignTasks, type Destination } from './teamShortcuts'
 import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
+const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks' | 'workload'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
 const emit = defineEmits<{ act: [intent:TaskIntent]; shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: []; changed: [] }>()
 const manager = computed(() => canAssignTasks(props.directory))
 const dashboard = props.mode === 'overview'
@@ -130,7 +130,7 @@ function selectScope(selected: TaskScope) {
   show('OPEN')
 }
 async function assess(selected: TaskScope) {
-  if (!manager.value || !dashboard || !selected.owner || !assistant.value?.canAssess) return
+  if (!manager.value || (!dashboard && props.mode !== 'workload') || !selected.owner || !assistant.value?.canAssess) return
   selectScope(selected)
   await nextTick()
   if (sameScope(selected, scope.value)) assistant.value?.assess()

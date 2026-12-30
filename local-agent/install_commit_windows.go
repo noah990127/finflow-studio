@@ -40,8 +40,11 @@ func waitForHelperExit(h windows.Handle) error {
 		return nil
 	} // file checks and bounded sharing retries still apply
 	code, err := windows.WaitForSingleObject(h, 12000)
-	if err != nil || code != windows.WAIT_OBJECT_0 {
-		return errFilesBusy
+	if err != nil {
+		return phaseError("WAIT_HELPER", err)
+	}
+	if code != windows.WAIT_OBJECT_0 {
+		return phaseError("WAIT_HELPER", errors.Join(errHelperExit, windows.Errno(code)))
 	}
 	return nil
 }
@@ -55,7 +58,7 @@ func validateStage(stage, dir string) error {
 		return errInstallation
 	}
 	self, err := os.Executable()
-	if err != nil || strings.EqualFold(filepath.Dir(self), stage) || strings.EqualFold(filepath.Dir(self), filepath.Join(dir, "app")) {
+	if err != nil || strings.EqualFold(filepath.Dir(self), stage) || strings.EqualFold(filepath.Dir(self), filepath.Join(dir, "app")) || strings.EqualFold(filepath.Dir(self), filepath.Join(dir, "app-b")) {
 		return errInstallation
 	}
 	sum, err := fileDigest(self)
@@ -76,7 +79,7 @@ func (s store) commitInstall(ctx context.Context, stage string, confirmed bool) 
 	}
 	dir := desktopDir(dest)
 	if err := validateStage(stage, dir); err != nil {
-		return false, err
+		return false, phaseError("VERIFY_STAGE", err)
 	}
 	var ca []byte
 	if enterpriseDigest != "" {
@@ -92,7 +95,10 @@ func (s store) commitInstall(ctx context.Context, stage string, confirmed bool) 
 	cleanRetired(dir)
 	// Reject unrelated folders and a different workbench before asking a
 	// live helper to exit. Re-read the protected profile under lock below.
-	app := filepath.Join(dir, "app")
+	app, err := activeApp(dir)
+	if err != nil {
+		return false, phaseError("PREPARE", err)
+	}
 	if _, e := os.Lstat(app); !os.IsNotExist(e) && !markedRuntime(app) {
 		return false, errInstallation
 	}
@@ -158,12 +164,22 @@ func keepLoginBackup(dest, saved string, d *device) (bool, error) {
 	if !installed(d, dest) {
 		return false, errInstallation
 	}
-	// A link, unlike an unverified extra copy, pins the exact old executable.
-	err := retrySharing(func() error { return os.Link(dest, saved) }, sharingViolation, 12*time.Second)
+	// An enterprise filesystem may forbid executable hard links. A private,
+	// exclusive copy is valid only when it matches the stored grant exactly.
+	err := os.Link(dest, saved)
 	if err != nil {
-		return false, err
+		if _, statErr := os.Lstat(saved); !os.IsNotExist(statErr) {
+			return false, err
+		}
+		info, statErr := os.Lstat(dest)
+		if statErr != nil {
+			return false, statErr
+		}
+		if err = exclusiveCopy(dest, saved, info); err != nil {
+			return false, err
+		}
 	}
-	if !matchesFile(saved, d.LoginDigest) {
+	if !matchesFile(saved, d.LoginDigest) || !installed(d, dest) {
 		return false, errInstallation
 	}
 	return true, nil
@@ -191,7 +207,18 @@ func (s store) activate(lock *os.File, dest, stage string, original *device, ca 
 	}
 	tx, err := prepareInstall(desktopDir(dest), stage)
 	if err != nil {
-		return err
+		return phaseError("PREPARE", err)
+	}
+	tx.verify = func(clone string) error {
+		if err := validateStage(clone, desktopDir(dest)); err != nil {
+			return err
+		}
+		if enterpriseDigest != "" {
+			if _, err := enterpriseAt(filepath.Join(clone, "enterprise"), enterpriseDigest); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	defer os.Remove(tx.backup) // only if empty
 	saved := filepath.Join(tx.backup, helperName)
@@ -238,10 +265,10 @@ func (s store) activate(lock *os.File, dest, stage string, original *device, ca 
 			}
 		}
 	}()
-	if updateLogin {
+	if updateLogin && (original.LoginDigest != helperSHA256 || !installed(original, dest)) {
 		backed, err = keepLoginBackup(dest, saved, original)
 		if err != nil {
-			return err
+			return phaseError("BACKUP_LOGIN", err)
 		}
 	}
 	if err = tx.switchRuntime(); err != nil {
@@ -252,6 +279,14 @@ func (s store) activate(lock *os.File, dest, stage string, original *device, ca 
 		return nil
 	} // fresh installation never creates credentials or enables startup
 	if updated.Enterprise {
+		if tx.oldSlot != "" {
+			// A confirmed package can relocate its adapter between our two
+			// private slots only. Reconstruct the exact previous authorization
+			// before persisting the new path. Rollback uses the original profile.
+			if err = tx.moveEnterpriseGrant(&updated); err != nil {
+				return err
+			}
+		}
 		updated.CA = ca
 		if _, err = newAPI(&updated, false); err != nil {
 			return errProfile
@@ -262,16 +297,16 @@ func (s store) activate(lock *os.File, dest, stage string, original *device, ca 
 			return err
 		}
 	}
-	if updateLogin {
+	if updateLogin && (backed || !installed(original, dest)) {
 		updated.LoginDigest, err = installCopy(filepath.Join(tx.app, helperName), dest, original.LoginDigest)
 		if err != nil {
-			return err
+			return phaseError("INSTALL_LOGIN", err)
 		}
 		changed = !backed || updated.LoginDigest != original.LoginDigest
 	}
 	if updated.Enterprise || updateLogin {
 		if err = s.save(&updated); err != nil {
-			return err
+			return phaseError("SAVE_PROFILE", err)
 		}
 		stateSaved = true
 	}
@@ -293,7 +328,7 @@ func (s store) activate(lock *os.File, dest, stage string, original *device, ca 
 	if e != nil || current.authorization() != updated.authorization() || current.LoginDigest != updated.LoginDigest ||
 		!reflect.DeepEqual(current.Pending, updated.Pending) || current.LastSend != updated.LastSend || !current.AutoStart || !current.Approved ||
 		current.LoginIssue == "revoked" || current.Server != updated.Server || current.Actor != updated.Actor ||
-		current.ConfigDigest != updated.ConfigDigest {
+		current.ConfigDigest != updated.ConfigDigest || current.ConfigPath != updated.ConfigPath {
 		lock.Close()
 		lock = nil
 		return errNoLaunch
@@ -335,4 +370,22 @@ func (s store) launchStable(dest string) bool {
 		}
 	}
 	return false
+}
+
+func (tx *installation) moveEnterpriseGrant(d *device) error {
+	if !d.Enterprise || tx.oldSlot == "" || tx.app != alternateApp(tx.oldSlot) || d.Actor == "" ||
+		d.ConfigPath != filepath.Join(tx.oldSlot, "enterprise", "policy.json") || d.Server != studioOrigin {
+		return errProfile
+	}
+	p, err := enterprise()
+	if err != nil || p.dir != filepath.Join(tx.app, "enterprise") {
+		return errProfile
+	}
+	candidate, err := p.connector(context.Background(), d.Actor)
+	if err != nil || !candidate.MatchesPreviousDesktopSlot(filepath.Join(tx.oldSlot, "enterprise", "adapter.exe"), d.ConfigDigest) {
+		return errProfile
+	}
+	d.ConfigPath = filepath.Join(p.dir, "policy.json")
+	d.ConfigDigest = candidate.ConfigDigest()
+	return nil
 }

@@ -9,7 +9,7 @@ import { assignmentFor, categories, followActions, keyOf, ordering, peopleFor, r
 import type { Directory, Task, TaskScope } from './types'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ actor:string; directory:Directory; revision:number; onboarding: boolean; assessmentLabel:string }>()
+const props = defineProps<{ actor:string; directory:Directory; revision:number; onboarding: boolean; focused?: boolean; assessmentLabel:string }>()
 const emit = defineEmits<{ open:[id:string]; act:[intent:TaskIntent]; create:[scope:TaskScope]; weekly:[scope:TaskScope]; assess:[scope:TaskScope] }>()
 const root = ref<HTMLElement>()
 const queue = ref<HTMLElement>()
@@ -25,7 +25,7 @@ const search = ref('')
 const filter = ref<Filter>()
 const page = ref(1)
 const detailPage = ref(1)
-const more = ref(false)
+const more = ref(!!props.focused)
 const rowCount = computed(() => more.value ? 12 : 4)
 const detailSize = 3
 const retry = ref(0)
@@ -220,7 +220,7 @@ function changeOrder() {
   <section ref="root" class="team-box workload ux-surface" tabindex="-1" aria-label="团队分工" :aria-busy="busy">
     <header class="tools">
       <div class="inline">
-        <h2 class="ux-section-title"><UsersRound :size="17" aria-hidden="true"/>团队分工</h2>
+        <h2 class="ux-section-title"><UsersRound :size="17" aria-hidden="true"/>{{ focused ? '成员工作量' : '团队分工' }}</h2>
         <span v-if="data" class="ux-caption">{{ data.members.length }} 人</span>
         <button v-if="summary?.aiReview" class="team-link review" data-kind="AI_REVIEW" type="button"
           :aria-pressed="!selected && !collapsed && selectedFilter==='AI_REVIEW'" @click="byMetric('AI_REVIEW')">

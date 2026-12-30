@@ -1,5 +1,5 @@
 # Native offline acceptance. Run as an interactive, disposable Windows x64 user.
-# -ExerciseLocks also tests a delayed release, a persistent lock and competing setup.
+# -ExerciseLocks tests a delayed release, persistent locks in both directions and competing setup.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Installer,
@@ -28,6 +28,41 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
 $base = Join-Path $env:LOCALAPPDATA 'Databuddy\Desktop'
 $profileDir = Join-Path $env:APPDATA 'Databuddy\local-agent'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# Match the installer's two fixed slots. Never execute an arbitrary pointer path.
+function Get-ActiveApp([string]$Root) {
+    $folder = Get-Item -LiteralPath $Root -Force
+    if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Invalid desktop installation root.'
+    }
+    $name = 'app'
+    $pointer = Join-Path $Root 'active-slot.txt'
+    if (Test-Path -LiteralPath $pointer) {
+        $item = Get-Item -LiteralPath $pointer -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                ($item.Length -ne 3 -and $item.Length -ne 5)) {
+            throw 'Invalid desktop slot pointer.'
+        }
+        # An observer must not block an atomic slot replacement.
+        $stream = [IO.File]::Open($pointer, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                                  ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $raw = [byte[]]::new(6)
+            $count = $stream.Read($raw, 0, $raw.Length)
+            $name = [Text.Encoding]::ASCII.GetString($raw, 0, $count)
+            if ($count -ne $stream.Length -or $name -cnotmatch '\A(app|app-b)\z') {
+                throw 'Invalid desktop slot name.'
+            }
+        } finally { $stream.Dispose() }
+    }
+    $path = Join-Path $Root $name
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Invalid desktop runtime directory.'
+        }
+    }
+    return $path
+}
 function Test-DesktopLogin {
     $values = Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue
     return [bool]$values.'Databuddy Assistant'
@@ -70,9 +105,14 @@ public static class DatabuddyInstallProbe {
 }
 '@
 }
-function Get-InstalledState {
-    $parts = foreach ($name in 'local-agent.exe','Databuddy-Assistant.exe','runtime.json','databuddy.desktop','installed.sha256') {
-        $file = Join-Path "$base\app" $name
+function Get-InstalledState([string]$RuntimeDir) {
+    $files = @('local-agent.exe','Databuddy-Assistant.exe','runtime.json','databuddy.desktop','installed.sha256') + $runtime
+    if ($EnterprisePolicySHA256) {
+        $files += 'enterprise\policy.json'
+        $files += 'enterprise\adapter.exe'
+    }
+    $parts = foreach ($name in $files) {
+        $file = Join-Path $RuntimeDir $name
         if (Test-Path -LiteralPath $file -PathType Leaf) { (Get-FileHash -LiteralPath $file).Hash }
         elseif ($name -eq 'installed.sha256' -and -not $EnterprisePolicySHA256) { 'absent' }
         else { throw "Missing installed component $name" }
@@ -86,10 +126,10 @@ function Start-TestInstaller {
     return [Diagnostics.Process]::Start($info)
 }
 function Invoke-LockedReinstall([switch]$Persistent) {
-    $app = Join-Path $base 'app'
+    $app = Get-ActiveApp $base
     $status = Join-Path $base 'setup-status.txt'
     $identity = [DatabuddyInstallProbe]::Identity($app)
-    $state = Get-InstalledState
+    $state = Get-InstalledState $app
     if (Get-ChildItem -LiteralPath $base -Directory -Force -Filter '.previous-*') {
         throw 'Unexpected recovery directory before test.'
     }
@@ -117,21 +157,33 @@ function Invoke-LockedReinstall([switch]$Persistent) {
             if (-not $duplicate -or -not $duplicate.WaitForExit(30000) -or $duplicate.ExitCode -ne 20) {
                 throw 'A simultaneous installer was not rejected with exit 20.'
             }
-            $code = 22
-            $result = 'FILES_BUSY'
         } else {
             # Release only after backup creation, including on slow disks.
             Start-Sleep -Seconds 2
             if ($primary.HasExited) { throw 'Installer did not wait for a temporary lock.' }
             $handle.Dispose()
-            $code = 0
-            $result = 'INSTALLED'
         }
         if (-not $primary.WaitForExit(120000)) { throw 'Locked installation did not finish in time.' }
         $phase = [IO.File]::ReadAllText($status).Trim()
-        if ($primary.ExitCode -ne $code -or $phase -cne $result) {
-            throw "Expected $code/$result, observed $($primary.ExitCode)/$phase"
+        if ($primary.ExitCode -ne 0 -or $phase -cne 'INSTALLED') {
+            throw "Expected 0/INSTALLED, observed $($primary.ExitCode)/$phase"
         }
+        # A matching digest alone cannot prove a same-version swap occurred.
+        $active = Get-ActiveApp $base
+        if ([DatabuddyInstallProbe]::Identity($active) -ceq $identity) {
+            throw 'Setup left the previous directory active.'
+        }
+        if ($Persistent) {
+            if ($handle.IsClosed -or $handle.IsInvalid -or $active -eq $app -or
+                    [DatabuddyInstallProbe]::Identity($app) -cne $identity -or
+                    (Get-InstalledState $app) -cne $state) {
+                throw 'The alternate slot was not activated safely under a persistent lock.'
+            }
+        } elseif ($active -ne $app) {
+            throw 'A transient lock should allow a normal directory swap after release.'
+        }
+        if ((Get-InstalledState $active) -cne $state) { throw 'Installed files or update baseline changed.' }
+        Write-Output "PASS locked install 0/INSTALLED, alternate runtime=$($Persistent.IsPresent)"
     } finally {
         $handle.Dispose()
         foreach ($child in $duplicate,$primary) {
@@ -140,48 +192,51 @@ function Invoke-LockedReinstall([switch]$Persistent) {
             }
         }
     }
-    # A matching version or hash alone cannot prove a same-version swap occurred.
-    $unchanged = [DatabuddyInstallProbe]::Identity($app) -ceq $identity
-    if ($unchanged -ne $Persistent.IsPresent) { throw 'Unexpected runtime directory identity after setup.' }
-    if ((Get-InstalledState) -cne $state) { throw 'Installed files or update baseline changed.' }
-    Write-Output "PASS locked install $code/$result, original runtime retained=$unchanged"
 }
 $before = [Environment]::GetEnvironmentVariable('Path','User')
 $runtime = 'python/python.exe','python/python313.zip','python/python313.dll','python/python313._pth',
            'python/Lib/site-packages/playwright/driver/node.exe','runtime.pyz',
            'chromium/chrome.exe','chromium/chrome.dll','chromium/chrome_elf.dll'
-$iterations = if ($ExerciseLocks) { 3 } else { 2 }
+# Test switching back after the previous slot's original lock has been released.
+$iterations = if ($ExerciseLocks) { 4 } else { 2 }
 foreach ($iteration in 1..$iterations) {
     Assert-Installer $exe $ExpectedSHA256
     if ($ExerciseLocks -and $iteration -gt 1) {
-        Invoke-LockedReinstall -Persistent:($iteration -eq 3)
+        Invoke-LockedReinstall -Persistent:($iteration -ge 3)
     } else {
         $p = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw "Setup failed at iteration $iteration with exit $($p.ExitCode)" }
     }
-    foreach ($rel in 'local-agent.exe','Databuddy-Assistant.exe','python\Lib\site-packages\googleapiclient\__init__.py') {
-        if (-not (Test-Path -LiteralPath (Join-Path "$base\app" $rel) -PathType Leaf)) { throw "Missing $rel" }
+    $app = Get-ActiveApp $base
+    $expectedSlot = if ($ExerciseLocks -and $iteration -eq 3) { 'app-b' } else { 'app' }
+    if ($app -ne (Join-Path $base $expectedSlot)) { throw "Unexpected active slot at iteration $iteration." }
+    $uninstall = Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DatabuddyDesktop'
+    if ($uninstall.GetValue('DisplayIcon') -ne "$app\local-agent.exe") {
+        throw 'Uninstall registration refers to the wrong runtime.'
     }
-    $index = Get-Content -Raw -LiteralPath "$base\app\runtime.json" | ConvertFrom-Json
+    foreach ($rel in 'local-agent.exe','Databuddy-Assistant.exe','python\Lib\site-packages\googleapiclient\__init__.py') {
+        if (-not (Test-Path -LiteralPath (Join-Path $app $rel) -PathType Leaf)) { throw "Missing $rel" }
+    }
+    $index = Get-Content -Raw -LiteralPath "$app\runtime.json" | ConvertFrom-Json
     foreach ($rel in $runtime) {
         if ($rel -notin $index.PSObject.Properties.Name) { throw "Missing runtime digest for $rel" }
     }
     foreach ($entry in $index.PSObject.Properties) {
-        if ((Get-FileHash -LiteralPath (Join-Path "$base\app" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value) {
+        if ((Get-FileHash -LiteralPath (Join-Path $app $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value) {
             throw "Installed component digest mismatch: $($entry.Name)"
         }
     }
-    $company = Join-Path "$base\app" 'enterprise'
+    $company = Join-Path $app 'enterprise'
     if ($EnterprisePolicySHA256) {
         $handler = Get-Item -LiteralPath 'HKCU:\Software\Classes\databuddy-assistant\shell\open\command'
-        if ($handler.GetValue('') -ne ('"' + $base + '\app\local-agent.exe" open-link "%1"')) {
+        if ($handler.GetValue('') -ne ('"' + $app + '\local-agent.exe" open-link "%1"')) {
             throw 'Unexpected local assistant URI handler.'
         }
-        $installed = Get-Content -Raw -LiteralPath "$base\app\installed.sha256"
+        $installed = Get-Content -Raw -LiteralPath "$app\installed.sha256"
         if ($installed -ne $ExpectedSHA256) {
             throw 'Update baseline does not match the signed installer.'
         }
-        & "$base\app\local-agent.exe" check-update $exe
+        & "$app\local-agent.exe" check-update $exe
         if ($LASTEXITCODE -ne 0) { throw 'Enterprise update stamp, signer or trust chain mismatch.' }
         $policy = Join-Path $company 'policy.json'
         if ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash -ne $EnterprisePolicySHA256) {
@@ -207,17 +262,20 @@ foreach ($iteration in 1..$iterations) {
         }
     } elseif (Test-Path -LiteralPath $company) {
         throw 'Provide -EnterprisePolicySHA256 from the approved build receipt.'
+    } elseif (Test-Path -LiteralPath 'HKCU:\Software\Classes\databuddy-assistant') {
+        throw 'An unconfigured desktop must not have an active URI handler.'
     }
     if ($RequireSignature) {
         foreach ($helper in 'local-agent.exe','Databuddy-Assistant.exe') {
-            if ((Get-AuthenticodeSignature -LiteralPath "$base\app\$helper").Status -ne 'Valid') {
+            if ((Get-AuthenticodeSignature -LiteralPath "$app\$helper").Status -ne 'Valid') {
                 throw "Invalid signature for $helper"
             }
         }
     }
-    & "$base\app\python\python.exe" -I -B "$base\app\check_runtime.py"
+    & "$app\python\python.exe" -I -B "$app\check_runtime.py"
     if ($LASTEXITCODE -ne 0) { throw 'Desktop browser failed to open and operate an offline page.' }
     if ((Test-DesktopLogin) -or (Test-Path -LiteralPath "$profileDir\device.dat")) { throw 'Unapproved device or startup registration' }
+    if ((Get-ActiveApp $base) -ne $app) { throw 'Active slot changed during verification.' }
     Write-Output "PASS iteration $iteration $(Split-Path -Leaf $exe)"
 }
 if ($before -ne [Environment]::GetEnvironmentVariable('Path','User')) { throw 'Setup modified user PATH' }

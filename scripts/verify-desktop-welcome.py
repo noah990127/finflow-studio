@@ -206,6 +206,8 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         print("PASS local QR and corporate portal actions, TLS bridge claim/receipt, recheck and layout",flush=True)
         denied = open_page("denied")
         denied.goto("/")
+        # Separate production bundle boot on a cold browser from device detection.
+        expect(denied.get_by_text("正在打开工作台", exact=True)).to_have_count(0, timeout=40000)
         expect(denied.get_by_text("浏览器未允许本机检测",exact=True)).to_be_visible()
         manual = denied.get_by_role("button", name="手动连接", exact=True)
         expect(manual).to_be_visible()
@@ -219,6 +221,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         print("PASS local network denial shows manual fallback without reinstall",flush=True)
         second = open_page()
         second.goto("/#/team?tenant=" + tenant)
+        expect(second.get_by_role("navigation", name="团队工作台", exact=True)).to_be_visible(timeout=40000)
         second.wait_for_function("""() => Object.keys(localStorage).some(k=>k.startsWith('teamops:welink-device:'))""")
         expect(second.locator('[aria-label="连接本机桌面助手"]')).to_have_count(0)
         verified, = second.request.get(path + "/summary").json()

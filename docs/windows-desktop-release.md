@@ -28,7 +28,7 @@ GOPROXY=off python3 scripts/package-windows-desktop.py --offline --cache "$BUILD
   --output "$RELEASE_DIR" --studio "$STUDIO_ORIGIN" --version "$VERSION" --windows-signer "$SIGNER"
 ```
 
-`--studio` 指定工作台的 HTTPS 根地址，省略时由员工首次启动输入。`--windows-signer` 指向仓外签名工具，接受 `sign-v1` 和 `verify-v1` 加 EXE 绝对路径。构建脚本依次签署和验签登录助手、控制台程序与最终安装包。未签名构建仅供隔离验证，保留 Windows 签名策略。NSIS 引导程序为 32 位，应用与 Python 为 x64。安装目录为 `%LOCALAPPDATA%\Databuddy\Desktop\app`，登录助手副本和配对文件由原有设备管理器维护。
+`--studio` 指定工作台的 HTTPS 根地址，省略时由员工首次启动输入。`--windows-signer` 指向仓外签名工具，接受 `sign-v1` 和 `verify-v1` 加 EXE 绝对路径。构建脚本依次签署和验签登录助手、控制台程序与最终安装包。未签名构建仅供隔离验证，保留 Windows 签名策略。NSIS 引导程序为 32 位，应用与 Python 为 x64。安装根目录为 `%LOCALAPPDATA%\Databuddy\Desktop`，活动目录根据[安装与版本切换](teamops-desktop-update.md#安装异常与版本切换)确定为 `app` 或 `app-b`，登录助手副本和配对文件由原有设备管理器维护。
 
 ## 发布和验证
 

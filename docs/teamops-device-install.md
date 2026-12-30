@@ -71,7 +71,7 @@
 
 ## 本机 CLI 自检
 
-IT 发放配置后，可在助手目录（Windows 安装版为 `%LOCALAPPDATA%\Databuddy\Desktop\app`）打开终端，运行 `./local-agent check-cli` 核对登录身份。再运行 `./local-agent check-cli --date 2026-06-18`，日期换成本人有会议的一天。Windows PowerShell 使用 `.\local-agent.exe`。自检无需配对，不连接工作台。日期查询只显示会议数量，不导入正文、不发送消息。自检失败时，先核对当前系统账号、WeLink 登录状态和公司适配器。
+IT 发放配置后，可在助手目录（Windows 安装版使用[当前活动目录](teamops-desktop-update.md#安装异常与版本切换)，以开始菜单快捷方式的目标位置为准）打开终端，运行 `./local-agent check-cli` 核对登录身份。再运行 `./local-agent check-cli --date 2026-06-18`，日期换成本人有会议的一天。Windows PowerShell 使用 `.\local-agent.exe`。自检无需配对，不连接工作台。日期查询只显示会议数量，不导入正文、不发送消息。自检失败时，先核对当前系统账号、WeLink 登录状态和公司适配器。
 
 ## 试一次导入
 

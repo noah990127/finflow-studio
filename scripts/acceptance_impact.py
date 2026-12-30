@@ -46,7 +46,7 @@ CASES = {
 SCRIPTS = {
     "P01": ["scripts/verify-workbench-quickstart.py", "scripts/verify-personal-desktop.py",
             "scripts/verify-desktop-welcome.py", "scripts/verify-desktop-update-ui.py",
-            "scripts/verify-desktop-update.ps1"],
+            "scripts/verify-desktop-update.ps1", "scripts/verify-windows-installer.ps1 -ExerciseLocks"],
     "P02": ["scripts/verify-workbench-quickstart.py", "scripts/verify-workbench-daily.py"],
     "P03": ["scripts/verify-workbench-daily.py --files 3 --formats docx xlsx pptx pdf"],
     "P04": ["scripts/verify-workbench-daily.py --files 50", "scripts/verify-desktop-notifications.py"],
@@ -54,7 +54,8 @@ SCRIPTS = {
     "P06": ["scripts/verify-workbench-daily.py"],
     "P07": ["scripts/verify-assistant-canvas.py", "scripts/verify-office-formats.py",
             "scripts/verify-workbench-daily.py --files 3 --formats docx xlsx pptx pdf"],
-    "T01": ["scripts/verify-teamops-sso.py", "scripts/verify-teamops-hierarchy.py"],
+    "T01": ["scripts/verify-teamops-sso.py", "scripts/verify-teamops-hierarchy.py",
+            "scripts/verify-teamops-workload-entry.py", "scripts/verify-workbench-assets.py"],
     "T02": ["scripts/verify-teamops-workspace.py"],
     "T03": ["scripts/verify-teamops-goals.py", "scripts/verify-teamops-handoff.py"],
     "T04": ["scripts/verify-teamops-day.py", "scripts/verify-teamops-inbox-search.py",
@@ -62,7 +63,8 @@ SCRIPTS = {
     "T05": ["scripts/verify-teamops-handoff.py", "scripts/verify-teamops-staffing.py",
             "scripts/verify-teamops-ai-handoff.py", "scripts/verify-office-loopback.py",
             "scripts/verify-office-collaboration.py", "scripts/verify-teamops-native.py --delivery-reuse"],
-    "T06": ["scripts/verify-teamops-workload.py", "scripts/verify-teamops-coordination.py"],
+    "T06": ["scripts/verify-teamops-workload.py", "scripts/verify-teamops-coordination.py",
+            "scripts/verify-teamops-workload-entry.py"],
     "M01": ["scripts/verify-teamops-meeting-actions.py", "scripts/verify-teamops-meeting.py"],
     "M02": ["scripts/verify-teamops-series.py"],
     "M03": ["scripts/verify-teamops-series.py", "scripts/verify-teamops-meeting-review.py",
@@ -266,8 +268,10 @@ _feature("设备连接、登录和会议检查", "P01 T01 M01 M02 M03 M04 S01 S0
 _feature("成员、执行与画布检查", "A01 A03 P05 P07", files="scripts/verify-agent-crew.py")
 _feature("会议、连接器和升级检查", "P01 M01 M03 M04 M05 A03 S01 S02 S03",
          files="scripts/verify-teamops-meeting-actions.py")
+_feature("网页实际加载的版本核验", "T01 T06 U01",
+         files="scripts/verify-workbench-assets.py scripts/tests/test_workbench_assets.py")
 _feature("首页、协调与分工检查", "P01 P02 T01 T03 T04 T05 T06 M01 M03 U01",
-         files="scripts/verify-teamops-workload.py scripts/verify-teamops-day.py")
+         files="scripts/verify-teamops-workload.py scripts/verify-teamops-workload-entry.py scripts/verify-teamops-day.py")
 
 # Include every scenario referencing the script, regardless of invocation variant.
 for _case, _commands in SCRIPTS.items():

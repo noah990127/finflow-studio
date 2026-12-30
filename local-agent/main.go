@@ -53,6 +53,7 @@ func main() {
 		}
 		stop()
 		if err != nil {
+			fmt.Print(installDiagnostic(err))
 			os.Exit(installExit(err))
 		}
 		if paired {
@@ -67,6 +68,7 @@ func main() {
 	// counts as a successful verification.
 	checking := len(os.Args) > 1 && (os.Args[1] == "check-cli" || os.Args[1] == "commit-update" || os.Args[1] == "check-update")
 	if len(os.Args) > 1 && os.Args[1] == "commit-update" && err != nil {
+		fmt.Print(installDiagnostic(err))
 		os.Exit(installExit(err))
 	}
 	if err != nil && (!cancelled || checking) {

@@ -65,7 +65,11 @@ func enterprise() (*enterprisePolicy, error) {
 	if err != nil || enterpriseDigest == "" || studioOrigin == "" || embeddedManifest == "" {
 		return nil, errEnterprise
 	}
-	return enterpriseAt(filepath.Join(filepath.Dir(exe), "..", "Desktop", "app", "enterprise"), enterpriseDigest)
+	app, err := activeApp(filepath.Join(filepath.Dir(exe), "..", "Desktop"))
+	if err != nil {
+		return nil, errEnterprise
+	}
+	return enterpriseAt(filepath.Join(app, "enterprise"), enterpriseDigest)
 }
 
 func (p *enterprisePolicy) ca() ([]byte, error) {

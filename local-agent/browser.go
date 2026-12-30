@@ -30,7 +30,11 @@ func (s store) browserRuntime() (string, string, error) {
 		if err != nil {
 			return "", "", errBrowser
 		}
-		return embeddedRuntime(filepath.Join(filepath.Dir(base), "..", "Desktop", "app"))
+		app, err := activeApp(filepath.Join(filepath.Dir(base), "..", "Desktop"))
+		if err != nil {
+			return "", "", errBrowser
+		}
+		return embeddedRuntime(app)
 	}
 	dir := filepath.Join(s.dir, "browser", browserSHA256)
 	archive := filepath.Join(dir, "runtime.pyz")

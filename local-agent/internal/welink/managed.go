@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -58,12 +60,55 @@ func Managed(ctx context.Context, path string, aliases []string, account string,
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	// A signed binary upgrade keeps the same grant. A changed actor,
-	// executable location, protocol or target set requires fresh approval.
-	approved, err := json.Marshal(c.cfg)
+	// Keep the absolute path and the entire grant in every digest.
+	approved, err := managedDigest(c.cfg)
 	if err != nil {
 		return nil, failed
 	}
-	c.digest = sha256.Sum256(approved)
+	c.digest = approved
 	return c, nil
+}
+
+func managedDigest(cfg config) ([32]byte, error) {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
+}
+
+// MatchesPreviousDesktopSlot is only for a confirmed installer transaction.
+// Reconstruct the prior grant without reading or running the old executable.
+// A regular connector load must still match the active path's exact digest.
+func (c *Connector) MatchesPreviousDesktopSlot(previous string, approved [32]byte) bool {
+	if c == nil || c.verifyFiles == nil || c.executableInfo == nil || approved == ([32]byte{}) ||
+		c.Protocol() != ProtocolV1 || c.cfg.ExpectedAccount == "" || requireDesktop() != nil {
+		return false
+	}
+	cfg := c.cfg
+	dir := filepath.Dir(cfg.Executable)
+	slot := filepath.Dir(dir)
+	root := filepath.Dir(slot)
+	if !filepath.IsAbs(cfg.Executable) || filepath.Base(root) != "Desktop" {
+		return false
+	}
+	a := filepath.Join(root, "app", "enterprise", "adapter.exe")
+	b := filepath.Join(root, "app-b", "enterprise", "adapter.exe")
+	if !(cfg.Executable == a && previous == b || cfg.Executable == b && previous == a) {
+		return false
+	}
+	for _, path := range []string{root, slot, dir} {
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	if info, ok := executable(cfg.Executable); !ok || !os.SameFile(c.executableInfo, info) || !c.verifyFiles() {
+		return false
+	}
+	if current, err := managedDigest(cfg); err != nil || current != c.digest {
+		return false
+	}
+	cfg.Executable = previous
+	digest, err := managedDigest(cfg)
+	return err == nil && digest == approved
 }

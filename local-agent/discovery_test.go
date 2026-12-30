@@ -135,7 +135,10 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 		t.Cleanup(func() { srv.Close() })
 		return srv
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Second)
+	// The disposable peer must survive several fresh browser contexts, including
+	// a denied permission check. The harness still requires exit within 12s
+	// of revocation. No device API or production timeout changes here.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	offer := newOffer()
 	srv := start(offer)

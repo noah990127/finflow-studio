@@ -59,6 +59,118 @@ Var consent
 Var paired
 Var result
 Var issue
+Var slot
+Var detail
+Var candidate
+
+; Only fixed slot names are legal. Never concatenate a path from a file.
+; GetFileAttributesW rejects reparse points (0x400) and distinguishes
+; a missing legacy selector from a selector which cannot be read.
+!macro SlotFunctions prefix
+Function ${prefix}ActiveSlot
+  StrCpy $slot ""
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r9'
+  IntOp $9 $9 & 0x410
+  StrCmp $9 16 0 done
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\active-slot.txt") i .r9 ?e'
+  Pop $8
+  ${If} $9 = -1
+    StrCmp $8 2 legacy done
+  ${EndIf}
+  IntOp $9 $9 & 0x410
+  StrCmp $9 0 0 done
+  ClearErrors
+  FileOpen $9 "$INSTDIR\active-slot.txt" r
+  IfErrors done
+  FileSeek $9 0 END $8
+  FileSeek $9 0 SET
+  FileRead $9 $7 6
+  FileClose $9
+  IfErrors done
+  StrCmp $8 3 0 checkB
+  StrCmpS $7 "app" legacy done
+checkB:
+  StrCmp $8 5 0 done
+  StrCmpS $7 "app-b" 0 done
+  StrCpy $slot "app-b"
+  Return
+legacy:
+  StrCpy $slot "app"
+done:
+FunctionEnd
+
+; A slot is owned only if both the directory and its exact marker are real.
+; Require a regular console before executing it or removing this runtime.
+Function ${prefix}CheckOwnedSlot
+  StrCpy $candidate "$INSTDIR\$slot"
+  Call ${prefix}CheckRuntime
+FunctionEnd
+
+Function ${prefix}CheckRuntime
+  System::Call 'kernel32::GetFileAttributesW(w "$candidate") i .r9'
+  IntOp $9 $9 & 0x410
+  StrCmp $9 16 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$candidate\databuddy.desktop") i .r9'
+  IntOp $9 $9 & 0x410
+  StrCmp $9 0 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$candidate\local-agent.exe") i .r9'
+  IntOp $9 $9 & 0x410
+  StrCmp $9 0 0 invalid
+  ClearErrors
+  FileOpen $9 "$candidate\databuddy.desktop" r
+  IfErrors invalid
+  FileSeek $9 0 END $8
+  FileSeek $9 0 SET
+  FileRead $9 $7 64
+  FileClose $9
+  IfErrors invalid
+  StrLen $6 $7
+  StrCmp $6 $8 0 invalid
+  StrCmpS $7 "Databuddy desktop x64$\r$\n" valid
+  StrCmpS $7 "Databuddy desktop x64$\n" valid
+  StrCmpS $7 "Databuddy desktop x64" valid
+invalid:
+  SetErrors
+  Return
+valid:
+  ClearErrors
+FunctionEnd
+!macroend
+!insertmacro SlotFunctions ""
+!insertmacro SlotFunctions "un."
+
+; Only accept a single known stage and a numeric error, never arbitrary output.
+Function ReadCommitDetail
+  StrCpy $detail ""
+  System::Call 'shlwapi::StrSpnW(w r1, w "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") i .r2'
+  StrCpy $3 $1 $2
+  StrCpy $4 $1 1 $2
+  StrCmp $4 "/" 0 done
+  IntOp $2 $2 + 1
+  StrCpy $4 $1 "" $2
+  StrLen $5 $4
+  ${If} $5 < 1
+  ${OrIf} $5 > 10
+    Return
+  ${EndIf}
+  System::Call 'shlwapi::StrSpnW(w r4, w "0123456789") i .r2'
+  StrCmp $2 $5 0 done
+  StrCmpS $3 "PREPARE" valid
+  StrCmpS $3 "VERIFY_STAGE" valid
+  StrCmpS $3 "COPY_STAGE" valid
+  StrCmpS $3 "WAIT_HELPER" valid
+  StrCmpS $3 "BACKUP_LOGIN" valid
+  StrCmpS $3 "MOVE_OLD" valid
+  StrCmpS $3 "SWITCH_RUNTIME" valid
+  StrCmpS $3 "SWITCH_SLOT" valid
+  StrCmpS $3 "INSTALL_LOGIN" valid
+  StrCmpS $3 "SAVE_PROFILE" valid
+  StrCmpS $3 "RECOVERY" valid
+  StrCmpS $3 "START_HELPER" valid done
+valid:
+  StrCpy $detail "$3/$4"
+done:
+FunctionEnd
 
 ; Fixed ASCII phases only. No filenames, account data or installer output.
 !macro Phase code
@@ -79,12 +191,19 @@ Section "Desktop"
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors failed
+  StrCpy $detail ""
+  Call ActiveSlot
+  StrCmp $slot "" badSlot
+  Delete "$INSTDIR\setup-detail.txt"
   !insertmacro Phase "PREPARING"
-  IfFileExists "$INSTDIR\app\*.*" checkMarker
+  IfFileExists "$INSTDIR\$slot\*.*" checkMarker
   IfFileExists "$APPDATA\Databuddy\local-agent\device.dat" existing fresh
 checkMarker:
-  IfFileExists "$INSTDIR\app\databuddy.desktop" existing
-  StrCpy $issue "安装目录中有其他文件。为保护现有数据，没有覆盖。"
+  Call CheckOwnedSlot
+  IfErrors badSlot existing
+badSlot:
+  StrCpy $result 31
+  StrCpy $issue "无法核实助手安装目录或当前版本标记。请保留现有文件和配对，核对安装记录。"
   Goto failed
 existing:
   IfSilent fresh
@@ -124,8 +243,16 @@ verified:
   InitPluginsDir
   ClearErrors
   ; Copy to an exact private filename, without shell UI or overwrite.
-  System::Call 'kernel32::CopyFileW(w "$stage\local-agent.exe", w "$PLUGINSDIR\commit.exe", i 1) i .r0'
-  StrCmp $0 "0" failed
+  System::Call 'kernel32::CopyFileW(w "$stage\local-agent.exe", w "$PLUGINSDIR\commit.exe", i 1) i .r0 ?e'
+  Pop $1
+  ${If} $0 = 0
+    StrCpy $detail "PREPARE/$1"
+    StrCmp $1 5 accessDenied
+    StrCmp $1 32 locked
+    StrCmp $1 33 locked
+    StrCmp $1 39 diskFull
+    StrCmp $1 112 diskFull prepareFailed
+  ${EndIf}
   !insertmacro Phase "INSTALLING"
   DetailPrint "正在准备切换版本，无需手动关闭助手或浏览器。"
 !ifdef UPDATE
@@ -151,20 +278,41 @@ committed:
   Pop $1
   StrCmp $0 "0" installed
   StrCmp $0 "10" paired
+  Call ReadCommitDetail
   StrCpy $issue "安装包或本机程序校验失败，未确认更新。请联系管理员检查企业发行包。"
   StrCmp $0 "21" busy
   StrCmp $0 "22" locked
   StrCmp $0 "23" profile
   StrCmp $0 "24" launch
   StrCmp $0 "25" consentRequired
-  StrCmp $0 "26" recovery failed
+  StrCmp $0 "26" recovery
+  StrCmp $0 "28" accessDenied
+  StrCmp $0 "29" diskFull
+  StrCmp $0 "30" exitTimeout
+  StrCmp $0 "31" prepareFailed failed
 busy:
   StrCpy $result 21
   StrCpy $issue "助手仍在退出，或正在处理登录与配对。未切换版本，原助手可能已暂停。"
   Goto failed
 locked:
   StrCpy $result 22
-  StrCpy $issue "程序目录仍被其他程序占用，或 Windows 拒绝写入。没有强制关闭任何应用。请由管理员查看安装状态与终端策略。"
+  StrCpy $issue "安装文件持续被占用，未能切换版本。请保留配对，稍后重试。"
+  Goto failed
+accessDenied:
+  StrCpy $result 28
+  StrCpy $issue "Windows 拒绝访问安装文件。请联系管理员核查当前用户的写入权限和终端策略。"
+  Goto failed
+diskFull:
+  StrCpy $result 29
+  StrCpy $issue "磁盘空间不足。请释放系统盘空间后重试。"
+  Goto failed
+exitTimeout:
+  StrCpy $result 30
+  StrCpy $issue "等待原后台助手退出超时。请稍后重试，无需结束其他应用。"
+  Goto failed
+prepareFailed:
+  StrCpy $result 31
+  StrCpy $issue "无法完成版本切换准备。请保留安装目录和配对，核对安装记录。"
   Goto failed
 profile:
   StrCpy $result 23
@@ -197,11 +345,31 @@ failed:
     !insertmacro Phase "RECOVERY"
   ${ElseIf} $result = 27
     !insertmacro Phase "CHECK_FAILED"
+  ${ElseIf} $result = 28
+    !insertmacro Phase "ACCESS_DENIED"
+  ${ElseIf} $result = 29
+    !insertmacro Phase "DISK_FULL"
+  ${ElseIf} $result = 30
+    !insertmacro Phase "EXIT_TIMEOUT"
+  ${ElseIf} $result = 31
+    !insertmacro Phase "PREPARE_FAILED"
   ${Else}
     !insertmacro Phase "FAILED"
   ${EndIf}
-  StrCmp $stage "" +2
-  RMDir /r "$stage"
+  ; Do not destroy a possible recovery copy after an incomplete rollback.
+  ${If} $stage != ""
+  ${AndIf} $result != 26
+    RMDir /r "$stage"
+  ${EndIf}
+  ${If} $detail != ""
+    ClearErrors
+    FileOpen $8 "$INSTDIR\setup-detail.txt" w
+    IfErrors +3
+    FileWrite $8 "$detail$\r$\n"
+    FileClose $8
+    StrCpy $issue "$issue$\r$\n阶段与系统错误码  $detail"
+  ${EndIf}
+  StrCpy $issue "$issue$\r$\n安装返回码  $result"
   DetailPrint "$issue"
   MessageBox MB_OK|MB_ICONSTOP "$issue" /SD IDOK
   SetErrorLevel $result
@@ -209,37 +377,56 @@ failed:
 paired:
   StrCpy $paired 1
 installed:
+  ; A locked staging directory may have been copied, not renamed. Only
+  ; reclaim the original private staging directory when it is still ours.
+  ${If} $stage != ""
+    StrCpy $candidate "$stage"
+    Call CheckRuntime
+    IfErrors +2
+    RMDir /r "$stage"
+  ${EndIf}
+  ; A successful commit can select the other slot. Never launch stale code.
+  StrCpy $stage ""
+  Call ActiveSlot
+  StrCmp $slot "" badSlot
+  Call CheckOwnedSlot
+  IfErrors badSlot
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 !ifdef UPDATE
   ; Launch only the pinned enterprise console. No token or origin in the URI.
   WriteRegStr HKCU "Software\Classes\databuddy-assistant" "" "URL:Databuddy Desktop"
   WriteRegStr HKCU "Software\Classes\databuddy-assistant" "URL Protocol" ""
-  WriteRegStr HKCU "Software\Classes\databuddy-assistant\shell\open\command" "" '"$INSTDIR\app\local-agent.exe" open-link "%1"'
+  WriteRegStr HKCU "Software\Classes\databuddy-assistant\shell\open\command" "" '"$INSTDIR\$slot\local-agent.exe" open-link "%1"'
 !else
   DeleteRegKey HKCU "Software\Classes\databuddy-assistant"
 !endif
   SetOutPath "$INSTDIR"
-  CreateShortcut "$SMPROGRAMS\Databuddy 桌面助手.lnk" "$INSTDIR\app\local-agent.exe" "start"
-  CreateShortcut "$SMPROGRAMS\Databuddy 助手设置.lnk" "$INSTDIR\app\local-agent.exe" "settings"
+  CreateShortcut "$SMPROGRAMS\Databuddy 桌面助手.lnk" "$INSTDIR\$slot\local-agent.exe" "start"
+  CreateShortcut "$SMPROGRAMS\Databuddy 助手设置.lnk" "$INSTDIR\$slot\local-agent.exe" "settings"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "Databuddy 桌面助手 标准版"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\app\local-agent.exe"
+  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\$slot\local-agent.exe"
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
   !insertmacro Phase "INSTALLED"
   SetErrorLevel 0
   IfSilent finished
   StrCmp $paired 1 finished
-  Exec '"$INSTDIR\app\local-agent.exe" start'
+  Exec '"$INSTDIR\$slot\local-agent.exe" start'
 finished:
 SectionEnd
 
 Section "Uninstall"
-  IfFileExists "$INSTDIR\app\databuddy.desktop" +2
+  Call un.ActiveSlot
+  ${If} $slot == ""
+    Abort
+  ${EndIf}
+  Call un.CheckOwnedSlot
+  IfErrors 0 +2
   Abort
-  nsExec::ExecToStack /TIMEOUT=20000 '"$INSTDIR\app\local-agent.exe" forget'
+  nsExec::ExecToStack /TIMEOUT=20000 '"$INSTDIR\$slot\local-agent.exe" forget'
   Pop $0
   Pop $1
   StrCmp $0 "0" +3
@@ -249,7 +436,19 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Databuddy 助手设置.lnk"
   DeleteRegKey HKCU "${UNKEY}"
   DeleteRegKey HKCU "Software\Classes\databuddy-assistant"
+  StrCpy $slot "app"
+  Call un.CheckOwnedSlot
+  IfErrors +2
   RMDir /r "$INSTDIR\app"
+  ; A legacy single-slot install cannot own an app-b sibling.
+  ${If} ${FileExists} "$INSTDIR\active-slot.txt"
+    StrCpy $slot "app-b"
+    Call un.CheckOwnedSlot
+    IfErrors +2
+    RMDir /r "$INSTDIR\app-b"
+    Delete "$INSTDIR\active-slot.txt"
+  ${EndIf}
+  Delete "$INSTDIR\setup-detail.txt"
   Delete "$INSTDIR\setup-status.txt"
   Delete "$INSTDIR\last-update-attempt"
   Delete "$INSTDIR\Uninstall.exe"

@@ -82,10 +82,7 @@ func installCopy(source, dest, owned string) (string, error) {
 		return "", errInstallation
 	}
 	if err := replaceHelper(path, dest); err != nil {
-		if errors.Is(err, errFilesBusy) {
-			return "", errFilesBusy
-		}
-		return "", errInstallation
+		return "", errors.Join(errInstallation, err)
 	}
 	return digest, nil
 }

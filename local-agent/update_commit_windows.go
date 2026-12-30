@@ -55,7 +55,11 @@ func (s store) commitUpdate(ctx context.Context, stage, root string) error {
 	}
 	// The signed candidate has passed its self-tests. Until the new login
 	// worker reports back, this is only a target version.
-	old, _ := readLimited(filepath.Join(dir, "app", "installed.sha256"), 64)
+	app, err := activeApp(dir)
+	if err != nil || !markedRuntime(app) {
+		return errInstallation
+	}
+	old, _ := readLimited(filepath.Join(app, "installed.sha256"), 64)
 	report := updateReporter{api: api, installed: string(old)}
 	guard, err := (store{dir: filepath.Join(s.dir, "interactive-login")}).lock()
 	if err != nil {

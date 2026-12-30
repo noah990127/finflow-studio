@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
 .mast { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:0 clamp(10px,1.6vw,24px); padding:0 clamp(16px,3vw,40px); min-height:56px; background:#fff; border-bottom:1px solid #e2e8ef; }
 .identity, .tools, .personal, .tenant-picker, .account { display:flex; align-items:center; }
 .identity, .tools { min-height:50px }
-#team-navigation { min-width:0 }
+#team-navigation { min-width:0; container: team-navigation / inline-size; }
 .personal, .tenant-picker, .account { gap: 7px; border: 0; background: none; color: #56677e; font-size: var(--font-body, 14px); min-height: 36px; }
 .personal { text-decoration: none; padding-right: 18px; border-right: 1px solid var(--line); white-space: nowrap; }
 .tools { gap: 5px; }
@@ -220,10 +220,10 @@ onBeforeUnmount(() => {
 .welcome p { line-height: 1.8; color: #607188; margin: 10px 0 24px; overflow-wrap: anywhere; }
 .team-input { margin-top: 7px; }
 footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
-@media (max-width: 1120px) {
+@media (max-width: 1220px) {
   .account span { display:none; }
 }
-@media (max-width: 840px) {
+@media (max-width: 900px) {
   .mast { grid-template-columns: 1fr auto; min-height:50px; }
   #team-navigation { grid-area: 2 / 1 / 3 / -1; }
   #team-navigation:not(:empty) { border-top:1px solid var(--line); }

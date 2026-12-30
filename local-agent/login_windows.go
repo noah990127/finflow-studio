@@ -221,3 +221,13 @@ func changeHelperFile(path string, change func() error) error {
 		return change()
 	}, sharingViolation, 12*time.Second)
 }
+
+func setupFileCode(err error) int {
+	switch {
+	case errors.Is(err, windows.ERROR_DISK_FULL), errors.Is(err, windows.ERROR_HANDLE_DISK_FULL):
+		return 29
+	case errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.ERROR_WRITE_PROTECT):
+		return 28
+	}
+	return 0
+}

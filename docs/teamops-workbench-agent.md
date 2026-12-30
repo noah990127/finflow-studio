@@ -4,6 +4,8 @@
 
 **这是内网 Agent 每次升级唯一需要接收的入口。** 先看[增量验收操作手册](teamops-acceptance.md)，从同一站点的历史继续。执行当次清单中的编号、对应反例和「逐次变更与补验」中的适用条件。下方三轮及 32 项是测试库。历史章节与其他手册中要求全量执行的说明只适用于全量计划。跨过多个版本时只部署目标版，保留每次变更引入的检查条件。禁止把证据复用写成本轮实测。
 
+本轮先核对[团队分工入口和员工网页版本](teamops-manager-check.md)及[桌面助手安装与升级](teamops-desktop-update.md)。Web 与 Windows 标准包分开发行，分别核实员工实际取得的产物。
+
 ### 每次都这样做
 
 1. 保留企业适配，在隔离工作树取得最新版本。按下方升级约束核实来源、备份和站点。使用原有的仓外 `STUDIO_SITE`，勿按版本新建站点。首次缺历史会安排全部 32 项，禁止依据聊天记录猜测通过项。
@@ -74,6 +76,8 @@ git cat-file -e "$SHA:backend-java/src/main/resources/skills/meeting-minutes/SKI
 git cat-file -e "$SHA:frontend/src/teamops/TeamWorkload.vue"
 git cat-file -e "$SHA:frontend/src/teamops/WorkReportCard.vue"
 git cat-file -e "$SHA:scripts/verify-teamops-workload.py"
+git cat-file -e "$SHA:scripts/verify-teamops-workload-entry.py"
+git cat-file -e "$SHA:scripts/verify-workbench-assets.py"
 git cat-file -e "$SHA:scripts/verify-teamops-minutes.py"
 git cat-file -e "$SHA:scripts/verify-personal-desktop.py"
 git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/WeTaskIdentity.java"
@@ -208,7 +212,7 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
 
 | 编号 | 操作与验收 |
 | --- | --- |
-| P01 首次登录 | 执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在个人工作台首页顶栏和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
+| P01 首次登录 | 发布前按[桌面实机验收](teamops-desktop-update.md#实机升级和故障验收)重新打包并签名，在隔离账号做首次安装、临时锁、持续锁双向切换和配对升级。核对下载的实际包摘要，禁止只更新 Web 后反复运行旧包。执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在个人工作台首页顶栏和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
 | P02 无提示词起草 | 逐项点写周报、整理会议、审合同、分析数据、活动方案、整理资料，再试 `/周报`、`/会议`、`/合同`、`/分析`、`/方案`、`/整理`。只给必要材料即可得到可用初稿。验证无项目首次启动、当前项目与打开文件的版本、移除和切换项目后的隔离 |
 | P03 多模态资料 | 从个人目标输入框和起草面板分别主动粘贴截图，确认未提交可撤销。用带引号内换行、空值和小数的 10 万行以上 UTF-8 CSV 对照全表统计，超限和编码错误须清楚提示。实测中文录音、截图、已获准的聊天记录、PDF、Word、PPTX、Excel、CSV 和混合输入。检查分类、主题、结论、待办、负责人、时间、歧义提示及来源。逐项比对姓名、工号、金额、日期、页码、表格、时间段。报告不可读或部分解析，禁止静默遗漏、自动抓取私聊 |
 | P04 批量后台处理 | 用 50 份内容不同的资料，在首、中、末分别放独立事实。要求提炼管理摘要、共性风险、分歧和行动建议。核对每份覆盖、长文末段、分段摘要与原件。上传时保持页面，提交成功后立即关页。分别延迟解析、重启节点、耗尽执行名额、切换到其他个人项目或团队，核对后台进度、受限系统通知、未读计数、历史恢复及断点续跑。已查看的结果不重复提醒。设备提醒未开启时，关页后重进看未读。开启后完全退出浏览器，核对系统仅发通用提示，点击后仍需以本人身份查看，系统已送交不等于已读。核实成功步骤未被重复执行，另一账号不能下载末份文件 |
@@ -220,12 +224,12 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
 
 | 编号 | 操作与验收 |
 | --- | --- |
-| T01 多组织与分层管理 | 按工号加人、分配部门和项目、加入多个团队、跨组织切换。逐人核对成员、管理者及领导的可见范围。移除成员、降权和离队后，旧会话、旧链接、旧标签页及正在执行的工具也应按授权规则处理 |
+| T01 多组织与分层管理 | 先执行[主管入口核验](teamops-manager-check.md)，用主管与普通成员从同一员工访问地址对照实际页面、角色和管理范围。按工号加人、分配部门和项目、加入多个团队、跨组织切换。逐人核对成员、管理者及领导的可见范围。移除成员、降权和离队后，旧会话、旧链接、旧标签页及正在执行的工具也应按授权规则处理 |
 | T02 WeTask 项目 | 连续问“我有哪些 WeTask 项目？”“哪些还没接入？”“把数据组件开发团队接入当前组织”“看这个项目的进度和风险”。使用实际获准的同类测试项目。验证查询、接入、创建、修改、成员权限、版本冲突、状态同步、防重复和解除关联。用非固定映射测试「仅解除工作台关联」，核对无远端写请求、原项目可重新接入。对在途同步、非管理员、错名或旧版本须拒绝。另测远端删除仅限经明确批准的一次性测试项目 |
 | T03 领导交办 | 输入“让项目中负责接口开发的同事下周三前完成接口联调，周五前提交测试报告，存在资源问题及时向我反馈”。让 Agent 自行识别项目、查询成员、匹配工号、核实相对日期和时区、拆分交付及验收要求。多人匹配时先澄清。确认后查真实 WeTask 工单和员工待办，不能再要求手动发布一次 |
 | T04 进展回流 | 用员工工号打开我的待办。对照 MCP 全部分页，覆盖未接入项目的任务、去重和跨页搜索。认领、更新进度、委派 AI、提交多个成果、退回、再修改和验收。逐步对照远端 ID、负责人、版本、附件、状态、进度和领导视图，记录同步延迟与冲突。关注授权执行人和实际负责人的区别 |
 | T05 [人机交接](teamops-handoff.md) | 用原负责人、管理者、新负责人三账号测试 @AI 成员、@同事、申请转派、邀请协作、改派和代理验收。核对自动摘要里的目标、标准、已做事项、进展、结论、阻塞、下一步和记录引用。修改摘要后确认接手人。检查新负责人认领前可读、原负责人失去不再具备的权限、私人聊天及未提交附件未被共享。在同一画布的已保存版本划选文字，先请私人 AI 评审，再邀同项目同事核对。用两个工号双向核对待办、回复、主动采纳、保存新版、撤回未回复请求和中途撤权。核对未选文字、来源、文件和原会话未共享。另行确认完整原件授权，分别在 DOCX、XLSX、PPTX 同时编辑，保存并下载比对两人改动、首版、历史隔离、结束、过期和撤权。排除只在各自副本编辑 |
-| T06 [领导简报](teamops-today.md) | 实问“今天有哪些事需要我拍板？”“最值得关注的五个风险是什么？”“哪些项目落后，为什么？”“上周例会交办的事进展如何？”“哪些任务长期没更新？”“哪些资源要我协调？”“准备明天周会材料”“汇总本周进展给上级”。比对跨项目全量排序、变化记录翻页、负责人、截止时间、事实来源、建议和决策。打开原始记录核实。不能只取第一页推断全局 |
+| T06 [领导简报](teamops-today.md) | 从顶部「团队分工」进入，按[主管入口核验](teamops-manager-check.md)对照桌面和 360 像素、空团队、成员日报、项目范围、撤权和员工实际加载的静态资源。实问“今天有哪些事需要我拍板？”“最值得关注的五个风险是什么？”“哪些项目落后，为什么？”“上周例会交办的事进展如何？”“哪些任务长期没更新？”“哪些资源要我协调？”“准备明天周会材料”“汇总本周进展给上级”。比对跨项目全量排序、变化记录翻页、负责人、截止时间、事实来源、建议和决策。打开原始记录核实。不能只取第一页推断全局 |
 
 ## 周期会议
 
@@ -306,7 +310,7 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
 | 组织与工作流 | `verify-teamops-workspace.py`、`verify-teamops-everyday.py`、`verify-teamops-sso.py`、`verify-teamops-workflows.py`、`verify-teamops-impact.py`、`verify-teamops-staffing.py`、`verify-teamops-inbox-search.py`、`verify-teamops-goals.py` |
 | 工具与会议 | `verify-teamops-connections.py`、`verify-teamops-series.py`、`verify-teamops-native.py`、`verify-teamops-meeting-actions.py` |
 | 原件与回调 | 按第四轮说明运行 `verify-office-loopback.py`（隔离容器）、`verify-office-collaboration.py`、`verify-office-formats.py`，随后实测内网网关 |
-| 桌面 | `verify-personal-desktop.py`、`verify-desktop-notifications.py`、`verify-desktop-welcome.py`、`verify-desktop-update-ui.py`、`verify-desktop-update.ps1`、`verify-browser-desktop.py` |
+| 桌面 | `verify-windows-installer.ps1 -ExerciseLocks`（按桌面实机验收提供签名和摘要参数）、`verify-personal-desktop.py`、`verify-desktop-notifications.py`、`verify-desktop-welcome.py`、`verify-desktop-update-ui.py`、`verify-desktop-update.ps1`、`verify-browser-desktop.py` |
 | 数据库与容量 | `verify-teamops-postgres.py --native`、`verify-teamops-postgres.py --workbench`、`verify-teamops-postgres.py`、`verify-teamops-cluster.py`、`verify-teamops-capacity.py` |
 
 ### 五项验收与输出
@@ -334,4 +338,11 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
   - **补验** 首次核对全部编号，跨两次提交后检查直接项、联动项和上次失败项。重部署后确认旧单被拒，未测、混版或无回执时不能报通过。
   - **直接** P01 P02 P03 P04 P05 P06 P07 T01 T02 T03 T04 T05 T06 M01 M02 M03 M04 M05 A01 A02 A03 A04 K01 K02 K03 S01 S02 S03 I01 R01 R02 U01
   - **追加** —
+  - **联动** —
+
+<!-- acceptance:v1 57897e6acb8f6a97ec36b18966ecd670cfe77ceff9f88970105e14c0782cffe3 -->
+- **变更** 团队顶部直达团队分工并按组织授权展示名单或权限说明，增加员工网页版本核验。Windows 标准助手更新遇到旧目录持续占用时自动尝试备用目录，分别报告权限、空间和退出故障。
+  - **补验** 用员工入口核对网页和运行镜像，主管、项目负责人、普通成员验证分工、日报、窄屏和撤权。内网重建签名标准包，在隔离 Windows 验证持续锁定下的切换、升级确认、配对和失败恢复。
+  - **直接** P01 P02 P03 P04 P05 P06 P07 T01 T02 T03 T04 T05 T06 M01 M02 M03 M04 M05 A01 A02 A03 A04 K01 K02 K03 S01 S02 S03 I01 R01 R02 U01
+  - **追加** P01 T01 T06
   - **联动** —
