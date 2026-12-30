@@ -47,6 +47,32 @@ test('offline and stale data must not look like live progress', () => {
   }
 })
 
+test('only a recent offline restart gets bounded recovery, never an install or a success receipt', () => {
+  for (const phase of ['INSTALLING', 'WAITING']) {
+    const waiting = view(phase, {reportedAt:time(4)}, {online:false, updateControl:'READY'})
+    assert.equal(waiting.notice, 'recovering')
+    assert.equal(waiting.recovering, true)
+    assert.equal(waiting.switching, false)
+    assert.equal(waiting.updating, false)
+    assert.equal(waiting.install, false)
+    assert.equal(waiting.enabled, false)
+    assert.equal(waiting.progress, null)
+    assert.match(waiting.detail, /无需重新配对/)
+    for (const {minutes, device} of [
+      {minutes:16, device:{online:false}},
+      {minutes:5, device:{online:true}},
+      {minutes:5, device:{online:false, state:'REVOKED'}},
+    ]) {
+      const ended = view(phase, {reportedAt:time(minutes)}, device)
+      assert.equal(ended.recovering, false)
+      assert.equal(ended.notice, '')
+    }
+  }
+  for (const phase of ['DOWNLOADING','PREPARING','AVAILABLE','CURRENT','UPDATED']) {
+    assert.equal(view(phase,{reportedAt:time(4)},{online:false}).recovering,false)
+  }
+})
+
 test('immediate checks require a live, eligible desktop and explicit server capability', () => {
   const ready = { updateControl:'READY' }
   assert.equal(view('CURRENT',{},ready).action,'立即检查更新')

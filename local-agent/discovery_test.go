@@ -148,7 +148,6 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	srv.Shutdown(ctx)
 	api, err := newAPI(&d, false)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +160,23 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 		t.Fatal("mismatch")
 	}
 	d.ID = paired.DeviceID
-	start(nil)
+	// The harness releases the real protocol only after checking that a
+	// merely registered device cannot be approved before Windows consent.
+	if marker := os.Getenv("STUDIO_TEST_ENROLL_CONFIRM"); marker != "" {
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(40 * time.Millisecond):
+			}
+		}
+	}
+	offer.confirmed.Store(&paired.DeviceID)
 	api, err = newAPI(&d, false)
 	if err != nil {
 		t.Fatal(err)
@@ -169,18 +184,27 @@ func TestBrowserEnrollmentProtocol(t *testing.T) {
 	if err = api.awaitGrant(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var claim claim
+	srv.Shutdown(ctx)
+	start(nil)
+	// /status checks consent only. Like the real worker, refresh last_seen
+	// via /claim while opening the next browser (the server expires presence
+	// after a minute). There must be no queued work in this isolated test.
+	online := false
 	wantMeetings := !pairOnly
-	if err = api.post(ctx, "/claim", map[string]string{"mode": "LOGIN"}, &claim); err != nil || claim.Job != nil || claim.Grants == nil || claim.Grants.Meetings != wantMeetings || claim.Grants.Browser || claim.Grants.Send {
-		t.Fatal("unexpected grants", err)
-	}
-	t.Log("online")
 	for ctx.Err() == nil {
-		var status struct{ State string }
-		if err = api.post(ctx, "/status", struct{}{}, &status); err == errRevoked {
+		var reply claim
+		err = api.post(ctx, "/claim", map[string]string{"mode": "LOGIN"}, &reply)
+		if online && err == errRevoked {
 			return
 		}
-		wait(ctx, time.Second, nil)
+		if err != nil || reply.Job != nil || reply.Grants == nil || reply.Grants.Meetings != wantMeetings || reply.Grants.Browser || reply.Grants.Send {
+			t.Fatal("unexpected desktop claim or grants", err)
+		}
+		if !online {
+			online = true
+			t.Log("online")
+		}
+		wait(ctx, 3*time.Second, nil)
 	}
 	t.Fatal("not revoked")
 }

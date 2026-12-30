@@ -4,7 +4,7 @@
 
 **这是内网 Agent 每次升级唯一需要接收的入口。** 先看[增量验收操作手册](teamops-acceptance.md)，从同一站点的历史继续。执行当次清单中的编号、对应反例和「逐次变更与补验」中的适用条件。下方三轮及 32 项是测试库。历史章节与其他手册中要求全量执行的说明只适用于全量计划。跨过多个版本时只部署目标版，保留每次变更引入的检查条件。禁止把证据复用写成本轮实测。
 
-本轮先核对[团队分工入口和员工网页版本](teamops-manager-check.md)及[桌面助手安装与升级](teamops-desktop-update.md)。Web 与 Windows 标准包分开发行，分别核实员工实际取得的产物。
+本轮优先按[本机自动连接验收](teamops-desktop-welcome.md)同步升级 Web、企业签名的 Windows 标准包和桥接 SDK 1.10.0。保留已有工号 SSO、本机 WeLink 和 WeTask MCP，接回[企业已授权会话恢复](teamops-work-accounts.md)。员工无需输入配对码或另配 MCP。核对[团队分工入口和员工网页版本](teamops-manager-check.md)及[桌面助手安装与升级](teamops-desktop-update.md)。Web 与 Windows 标准包分开发行，分别核实员工实际取得的产物。
 
 ### 每次都这样做
 
@@ -119,7 +119,7 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
 - 先升级 Worker。按当前依赖约束安装 tesserocr、中英文 Tesseract 数据、faster-whisper、PyAV。功能基线兼容 PyAV 14 至 18。检查 `TESSDATA_PREFIX`，默认路径为 `/usr/share/tesseract-ocr/5/tessdata`。离线环境将 `WHISPER_MODEL` 指向获批本地模型，禁止依赖运行时外网下载。
 - 由单个新版 Java 实例先迁移数据库。核对 `schema.sql` 的 `assistant_canvas`，`team-decisions.sql` 的 `team_agent_delivery`、`team_agent_exchange.ack_hash`、`team_flow_draft`、`team_flow_edition`，`team-devices.sql` 的会议场次字段、索引及 `team_impact_sample`。同时核对 `team-connectors.sql` 中 `team_wetask_binding.detached` 默认 `false`，旧绑定的 `removed` 不变。验证再次启动幂等，旧任务、历史记录、旧授权及文件版本可读。所有实例升级完成后再使用新分页能力或解除关联。网关需放行已认证的 `POST /api/teamops/{tenant}/wetask-workspace/detach`，仅本地变更，不映射为 WeTask 删除。对原来列位置可能错位的表格，保留原版本记录，重新解析并核对新版本后再用于决策。
 - 同时按[第四轮迁移清单](teamops-workbench-round4.md)检查 `office_live` 相关表、设备提醒三张表、两个时间字段、`team_task_draft_link` 以及反代路径。所有节点使用相同的文件库、数据库和签名配置。先保留个人原件各版，结束旧编辑会话，等保存回调完成后再切换。
-- 全部 Java 副本更新后核对[桥接协议](teamops-bridge.md)。本轮 SDK 为 1.9.1，使用当前源码构建安装。检查新工作树包含 scripts/verify-teamops-device-cluster.py 且 contract 列出 workspace_files_once、agent_reconcile 和纪要附件能力。若镜像不完整先同步，运行 `python -I -m teamops_bridge contract`，复核已有 `agent_once`、MCP 及回执对账。最后更新 Web、清缓存。网关保持同源认证，私人响应禁止共享缓存，桥接路由与员工浏览器隔离。按[本版接口清单](teamops-workbench-release.md#可直接给内网-agent-的任务)检查新增路由。
+- 全部 Java 副本更新后核对[桥接协议](teamops-bridge.md)。本轮 SDK 为 1.10.0，使用当前源码构建安装。检查新工作树包含 scripts/verify-teamops-device-cluster.py 且 contract 列出 workspace_files_once、agent_reconcile 和纪要附件能力。若镜像不完整先同步，运行 `python -I -m teamops_bridge contract`，复核已有 `agent_once`、MCP 及回执对账。最后更新 Web、清缓存。网关保持同源认证，私人响应禁止共享缓存，桥接路由与员工浏览器隔离。按[本版接口清单](teamops-workbench-release.md#可直接给内网-agent-的任务)检查新增路由。
 - 检查 `team_wetask_work.file_hashes`、`team_wetask_work.approved_revision`、`team_connector_job.attachment_sha256`，以及新版 [bridge.conf](../deploy/internal/bridge.conf)。恢复原有进度、个人办理队列及去重记录后，按[团队工单协议](teamops-wetask-files.md#团队关联工单)接入 `workspace_files_once` 的整组条件写入和只读对账。按[纪要外发协议](teamops-meeting-followup.md)接入 Outlook 正文与 TXT 附件摘要、确认及对账。仅在全部副本升级、旧消费者停止、各自上游能力已验证后，逐组织分别启用 `wetaskTeamFiles`、`outlookMinutesAttachment`。禁止把无附件能力的适配器标成已支持。
 - 校验[未决对账](teamops-agent-connections.md#未决写入的只读对账)的桥接检查点和原始回执。校验网关允许本文链接中画布的 evidence、export、会议 recap、附件 files-target 和内部 files-claim、files-read、files-receipt 路由。外部浏览器不得持有内部令牌。回退前暂停新投递，保留新版消费者和适配器直到未决项全部对清，禁止把含附件的待处理工作切回旧 Java。
 - 按[个人与团队入口升级说明](teamops-desktop-welcome.md)先升级 Java 再发布前端。若内网还未发布支持快速连接和本机通知的标准版，须通过企业发行流程打包签名并灰度更新[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、手动检查、失败重试、进度显示及重启后配对授权延续。确认前任务继续，确认且自检通过后允许结束本机助手任务，见[升级说明](teamops-desktop-update.md)。
@@ -212,7 +212,7 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
 
 | 编号 | 操作与验收 |
 | --- | --- |
-| P01 首次登录 | 发布前按[桌面实机验收](teamops-desktop-update.md#实机升级和故障验收)重新打包并签名，在隔离账号做首次安装、临时锁、持续锁双向切换和配对升级。核对下载的实际包摘要，禁止只更新 Web 后反复运行旧包。执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在个人工作台首页顶栏和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
+| P01 首次登录 | 发布前按[桌面实机验收](teamops-desktop-update.md#实机升级和故障验收)重新打包并签名，在隔离账号做首次安装、临时锁、持续锁双向切换和配对升级。核对下载的实际包摘要，禁止只更新 Web 后反复运行旧包。执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在个人工作台首页顶栏和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。按[首次使用引导](teamops-desktop-welcome.md)检查 Windows 版无输码、网页发起、电脑确认一次后自动上线。拒绝和错工号须拦截，丢回执不重复提交。验证本地访问权限恢复、扫码、WeTask 已有委托恢复与本人复核、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
 | P02 无提示词起草 | 逐项点写周报、整理会议、审合同、分析数据、活动方案、整理资料，再试 `/周报`、`/会议`、`/合同`、`/分析`、`/方案`、`/整理`。只给必要材料即可得到可用初稿。验证无项目首次启动、当前项目与打开文件的版本、移除和切换项目后的隔离 |
 | P03 多模态资料 | 从个人目标输入框和起草面板分别主动粘贴截图，确认未提交可撤销。用带引号内换行、空值和小数的 10 万行以上 UTF-8 CSV 对照全表统计，超限和编码错误须清楚提示。实测中文录音、截图、已获准的聊天记录、PDF、Word、PPTX、Excel、CSV 和混合输入。检查分类、主题、结论、待办、负责人、时间、歧义提示及来源。逐项比对姓名、工号、金额、日期、页码、表格、时间段。报告不可读或部分解析，禁止静默遗漏、自动抓取私聊 |
 | P04 批量后台处理 | 用 50 份内容不同的资料，在首、中、末分别放独立事实。要求提炼管理摘要、共性风险、分歧和行动建议。核对每份覆盖、长文末段、分段摘要与原件。上传时保持页面，提交成功后立即关页。分别延迟解析、重启节点、耗尽执行名额、切换到其他个人项目或团队，核对后台进度、受限系统通知、未读计数、历史恢复及断点续跑。已查看的结果不重复提醒。设备提醒未开启时，关页后重进看未读。开启后完全退出浏览器，核对系统仅发通用提示，点击后仍需以本人身份查看，系统已送交不等于已读。核实成功步骤未被重复执行，另一账号不能下载末份文件 |
@@ -345,4 +345,11 @@ python3 -I scripts/acceptance.py plan --site "$STUDIO_SITE" --json
   - **补验** 用员工入口核对网页和运行镜像，主管、项目负责人、普通成员验证分工、日报、窄屏和撤权。内网重建签名标准包，在隔离 Windows 验证持续锁定下的切换、升级确认、配对和失败恢复。
   - **直接** P01 P02 P03 P04 P05 P06 P07 T01 T02 T03 T04 T05 T06 M01 M02 M03 M04 M05 A01 A02 A03 A04 K01 K02 K03 S01 S02 S03 I01 R01 R02 U01
   - **追加** P01 T01 T06
+  - **联动** —
+
+<!-- acceptance:v1 d609883ccebff2737e3dec4a46d9327e86bf6cd5a111157e96b1fabdb4acf630 -->
+- **变更** Windows 企业助手改为工作台自动发现本机，电脑确认一次后完成连接，复用本人工号的 WeLink 登录与 WeTask 有效委托。短时断网和更新重启后自动复查。
+  - **补验** 重签标准包并升级网页与 SDK，按首次连接验收验证新装、已装、两团队、断网、更新和撤权。全程无手输码、无重复提交，拒绝、工号错、未选权限不能执行，需新委托时只提示缺失项。
+  - **直接** P01 P02 P03 P04 P05 P06 P07 T01 T02 T03 T04 T05 T06 M01 M02 M03 M04 M05 A01 A02 A03 A04 K01 K02 K03 S01 S02 S03 I01 R01 R02 U01
+  - **追加** —
   - **联动** —

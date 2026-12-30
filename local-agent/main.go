@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -23,6 +24,7 @@ import (
 )
 
 var version = "dev"
+var errDeclined = errors.New("已取消本次连接，未开启新的授权")
 
 const usage = `用法
   local-agent start
@@ -72,10 +74,19 @@ func main() {
 		os.Exit(installExit(err))
 	}
 	if err != nil && (!cancelled || checking) {
+		connecting := len(os.Args) >= 2 && (os.Args[1] == "start" || os.Args[1] == "open-link")
+		managed := connecting && enterpriseDigest != "" && releasePattern.MatchString(updateStamp)
+		if managed && errors.Is(err, errRefused) {
+			err = errors.New("工作台未接受连接。请核对本人登录账号与权限，回到网页重新连接")
+		}
 		fmt.Fprintln(os.Stderr, err)
-		if embeddedManifest != "" && len(os.Args) >= 2 && (os.Args[1] == "start" || os.Args[1] == "settings" || os.Args[1] == "open-link") && term.IsTerminal(int(os.Stdin.Fd())) {
-			fmt.Println("按回车关闭窗口。")
-			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		if !errors.Is(err, errDeclined) && embeddedManifest != "" && len(os.Args) >= 2 {
+			if managed {
+				connectionFailure(err.Error())
+			} else if (connecting || os.Args[1] == "settings") && term.IsTerminal(int(os.Stdin.Fd())) {
+				fmt.Println("按回车关闭窗口。")
+				_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+			}
 		}
 		os.Exit(1)
 	}
@@ -94,6 +105,7 @@ type pairOptions struct {
 	loopback, interactive    bool
 	previewDigest            *[32]byte
 	managed                  *welink.Connector
+	renew                    *device
 }
 
 func command(ctx context.Context, args []string) error {
@@ -112,17 +124,11 @@ func command(ctx context.Context, args []string) error {
 		}
 		if args[1] == "databuddy-assistant://welink/" {
 			if !desktopConsent("允许为 " + studioOrigin + " 核对本机 WeLink CLI 登录状态，并在需要时打开官方扫码窗口吗？请使用本人账号。") {
-				return errNoConsent
+				return errDeclined
 			}
 			return s.signIn(ctx)
 		}
-		if s.running() {
-			return nil
-		}
-		if !confirmOpen() {
-			return errNoConsent
-		}
-		return start(ctx)
+		return s.openDesktop(ctx, true)
 	}
 	if op == "check-update" && len(args) == 2 {
 		return checkUpdate(args[1])
@@ -246,15 +252,19 @@ func (s store) foreground(ctx context.Context, d *device, loopback bool) error {
 var codePattern = regexp.MustCompile(`^[A-Z2-7]{20}$`)
 
 func readCode(ctx context.Context, offer *desktopOffer) (string, error) {
-	var claimed <-chan struct{}
 	if offer != nil {
-		claimed = offer.claimed
+		// Never start a terminal reader on the standard desktop route. Only
+		// the same-origin loopback claim can unlock this one-time exchange.
+		fmt.Fprintln(os.Stderr, "请回到工作台继续连接，保持此窗口打开即可。")
+		if wait(ctx, 5*time.Minute, offer.claimed) && ctx.Err() == nil {
+			return offer.code, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", errors.New("未收到工作台的连接请求。请在浏览器允许本站访问本地网络，再从工作台重新连接，无需重装")
 	}
-	if offer == nil {
-		fmt.Fprint(os.Stderr, "请输入网页上的一次性配对码：")
-	} else {
-		fmt.Fprint(os.Stderr, "等待工作台自动连接。仅在手动配对时输入一次性配对码：")
-	}
+	fmt.Fprint(os.Stderr, "请输入网页上的一次性配对码：")
 	var raw []byte
 	var err error
 	fd := int(os.Stdin.Fd())
@@ -274,9 +284,6 @@ func readCode(ctx context.Context, offer *desktopOffer) (string, error) {
 		case <-ctx.Done():
 			term.Restore(fd, state)
 			return "", ctx.Err()
-		case <-claimed:
-			term.Restore(fd, state)
-			return offer.code, nil
 		case <-done:
 		}
 	} else {
@@ -300,7 +307,7 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		return err
 	}
 	defer lock.Close()
-	if _, err := os.Lstat(s.path()); !os.IsNotExist(err) {
+	if _, err := os.Lstat(s.path()); opts.renew == nil && !os.IsNotExist(err) {
 		return errors.New("已有配对，请先在网页撤销设备，再使用 forget 清除本机凭据")
 	}
 	name := strings.TrimSpace(opts.name)
@@ -335,10 +342,17 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		}
 		d.Enterprise = true
 		_, d.Actor, _ = c.LocalSettings()
+		if opts.renew != nil {
+			if err := s.checkRenewal(opts.renew, d); err != nil {
+				return err
+			}
+		}
 		d.CA, err = p.ca()
 		if err != nil {
 			return err
 		}
+	} else if opts.renew != nil {
+		return errRevoked
 	} else if opts.ca != "" {
 		d.CA, err = readLimited(opts.ca, 1<<20)
 		if err != nil || len(d.CA) == 0 {
@@ -359,23 +373,26 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	}
 	source := c.MeetingSource()
 	var offer *desktopOffer
-	stop := func() {}
-	if opts.interactive && discoverable(d) && source == "CLI" {
-		offer = newOffer()
-		var listening bool
-		stop, listening = announce(d, offer)
-		if !listening {
-			fmt.Println("本机检测暂不可用，请在工作台选择「手动连接」。")
-			offer = nil
+	if opts.interactive && d.Enterprise && d.Unified {
+		if source != "CLI" || !discoverable(d) {
+			return errInstallation
 		}
-	}
-	if source == "EXPORT" {
+		offer = newOffer()
+		stop, err := listenForEnrollment(ctx, func() (func(), bool) { return announce(d, offer) })
+		if err != nil {
+			return err
+		}
+		// Keep the listener across the modal. Never vacate the port between
+		// a signed-in tab's challenge and the local consent proof.
+		defer stop()
+	} else if opts.renew != nil {
+		return errInstallation
+	} else if source == "EXPORT" {
 		fmt.Fprintln(os.Stderr, "会议仅从本机专用文件夹导入，请使用网页「转写文件夹」的配对码。")
-	} else if offer == nil {
+	} else {
 		fmt.Fprintln(os.Stderr, "会议由本机 WeLink CLI 读取，请使用网页「本机 WeLink CLI」的配对码。")
 	}
 	code, err := readCode(ctx, offer)
-	stop()
 	if err != nil {
 		return err
 	}
@@ -393,8 +410,11 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		body["unified"] = true
 	}
 	var paired struct{ DeviceID, Fingerprint, Actor, TenantName string }
-	if err := api.post(ctx, "/pair", body, &paired); err != nil {
+	if err := api.registerDesktop(ctx, body, &paired); err != nil {
 		if errors.Is(err, errRefused) {
+			if offer != nil {
+				return errors.New("连接请求未通过校验或已失效。请回到工作台重新连接，无需重装")
+			}
 			return errors.New("配对未成功。请核对网页与本机的会议来源是否一致、配对码是否有效，以及服务与助手版本是否匹配")
 		}
 		return err
@@ -408,13 +428,15 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 	}
 	d.ID = paired.DeviceID
 	d.Actor, d.TenantName = paired.Actor, paired.TenantName
-	if offer != nil && code == offer.code {
+	if offer != nil {
 		// Keep the unapproved device in memory only. No persistent grant,
 		// startup item or work until BOTH the OS user and web user agree.
-		if !confirmDesktop(d) {
-			return errors.New("已取消连接，没有保存本机配对。需要时请重新启动助手")
+		if !confirmDesktop(d, opts.renew != nil) {
+			offer.declined.Store(true)
+			wait(ctx, 8*time.Second, offer.noticed)
+			return errDeclined
 		}
-		defer announcePaired(d)()
+		offer.confirmed.Store(&paired.DeviceID)
 		dest, err := loginDestination(s)
 		if err != nil {
 			return err
@@ -429,5 +451,55 @@ func (s store) pair(ctx context.Context, opts pairOptions) error {
 		fmt.Println("请确认工作台账号属于本人，并在网页核对指纹后授权。信息不符请停止并撤销设备。")
 		fmt.Println("确认无误后运行 local-agent run 即同意连接。")
 	}
+	return nil
+}
+
+// Only retry the fixed loopback endpoint. Never switch ports, interrupt an
+// existing process, or ask the user for a credential on the enterprise route.
+func listenForEnrollment(ctx context.Context, listen func() (func(), bool)) (func(), error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if stop, ok := listen(); ok {
+			return stop, nil
+		}
+		if attempt == 4 {
+			return nil, errors.New("本机连接端口 47831 暂不可用。请稍后从工作台重新连接。若持续失败，请联系管理员检查端口占用或终端策略，无需重装")
+		}
+		if attempt == 0 {
+			fmt.Println("本机连接暂不可用，助手正在重试。无需重新安装。")
+		}
+		wait(ctx, 1500*time.Millisecond, nil)
+	}
+}
+
+// Retry only a transport outage or temporary server response. Preserve the
+// one-time code and secret. A consumed challenge is refused by the server.
+func (a *API) registerDesktop(ctx context.Context, body, reply any) error {
+	var retry backoff
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := a.post(ctx, "/pair", body, reply)
+		if !errors.Is(err, errRetry) || i == 2 {
+			return err
+		}
+		fmt.Println("连接暂时中断，助手正在重试。无需重新安装。")
+		wait(ctx, retry.next(), nil)
+	}
+}
+
+// The device lock is held. Do not delete the old profile or inherit any
+// permissions. Only a successful dual-consent enable can replace the file.
+func (s store) checkRenewal(old, next *device) error {
+	current, err := s.load()
+	if err != nil || current.authorization() != old.authorization() || current.LoginIssue != "revoked" ||
+		!current.Enterprise || !current.Unified || !current.Approved || current.AutoStart || current.Pending != nil ||
+		current.Server != next.Server || current.Actor != next.Actor || current.Actor != old.Actor || current.Server != old.Server {
+		return errors.New("原配对与当前工号或工作台不符，或状态已改变。已保留原配对，请核对后重试")
+	}
+	next.LoginDigest, next.LastSend = current.LoginDigest, current.LastSend
 	return nil
 }

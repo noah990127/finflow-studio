@@ -30,13 +30,13 @@ const phases: Record<string, [string, Tone, string?]> = {
   CHECKING: ['正在检查更新', 'active'],
   AVAILABLE: ['有新版桌面助手', 'available', '点击“立即更新”将结束这台助手正在执行的任务并重启助手。请先保存工作，已提交的操作不会撤销。'],
   CURRENT: ['已是最新版本', 'ok'],
-  UPDATED: ['更新成功', 'ok', '新版助手已启动并连接工作台。'],
+  UPDATED: ['更新成功', 'ok', '新版已连接，继续使用原有配对。'],
   UNPUBLISHED: ['暂无已发布的安装包', 'neutral', '助手会定期检查。'],
   DOWNLOADING: ['正在下载更新', 'active', '校验通过后会结束助手任务，自动安装并重启助手。'],
   VERIFYING: ['正在校验安装包', 'active', '正在核对文件和企业签名。'],
   PREPARING: ['正在准备更新', 'active', '正在解压并检查新版运行环境。'],
   WAITING: ['正在停止助手任务', 'active', '正在关闭助手专用浏览器并释放文件，无需手动清理进程。'],
-  INSTALLING: ['正在安装并重启', 'active', '助手可能短暂离线。新版重新连接后才会确认成功。'],
+  INSTALLING: ['正在安装并重启', 'active', '助手会自动重新连接。你可以继续使用工作台，无需重新配对或运行安装包。'],
   DEFERRED: ['已推迟更新', 'neutral', '当前版本继续运行。可重新检查，再确认更新。'],
   CHECK_FAILED: ['检查更新失败', 'warning', '请检查公司内网连接，然后重新检查。'],
   DOWNLOAD_FAILED: ['下载更新失败', 'warning', '请检查网络和磁盘空间，然后重新检查。'],
@@ -63,8 +63,16 @@ export function updateView(device: DesktopDevice, now = Date.now(), rejected = '
   let [label, tone, detail] = Object.hasOwn(phases, phase) ? phases[phase] :
     ['暂无更新信息', 'neutral' as Tone, '等待助手上报。旧版助手可在本机设置中查看版本。']
   const old = !Number.isFinite(age) || age > (limits[phase] ?? 720) * 60000
-  const switching = (phase === 'INSTALLING' || phase === 'WAITING') && !old
-  if (status && (!device.online && !switching || old)) {
+  const restarting = phase === 'INSTALLING' || phase === 'WAITING'
+  const switching = restarting && !old
+  // The installer can be offline during file replacement. Once its last
+  // report expires, never keep animating progress or infer a successful boot.
+  const recovering = restarting && old && !device.online && age <= 15 * 60000
+  if (recovering) {
+    label = '还没收到助手重启结果'
+    detail = '正在自动检查原设备。请确认电脑已联网，若助手已退出，从开始菜单打开桌面助手即可，无需重新配对。'
+    tone = 'warning'
+  } else if (status && (!device.online && !switching || old)) {
     label = device.online ? '更新状态待确认' : '离线，等待重新连接'
     detail = '上次状态 · ' + labelFor(phase)
     tone = 'neutral'
@@ -110,7 +118,7 @@ export function updateView(device: DesktopDevice, now = Date.now(), rejected = '
   const updating = tone === 'active'
   const recentSuccess = status?.updatedAt && status.updatedVersion === status.version &&
     now - Date.parse(status.updatedAt) < 12 * 3600000
-  const notice = install ? 'available' : updating ? 'active' :
+  const notice = install ? 'available' : updating ? 'active' : recovering ? 'recovering' :
     expired ? 'failure' :
     tone === 'warning' && !old ? 'failure' : recentSuccess && !old && device.online &&
       (phase === 'UPDATED' || phase === 'CURRENT' || phase === 'STARTED') ? 'success' : ''
@@ -123,7 +131,7 @@ export function updateView(device: DesktopDevice, now = Date.now(), rejected = '
     ['STARTED', 'UPDATED', 'RETAINED', 'CURRENT', 'CHECK_FAILED', 'UNPUBLISHED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
       'INSTALL_FAILED', 'INCOMPATIBLE', 'DEFERRED'].includes(phase)
     ? nextWindow(status, now) : ''
-  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry, install,
+  return { label, tone, detail, progress, updating, notice, switching, recovering, action, enabled, hint, retry, install,
     stages, step, elapsed, transfer: sample, nextCheck }
 }
 

@@ -2,9 +2,18 @@
 
 请拉取 `codex/teamops`，保留现有工号 SSO、仓外签名配置和企业适配。先在获批内网验收环境完成下列接入和实测。不得向外推送、擅自发布生产或把凭据写入产品仓。企业实现保留在两个仓外适配工程，后续升级继续使用原有发布命令。
 
+## 员工只连接一次
+
+1. 用本人工号登录个人或团队工作台。在「连接工作账号」查看即将授予的范围，默认勾选「读取 WeLink 会议和转写」。点「调整权限」可以取消读取，或单独选择本机独立浏览器。此流程不会开启消息发送。
+2. 新电脑点「下载并连接」，运行公司的签名安装包，保留原网页。已装好且助手在线时直接点「连接 WeLink 和 WeTask」。若助手未运行，点「已安装，打开助手」或「打开本机助手」。浏览器询问访问本地网络时，核实工作台网址后允许。
+3. 本机 WeLink 已登录本人账号时，网页自动发起配对。核对 Windows 提示中的工号和网页所示指纹，一致时点「是」。助手随 Windows 用户登录自动启动，网页自动完成所选授权和在线核验，无须抄码或在网页重复确认。不同工号、指纹不符或非本人发起时拒绝连接。已配对的电脑以后直接复用，切换到另一台已登记电脑仍需本人选择。
+4. WeLink 仅在员工本机通过官方登录流程补齐登录。WeTask 独立核验本人委托，有效时直接使用。确需本人授权才点「打开 WeTask 授权页」，回来自动复查。只用 WeTask 的员工无需安装助手。两者任一失败时只处理对应账号。
+
+网页不能静默安装 Windows 程序、替员工确认新授权或代过短信及扫码验证。已安装但检测受阻时恢复本地访问权限后重新检测，保留原设备和权限。
+
 ## 升级已有部署
 
-从 `codex/teamops` 拉取完整提交。若已部署 `20190ab`，保留原 SSO、本人电脑的 CLI 适配、已签名发行目录、企业凭据托管及各组织的 MCP 实现。备份数据库与仓外配置。在隔离环境停用旧实例，先启动一个新实例完成迁移，再启动其他同版本实例和对应的前端。不要把员工配对关系或令牌转成团队资产。
+从 `codex/teamops` 拉取完整提交。保留原 SSO、本人电脑的 CLI 适配、已签名发行目录、企业凭据托管及各组织的 MCP 实现。备份数据库与仓外配置。在隔离环境停用旧实例，先启动一个新实例完成迁移，再启动其他同版本实例和对应的前端。不要把员工配对关系或令牌转成团队资产。
 
 - 个人工作台点「我的会议」即可查今天，或问“这周我有哪些会议”。本人主动查询时才向已选且已授权的电脑发送按日的 `LIST`。一次查询一天或一周，标题、日期及能看到的范围以本机数据源和当前身份为准。个人查询不会自动上传转写。导入团队项目、设置例会和自动派单仍在目标项目内授权。
 - 「桌面助手」中的 WeLink 只核对本机登录人与工作台账号。工号与设备匹配后不要求按组织扫码。换电脑时，企业 CLI 仍可能要求在新电脑登录。安装包只在首次安装或明确选择连接本机时提供。
@@ -42,28 +51,73 @@
 
 ### 个人只读桥接
 
-1. 使用更新后的[专用网关](teamops-bridge-gateway.md)和[桥接 SDK](teamops-bridge.md)启动独立的个人读取进程。用更新后的源码构建 wheel，先用 `python -I -m teamops_bridge contract` 确认安装版本为 `1.9.1`。保留既有各组织进程和密钥。设置 `TEAMOPS_BRIDGE_PROVIDER=wetask`、`TEAMOPS_BRIDGE_TENANT=personal`，密钥文件使用上述独立服务密钥，沿用已受信的网关和 CA。这里的 `personal` 是保留路由，不可创建同名组织。
+1. 使用更新后的[专用网关](teamops-bridge-gateway.md)和[桥接 SDK](teamops-bridge.md)启动独立的个人读取进程。用更新后的源码构建 wheel，先用 `python -I -m teamops_bridge contract` 确认安装版本为 `1.10.0`。保留既有各组织进程和密钥。设置 `TEAMOPS_BRIDGE_PROVIDER=wetask`、`TEAMOPS_BRIDGE_TENANT=personal`，密钥文件使用上述独立服务密钥，沿用已受信的网关和 CA。这里的 `personal` 是保留路由，不可创建同名组织。
 2. 网关前缀为 `/internal/teamops/personal/wetask`。仅放行 GET `ready`、POST `account/claim`、`account/receipt`、`todos/claim` 和 `todos/receipt`。业务写入、团队数据、Agent 操作及任意跨租户请求必须拒绝。不要把上述接口暴露到员工网页入口。
-3. 在现有企业适配工程中实现两个同步回调。核验回调通过企业凭据托管按工号获取本人委托，调用上游身份接口，返回实际身份对应的工号字符串。待办回调用同一人的同一有效会话，查询全部有权查看的本人开放待办，翻完全部分页，返回实际工号和工单可迭代对象。每项含 `externalId`、`projectKey`、`title`、`status`，可补项目名、优先级、进度、截止时间、版本和说明。不得回显入参作为核验结果。明确未授权时返回 None，超时、身份不可证或异常抛出错误，禁止把失败当空列表。
-4. 将以下函数接入常驻调度。令牌只从企业环境加载。使用有上限的并发、超时和退避，不在日志里记录回调参数或供应商异常。账号租约 20 秒，核验回调超时应小于 10 秒。
+3. 在仓外的企业适配工程中接入下列同步函数。保留现有 `verify_personal_employee`、`list_my_open_items`。支持恢复已有委托时，再把获批的企业授权服务方法作为 `resume_existing_delegation` 传给调度函数。没有官方能力时省略这个参数，沿用现有授权页。
+
+| 企业回调 | 约定 |
+| --- | --- |
+| `verify_personal_employee(employee)` | 只读查询对应会话的 WeTask MCP 实际身份，返回权威名册映射后的工号字符串，保留前导零。只有明确未登录才返回 `None`。禁止回显入参，禁止以 SSO 或桥接服务账号代替 MCP 本人核验 |
+| `resume_existing_delegation(employee)` | 由企业授权服务重新校验同一实例、同一工号的本人既有委托和允许的范围。仅当授权有效、未撤销且允许无交互恢复时，恢复该工号隔离的 MCP 会话并返回 `True`。无委托、已过期、已撤销、员工停用或要求本人交互时返回 `False`，不创建、扩大或续批授权 |
+| `list_my_open_items(employee)` | 每条待办读取请求独立核对实际主体和当前授权，返回 `(实际工号, 全部分页的开放待办可迭代对象)`。每项含 `employeeId`、`externalId`、`projectKey`、`title`、`status`，可补项目名、优先级、进度、截止时间、版本和说明。明确未登录时返回 `None`，查询确实无结果才返回空集合 |
+
+超时、上游异常或身份不可证时，回调抛出错误。禁止把异常转换成未登录或空列表。回调只能在企业授权边界内操作会话，不能复制、共享或向 Studio、桥接 SDK、模型和日志返回密码、短信、二维码、Cookie 或令牌。并发时按上游实例与工号隔离会话，禁止使用进程共享的「当前用户」。
+
+4. 在独立个人读取进程中调用下列函数，`stopping` 为调度器持有的停止事件。每次核验的租约为 20 秒。为企业请求设置超时，首次核验、恢复和复核可分别限制为 3、5、3 秒，给网关和回执预留时间。分别调度账号进程与待办进程，避免长分页堵塞账号队列。保留常驻进程监管和有上限的退避。
 
 ```python
+from collections.abc import Callable, Iterable
+from threading import Event
 from teamops_bridge.v1 import Adapter, BridgeError
 
-def run_personal_wetask(verify_personal_employee, list_my_open_items, stopping):
-    reader = Adapter(tenant="personal", provider="wetask")
-    reader.ready()
+def _poll(stopping: Event, step: Callable[[], bool]) -> None:
     while not stopping.is_set():
         try:
-            checked = reader.check_account_once(verify_personal_employee)
-            listed = reader.list_todos_once(list_my_open_items)
-            if not checked and not listed:
+            if not step():
                 stopping.wait(1)
         except BridgeError:
             stopping.wait(5)
+
+def run_personal_accounts(
+    verify_personal_employee: Callable[[str], str | None],
+    stopping: Event,
+    *,
+    resume_existing_delegation: Callable[[str], bool] | None = None,
+) -> None:
+    reader = Adapter(tenant="personal", provider="wetask")
+    reader.ready()
+    _poll(stopping, lambda: reader.check_account_once(
+        verify_personal_employee,
+        resume_session=resume_existing_delegation,
+    ))
+
+def run_personal_todos(
+    list_my_open_items: Callable[[str], tuple[str, Iterable[dict]] | None],
+    stopping: Event,
+) -> None:
+    reader = Adapter(tenant="personal", provider="wetask")
+    reader.ready()
+    _poll(stopping, lambda: reader.list_todos_once(list_my_open_items))
 ```
 
+`check_account_once` 和 `list_todos_once` 返回 `True` 仅表示各自处理过一条请求。两个队列可能对应不同员工，严禁将前一个请求的身份或权限传给后一个。两个进程均按本人工号向同一受控的企业授权服务查询有效委托，不能依赖另一进程的内存登录态。已有组织的 `Adapter.check_account_once` 也可按相同条件传入关键字参数 `resume_session`。旧接口 `Bridge.check_account_once(verify)` 保持原签名。
+
 5. 组织进程必须从同一上游的**本人委托**读取实际身份，再按当前组织、可见项目和动作权限执行。不能向每个组织返回个人全量工单。只有经授权的组织接入才可写、委派或自动提交。个人全量只读通道独有的工单不会自动写入某个组织。个人与受信同源组织中同工号、同项目号及同工单号的记录合并，优先保留可办理的组织工单。不同上游不能按标题或裸工单号去重。
+
+### 内网必须验证的恢复分支
+
+每个回调必须能同步接收一个工号参数。SDK 在领取前拒绝异步函数、生成器函数或不兼容的签名。按下表在企业验收环境对照真实授权服务调用次数和账号回执。使用授权测试身份，脱敏记录每步的状态和耗时。账号每次领取最多恢复一次，不热循环重登。
+
+| 首次核验 | 企业恢复 | 再次独立核验 | 回执及处理 |
+| --- | --- | --- | --- |
+| 返回本人工号 | 不调用 | 不调用 | `CONNECTED`，继续使用 |
+| 返回其他工号 | 不调用 | 不调用 | `MISMATCH`，本人切换账号，禁止覆盖现有会话 |
+| 明确未登录 | 回调未配置或返回 `False` | 不调用 | `LOGIN_REQUIRED`，有需要时本人到企业授权页处理 |
+| 明确未登录 | `True` | 本人工号 | `CONNECTED`，不再弹授权页 |
+| 明确未登录 | `True` | 其他工号或仍未登录 | 分别为 `MISMATCH`、`LOGIN_REQUIRED`，停止恢复 |
+| 任一步出现上游异常或非法回调值 | 停止 | 停止 | `UNAVAILABLE`，排查接口或适配，不诱导反复扫码 |
+
+再并发运行两名员工的核验和待办读取。测试恢复期间撤销授权、停用员工和切换组织，确保无跨人读取、无自动续权、无服务账号兜底。已配置恢复时授权服务故障，可去掉 `resume_session` 并重启适配进程恢复原核验路径。保留原企业委托和用户设备。
 
 ### 网页与数据核对
 
@@ -74,10 +128,10 @@ def run_personal_wetask(verify_personal_employee, list_my_open_items, stopping):
 ## 4. 发布与验收
 
 - 先用未入组员工验证 WeTask 个人授权与跨项目待办，即使没有配对电脑也应生效。配对后查本人会议和一周日程。取消会议权限、换工号、切浏览器、旧请求迟到均不能泄漏上次内容。
-- 将同一工号加入 A、B 两个团队，A 为项目负责人，B 为普通成员。核对授权页只打开一次，切换工作台不得重复扫码。对照原系统，核对同源去重、同号异项目和异源同号、跨页搜索、组织待办与团队任务去重。用 B 尝试 A 的操作和历史 ID 必须被拒绝。离开 A 后个人和 B 仍可用。
-- 员工电脑已配对时打开助手并展开「设备管理」，不出现其他电脑的安装或配对提示。按[更新验收](teamops-desktop-update.md)验证网页入口、详情和 Windows 托盘。实测限速、断网、校验失败、任务占用、安装重启、回退和成功。仅在下载速率可信时显示预估下载时间，校验和等待任务时不能倒计时宣称即将成功。
+- 将同一工号加入 A、B 两个团队，A 为项目负责人，B 为普通成员。已有有效委托时不打开授权页，未授权时首次本人授权后切换工作台不得重复扫码。对照原系统，核对同源去重、同号异项目和异源同号、跨页搜索、组织待办与团队任务去重。用 B 尝试 A 的操作和历史 ID 必须被拒绝。离开 A 后个人和 B 仍可用。
+- 员工电脑已配对时打开助手，不出现其他电脑的安装或配对提示。按[更新验收](teamops-desktop-update.md)验证网页入口、详情和 Windows 托盘。发现新版本只通知，明确确认更新并允许结束助手任务后才切换。实测限速、断网、校验失败、任务中断、安装重启、回退和成功。仅在下载速率可信时显示预估下载时间。短暂离线期间不得诱导重装或重新配对，原设备恢复后核对版本、工号和原权限。
 
-- 按[企业发行流程](enterprise-desktop-release.md)核验本机组件签名，重建并签署 Windows x64 标准版安装包，验证新装及空闲升级。沿用[首次连接验收](teamops-desktop-welcome.md)，测试新旧版本混用、浏览器本机访问被拒绝和手动配对。旧版适配器只返回普通错误时应显示无法核验，不能推断缺少 CLI 或强制登录。
+- 按[企业发行流程](enterprise-desktop-release.md)核验本机组件签名，重建并签署 Windows x64 标准版安装包，验证新装及用户确认升级。沿用[首次连接验收](teamops-desktop-welcome.md)，测试正常连接无需手工输入配对码、取消本机确认、授权冲突、断线恢复、新旧版本混用、浏览器本机访问被拒绝和备用手动配对。旧版适配器只返回普通错误时应显示无法核验，不能推断缺少 CLI 或强制登录。
 - 两名员工、两台电脑，在个人和团队首页验证。覆盖 CLI 缺失、已登录、扫码成功、取消、超时、工号错误、过期后重新扫码、端口冲突、多浏览器、开机自启和权限撤销。已登录不得再次扫码。之前已选择另一台电脑时仍需本人确认切换。
 - 分别验证 WeTask 已授权、未授权、授权过期、服务账号、错工号、组织映射错误、桥接中断、重复回执、并发领取、用户被停用和设备被撤销。核对两项授权可独立完成。用批准的测试项目验证本人会议查询、授权导入、任务发布与进展回传，避免在生产中试发。检查普通员工在连接和授权之外没有被动获得新的权限。
 - 提交脱敏验收记录，列明版本、场景、观察结果、缺陷修复和无法验证项。禁止记录真实工号、设备指纹、二维码、聊天、会议内容或凭据。无法完成时给出缺失的官方接口或环境条件，禁止伪造成功结果。

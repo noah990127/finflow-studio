@@ -19,15 +19,17 @@ test('a selected computer stays visible after drawer close but is never inferred
   const key = await desktopPreferenceKey(actor)
   const saved = new Map([[key, desktopChoice(computer)]])
   const storage = { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) }
-  let devices = [computer], requests = 0
+  let devices = [computer], requests = 0, unavailable = 0, httpError = 0
   let ready, timeout
   const restored = new Promise((resolve, reject) => {
     ready = resolve
     timeout = setTimeout(() => reject(new Error('missing saved selection')), 30000)
   })
-  t.mock.method(globalThis, 'fetch', async path => {
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(path, '/api/teamops/personal/devices/summary')
+    assert.equal(options.method ?? 'GET', 'GET')
     requests++
+    if (httpError) return Response.json({}, {status:httpError})
     return Response.json(devices)
   })
   const globals = { window:new EventTarget(), document:new EventTarget(), location:new URL('https://studio.example.test/'), localStorage:storage }
@@ -39,7 +41,9 @@ test('a selected computer stays visible after drawer close but is never inferred
   let state
   const target = { ...notice, setup(attrs, ctx) { state = notice.setup(attrs,ctx); return () => null } }
   const app = createRenderer({ createComment: () => ({}), insert() {}, remove() {}, parentNode: () => ({}),
-    nextSibling: () => null }).createApp({ render: () => h(target, { actor, visible:true, onRefreshed:ready }) })
+    nextSibling: () => null }).createApp({ render: () => h(target, {
+      actor, visible:true, onRefreshed:ready, onUnavailable:() => unavailable++,
+    }) })
   app.provide(ssrContextKey, {}).mount({})
   try {
     assert.equal((await restored).id,'a')
@@ -70,13 +74,37 @@ test('a selected computer stays visible after drawer close but is never inferred
     assert.match(state.event.value,/^available:/)
     assert.notEqual(state.event.value,state.dismissed.value,'a new package deserves its own decision')
     assert.equal(requests,4,'dismissal and refresh never post an install')
+    httpError = 503
+    await state.refresh()
+    assert.equal(state.device.value, undefined, 'never leave an old offer clickable')
+    assert.equal(state.observed.value.device, undefined)
+    assert.equal(state.event.value, 'interrupted')
+    assert.equal(unavailable, 0)
+    httpError = 0
+    devices = [{...computer, online:false, update:{phase:'INSTALLING', reportedAt:new Date(Date.now()-240000).toISOString()}}]
+    window.dispatchEvent(new Event('online'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(state.event.value, /^recovering:/)
+    assert.equal(requests,6,'reconnect should re-read the original choice immediately')
+    const activated = new Date().toISOString()
+    devices = [{...computer, update:{phase:'UPDATED', version:'1.1', updatedVersion:'1.1', updatedAt:activated, reportedAt:activated}}]
+    await state.refresh()
+    assert.match(state.event.value, /^success:/)
     devices = [{ ...computer, fingerprint:'DIFFERENT' }]
     await state.refresh()
+    assert.equal(unavailable, 1)
     assert.equal(state.device.value,undefined)
     assert.equal(state.observed.value.device,undefined)
     assert.equal(state.event.value,'')
     devices = [computer]
     await state.refresh()
-    assert.equal(requests,5,'revoked selection cannot silently activate a lone online device')
+    assert.equal(requests,8,'revoked selection cannot silently activate a lone online device')
+    state.follow(computer)
+    httpError = 403
+    await state.refresh()
+    window.dispatchEvent(new Event('online'))
+    assert.equal(unavailable,2)
+    assert.equal(state.event.value,'')
+    assert.equal(requests,9,'a denied session must stop all recovery reads')
   } finally { clearTimeout(timeout); app.unmount() }
 })

@@ -29,12 +29,44 @@ func confirmOpen() bool {
 	return desktopConsent("允许从浏览器打开本机助手并连接 " + studioOrigin + " 吗？")
 }
 
-func confirmDesktop(d *device) bool {
+func confirmDesktop(d *device, renew bool) bool {
 	if !discoverable(d) {
 		return false
 	}
-	message := fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的账号和指纹。是否允许这台电脑连接工作台，登录 Windows 时自动启动并检查更新？安装前会请你确认。\n\n配对后个人和团队工作台共用这台电脑。请在网页上选择权限并确认连接。", d.Server, d.Actor, d.fingerprint())
+	prompt := "请核对网页上的工号和设备指纹。"
+	if renew {
+		prompt = "工作台已拒绝原配对。请核对工号和新指纹，同意后用本次配对替换失效记录，原权限不继承。"
+	}
+	message := fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n%s是否连接这台电脑，并在登录 Windows 时自动启动？\n\n只启用你在网页上确认的权限，个人和团队共用。更新安装前会另行确认。", d.Server, d.Actor, d.fingerprint(), prompt)
 	return desktopConsent(message)
+}
+
+func connectionFailure(message string) {
+	title, _ := windows.UTF16PtrFromString("Databuddy 桌面助手")
+	if body, err := windows.UTF16PtrFromString(message); err == nil {
+		windows.MessageBox(0, body, title, windows.MB_OK|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
+	}
+}
+
+// For an existing profile that has not enabled auto-start. A No response
+// never grants access by itself.
+func chooseStartup(d *device) (string, error) {
+	if !discoverable(d) {
+		return "", errInstallation
+	}
+	title, _ := windows.UTF16PtrFromString("连接 Databuddy 桌面助手")
+	body, err := windows.UTF16PtrFromString(fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的工号和设备指纹。是否连接并在登录 Windows 时自动启动？更新安装前会另行确认。\n\n是 · 连接并开启登录自启\n否 · 选择是否仅本次连接\n取消 · 不连接", d.Server, d.Actor, d.fingerprint()))
+	if err != nil {
+		return "", errInstallation
+	}
+	answer, err := windows.MessageBox(0, body, title, windows.MB_YESNOCANCEL|windows.MB_DEFBUTTON3|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
+	if err == nil && answer == 6 {
+		return "YES", nil
+	}
+	if err == nil && answer == 7 && desktopConsent("仅本次连接这台电脑吗？关闭助手窗口后会停止连接，不开启登录自启。") {
+		return "ONCE", nil
+	}
+	return "", errDeclined
 }
 
 func desktopConsent(message string) bool {

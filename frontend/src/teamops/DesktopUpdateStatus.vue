@@ -80,14 +80,18 @@ async function submit(displayed: string, offer: string | null) {
       <strong>{{ view.transfer.estimate }}</strong>
     </div>
     <p :id="detailId" v-if="view.detail && !(compact && view.notice === 'success')">{{ view.detail }}</p>
-    <footer class="ux-caption" v-if="status && !compact">
+    <div v-if="view.recovering && status" class="controls">
+      <button type="button" class="tf-btn" @click="emit('refresh')">刷新连接状态</button>
+      <span class="ux-caption">最后上报 {{ dateTime(status.reportedAt) }}</span>
+    </div>
+    <footer class="ux-caption" v-if="status && !view.recovering && !compact">
       <span v-if="view.elapsed">{{ view.elapsed }}</span>
       <span v-if="view.updating || !status.checkedAt">最近上报 {{ new Date(status.reportedAt).toLocaleTimeString() }}</span>
       <span v-if="status.checkedAt && !view.updating">最近检查 {{ dateTime(status.checkedAt) }}</span>
       <span v-if="view.nextCheck">{{ view.nextCheck }}</span>
       <span v-if="status.updatedAt">上次更新成功 {{ dateTime(status.updatedAt) }} · {{ status.updatedVersion }}</span>
     </footer>
-    <div v-if="!compact || install || (view.notice === 'failure' && view.retry)" class="controls">
+    <div v-if="!view.recovering && (!compact || install || (view.notice === 'failure' && view.retry))" class="controls">
       <button v-if="install" :key="revision" type="button" class="tf-btn primary"
         :aria-describedby="detailId" :disabled="sending || !!accepted || !view.enabled" @click="install">
         {{ sending ? '正在发送请求…' : accepted || view.action }}

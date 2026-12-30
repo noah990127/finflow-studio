@@ -71,6 +71,8 @@ const selected = ref('')
 const device = computed(() => selectedDesktop(active.value, selected.value))
 const update = computed(() => device.value && updateView(device.value))
 const updates = useDesktopUpdates()
+const assisted = supportedDesktop()
+const pendingLocal = computed(() => assisted ? waiting.value.filter(d => d.meetingSource === 'CLI' && d.grants) : [])
 watch(device, item => { updates.panel.value = { actor: props.actor, device: item } }, { immediate: true })
 onBeforeUnmount(() => { if (updates.panel.value?.actor === props.actor) updates.panel.value = undefined })
 const source = ref<MeetingSourceMode>('CLI')
@@ -86,6 +88,8 @@ function savePermissions(item: DesktopDevice, grants: DesktopGrants) {
 }
 const removing = ref('')
 const now = ref(Date.now())
+let retryable = false
+let failures = 0
 const justApproved = shallowRef<{ id: string; until: number }>()
 const connecting = computed(() => device.value && !device.value.online && !device.value.lastSeenAt
   && justApproved.value?.id === device.value.id && now.value < justApproved.value.until)
@@ -143,6 +147,11 @@ async function load() {
       pairing.value = undefined
       adding.value = false
     }
+    if (preference && assisted && updates.ready.value && !props.projectId &&
+        !result.devices.some(d => d.state !== 'REVOKED')) {
+      quickConnect()
+      return
+    }
     if (preference) {
       preferenceKey = preference.key
       selected.value = preference.choice
@@ -154,11 +163,9 @@ async function load() {
       managing.value = false
     }
     state.value = result
-    if (justApproved.value && device.value?.id === justApproved.value.id && device.value.online && device.value.grants
-        && device.value.meetingSource === 'CLI' && supportedDesktop()) {
-      justApproved.value = undefined
-      quickConnect()
-    }
+    if (justApproved.value && device.value?.id === justApproved.value.id && device.value.online) justApproved.value = undefined
+    retryable = false
+    failures = 0
     // Retain the stale hint until explicitly changed. Removing it would let
     // an older organization preference silently select a different computer.
     if (selected.value && !device.value) selected.value = ''
@@ -169,6 +176,9 @@ async function load() {
   } catch (e) {
     if (marker !== generation) return
     readError.value = message(e)
+    const status = (e as {status?:number}).status
+    retryable = !status || status === 408 || status === 429 || status >= 500
+    if (retryable) failures = Math.min(failures + 1, 5)
     if ([401, 403, 404].includes((e as { status: number }).status)) {
       state.value = teamState.value = projects.value = pairing.value = checked.value = undefined
       managing.value = false
@@ -177,7 +187,8 @@ async function load() {
     if (marker === generation) {
       loading.value = false
       const watching = update.value?.updating || device.value?.updateControl === 'COOLDOWN' || pairing.value || waiting.value.length || workState.value?.jobs.some(pending) || device.value?.online === false
-      if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, update.value?.updating ? 2000 : watching ? 3000 : 10000)
+      if (!closed && !document.hidden && retryable) timer = setTimeout(load, Math.min(30000, 1500 * 2 ** failures))
+      else if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, update.value?.updating ? 2000 : watching ? 3000 : 10000)
     }
   }
 }
@@ -186,11 +197,11 @@ function visibility() {
 }
 const installing = computed(() => !!state.value && ((!active.value.length && !waiting.value.length) || adding.value || !!pairing.value))
 watch(installing, needed => {
-  if (needed) void releases()
+  if (needed && !assisted) void releases()
   else releaseIssue.value = ''
 })
 async function releases() {
-  if (!installing.value || readingPackages.value || closed) return
+  if (assisted || !installing.value || readingPackages.value || closed) return
   readingPackages.value = true
   releaseIssue.value = ''
   try {
@@ -236,6 +247,7 @@ watch([needsProjects, workTenant], () => {
 })
 onMounted(() => {
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('online', visibility)
   window.addEventListener('storage', storageChanged)
   void load()
 })
@@ -244,6 +256,7 @@ onBeforeUnmount(() => {
   generation++
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', visibility)
+  window.removeEventListener('online', visibility)
   window.removeEventListener('storage', storageChanged)
 })
 
@@ -339,6 +352,7 @@ function viewList(job: DesktopJob) {
   owner.value?.scrollIntoView({ block: 'start' })
 }
 async function addDevice() {
+  if (assisted) return quickConnect()
   source.value = 'CLI'
   adding.value = true
   await nextTick()
@@ -366,15 +380,17 @@ function permissionsChanged(remembered: boolean) {
       </p>
       <p v-else-if="!state" role="status">正在读取助手状态…</p>
       <p v-if="failure" class="tf-error" role="alert">{{ failure }} <button class="tf-link" @click="failure = ''; load()">刷新状态</button></p>
-      <p v-if="installing && releaseIssue" role="alert" class="tf-error">{{ releaseIssue }}
+      <p v-if="installing && !assisted && releaseIssue" role="alert" class="tf-error">{{ releaseIssue }}
         <button type="button" class="tf-link" @click="releases">重新获取安装包</button>
       </p>
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
-        <DesktopAccounts v-if="!device && !projectId && actor !== 'default'" :actor="actor" :quiet="false" embedded task-only/>
         <section v-if="installing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
-          <button v-if="supportedDesktop() && source === 'CLI'" class="tf-btn primary" @click="quickConnect">自动检测并连接本机</button>
-          <p>安装一次，会议、消息和本机浏览器共用一次配对。核对指纹时只开启需要的权限。</p>
+          <template v-if="assisted">
+            <p>个人和团队共用本机。已有工作账号会自动核对，无需分别配对。</p>
+            <button class="tf-btn primary" @click="quickConnect">自动检测并连接本机</button>
+          </template>
+          <template v-else>
           <fieldset class="source-options tf-row">
             <legend>会议来源</legend>
             <label class="tf-check"><input v-model="source" type="radio" value="CLI" @change="changeSource"/>本机 WeLink CLI</label>
@@ -385,7 +401,7 @@ function permissionsChanged(remembered: boolean) {
           <div class="tf-stack tf-card">
             <p v-if="readingPackages && !packages.length" role="status">正在核对安装包…</p>
             <WeLinkInstaller v-else-if="!releaseIssue" :packages="packages"/>
-            <p>在助手中核对工作台地址，粘贴一次性配对码。请勿转发。首次确认时输入 YES，以后登录电脑即可使用。</p>
+            <p>在助手中核对工作台地址，粘贴一次性配对码。请勿转发。按本机提示确认连接和启动方式。</p>
             <strong v-if="origin.startsWith('https://')" class="address">{{ origin }}</strong>
             <p v-else class="tf-alert">桌面助手需要 HTTPS 地址。请向管理员获取本工作台的安全访问地址。</p>
             <template v-if="pairing">
@@ -401,8 +417,20 @@ function permissionsChanged(remembered: boolean) {
               <button v-if="active.length" class="tf-btn" @click="adding = false">取消</button>
             </div>
           </div>
+          </template>
         </section>
-        <section v-for="item in waiting" :key="item.id" class="tf-card tf-stack">
+        <button v-if="assisted && !installing && waiting.length" class="tf-btn primary" @click="quickConnect">继续连接本机</button>
+        <DesktopAccounts v-if="!device && !projectId && actor !== 'default'" :actor="actor" :quiet="false" embedded task-only/>
+        <details v-if="pendingLocal.length">
+          <summary>未完成的本机连接 · {{ pendingLocal.length }}</summary>
+          <p>未确认的连接五分钟后自动失效。若已在别处确认，撤销会同时解除那台电脑的授权。</p>
+          <div v-for="item in pendingLocal" :key="item.id" class="tf-stack tf-card">
+            <span>{{ item.name }} · {{ dateTime(item.createdAt) }}</span>
+            <code class="fingerprint">{{ item.fingerprint }}</code>
+            <button class="tf-btn" @click="revoke(item.id)">撤销这次连接</button>
+          </div>
+        </details>
+        <section v-for="item in waiting.filter(w => !assisted || w.meetingSource !== 'CLI' || !w.grants)" :key="item.id" class="tf-card tf-stack">
           <h3 class="ux-section-title">核对设备 · {{ item.name }}</h3>
           <p>会议来源 · <strong>{{ sourceLabel(item.meetingSource) }}</strong></p>
           <DevicePermissions v-if="item.grants" :key="item.id" :device="item" :grants="item.grants"
@@ -413,8 +441,11 @@ function permissionsChanged(remembered: boolean) {
           <p v-else>请核对这台电脑的助手显示的账号、来源、设备指纹和权限。如有差异，请拒绝配对。</p>
           <code class="fingerprint">{{ item.fingerprint }}</code>
           <template v-if="item.meetingSource === 'CLI' || item.meetingSource === 'EXPORT'">
+          <p v-if="assisted">请在本机核对工号和指纹后确认。</p>
+          <template v-else>
           <p>核对无误后，在助手中输入 <strong>YES</strong> 授权并开启登录自启，再在此确认配对。助手提示已在后台运行后即可关闭窗口。</p>
           <p>也可输入 <strong>ONCE</strong>，仅本次在前台运行，使用期间请保持助手窗口打开。</p>
+          </template>
           <label class="tf-check">
             <input type="checkbox" :checked="checked?.id === item.id" @change="checked = checked?.id === item.id ? undefined : item"/>
             我已核对设备指纹
@@ -463,7 +494,7 @@ function permissionsChanged(remembered: boolean) {
               <summary>如何开启登录自启？</summary>
               <div class="tf-stack">
                 <p>在这台电脑上启动一次新版助手。若助手正在前台运行，请先退出。授权有效期内无需重新配对。</p>
-                <p>核对账号、设备指纹和权限后，在助手中输入 <strong>YES</strong>。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
+                <p>核对账号、设备指纹和权限后，在助手中确认登录自启。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
               </div>
             </details>
             <details :key="device.id">

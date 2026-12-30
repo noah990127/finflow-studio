@@ -87,6 +87,15 @@ class ImpactTests(unittest.TestCase):
         self.assertIn("T03", linked["T04"])
         self.assertNotIn("P01", direct | linked.keys())
 
+    def test_desktop_consent_requires_identity_and_personal_work_checks(self):
+        for path in (UI + "desktopPairing.ts", UI + "DesktopWelcome.vue", UI + "DesktopAccounts.vue",
+                     "frontend/tests/desktopPairing.test.mjs", "local-agent/discovery.go",
+                     "scripts/verify-desktop-welcome.py"):
+            with self.subTest(path=path):
+                direct, _ = impact.classify(path)
+                self.assertLessEqual({"P01", "T01", "T04", "S01", "A03", "U01"}, direct)
+                self.assertNotEqual(direct, ALL)
+
     def test_desktop_update_across_platforms(self):
         for path in ("local-agent/update_tray_windows.go", UI + "desktopUpdate.ts",
                      TEAM + "TeamDeviceUpdate.java", "worker-python/tests/test_desktop_update.py"):

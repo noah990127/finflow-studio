@@ -107,17 +107,60 @@ var studioOrigin string
 // start only selects a connector on first pairing. Subsequent launches use
 // the exact path and digest already approved for this device.
 func start(ctx context.Context) error {
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("请在终端中启动助手，勿将本机账号信息重定向到文件")
-	}
 	s, err := defaultStore()
 	if err != nil {
 		return err
 	}
-	_, err = s.load()
+	return s.openDesktop(ctx, false)
+}
+
+// The installer and a browser link may launch two consoles almost at once.
+// Claim this separate lock before probing WeLink or opening any dialogs.
+// Do not use the worker lock here: the launched worker needs it on startup.
+func (s store) openDesktop(ctx context.Context, fromLink bool) error {
+	if os.MkdirAll(s.dir, 0700) != nil || !private(s.dir, true) {
+		return errState
+	}
+	lock, err := (store{dir: filepath.Join(s.dir, "interactive-start")}).lock()
+	if errors.Is(err, errLocked) {
+		fmt.Println("助手正在连接，请回到已打开的助手窗口。")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if s.running() {
+		fmt.Println("助手已在后台运行。")
+		return nil
+	}
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("请在终端中启动助手，勿将本机账号信息重定向到文件")
+	}
+	// A custom URL may be invoked by an arbitrary site. Require local consent
+	// before running an identity check or resuming a paused worker.
+	if fromLink && !confirmOpen() {
+		return errDeclined
+	}
+	existing, err := s.load()
+	if err == nil && enterpriseDigest != "" && (!existing.Enterprise || existing.Server != studioOrigin) {
+		return errProfile
+	}
+	var renew *device
+	if err == nil && existing.LoginIssue == "revoked" {
+		// A proxy can reject a session transiently. Confirm that this specific
+		// credential is still refused before offering a new enrollment.
+		rejected, e := stillRevoked(ctx, existing)
+		if e != nil {
+			return e
+		}
+		if rejected {
+			renew, err = existing, errNotPaired
+		}
+	}
 	switch {
 	case errors.Is(err, errNotPaired):
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
+		if enterpriseDigest == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
 			return errors.New("首次启动请在终端中操作")
 		}
 		fmt.Println("Databuddy 桌面助手")
@@ -152,7 +195,7 @@ func start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		opts.server, opts.name = server, name
+		opts.server, opts.name, opts.renew = server, name, renew
 		if err := s.pair(ctx, opts); err != nil {
 			return err
 		}
@@ -160,6 +203,29 @@ func start(ctx context.Context) error {
 		return err
 	}
 	return s.manage(ctx, "start")
+}
+
+func stillRevoked(ctx context.Context, d *device) (bool, error) {
+	if !discoverable(d) || !d.Approved || d.AutoStart || d.LoginIssue != "revoked" {
+		return false, errRevoked
+	}
+	if d.Pending != nil {
+		return false, errors.New("旧配对有未确认的外发回执。请在工作台核对发送结果，未替换配对或重新发送")
+	}
+	api, err := newAPI(d, false)
+	if err != nil {
+		return false, err
+	}
+	defer api.client.CloseIdleConnections()
+	var reply struct{ State string }
+	err = api.post(ctx, "/status", struct{}{}, &reply)
+	if errors.Is(err, errRevoked) {
+		return true, nil
+	}
+	if err == nil && reply.State != "ACTIVE" {
+		return false, errProtocol
+	}
+	return false, err
 }
 
 func readApproval(ctx context.Context, input *bufio.Reader) error {

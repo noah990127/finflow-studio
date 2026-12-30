@@ -22,7 +22,7 @@ var errNoLaunch = errors.New("未能确认后台助手启动。请检查系统�
 func (a *API) awaitGrant(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	fmt.Println("等待网页确认配对。已授权的设备会直接继续。")
+	fmt.Println("等待网页确认配对。若已在网页选择权限，请保持网页打开，助手会自动继续。")
 	for ctx.Err() == nil {
 		var reply struct{ State string }
 		err := a.post(ctx, "/status", struct{}{}, &reply)
@@ -43,7 +43,7 @@ func (a *API) awaitGrant(parent context.Context) error {
 	if parent.Err() != nil {
 		return parent.Err()
 	}
-	return errors.New("等待授权超时。未设置自启，请检查网络及网页授权后重新打开助手")
+	return errors.New("未收到工作台确认，未开启自启。请打开工作台的「桌面助手」重新连接，无需重装")
 }
 
 func (a *API) stopped() {
@@ -135,6 +135,9 @@ func (s store) manage(ctx context.Context, op string) error {
 	if op == "background" {
 		return s.background(ctx, d, exe)
 	}
+	if op == "start" && d.Enterprise && d.Unified && d.Approved && d.AutoStart {
+		op = "resume"
+	}
 	if op == "start" || op == "enable" {
 		d.showOwner()
 		if err := showConnector(s, d); err != nil {
@@ -146,16 +149,21 @@ func (s store) manage(ctx context.Context, op string) error {
 		}
 	}
 	if op == "start" && !d.AutoStart {
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return errors.New("请在终端中确认配对")
+		var answer string
+		if d.Enterprise && d.Unified && releasePattern.MatchString(updateStamp) {
+			answer, err = chooseStartup(d)
+		} else {
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				return errors.New("请在终端中确认配对")
+			}
+			fmt.Println("请核对网页上的账号、设备指纹和权限。")
+			fmt.Println("同意后将安装到个人目录，登录电脑时自动在后台连接。可在助手设置中暂停或关闭自启。")
+			if updateStamp != "" {
+				fmt.Println("企业助手只自动检查更新。确认更新后才会停止本机任务、安装并重启。")
+			}
+			fmt.Print("同意并开启登录自启请输入 YES，仅在本窗口运行请输入 ONCE，其他输入退出：")
+			answer, err = readPrompt(ctx, bufio.NewReader(os.Stdin))
 		}
-		fmt.Println("请核对网页上的账号、设备指纹和权限。")
-		fmt.Println("同意后将安装到个人目录，登录电脑时自动在后台连接。可在助手设置中暂停或关闭自启。")
-		if updateStamp != "" {
-			fmt.Println("企业助手只自动检查更新。确认更新后才会停止本机任务、安装并重启。")
-		}
-		fmt.Print("同意并开启登录自启请输入 YES，仅在本窗口运行请输入 ONCE，其他输入退出：")
-		answer, err := readPrompt(ctx, bufio.NewReader(os.Stdin))
 		if err != nil {
 			return err
 		}

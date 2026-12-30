@@ -30,15 +30,18 @@ func proof(s string) string {
 }
 
 type desktopOffer struct {
-	code    string
-	claimed chan struct{}
-	used    atomic.Bool
+	code      string
+	claimed   chan struct{}
+	used      atomic.Bool
+	declined  atomic.Bool
+	noticed   chan struct{}
+	confirmed atomic.Pointer[string]
 }
 
 func newOffer() *desktopOffer {
 	var raw [13]byte
 	rand.Read(raw[:])
-	return &desktopOffer{code: base32.StdEncoding.EncodeToString(raw[:])[:20], claimed: make(chan struct{})}
+	return &desktopOffer{code: base32.StdEncoding.EncodeToString(raw[:])[:20], claimed: make(chan struct{}), noticed: make(chan struct{}, 1)}
 }
 
 // Copy only immutable fields. The running worker may be recording a receipt.
@@ -83,7 +86,7 @@ func discovery(origin, id, fingerprint, actor string, offer *desktopOffer, accou
 			return
 		}
 		if r.RequestURI == "/v1/connect" {
-			if offer == nil || nonce != proof(offer.code) || !offer.used.CompareAndSwap(false, true) {
+			if offer == nil || offer.declined.Load() || nonce != proof(offer.code) || !offer.used.CompareAndSwap(false, true) {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
@@ -103,6 +106,21 @@ func discovery(origin, id, fingerprint, actor string, offer *desktopOffer, accou
 			return
 		}
 		challenge := proof(offer.code)
+		if offer.declined.Load() {
+			// Let only the initiating tab recognize its cancelled attempt. Never
+			// advertise the pending device as paired before local consent.
+			if json.NewEncoder(w).Encode(map[string]string{"state": "declined", "proof": proof(challenge + ":device:" + fingerprint)}) == nil {
+				select {
+				case offer.noticed <- struct{}{}:
+				default:
+				}
+			}
+			return
+		}
+		if confirmed := offer.confirmed.Load(); confirmed != nil {
+			json.NewEncoder(w).Encode(map[string]string{"state": "paired", "proof": proof(nonce + ":" + *confirmed + ":" + fingerprint)})
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]string{"state": "ready", "challenge": challenge,
 			"accountCheck": proof(challenge + ":user:" + actor), "proof": proof(challenge + ":device:" + fingerprint)})
 	})
@@ -116,8 +134,40 @@ func discoverable(d *device) bool {
 // Only signed enterprise installations on the employee's interactive desktop.
 // A port conflict must never prevent the worker or manual pairing from working.
 func announcePaired(d *device) func() {
-	stop, _ := announce(d, nil)
-	return stop
+	if !discoverable(d) {
+		return func() {}
+	}
+	// A browser reconnecting while an old window is closing can briefly
+	// occupy the port. Recover without delaying work or restarting the worker.
+	snapshot := *d
+	return keepDiscovery(func() (func(), bool) { return announce(&snapshot, nil) }, 2*time.Second)
+}
+
+func keepDiscovery(listen func() (func(), bool), delay time.Duration) func() {
+	if stop, ok := listen(); ok {
+		return stop
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			wait(ctx, delay, nil)
+			if ctx.Err() != nil {
+				return
+			}
+			if stop, ok := listen(); ok {
+				<-ctx.Done()
+				stop()
+				return
+			}
+			delay = min(delay*2, 30*time.Second)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func announce(d *device, offer *desktopOffer) (func(), bool) {

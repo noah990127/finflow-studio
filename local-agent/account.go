@@ -30,7 +30,7 @@ func (p *enterprisePolicy) connectWithLogin(ctx context.Context, s store, actor 
 	}
 	// For a paired actor the fixed Windows link already asked for confirmation.
 	if actor == "" && !desktopConsent("WeLink CLI 尚未登录或登录已过期。是否在这台电脑上打开官方扫码窗口？请使用登录工作台的本人账号。") {
-		return nil, errNoConsent
+		return nil, errDeclined
 	}
 	// Separate from the running worker's lock. Never pause work for a login.
 	lock, e := (store{dir: filepath.Join(s.dir, "interactive-login")}).lock()

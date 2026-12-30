@@ -289,9 +289,43 @@ class Adapter:
         _check_handler(lookup)
         return process_one(self._bridge._http, execute, lookup, multiple=True)
 
-    def check_account_once(self, verify: Callable[[str], str | None]) -> bool:
-        """Read the effective employee from the personal WeTask MCP session."""
-        return self._bridge.check_account_once(verify)
+    def check_account_once(self, verify: Callable[[str], str | None], *,
+                           resume_session: Callable[[str], bool] | None = None) -> bool:
+        """Verify the effective employee on the personal WeTask MCP session.
+
+        Only a missing session (verify returns None) may request one silent
+        resumption of an existing delegation for that exact employee. The
+        intranet adapter owns authorization, expiry and revocation checks.
+        It must return False if interaction or a new grant would be required.
+        True only requests a second authoritative identity check. Neither
+        callback may return credentials. The method returns whether a check
+        was handled, independently of its receipt state.
+        """
+        if resume_session is None:
+            return self._bridge.check_account_once(verify)
+        # Validate both functions before a lease is consumed. A synchronous
+        # wrapper may still return a coroutine or another non-contract value.
+        _check_handler(verify)
+        _check_handler(resume_session)
+
+        def identity(employee: str) -> str | None:
+            actual = verify(employee)
+            if inspect.iscoroutine(actual):
+                actual.close()
+            _check(actual is None or type(actual) is str)
+            return actual
+
+        def verify_session(employee: str) -> str | None:
+            actual = identity(employee)
+            if actual is not None:
+                return actual
+            resumed = resume_session(employee)
+            if inspect.iscoroutine(resumed):
+                resumed.close()
+            _check(type(resumed) is bool)
+            return identity(employee) if resumed else None
+
+        return self._bridge.check_account_once(verify_session)
 
     def ready(self) -> dict:
         self._bridge.ready()

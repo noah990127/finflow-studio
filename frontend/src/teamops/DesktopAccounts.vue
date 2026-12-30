@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../api/client'
 import { post } from './api'
 import { checkWeLink, type LinkState } from './desktopDiscovery'
@@ -18,7 +18,10 @@ const taskLabels = {
   UNAVAILABLE: '暂时无法核对，请检查企业桥接服务',
 }
 type TaskState = keyof typeof taskLabels
-const link = ref<LinkState | 'CHECKING'>(props.taskOnly ? 'LEGACY' : 'CHECKING')
+// Desktop pairing never implies permission to inspect the local WeLink account.
+const checkLink = computed(() => !props.taskOnly && props.device?.state === 'ACTIVE' && props.device.online
+  && props.device.meetingSource === 'CLI' && props.device.grants?.meetings === true)
+const link = ref<LinkState | 'CHECKING'>('CHECKING')
 const task = ref<TaskState>('CHECKING')
 
 const portals = ref<Record<string, string>>({})
@@ -30,20 +33,27 @@ let taskTimer: ReturnType<typeof setTimeout>
 let doneTimer: ReturnType<typeof setTimeout>
 let linkGeneration = 0
 let taskGeneration = 0
+let lastLink = 0
+let lastTask = 0
+let readingLink = false
+let readingTask = false
 // An inbox error can remount this card on every poll. A cached identity must
 // never force another upstream task sync unless the employee asked to recheck.
 let notifyInbox = !props.inbox
 const linkUntil = ref(0)
 const taskUntil = ref(0)
 const waiting = computed(() => !!(linkUntil.value || taskUntil.value))
+const scan = computed(() => checkLink.value && link.value === 'LOGIN_REQUIRED' && !linkUntil.value)
+const verified = computed(() => checkLink.value && link.value === 'READY' && task.value === 'CONNECTED')
+const showTask = computed(() => props.inbox || task.value !== 'DISABLED')
 function report() {
-  if (gone || props.embedded || props.taskOnly) return
+  if (gone || props.embedded) return
   clearTimeout(doneTimer)
   const issue = !['CHECKING', 'READY', 'LEGACY'].includes(link.value) ||
     ['LOGIN_REQUIRED', 'MISMATCH', 'UNAVAILABLE'].includes(task.value)
   if (issue && !show) { show = true; emit('reveal') }
   if (busy.value || waiting.value) return
-  if (!show || (!issue && task.value !== 'UNMAPPED' && link.value !== 'LEGACY')) {
+  if (!show || (!issue && task.value !== 'UNMAPPED' && (!checkLink.value || link.value !== 'LEGACY'))) {
     doneTimer = setTimeout(() => emit('finish'), show ? 4500 : 0)
   }
 }
@@ -61,10 +71,13 @@ function connect(which: 'link' | 'task') {
   }
 }
 async function readLink() {
-  if (!props.device) { link.value = 'UNAVAILABLE'; report(); return }
+  if (gone || !checkLink.value || !props.device || readingLink) return
   const n = ++linkGeneration
+  readingLink = true
+  lastLink = Date.now()
   const next = await checkWeLink(props.device).catch(() => 'UNAVAILABLE' as const)
   if (gone || n !== linkGeneration) return
+  readingLink = false
   link.value = next
   if (linkUntil.value) {
     if (Date.now() < linkUntil.value && ['LOGIN_REQUIRED', 'CLI_MISSING', 'MISMATCH'].includes(next)) linkTimer = setTimeout(readLink, 6000)
@@ -73,13 +86,17 @@ async function readLink() {
   report()
 }
 async function readTask(refresh = false, until = Date.now() + 40000) {
+  if (gone || readingTask) return
   const n = ++taskGeneration
+  readingTask = true
+  lastTask = Date.now()
   let state: TaskState = 'UNAVAILABLE'
   try {
     const result = await post<{state: TaskState}>('', '/my-wetask-account', { refresh })
-    if (Object.hasOwn(taskLabels, result.state)) state = result.state
+    if (typeof result.state === 'string' && Object.hasOwn(taskLabels, result.state)) state = result.state
   } catch { /* Keep the working desktop usable even if the bridge is offline. */ }
   if (gone || n !== taskGeneration) return
+  readingTask = false
   if (state === 'CHECKING' && Date.now() >= until) state = 'UNAVAILABLE'
   if (state === 'CONNECTED' && notifyInbox) {
     notifyInbox = false
@@ -94,57 +111,94 @@ async function readTask(refresh = false, until = Date.now() + 40000) {
   }
   report()
 }
-function refresh() {
-  notifyInbox = true
+// The identity service and local adapter cache observations for five seconds.
+// Coalesce focus and visibility events; never turn a window switch into a
+// repeated successful inbox sync or launch a login without the employee.
+function onReturn() {
+  if (gone || document.hidden) return
+  if (checkLink.value && !readingLink && !['READY', 'LEGACY', 'CHECKING'].includes(link.value)) {
+    clearTimeout(linkTimer)
+    linkTimer = setTimeout(() => { if (!document.hidden) void readLink() }, Math.max(0, lastLink + 5200 - Date.now()))
+  }
+  if (!readingTask && ['LOGIN_REQUIRED', 'MISMATCH', 'UNAVAILABLE'].includes(task.value)) {
+    clearTimeout(taskTimer)
+    taskTimer = setTimeout(() => {
+      if (document.hidden) return
+      notifyInbox = true
+      void readTask(true)
+    }, Math.max(0, lastTask + 5200 - Date.now()))
+  }
+}
+function clearTimers() {
   clearTimeout(taskTimer)
   clearTimeout(linkTimer)
   clearTimeout(doneTimer)
-  linkUntil.value = taskUntil.value = 0
-  if (!props.taskOnly) {
-    link.value = 'CHECKING'
-    void readLink()
-  }
-  task.value = 'CHECKING'
-  void readTask(true)
 }
-onMounted(() => {
+function refresh(force = true) {
+  notifyInbox = force || !props.inbox
+  clearTimers()
+  linkUntil.value = taskUntil.value = 0
+  link.value = checkLink.value ? 'CHECKING' : 'LEGACY'
+  if (checkLink.value) void readLink()
+  task.value = 'CHECKING'
+  void readTask(force)
+}
+function start() {
+  // Ignore late results after switching employee, computer or grant.
+  ++linkGeneration
+  ++taskGeneration
+  readingLink = readingTask = false
+  show = !props.quiet
+  portals.value = {}
+  const actor = props.actor
   void request<Record<string, string>>('/api/auth/company-portals').then(urls => {
-    if (gone) return
+    if (gone || actor !== props.actor) return
     for (const name of ['wetask', 'welinkHelp']) {
       if (!urls[name]) continue
-      const url = new URL(urls[name])
-      if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) portals.value[name] = url.href
+      try {
+        const url = new URL(urls[name])
+        if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) portals.value[name] = url.href
+      } catch { /* A malformed help link must not suppress the other portal. */ }
     }
   }).catch(() => {})
-  if (!props.taskOnly) void readLink()
-  void readTask()
+  refresh(false)
+}
+watch([() => props.actor, () => props.device?.id, () => props.device?.fingerprint,
+  () => props.device?.grants?.version, checkLink], start)
+onMounted(() => {
+  start()
+  window.addEventListener('focus', onReturn)
+  window.addEventListener('pageshow', onReturn)
+  document.addEventListener('visibilitychange', onReturn)
 })
 onBeforeUnmount(() => {
   gone = true
-  clearTimeout(linkTimer)
-  clearTimeout(taskTimer)
-  clearTimeout(doneTimer)
+  clearTimers()
+  window.removeEventListener('focus', onReturn)
+  window.removeEventListener('pageshow', onReturn)
+  document.removeEventListener('visibilitychange', onReturn)
 })
 </script>
 
 <template>
-  <section v-if="inbox || !taskOnly || task !== 'DISABLED'" aria-label="工作账号" class="accounts">
-    <template v-if="!taskOnly">
+  <section v-if="checkLink || showTask" aria-label="工作账号" class="accounts">
+    <p v-if="verified" role="status"><strong>WeLink</strong> {{ linkLabels.READY }} · <strong>WeTask</strong> {{ taskLabels.CONNECTED }}</p>
+    <template v-if="!verified && checkLink && (embedded || link !== 'READY' || !showTask)">
       <p role="status"><strong>WeLink</strong> · {{ linkLabels[link] }}</p>
-      <a v-if="link === 'LOGIN_REQUIRED' && !linkUntil" class="tf-btn primary" href="databuddy-assistant://welink/" @click="connect('link')">在本机扫码登录</a>
+      <a v-if="scan" class="tf-btn primary" href="databuddy-assistant://welink/" @click="connect('link')">在本机扫码登录</a>
       <a v-else-if="portals.welinkHelp && !['READY','CHECKING'].includes(link) && !linkUntil" class="tf-link"
          :href="portals.welinkHelp" target="_blank" rel="noopener noreferrer" @click="connect('link')">查看安装与登录说明</a>
     </template>
-    <p v-if="inbox || task !== 'DISABLED'" role="status"><strong>WeTask</strong> · {{ taskLabels[task] }}</p>
+    <p v-if="!verified && showTask && (embedded || task !== 'CONNECTED' || !checkLink)" role="status"><strong>WeTask</strong> · {{ taskLabels[task] }}</p>
     <template v-if="['LOGIN_REQUIRED', 'MISMATCH'].includes(task)">
-      <a v-if="portals.wetask && !taskUntil" class="tf-btn primary" :href="portals.wetask" target="_blank" rel="noopener noreferrer"
+      <a v-if="portals.wetask && !taskUntil" :class="scan ? 'tf-link' : 'tf-btn primary'" :href="portals.wetask" target="_blank" rel="noopener noreferrer"
          @click="connect('task')">打开 WeTask 授权页</a>
       <p v-else-if="!portals.wetask" class="ux-caption">请联系管理员配置公司 WeTask 授权入口。</p>
     </template>
     <p v-if="inbox && task === 'CONNECTED'" class="ux-caption">本人账号已验证。如果仍缺少部分待办，请核对组织的项目权限与连接配置。</p>
-    <p v-else-if="task === 'CONNECTED' && embedded" class="ux-caption">个人待办已接入，团队和项目按你的权限使用。</p>
+    <p v-else-if="task === 'CONNECTED' && embedded && !verified" class="ux-caption">个人待办已接入，团队和项目按你的权限使用。</p>
     <p v-if="waiting" class="ux-caption">完成后自动复查，等待期间可继续使用工作台。</p>
-    <button class="tf-link" type="button" :disabled="busy && !waiting" @click="refresh">重新检测账号</button>
+    <button class="tf-link" type="button" :disabled="busy && !waiting" @click="refresh()">重新检测账号</button>
   </section>
 </template>
 

@@ -777,6 +777,85 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse(adapter.check_account_once(fail))
         self.assertNotIn("confidential detail", str(self.calls))
 
+    def test_resume_rechecks_the_same_employee_and_never_accepts_the_resume_result_as_identity(self):
+        for tenant in ("personal", "local"):
+            os.environ["TEAMOPS_BRIDGE_TENANT"] = tenant
+            adapter = Adapter(tenant=tenant, provider="wetask")
+            path = f"/internal/teamops/{tenant}/wetask/account/"
+            for initial, resume_result, second, state, sequence in (
+                ("E001", False, None, "CONNECTED", "V"),
+                ("other", True, "E001", "MISMATCH", "V"),
+                ("", True, "E001", "UNAVAILABLE", "V"),
+                (False, True, "E001", "UNAVAILABLE", "V"),
+                (ValueError("private"), True, "E001", "UNAVAILABLE", "V"),
+                (None, False, "E001", "LOGIN_REQUIRED", "VR"),
+                (None, 1, "E001", "UNAVAILABLE", "VR"),
+                (None, None, "E001", "UNAVAILABLE", "VR"),
+                (None, "private", "E001", "UNAVAILABLE", "VR"),
+                (None, ValueError("private"), "E001", "UNAVAILABLE", "VR"),
+                (None, True, None, "LOGIN_REQUIRED", "VRV"),
+                (None, True, "other", "MISMATCH", "VRV"),
+                (None, True, ValueError("private"), "UNAVAILABLE", "VRV"),
+                (None, True, {"token": "private"}, "UNAVAILABLE", "VRV"),
+                (None, True, "E001", "CONNECTED", "VRV"),
+            ):
+                with self.subTest(tenant=tenant, state=state, sequence=sequence):
+                    steps = []
+                    identities = iter((initial, second))
+
+                    def verify(employee):
+                        steps.append(("V", employee))
+                        value = next(identities)
+                        if isinstance(value, Exception):
+                            raise value
+                        return value
+
+                    def resume(employee):
+                        steps.append(("R", employee))
+                        if isinstance(resume_result, Exception):
+                            raise resume_result
+                        return resume_result
+
+                    self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+                    self.assertTrue(adapter.check_account_once(verify, resume_session=resume))
+                    self.assertEqual(steps, [(op, "E001") for op in sequence])
+                    expected = dict(leaseId=TODO_CLAIM["leaseId"], state=state)
+                    if state == "CONNECTED":
+                        expected["verifiedEmployeeId"] = "E001"
+                    self.assertEqual(self.calls[-2:], [("POST", path + "claim", {}),
+                                                      ("POST", path + "receipt", expected)])
+        self.assertNotIn("private", str(self.calls))
+        self.assertNotIn("other", str(self.calls))
+
+    def test_resume_is_opt_in_synchronous_and_only_runs_with_a_claim(self):
+        adapter = Adapter(tenant="local", provider="wetask")
+        invoked = []
+
+        async def deferred(employee):
+            invoked.append(employee)
+            return True
+
+        def generator(employee):
+            yield employee
+
+        for invalid in (deferred, generator, lambda: True, 1):
+            with self.assertRaises(BridgeError):
+                adapter.check_account_once(invoked.append, resume_session=invalid)
+            with self.assertRaises(BridgeError):
+                adapter.check_account_once(invalid, resume_session=invoked.append)
+        with self.assertRaises(TypeError):
+            adapter.check_account_once(invoked.append, invoked.append)
+        self.assertEqual(self.calls, [])
+        self.replies.append((200, {}))
+        self.assertFalse(adapter.check_account_once(invoked.append, resume_session=invoked.append))
+        for verify, resume in ((lambda e: deferred(e), invoked.append),
+                               (lambda _: None, lambda e: deferred(e)),
+                               (lambda _: None, lambda _: (i for i in ()))):
+            self.replies.extend([(200, TODO_CLAIM), (200, {"accepted": True})])
+            self.assertTrue(adapter.check_account_once(verify, resume_session=resume))
+            self.assertEqual(self.calls[-1][2], dict(leaseId=TODO_CLAIM["leaseId"], state="UNAVAILABLE"))
+        self.assertEqual(invoked, [])
+
     def test_v1_keeps_worker_callbacks_and_input_fields_compatible(self):
         # New optional input fields are fine. Changing a required field or callback payload
         # breaks independently installed workers and needs a separate compatibility path.

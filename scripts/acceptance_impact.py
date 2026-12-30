@@ -236,6 +236,11 @@ _feature("成效统计、反馈与可见范围", "T01 T06 K03 I01 U01",
          ui="ImpactPages.vue ImpactPanel.vue ImpactSample.vue impact.ts", tests="teamImpact",
          team="TeamImpact", java_tests="teamops/TeamImpactTest")
 
+_feature("本机自动连接、工号核验与权限复用", "P01 T01 T04 A03 S01 S02 S03 R02 U01",
+         ui="DesktopWelcome.vue DesktopAccounts.vue DesktopDevicePanel.vue desktopDiscovery.ts desktopPairing.ts",
+         tests="desktopAccounts desktopPairing desktopDiscovery desktopAccountScope",
+         files="scripts/verify-desktop-welcome.py local-agent/discovery.go local-agent/discovery_test.go "
+               "local-agent/desktop_start_test.go local-agent/account.go")
 _feature("助手升级确认、任务中断与恢复", "P01 A03 S01 S02 S03 R02 U01",
          ui="DesktopUpdateBadge.vue DesktopUpdateNotice.vue DesktopUpdateStatus.vue desktopUpdate.ts "
             "desktopUpdateTracker.ts", tests="desktopUpdate desktopUpdateNotice",

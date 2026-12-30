@@ -72,7 +72,11 @@ def verify(browser, port, args, passwords, target):
     page.set_default_navigation_timeout(60000)
     page.goto("/#/team?tenant=" + tenant + "&entry=device")
     device, = user.call(path + "/summary")
-    page.get_by_role("combobox", name="执行电脑").select_option(device["id"])
+    # Cold Chromium loads the whole production application before the
+    # first drawer is mounted. Keep the stricter progress timeouts below.
+    computer = page.get_by_role("combobox", name="执行电脑")
+    expect(computer).to_be_visible(timeout=max(15000, web["test_auth_timeout"]()))
+    computer.select_option(device["id"])
     status = page.get_by_role("region", name="桌面助手更新", exact=True)
     expect(status).to_contain_text("暂无更新信息")
     old = "a" * 64
@@ -157,6 +161,24 @@ def verify(browser, port, args, passwords, target):
     page.goto("/#/")
     page.reload()
     expect(toast).to_contain_text("71%", timeout=12000)
+    # Drop only the read path. Reconnecting may resume observation, never
+    # submit a second approval, change the selected computer or show stale data.
+    inventory = "**/api/teamops/personal/devices/summary"
+    def disconnected(route):
+        route.abort()
+    page.route(inventory, disconnected)
+    try:
+        expect(toast).to_contain_text("更新状态暂时不可用", timeout=12000)
+        expect(toast.get_by_role("progressbar")).to_have_count(0)
+        expect(toast.get_by_role("button", name="立即更新")).to_have_count(0)
+        expect(entry).not_to_contain_text("71%")
+    finally:
+        page.unroute(inventory, disconnected)
+    peer.call("/claim", dict(mode="LOGIN"))
+    page.evaluate("() => window.dispatchEvent(new Event('online'))")
+    expect(toast).to_contain_text("71%", timeout=12000)
+    assert not approved()
+    print("PASS interrupted update observation recovers without re-pairing or duplicate approval")
     web["button"](toast, "关闭更新提示").click()
     expect(toast).to_have_count(0)
     expect(entry).to_contain_text("71%")

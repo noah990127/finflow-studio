@@ -1,8 +1,8 @@
 import type { DesktopDevice } from './welink'
 
-type Ready = { state: 'ready'; challenge: string; accountCheck: string; proof: string }
-type Paired = { state: 'paired'; proof: string; nonce: string; accounts?: boolean }
-export type LocalDesktop = Ready | Paired
+export type Ready = { state: 'ready'; challenge: string; accountCheck: string; proof: string }
+export type Paired = { state: 'paired'; proof: string; nonce: string; accounts?: boolean }
+export type LocalDesktop = Ready | Paired | { state: 'declined'; proof: string }
 
 const endpoint = 'http://127.0.0.1:47831/v1/'
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
@@ -33,7 +33,7 @@ async function local(action: 'discover' | 'connect' | 'account', nonce: string) 
     credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store',
     signal: AbortSignal.timeout(action === 'connect' ? 5000 : 20000),
   })
-  if (!result.ok) throw new Error('请重新打开桌面助手，再检测一次。')
+  if (!result.ok) throw Object.assign(new Error('请重新检测本机助手。'), { status: result.status })
   return result
 }
 
@@ -43,11 +43,16 @@ export async function probe(): Promise<LocalDesktop | undefined> {
     const result = await local('discover', nonce)
     const data = await result.json()
     if (!valid(data.proof)) return
+    if (data.state === 'declined') return { state: 'declined', proof: data.proof }
     if (data.state === 'paired') return { state: 'paired', proof: data.proof, nonce, accounts: data.accounts === 'v1' }
     if (data.state === 'ready' && valid(data.challenge) && valid(data.accountCheck)) {
       return { state: 'ready', challenge: data.challenge, accountCheck: data.accountCheck, proof: data.proof }
     }
   } catch { /* Not running, local network denied, old version or unavailable. */ }
+}
+
+export async function matchesActor(offer: Ready, actor: string) {
+  return !!actor && offer.accountCheck === await digest(offer.challenge + ':user:' + actor)
 }
 
 export async function connectLocal(offer: Ready) {
@@ -57,12 +62,17 @@ export async function connectLocal(offer: Ready) {
 // Match only against this account's server-authorized inventory. A single
 // online device, a name, or a local response alone is not sufficient.
 export async function matchDesktop(local: LocalDesktop, devices: DesktopDevice[]) {
+  if (local.state === 'declined') return
+  let match: DesktopDevice | undefined
   for (const device of devices) {
     if (device.state === 'REVOKED' || !device.grants || device.meetingSource !== 'CLI' || !device.fingerprint) continue
     const input = local.state === 'ready' ? local.challenge + ':device:' + device.fingerprint
       : local.nonce + ':' + device.id + ':' + device.fingerprint
-    if (await digest(input) === local.proof) return device
+    if (await digest(input) !== local.proof) continue
+    if (match) return // An ambiguous local proof must never pick the first inventory row.
+    match = device
   }
+  return match
 }
 
 export const linkStates = ['READY', 'MISMATCH', 'LOGIN_REQUIRED', 'CLI_MISSING', 'UNAVAILABLE'] as const
