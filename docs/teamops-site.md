@@ -2,6 +2,9 @@
 
 **已经在内网接过 WeLink 或 WeTask 的团队**，首次切换请先把[这份执行任务](teamops-site-agent.md)交给内网 Agent。保留已有部署和所有本地改动，在独立目录迁出企业代码，再用两个获准账号做对照验收。工具不会自动识别并搬运未知的私有实现。
 
+
+个人 WeTask 连接沿用站点的 `connectors` 文件。在现有 `tenants` 同级加入 [`personalWeTask`](teamops-work-accounts.md)。仅启用个人通道时保留空的 `tenants` 对象。不要把 `personal` 当成组织。部署检查会拒绝复用服务密钥、引用未知组织、重复工号或把写入配置加入个人通道。
+
 ## 哪些东西跟着产品升级
 
 | 位置 | 负责的内容 | 更新产品时 |

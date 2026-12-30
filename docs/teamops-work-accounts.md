@@ -2,6 +2,15 @@
 
 请拉取 `codex/teamops`，保留现有工号 SSO、仓外签名配置和企业适配。先在获批内网验收环境完成下列接入和实测。不得向外推送、擅自发布生产或把凭据写入产品仓。企业实现保留在两个仓外适配工程，后续升级继续使用原有发布命令。
 
+## 升级已有部署
+
+从 `codex/teamops` 拉取完整提交。若已部署 `20190ab`，保留原 SSO、本人电脑的 CLI 适配、已签名发行目录、企业凭据托管及各组织的 MCP 实现。备份数据库与仓外配置。在隔离环境停用旧实例，先启动一个新实例完成迁移，再启动其他同版本实例和对应的前端。不要把员工配对关系或令牌转成团队资产。
+
+- 个人工作台点「我的会议」即可查今天，或问“这周我有哪些会议”。本人主动查询时才向已选且已授权的电脑发送按日的 `LIST`。一次查询一天或一周，标题、日期及能看到的范围以本机数据源和当前身份为准。个人查询不会自动上传转写。导入团队项目、设置例会和自动派单仍在目标项目内授权。
+- 「桌面助手」中的 WeLink 只核对本机登录人与工作台账号。工号与设备匹配后不要求按组织扫码。换电脑时，企业 CLI 仍可能要求在新电脑登录。安装包只在首次安装或明确选择连接本机时提供。
+- WeTask 委托由企业授权服务按上游实例和本人工号保管，授权一次后无须逐组织操作。凭据不落 Studio、不随电脑安装包分发。组织、项目、数据源及 Agent 的权限仍各自检查。撤销桌面助手不会注销 WeTask，需要在企业授权页撤销 WeTask 委托。
+- 没有启用个人通道时，旧组织配置继续生效。工作台从本人有效组织中核对同一工号，个人列表仍只包含这些组织已启用的待办源。多组织工号有冲突时停止自动核对。要覆盖未入组员工和其他项目，必须接入下文的个人通道。不得填充虚拟成员、借用管理员或使用默认组织。
+
 ## 1. 先核实真实接口
 
 对照公司供应商文档和已接入代码，确认企业 CLI 受管安装位置、发布者、状态返回码、本人身份查询和官方扫码入口，以及 WeTask MCP 个人授权委托、身份查询和授权页。记录脱敏的版本和可用能力。不要凭名称猜命令。工具清单、进程存在、可连接、SSO 成功或服务账号在线只能证明对应环节。不得复用任一系统的密码、二维码、Cookie 或令牌登录另一系统。
@@ -10,34 +19,63 @@
 
 只修改仓外签名适配器，使用员工当前 Windows 交互式会话。禁止在 Java、Python、容器、服务器、桥接服务或 CI 中安装和调用员工 CLI。桌面程序校验受管包后，调用固定的 `adapter.exe identity`。沿用 [welink-cli/v1](../local-agent/CONNECTOR.md)，每次只从 stdin 读取一个请求，结束时只输出一条严格 JSON。
 
-- 真实登录有效时，沿用原来的 `account`、`protocol`、`operations`。将本机真实登录人规范化成 Studio actor，确认与组织名册对应，不能回显请求中的身份作为证明。已登录时不展示二维码。
+- 真实登录有效时，沿用原来的 `account`、`protocol`、`operations`。将本机真实登录人规范化成 Studio actor，确认与工号 SSO 名册对应，不能回显请求中的身份作为证明。已登录时不展示二维码。
 - 确认受管位置确实缺少 CLI 时，返回 `{"protocol":"welink-cli/v1","state":"CLI_MISSING"}` 并退出 0。提示从公司软件中心安装。若签名或受管文件损坏，停止并修复企业包，不搜索 PATH 或下载任意程序。许可允许随包分发时，优先将验签通过的 CLI 纳入 Windows x64 标准版企业安装包。
 - 官方接口明确要求重新登录时，返回 `{"protocol":"welink-cli/v1","state":"LOGIN_REQUIRED"}` 并退出 0。断网、超时、拒绝访问、接口异常或未知的登录态均返回非零。不得把诊断、密钥或扫码内容写到输出流和日志。
 - 实现固定的 `adapter.exe login`，输入为同协议的 `LOGIN` 请求，仅含 protocol、operation、jobId。仅在本人确认后由桌面前台调用，禁止作为可调度任务或业务能力声明。适配器在本机显示官方登录窗口或在自己的原生窗口展示真实二维码，等待用户授权，最长 3 分钟。登录态只交由官方组件保存。成功时 stdout 留空并退出 0，取消、失败、超时返回非零并关闭遗留窗口。助手会再次执行独立的 IDENTITY，只有身份匹配才继续。禁止把 QR、登录 URL 或任意可执行参数交给网页。
 - 首次身份核验在登记设备之前进行。配对后，工作台用当前电脑和当前账号的记录匹配，再通过 `127.0.0.1:47831/v1/account` 读取有限状态。相同探测结果在本机复用 5 秒。该接口不能触发扫码。只有固定的 `databuddy-assistant://welink/` 可从网页唤起本人确认的登录流程。没有运行中的已授权助手时先恢复助手。后台任务和重试不能自行弹登录窗口。
 
-## 3. WeTask 个人授权
+## 3. WeTask 工号授权与组织权限
 
-1. 使用企业策略的 `wetaskToken` 和 `people[Studio用户名].employeeId`。通过 [企业入口](../backend-java/src/main/java/com/finflow/studio/runtime/CompanyPortals.java) 在站点外部文件中设置 `links.wetask` 为获批个人授权页，`links.welinkHelp` 为本机安装说明。格式为 `{"version":1,"links":{"wetask":"https://auth.example.org/wetask","welinkHelp":"https://help.example.org/desktop"}}`，替换为真实内网 HTTPS 地址。个人授权页应根据公司 SSO 会话确认本人、校验回调和 state，使用企业既有凭据保管服务持有和撤销个人委托。禁止 URL 携带用户或票据。
-2. 升级全部 Java 实例、前端以及 [桥接网关](teamops-bridge-gateway.md)。只在专用入口开放租户下的 POST `wetask/account/claim` 和 `wetask/account/receipt`。升级 [桥接 SDK](teamops-bridge.md) 到 1.2.0 或兼容版本。核对 contract 包含 `check_account_once` 与 `list_projects_once`。另按[个人项目查询](teamops-wetask-projects.md)更新网关并接入独立的项目查询循环。在已有 WeTask 适配器中添加独立的只读核验循环，不改变外发、回传或对账流程。
-3. 提供同步回调 `verify_personal_employee(employee_id)`，按租户和工号定位本人已批准委托，调用真实只读身份接口。返回上游实际有效身份映射的工号字符串。若明确未授权或授权已过期，返回 None。遇到超时、权限不足、只有服务账号、身份不可验证等情况抛异常。绝不直接返回输入参数，绝不使用管理员身份兜底。上游超时控制在 10 秒内。
-4. 将下列代码接到现有适配器的常驻调度。使用已完成租户绑定的 `teamops_bridge.v1.Adapter`。有积压时继续处理，空闲时短暂等待。根据上游限流配置有界并发。每个核验租约 20 秒，请求总有效期 45 秒，过期或重复回执会拒绝。桥接异常时仅记录脱敏指标并退避。核验不能创建任务或修改授权。
+### 站点配置
+
+在 `FINFLOW_TEAMOPS_CONNECTORS` 指向的仓外 JSON **保留现有** `tenants`。在它的同级增加对象 `personalWeTask`。只在组织和个人列表确实来自同一个 WeTask 实例、项目和工单编号共用命名空间时，才把组织 ID 加入 `sharedTenants`。
+
+| 字段 | 如何填 |
+| --- | --- |
+| `wetaskToken` | 个人只读桥接的新独立服务密钥。按现行令牌规范从企业密钥服务生成并安全分发，不能复用组织令牌、员工委托或 SSO 凭据 |
+| `people` | 可省略。SSO 名册已有 `employeeId` 时按其核对，保留工号前导零。没有名册工号时，填同组织连接器格式的 Studio 用户名到含 `employeeId` 的对象映射。双向有冲突或未匹配时拒绝 |
+| `sharedTenants` | 可省略。填写已配有独立 `wetaskToken` 的组织 ID 数组。该组复用站点工号映射，遇到已有映射冲突时拒绝。每个组织的成员、项目和操作权限仍独立，团队列表仍使用自身的 `wetaskWorkspace` 与项目配置 |
+| `wetaskTaskBaseUrl` | 可省略。获批的 HTTPS 工单详情路径前缀。未配置时可复制工单号，不能用待办正文指定跳转地址 |
+
+在已有企业入口配置文件中设置 `links.wetask` 为个人授权管理页，`links.welinkHelp` 为员工本机安装说明。限制为 HTTPS，禁止 URL 携带身份和票据。企业授权页按 SSO 会话验证本人和回调 state。复用此前已批准的委托，不能凭工号创建新委托，不能把 SSO 密码、短信验证码或 WeLink 登录态传给 WeTask。
+
+### 个人只读桥接
+
+1. 使用更新后的[专用网关](teamops-bridge-gateway.md)和[桥接 SDK](teamops-bridge.md)启动独立的个人读取进程。用更新后的源码构建 wheel，先用 `python -I -m teamops_bridge contract` 确认安装版本为 `1.9.1`。保留既有各组织进程和密钥。设置 `TEAMOPS_BRIDGE_PROVIDER=wetask`、`TEAMOPS_BRIDGE_TENANT=personal`，密钥文件使用上述独立服务密钥，沿用已受信的网关和 CA。这里的 `personal` 是保留路由，不可创建同名组织。
+2. 网关前缀为 `/internal/teamops/personal/wetask`。仅放行 GET `ready`、POST `account/claim`、`account/receipt`、`todos/claim` 和 `todos/receipt`。业务写入、团队数据、Agent 操作及任意跨租户请求必须拒绝。不要把上述接口暴露到员工网页入口。
+3. 在现有企业适配工程中实现两个同步回调。核验回调通过企业凭据托管按工号获取本人委托，调用上游身份接口，返回实际身份对应的工号字符串。待办回调用同一人的同一有效会话，查询全部有权查看的本人开放待办，翻完全部分页，返回实际工号和工单可迭代对象。每项含 `externalId`、`projectKey`、`title`、`status`，可补项目名、优先级、进度、截止时间、版本和说明。不得回显入参作为核验结果。明确未授权时返回 None，超时、身份不可证或异常抛出错误，禁止把失败当空列表。
+4. 将以下函数接入常驻调度。令牌只从企业环境加载。使用有上限的并发、超时和退避，不在日志里记录回调参数或供应商异常。账号租约 20 秒，核验回调超时应小于 10 秒。
 
 ```python
-from teamops_bridge.v1 import BridgeError
+from teamops_bridge.v1 import Adapter, BridgeError
 
-def check_personal_accounts(adapter, verify_personal_employee, stopping):
+def run_personal_wetask(verify_personal_employee, list_my_open_items, stopping):
+    reader = Adapter(tenant="personal", provider="wetask")
+    reader.ready()
     while not stopping.is_set():
         try:
-            if not adapter.check_account_once(verify_personal_employee):
+            checked = reader.check_account_once(verify_personal_employee)
+            listed = reader.list_todos_once(list_my_open_items)
+            if not checked and not listed:
                 stopping.wait(1)
         except BridgeError:
             stopping.wait(5)
 ```
 
-5. 只有本人委托经验证且工号匹配才能显示已连接。Studio 只短暂缓存设备、工号摘要和状态，成功最多 120 秒，失败最多 30 秒，设备撤销时清除。用户在企业授权页确认后工作台自动复查，最长约 3 分钟，也可以手动重试。授权关系由企业服务维护。现有业务仍需逐次检查有效委托和项目权限。个人账号授权不代替项目绑定，不得据此批量发布任务。
+5. 组织进程必须从同一上游的**本人委托**读取实际身份，再按当前组织、可见项目和动作权限执行。不能向每个组织返回个人全量工单。只有经授权的组织接入才可写、委派或自动提交。个人全量只读通道独有的工单不会自动写入某个组织。个人与受信同源组织中同工号、同项目号及同工单号的记录合并，优先保留可办理的组织工单。不同上游不能按标题或裸工单号去重。
+
+### 网页与数据核对
+
+登录后使用同源 POST `/api/teamops/my-wetask-account`，请求体仅允许为空对象或含 `refresh` 布尔值。工号与会话由服务端取得。成功最多缓存 120 秒，失败最多 30 秒；授权页返回后复查，最长约 3 分钟。缓存只反映核验结果，不能代替访问令牌或任何业务权限。既有设备版接口继续核对本人设备。POST `/api/teamops/my-wetask-inbox` 不传组织时读取个人汇总，传真实组织 ID 时只查询当前有权访问的组织。不能通过传 `tenantId=personal` 绕过组织检查。
+
+数据库迁移重点检查 `team_wetask_identity_check` 和 `team_wetask_todo_read.personal_owner`。个人快照的组织 ID 为空，所有者必须与登录用户一致，成员版本为 0。旧组织快照及组织成员外键保留。旧实例不认识个人行，严禁新旧实例混跑。回滚前停写并核对在途任务，应用、数据库及配置一起恢复。
 
 ## 4. 发布与验收
+
+- 先用未入组员工验证 WeTask 个人授权与跨项目待办，即使没有配对电脑也应生效。配对后查本人会议和一周日程。取消会议权限、换工号、切浏览器、旧请求迟到均不能泄漏上次内容。
+- 将同一工号加入 A、B 两个团队，A 为项目负责人，B 为普通成员。核对授权页只打开一次，切换工作台不得重复扫码。对照原系统，核对同源去重、同号异项目和异源同号、跨页搜索、组织待办与团队任务去重。用 B 尝试 A 的操作和历史 ID 必须被拒绝。离开 A 后个人和 B 仍可用。
+- 员工电脑已配对时打开助手并展开「设备管理」，不出现其他电脑的安装或配对提示。按[更新验收](teamops-desktop-update.md)验证网页入口、详情和 Windows 托盘。实测限速、断网、校验失败、任务占用、安装重启、回退和成功。仅在下载速率可信时显示预估下载时间，校验和等待任务时不能倒计时宣称即将成功。
 
 - 按[企业发行流程](enterprise-desktop-release.md)核验本机组件签名，重建并签署 Windows x64 标准版安装包，验证新装及空闲升级。沿用[首次连接验收](teamops-desktop-welcome.md)，测试新旧版本混用、浏览器本机访问被拒绝和手动配对。旧版适配器只返回普通错误时应显示无法核验，不能推断缺少 CLI 或强制登录。
 - 两名员工、两台电脑，在个人和团队首页验证。覆盖 CLI 缺失、已登录、扫码成功、取消、超时、工号错误、过期后重新扫码、端口冲突、多浏览器、开机自启和权限撤销。已登录不得再次扫码。之前已选择另一台电脑时仍需本人确认切换。
