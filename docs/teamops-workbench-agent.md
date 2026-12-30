@@ -2,11 +2,13 @@
 
 > 在获准的公司开发与测试环境执行本任务。保留现有工号 SSO、员工本机 WeLink CLI、WeTask MCP、站点模型和标准桌面助手。安全升级到 `codex/teamops` 最新版本，实际运行以下全部场景。发现问题直接修复、补测试、重新部署和回归。**只在内网保留改动，禁止推送代码或外传内部材料。**
 
+**本文件是跨版本补验的统一入口。无需聊天记录。** 从当前内网实际运行的版本开始。先读本页的升级约束，再按下方三轮执行和 32 项验收矩阵逐项核对。把[首页、交接与成果复用](workbench-morning-handoff.md)、[页面改版](workbench-daily-redesign.md)和[标准助手更新](teamops-desktop-update.md)的新增场景一起纳入。后文旧轮次的提交号仅用于追溯。不要逐版部署或逐次重放历史任务。
+
 目标是让领导提出目标和做决策，管理者协调风险，员工与 AI 完成任务，组织能复用已验证的方法。最终需证明一场真实会议可以产生可追踪的任务、成果和验收记录，并能在下一次会议回顾。把交付结果、真实上游记录和权限边界作为依据。
 
 **部署前先读[个人与团队连接助手的升级顺序](teamops-desktop-welcome.md)、[第四轮原件共编、桌面提醒与升级顺序](teamops-workbench-round4.md)、[第三轮功能、升级和复测要求](teamops-workbench-round3.md)与[32 项实现范围和已知缺口](teamops-workbench-readiness.md)。** 下列条目是验收目标。对平台缺项、企业适配缺项和环境受阻分别记账，不能把分步完成记为端到端自动完成。第一轮使用批准的隔离环境，保留真实凭据和配对的原有边界。
 
-- [升级与架构约束](#升级与架构约束)
+- [升级与架构约束](#升级与架构约束) · [跨版本补验](#跨版本补验)
 - [验收环境与三轮执行](#验收环境与三轮执行)
 - [个人工作台](#个人工作台) · [组织与团队](#组织与团队) · [周期会议](#周期会议)
 - [自主执行与多成果](#自主执行与多成果) · [流程与知识](#流程与知识) · [授权与回执](#授权与回执)
@@ -21,8 +23,9 @@
 1. 确认源仓库为 [noah990127/finflow-studio](https://github.com/noah990127/finflow-studio) 或其经核实的内网镜像。只操作 `codex/teamops`，保留 `codex/manual-recording`。读[根目录约束](../AGENTS.md)、[前端规范](../frontend/AGENTS.md)、[README](../README.md)、[本版改造和已测范围](teamops-workbench-release.md)、[快速上手](workbench-quickstart.md)。
 2. 只读盘点原分支、提交、工作树、未跟踪和忽略的文件、仓外适配、容器与卷、数据库、对象存储、环境配置、证书与代理、网关、回调、组织映射、模型、定时任务、设备配对和企业打包方式。不要打印配置值和敏感日志。用已有获准工号依次实测 SSO、员工本机查询会议、WeTask 查询本人任务和站点模型推理，记录升级前结果。
 3. 在内网受控位置备份上述现场，包括名册、密钥引用、授权、去重台账、同步游标、成果和未提交代码。在禁止外发及消费真实队列的副本验证可恢复性。禁止覆盖原目录、硬重置、清理忽略文件、删除卷、重建账号或重置已有配对。
-4. 获取分支最新提交并固定本轮实际测试的完整 SHA。`1b2b02732af52c88c807939c552622706b3daeb5` 是首轮基线，第二轮验收版本为 `0bfeeea`。本轮须包含第三轮功能 `8cef736`、第四轮功能 `9746daad10c3b8723c272a924b07df967687493c`、第四轮验收文档 `0ed7933`、个人工作台桌面助手功能 `366efaa306aac8193513194356add0e72a63ba7f`、工号跨团队复用功能 `2d441c8de3bd878b3a56f3ca3574c80699039516` 和本轮工作账号与更新进度功能 `ac36c61139708e018b17acf5225a8f1e774e235c`。先确认镜像同步和来源。浅克隆先补齐所需历史，无法证明包含基线时先查清原因。镜像经过变基或导入时用内部可追溯的版本映射核对。
-5. 已有站点按[站点升级](teamops-site.md#以后升级)执行。首次迁移按[独立适配迁移任务](teamops-site-agent.md)保留原目录，在新工作树迁移。以下命令适用于已有站点、历史一致的获准上游。`REMOTE` 取已核对的远端名，`STUDIO_SITE` 取已有站点绝对路径，`NEXT` 取原仓库外尚未创建的新工作树绝对路径。优先从内网部署记录确定，不假定默认目录。
+4. 分别记录各环境实际运行的 Java、Web、Worker、桥接器、网关及员工助手版本。优先核对部署清单、镜像摘要和产物来源。注意不同副本、缓存及客户机可能跨版。另记上次有验收证据的版本，无法查明时写“未知”，执行完整回归。不要用当前工作树的 HEAD 代替部署记录。
+5. 从已核实的远端获取执行当时的最新提交，固定完整 SHA。功能下限为 `9cf8fd5426a521742fa456946256b4f7a5859e6e`，它已包含 `ad80b99` 和 `42b629f`。有更新时一并检查后续差异，不要停在下限。浅克隆先补齐所需历史。若镜像经过变基或导入，使用内网可追溯的版本映射和内容差异核实覆盖范围。无法验证来源时停止切换，继续只读盘点。
+6. 已有站点按[站点升级](teamops-site.md#以后升级)执行。首次迁移按[独立适配迁移任务](teamops-site-agent.md)保留原目录，在新工作树迁移。以下命令适用于已有站点、历史一致的获准上游。`REMOTE` 取已核对的远端名，`STUDIO_SITE` 取已有站点绝对路径，`NEXT` 取原仓库外尚未创建的新工作树绝对路径。优先从内网部署记录确定，不假定默认目录。
 
 ```sh
 set -eu
@@ -43,6 +46,16 @@ git merge-base --is-ancestor 389fcb135141c139f7b5faa8b9f69d17ab1386be "$SHA"
 git merge-base --is-ancestor 2549170bff07f952f4789d135d421b1ab35aca46 "$SHA"
 git merge-base --is-ancestor 5b9ce48e58511e9b5ead676eace38395efff3cc8 "$SHA"
 git merge-base --is-ancestor 7eb101875292715e786acab08f6511276e8cd782 "$SHA"
+git merge-base --is-ancestor ad80b9901dc6b6a5a0a51aeb434b8afe39e70472 "$SHA"
+git merge-base --is-ancestor 42b629f1342de98a2199dfa40778cccb2dfdbc83 "$SHA"
+git merge-base --is-ancestor 9cf8fd5426a521742fa456946256b4f7a5859e6e "$SHA"
+git cat-file -e "$SHA:docs/workbench-morning-handoff.md"
+git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/TeamMorning.java"
+git cat-file -e "$SHA:frontend/src/teamops/TaskDeliveries.vue"
+git cat-file -e "$SHA:frontend/src/teamops/AcceptedMethod.vue"
+git cat-file -e "$SHA:scripts/verify-teamops-handoff.py"
+git cat-file -e "$SHA:scripts/verify-teamops-native.py"
+git cat-file -e "$SHA:scripts/verify-workbench-quickstart.py"
 git cat-file -e "$SHA:frontend/src/teamops/DeliveryRisks.vue"
 git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/assistant/DailyDraftReview.java"
 git cat-file -e "$SHA:scripts/verify-teamops-coordination.py"
@@ -70,6 +83,8 @@ test "$(git rev-parse HEAD)" = "$SHA"
 git status --porcelain
 ```
 
+如果已知原部署对应的上游提交，在内网把完整提交号记作 `DEPLOYED`。在历史一致的仓库中执行 `git log --oneline "$DEPLOYED..$SHA"` 和 `git diff --stat "$DEPLOYED" "$SHA"`，逐个模块记录改动和对应测试。若原提交不是目标的祖先，单列分叉提交、企业补丁与站点适配，逐项保留并核对，不能直接覆盖。即使两版 SHA 相同，缺失验收证据的场景仍需补测。
+
 审查目标版本差异和入口脚本，重读新工作树内本任务书。核对 `site.lock.json` 和 `python3 scripts/studio_site.py contracts`。适用原生 Compose 站点时执行 `python3 scripts/studio_site.py check --live --site "$STUDIO_SITE"`。保留已有锁，缺失或不匹配时查明差异。Kubernetes、外置数据库、自定义挂载等沿用现有编排做等价核对。不要直接用基础 Compose 接管。
 
 ### 2. 企业连接的执行位置
@@ -95,7 +110,7 @@ git status --porcelain
 - 全部 Java 副本更新后核对[桥接协议](teamops-bridge.md)。本轮 SDK 为 1.9.1，使用当前源码构建安装。检查新工作树包含 scripts/verify-teamops-device-cluster.py 且 contract 列出 workspace_files_once、agent_reconcile 和纪要附件能力。若镜像不完整先同步，运行 `python -I -m teamops_bridge contract`，复核已有 `agent_once`、MCP 及回执对账。最后更新 Web、清缓存。网关保持同源认证，私人响应禁止共享缓存，桥接路由与员工浏览器隔离。按[本版接口清单](teamops-workbench-release.md#可直接给内网-agent-的任务)检查新增路由。
 - 检查 `team_wetask_work.file_hashes`、`team_wetask_work.approved_revision`、`team_connector_job.attachment_sha256`，以及新版 [bridge.conf](../deploy/internal/bridge.conf)。恢复原有进度、个人办理队列及去重记录后，按[团队工单协议](teamops-wetask-files.md#团队关联工单)接入 `workspace_files_once` 的整组条件写入和只读对账。按[纪要外发协议](teamops-meeting-followup.md)接入 Outlook 正文与 TXT 附件摘要、确认及对账。仅在全部副本升级、旧消费者停止、各自上游能力已验证后，逐组织分别启用 `wetaskTeamFiles`、`outlookMinutesAttachment`。禁止把无附件能力的适配器标成已支持。
 - 校验[未决对账](teamops-agent-connections.md#未决写入的只读对账)的桥接检查点和原始回执。校验网关允许本文链接中画布的 evidence、export、会议 recap、附件 files-target 和内部 files-claim、files-read、files-receipt 路由。外部浏览器不得持有内部令牌。回退前暂停新投递，保留新版消费者和适配器直到未决项全部对清，禁止把含附件的待处理工作切回旧 Java。
-- 按[个人与团队入口升级说明](teamops-desktop-welcome.md)先升级 Java 再发布前端。若内网还未发布支持快速连接和本机通知的标准版，须通过企业发行流程打包签名并灰度更新[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、后台升级、手动检查、失败重试、更新状态、运行中任务保护、重启后配对和授权延续，见[升级说明](teamops-desktop-update.md)。
+- 按[个人与团队入口升级说明](teamops-desktop-welcome.md)先升级 Java 再发布前端。若内网还未发布支持快速连接和本机通知的标准版，须通过企业发行流程打包签名并灰度更新[标准桌面助手](teamops-device-install.md)。测试开机登录后自启、手动检查、失败重试、进度显示及重启后配对授权延续。确认前任务继续，确认且自检通过后允许结束本机助手任务，见[升级说明](teamops-desktop-update.md)。
 - 发现越权、重复外发、错误成功回执或数据损坏，立即停用受影响的写入和消费者，保留脱敏证据。按已核实的恢复方案整体切回程序、配置和匹配数据，核实外部副作用及去重台账。切换 Git 版本无法撤回已发邮件和已创建工单，禁止清空队列重放。
 
 ## 验收环境与三轮执行
@@ -106,11 +121,25 @@ git status --porcelain
 2. **验证异常。** 在隔离环境复现撤权、重入、断网、超时、部分成功、版本冲突、输出截断、进程重启和多副本竞争。定位根因，编码修复、补回归、重新部署，复测原场景及关联路径。
 3. **走完一个工作日。** 员工登录查看会议和待办，领导查风险，实际召开周期会议并交办。会后获取转写、生成纪要和 WeTask 任务，员工在个人页交给 AI 执行、核对多份成果并提交，领导验收，下一场会议回顾。把做法保存并发布为团队标准，由另一成员复用，最后用原始记录对账管理看板。记录每个角色首次完成耗时、等待、重复操作和失败点。
 
-### 本轮复测重点
+### 跨版本补验
 
-本轮功能基线为 `7eb101875292715e786acab08f6511276e8cd782`。先完整执行[四种协作场景](teamops-collaboration-gaps.md)的操作和反例，再跑下方已有回归。保留内网工号 SSO、员工电脑上的 WeLink CLI、WeTask MCP 以及已批准的模型和设备授权。新版 Web 依赖新版 Java 的任务方法和今日协调数据，请先更新全部 Java 副本。无需新增客户端配对。
+不确定漏了几轮时，先按本表跑通一条最短业务路径，再覆盖下文全部场景和反例。各行与原有编号合并记账，复用相同测试数据和证据。部署成功只证明服务已更新。没有业务证据的用例仍标为“未验证”。
 
-1. 用三条有金额变更的测试消息、截图和表格起草，另测录音。区分已确认和待核数据。正式模型遗漏来源或混入另一个项目内容即失败。先核实收集时没有文件上传，点击起草后再核对各份资料版本。
+| 变动 | 在获准的内网测试环境实际操作 | 通过依据 |
+| --- | --- | --- |
+| 旧版助手跨到 `ad80b99` · P01、S01、S03 | 核对所有 Java 副本、网关与 Web 的更新协议。按[实机步骤](teamops-desktop-update.md)验证设备更新的 check、poll、install、确认头及拒绝路径。用签名标准包和无副作用长任务实测一次拒绝、一次同意、一次失败恢复 | 不确认不取包、不停工。本人确认且校验成功后只中断助手所属任务，个人浏览器与日常 WeLink 不受影响。新版用原配对和匹配的包摘要重新上线，未决外发按真实回执对账。缺少新版协议时禁止混发。已具备新版协议可在隔离机验收，无需让全员重装 |
+| `42b629f` · P01–P03、T03–T06 | 新员工不建项目直接查看今日事项，桌面和 360 像素分别切换个人与团队，打开原任务、修改进展、从个人草稿返回。主管查看工作量、催办和个人日报。同一任务由两人同时操作 | 不重复认领、创建或上报。未发送的个人文字不进团队。旧版本提交被拦截，保留编辑文字供核对。报告能回查任务，普通成员无管理权限 |
+| `9cf8fd5` · P02–P07 | 粘贴“请问：今天有哪些会议”、短转写和截图，空目标选表格，另测已有文字目标时选文件。使用真实模型起草，切换项目再查运行中、失败和完成记录。在未完的私人草稿上点「AI 帮我收尾」，拒绝合并，再测试明确合并 | 普通问句留在输入框。短转写、粘贴截图、拖放与空目标选文件在起草前可撤回且不上传。已有文字目标的文件选择器明确提示并直接上传到个人项目。未同意合并时不混用资料，重复收尾只更新快照。换账号看不到他人草稿 |
+| `9cf8fd5` · T01–T06、M01–M03 | 从真实授权例会生成纪要和任务，成员在个人页报阻塞，主管从「今天先做」回复，成员自行恢复。核实同一工单、同名不同工单和撤权后的首页、旧链接、已开页面 | 参会人看不到未发布草稿，已关联工单不重复建单或回写。回复不会代替成员解除阻塞。打开纪要不触发外发。独立自动化以已授权策略、真实邮件及 WeTask 回执为准 |
+| `9cf8fd5` · P07、T05、K01–K03 | 阻塞期间申请转派，核对原因、进展、依据与下一步。提交带不同内容的两版真实附件，打开旧版，进入交接再取消。验收后保存个人流程、提交项目方法，另一名成员在新任务复用并移除、重加阶段计划 | 旧版仍不能验收或退回，最新版可验收。原件变化不覆盖提交副本，撤权后不可重新下载或预览。系统建议的流程不含客户原文，项目方法审核发布后才对有权成员可见 |
+
+在实际反代入口核对 `GET /api/teamops/inbox/morning`、`GET /api/assistant/daily/attention` 的 `active` 字段，以及任务附件 `GET /api/teamops/{tenant}/tasks/{id}/evidence/{version}/rendered-preview?index=0`。验证本人、无权用户和撤权后访问，核对无共享缓存、无登录页伪成功。按[本地回归与内网复验](workbench-morning-handoff.md)运行四组浏览器检查。双版本脚本核验按钮和记录，还须用真实附件实测 CSV、PDF、Office 副本、授权和原件共编。
+
+### 保留四种协作场景回归
+
+对应 `7eb1018`。完整执行[四种协作场景](teamops-collaboration-gaps.md)的操作和反例，再跑下方已有回归。保留内网工号 SSO、员工电脑上的 WeLink CLI、WeTask MCP 以及已批准的模型和设备授权。新版 Web 依赖新版 Java 的任务方法和今日协调数据，请先更新全部 Java 副本。无需新增客户端配对。
+
+1. 用三条有金额变更的测试消息、截图和表格起草，另测录音。区分已确认和待核数据。正式模型遗漏来源或混入另一个项目内容即失败。按上表区分暂存和直接上传，点击起草后核对各份资料版本。
 2. 同项目发布、撤回、换版方法，验证已领任务的检查项、AI 依据预览、授权撤销。不同部门和同名项目交叉验证，不应出现其他项目材料。转派后连续两次退回，中间插入阻塞与恢复，核实第二次返修只取最近有效意见。
 3. 在受控团队按文档建立直接依赖，分别用部门主管、项目主管、任务负责人和无关成员核对数量与来源。禁用团队任务读取和缩小查询范围后再问「谁在等谁」，确认不会扩大数据范围。对照原单复测 100%、提交、验收、取消和撤权。对 WeTask 逐个核实实际映射的依赖、原单编号、状态和回执，单独记录外部未提供的字段。禁止将未同步的依赖算成无风险。
 4. 确认私人简报不会自动分享，打开「准备催办」不写通知，站内催办不等于 WeLink 送达。正式外发仍需核对动作、收件人、附件和回执。记录真实测试使用的提交、账号角色、任务版本和脱敏依据。
@@ -140,7 +169,7 @@ git status --porcelain
 
 ### 继续复测团队分工与纪要邮件
 
-上一轮功能提交为 `389fcb135141`。从 `220297e` 升级时，请保留已验证的 SSO、员工电脑 WeLink、WeTask MCP、模型、签名与仓外邮件适配。部署同一版本的 Java、Web 与 Python Worker。确认 JAR 内置 `skills/meeting-minutes/SKILL.md`。本轮不要求更新桌面安装包、重新配对、创建默认组织或额外配置纪要模型。
+上一轮功能提交为 `389fcb135141`。从 `220297e` 升级时，请保留已验证的 SSO、员工电脑 WeLink、WeTask MCP、模型、签名与仓外邮件适配。部署同一版本的 Java、Web 与 Python Worker。确认 JAR 内置 `skills/meeting-minutes/SKILL.md`。仅此项纪要功能无需更新桌面安装包、重新配对、创建默认组织或额外配置纪要模型。跨版部署仍须核对助手协议。
 
 1. [团队分工与跟进](teamops-workload.md)用负责人、部门主管、项目主管和普通成员分别验收。核对零任务人员与不可用人员、双重隶属、同名、跨项目、离职改派、AI 公开委派及撤权。对照任务明细验证汇总。完整执行员工反馈、管理者协调、负责人确认恢复、手动催办和验收。同一请求重试不得重复通知。恢复后新生成的周报不应再将旧求助展示为当前困难。确认权限变化与旧页面提交被拦截。
 2. [对话和周报](teamops-agent-reports.md)核验直接问答与站点模型多步调用，包括工作量比较、个人周报和项目周报。用企业日历时区的跨周数据对账，复制到内部文档、下载和打印，验证引用链接仍要求当前权限。禁用 `team.get_workload` 后模型不可用此工具，不能改走未授权信息源。
@@ -156,7 +185,7 @@ git status --porcelain
 #### 保留上一轮验收项
 
 - **原件共编**。按[共编部署与验收](teamops-workbench-round4.md)检查所有 Java 实例、文件存储和 ONLYOFFICE 的连通、签名与 WebSocket，核实许可并发。用两个获准工号和一个无权账号试真实站点反代，覆盖源文件和交付件。保存中断或回调被 SSO 拦截时禁止宣称保存成功。
-- **关页通知**。先部署服务端和网关，再构建签名仅含标准版的企业助手，验证从已发布旧版后台升级且保留配对。按[桌面验收表](teamops-desktop-notifications.md)在受管电脑上核对默认关闭、开启、测试、退出整个浏览器、断线补发、点击、未读、撤销和错误重试。不得用服务器的操作系统替代员工桌面。
+- **关页通知**。先部署服务端和网关，再构建签名仅含标准版的企业助手，验证从已发布旧版经本人确认升级且保留配对。按[桌面验收表](teamops-desktop-notifications.md)在受管电脑上核对默认关闭、开启、测试、退出整个浏览器、断线补发、点击、未读、撤销和错误重试。不得用服务器的操作系统替代员工桌面。
 
 先把已部署提交、实际测试提交和内网差异写进报告，保存相同的脱敏测试数据和前后结果。执行下面 32 项时，把以下新增条件并入对应编号，保留首次失败及修复复验记录。
 
@@ -171,7 +200,7 @@ git status --porcelain
 
 | 编号 | 操作与验收 |
 | --- | --- |
-| P01 首次登录 | 执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在「我的项目」和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
+| P01 首次登录 | 执行[工作账号与更新验收](teamops-work-accounts.md)。先用未入组工号，在个人工作台首页顶栏和个人项目顶部直接下载、配对、授权、撤销，验证「场景起草」草稿保留。再将工号加入两个组织，两边均须复用同一台电脑，无须重配。对方工号不可见。按[跨团队验收](teamops-desktop-welcome.md#同一人跨团队验收)验证项目权限、回执、周期规则、通知隔离和离组后失权。依次试未安装、已安装未配对、已配对、CLI 未安装、未登录、已有登录、离线及恢复。检查[首次使用引导](teamops-desktop-welcome.md)、扫码、WeTask 健康状态、自动加载待办。刷新、退出重登、重启电脑后不重复要求有效授权 |
 | P02 无提示词起草 | 逐项点写周报、整理会议、审合同、分析数据、活动方案、整理资料，再试 `/周报`、`/会议`、`/合同`、`/分析`、`/方案`、`/整理`。只给必要材料即可得到可用初稿。验证无项目首次启动、当前项目与打开文件的版本、移除和切换项目后的隔离 |
 | P03 多模态资料 | 从个人目标输入框和起草面板分别主动粘贴截图，确认未提交可撤销。用带引号内换行、空值和小数的 10 万行以上 UTF-8 CSV 对照全表统计，超限和编码错误须清楚提示。实测中文录音、截图、已获准的聊天记录、PDF、Word、PPTX、Excel、CSV 和混合输入。检查分类、主题、结论、待办、负责人、时间、歧义提示及来源。逐项比对姓名、工号、金额、日期、页码、表格、时间段。报告不可读或部分解析，禁止静默遗漏、自动抓取私聊 |
 | P04 批量后台处理 | 用 50 份内容不同的资料，在首、中、末分别放独立事实。要求提炼管理摘要、共性风险、分歧和行动建议。核对每份覆盖、长文末段、分段摘要与原件。上传时保持页面，提交成功后立即关页。分别延迟解析、重启节点、耗尽执行名额、切换到其他个人项目或团队，核对后台进度、受限系统通知、未读计数、历史恢复及断点续跑。已查看的结果不重复提醒。设备提醒未开启时，关页后重进看未读。开启后完全退出浏览器，核对系统仅发通用提示，点击后仍需以本人身份查看，系统已送交不等于已读。核实成功步骤未被重复执行，另一账号不能下载末份文件 |
@@ -264,7 +293,8 @@ git status --porcelain
 
 | 范围 | 重点脚本 |
 | --- | --- |
-| 个人与画布 | `verify-workbench-quickstart.py`、`verify-workbench-daily.py --files 50`、`verify-workbench-daily.py --files 3 --formats docx xlsx pptx pdf`、`verify-assistant-canvas.py` |
+| 首页与交接 | `verify-workbench-quickstart.py`、`verify-teamops-day.py`、`verify-teamops-handoff.py`、`verify-teamops-native.py --delivery-reuse` |
+| 个人与画布 | `verify-workbench-daily.py --files 50`、`verify-workbench-daily.py --files 3 --formats docx xlsx pptx pdf`、`verify-assistant-canvas.py` |
 | 组织与工作流 | `verify-teamops-workspace.py`、`verify-teamops-everyday.py`、`verify-teamops-sso.py`、`verify-teamops-workflows.py`、`verify-teamops-impact.py`、`verify-teamops-staffing.py`、`verify-teamops-inbox-search.py`、`verify-teamops-goals.py` |
 | 工具与会议 | `verify-teamops-connections.py`、`verify-teamops-series.py`、`verify-teamops-native.py`、`verify-teamops-meeting-actions.py` |
 | 原件与回调 | 按第四轮说明运行 `verify-office-loopback.py`（隔离容器）、`verify-office-collaboration.py`、`verify-office-formats.py`，随后实测内网网关 |
