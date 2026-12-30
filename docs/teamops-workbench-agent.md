@@ -40,6 +40,10 @@ git merge-base --is-ancestor 9ef89999245fd662fe17ea8281b7552fba6e95ca "$SHA"
 git merge-base --is-ancestor 389fcb135141c139f7b5faa8b9f69d17ab1386be "$SHA"
 git merge-base --is-ancestor 2549170bff07f952f4789d135d421b1ab35aca46 "$SHA"
 git merge-base --is-ancestor 5b9ce48e58511e9b5ead676eace38395efff3cc8 "$SHA"
+git merge-base --is-ancestor 7eb101875292715e786acab08f6511276e8cd782 "$SHA"
+git cat-file -e "$SHA:frontend/src/teamops/DeliveryRisks.vue"
+git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/assistant/DailyDraftReview.java"
+git cat-file -e "$SHA:scripts/verify-teamops-coordination.py"
 git cat-file -e "$SHA:frontend/src/teamops/PersonalDay.vue"
 git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/TeamCrewHandoff.java"
 git cat-file -e "$SHA:scripts/verify-teamops-day.py"
@@ -102,7 +106,16 @@ git status --porcelain
 
 ### 本轮复测重点
 
-本轮功能基线为 `5b9ce48e58511e9b5ead676eace38395efff3cc8`。先按[十人团队上线复审](teamops-release-acceptance.md)依次复测早会前、临时交办、下班交付。验收单保留执行账号角色、任务版本、变更前后状态、通知数量、去重请求编号以及脱敏后的外部回执。核对以下三项后再给出放行结论。
+本轮功能基线为 `7eb101875292715e786acab08f6511276e8cd782`。先完整执行[四种协作场景](teamops-collaboration-gaps.md)的操作和反例，再跑下方已有回归。保留内网工号 SSO、员工电脑上的 WeLink CLI、WeTask MCP 以及已批准的模型和设备授权。新版 Web 依赖新版 Java 的任务方法和今日协调数据，请先更新全部 Java 副本。无需新增客户端配对。
+
+1. 用三条有金额变更的测试消息、截图和表格起草，另测录音。区分已确认和待核数据。正式模型遗漏来源或混入另一个项目内容即失败。先核实收集时没有文件上传，点击起草后再核对各份资料版本。
+2. 同项目发布、撤回、换版方法，验证已领任务的检查项、AI 依据预览、授权撤销。不同部门和同名项目交叉验证，不应出现其他项目材料。转派后连续两次退回，中间插入阻塞与恢复，核实第二次返修只取最近有效意见。
+3. 在受控团队按文档建立直接依赖，分别用部门主管、项目主管、任务负责人和无关成员核对数量与来源。禁用团队任务读取和缩小查询范围后再问「谁在等谁」，确认不会扩大数据范围。对照原单复测 100%、提交、验收、取消和撤权。对 WeTask 逐个核实实际映射的依赖、原单编号、状态和回执，单独记录外部未提供的字段。禁止将未同步的依赖算成无风险。
+4. 确认私人简报不会自动分享，打开「准备催办」不写通知，站内催办不等于 WeLink 送达。正式外发仍需核对动作、收件人、附件和回执。记录真实测试使用的提交、账号角色、任务版本和脱敏依据。
+
+### 十人团队上线复审回归
+
+按[十人团队上线复审](teamops-release-acceptance.md)依次复测早会前、临时交办、下班交付。验收单保留执行账号角色、任务版本、变更前后状态、通知数量、去重请求编号以及脱敏后的外部回执。核对以下三项后再给出放行结论。
 
 1. 在升级副本反复初始化，确认 `assistant_crew_delivery` 对存量原件只补登记一次。使用两个在运行的 Java 副本并发提交同版进展，核查单条活动、旧稿处理和下调原因。模拟两个管理者重复催办、停用收件人和离岗改派。站内通知不得当作外部送达回执。
 2. 用正式模型和测试项目核对[模糊委派](teamops-brief-check.md)、[周报冲突](teamops-canvas-conflicts.md)及[交付检查](teamops-delivery-check.md)。对 Word 使用实际原件读回核对，金额正确但夹带写作指令也算失败。含糊工单不启动，不自动认领。用户补充后只能先起草。改错后重新生成，核对任务权限、工单版本、临时授权和附件列表，确认自动授权未复用。
