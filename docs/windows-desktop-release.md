@@ -5,7 +5,7 @@ Windows x64 只提供一个标准版安装程序 `databuddy-local-agent-windows-
 ## 员工使用
 
 1. 在 Windows 10 或更高版本的 x64 电脑上为安装、升级和回退预留约 2.5 GB 空间。从工作台下载安装程序，核对公司签名及 SHA-256，双击安装。使用普通账号即可，无需预装 Python 或 Chrome，也无需修改 PATH。
-2. 安装程序在临时目录检查 AI 模块，并用内置 Chromium 的沙箱打开离线页面、点击按钮。自检通过后才会替换旧助手。手动升级前先结束在途任务，直接覆盖安装可保留同一工作台的有效配对和自启选择。
+2. 安装程序在临时目录检查 AI 模块，并用内置 Chromium 的沙箱打开离线页面、点击按钮。自检通过后才会替换旧助手。覆盖安装只需确认一次，校验通过后会自动中断本机助手任务，保留同一工作台的有效配对和自启选择。已配对时不接受未获本人确认的静默覆盖。
 3. 首次启动通用安装包时核对工作台地址，按[安装指南](teamops-device-install.md)手动配对。企业安装包支持[首次连接引导](teamops-desktop-welcome.md)。以后可从开始菜单打开助手或调整设置。
 
 标准版内置 CPython 3.13.17、Playwright 1.66.0 及其 Node 驱动、ungoogled-chromium 159.0.8154.58 和锁定的全部 Python 依赖。助手使用独立的浏览器资料，不接入日常浏览器窗口，不修改默认浏览器。运行时不会联网安装组件。
@@ -35,7 +35,7 @@ GOPROXY=off python3 scripts/package-windows-desktop.py --offline --cache "$BUILD
 1. 在可还原的 Windows x64 普通账号上验证安装，测试机无需预装 Python 或 Chrome。`$Installer` 为保留原文件名的 EXE 绝对路径，`$InstallerHash` 为该 EXE 经独立核准的 SHA-256。脚本执行首次安装和同版重装，检查签名、组件摘要、离线页面点击、用户 PATH 和未配对时的自启状态。
 
 ```powershell
-.\scripts\verify-windows-installer.ps1 -Installer $Installer -ExpectedSHA256 $InstallerHash -RequireSignature
+.\scripts\verify-windows-installer.ps1 -Installer $Installer -ExpectedSHA256 $InstallerHash -RequireSignature -ExerciseLocks
 ```
 
 2. 按[内网任务](teamops-unified-desktop-prompt.md)在员工测试桌面验证配对、权限、自启、升级、退出及卸载。企业安装包还需核验策略摘要和以 `-full` 结尾的签名发行标记，详见[后台升级](teamops-desktop-update.md)。

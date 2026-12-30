@@ -108,6 +108,14 @@ func (a *API) post(ctx context.Context, path string, payload, response any) erro
 		return errServer
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if path == "/update" {
+		// Old servers omit the consent attestation and cannot authorize installation.
+		mode := "1"
+		if _, ok := payload.(commitQuery); ok {
+			mode = "commit"
+		}
+		req.Header.Set("X-Databuddy-Update-Consent", mode)
+	}
 	if path == "/claim" && a.updateChecks {
 		req.Header.Set("X-Databuddy-Update-Check", "1")
 	}

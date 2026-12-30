@@ -133,9 +133,23 @@ func (b *browserChild) sync(w *worker, enabled bool) {
 		fmt.Fprintln(w.log, errBrowser)
 		return
 	}
+	// The managed zipapp waits for the first line on stdin before opening a
+	// session. Bind its exact process handle before releasing that line.
+	release, err := ownBrowserProcess(cmd.Process)
+	if err != nil {
+		pipe.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		fmt.Fprintln(w.log, "无法隔离本机浏览器进程。请检查系统安全策略。")
+		return
+	}
 	done := make(chan struct{})
 	*b = browserChild{cmd, pipe, done}
-	go func() { cmd.Wait(); close(done) }()
+	go func() {
+		_ = cmd.Wait()
+		release()
+		close(done)
+	}()
 	if json.NewEncoder(pipe).Encode(map[string]string{
 		"owner": w.d.Actor, "origin": w.d.Server, "secret": w.d.browserKey(), "ca": string(w.d.CA),
 	}) != nil {

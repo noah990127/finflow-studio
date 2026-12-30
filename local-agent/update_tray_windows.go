@@ -13,7 +13,7 @@ import (
 // Run inside the existing login process. A separate monitor launched from
 // Desktop/app would keep the old installation directory open during handoff.
 // Never take a device lock, display meeting content or require notification grants.
-func updateTray(ctx context.Context, events <-chan updateSnapshot) {
+func updateTray(ctx context.Context, events <-chan updateSnapshot, api *API) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	handle := openBulletinWindow(ctx)
@@ -33,6 +33,7 @@ func updateTray(ctx context.Context, events <-chan updateSnapshot) {
 	}
 	defer notify(2) // NIM_DELETE
 	var latest updateSnapshot
+	var offers trayOffers
 	// Keep the final UTF-16 code unit clear even for long version labels.
 	text := func(dst []uint16, value string) {
 		clear(dst)
@@ -45,30 +46,60 @@ func updateTray(ctx context.Context, events <-chan updateSnapshot) {
 			notify(0)
 		} // First sample, or Explorer restarted.
 	}
-	bulletinHandlers.Store(info.Window, func() {
-		refresh()
-		info.Flags = 0x10         // NIF_INFO, shown only on explicit click
-		info.InfoFlags = 1 | 0x80 // NIIF_INFO | NIIF_RESPECT_QUIET_TIME
-		text(info.Title[:], "Databuddy 桌面助手")
-		body := latest.text(time.Now())
-		if v := latest.Update; v != nil && !v.UpdatedAt.IsZero() && versionLabel.MatchString(v.UpdatedVersion) {
-			body += "\n上次更新成功 · " + v.UpdatedVersion + " · " + v.UpdatedAt.Local().Format("01-02 15:04")
-		}
-		text(info.Info[:], body)
-		notify(1)
-	})
-	defer bulletinHandlers.Delete(info.Window)
 	const redraw = 0x8000 + 78
+	const feedback = redraw + 1
 	ctx, cancel := context.WithCancel(ctx)
 	// Relay only the most recent state, without passing Go pointers
 	// through Windows messages. All shell callbacks run on the UI thread.
 	var display atomic.Pointer[updateSnapshot]
+	post := bulletinUser.NewProc("PostMessageW")
+	banner := func(body string) bool {
+		info.Flags = 0x10         // NIF_INFO
+		info.InfoFlags = 1 | 0x80 // NIIF_INFO | NIIF_RESPECT_QUIET_TIME
+		text(info.Title[:], "Databuddy 桌面助手")
+		text(info.Info[:], body)
+		return notify(1)
+	}
+	var prompting atomic.Bool
+	result := make(chan string, 1)
+	bulletinHandlers.Store(info.Window, func() {
+		refresh()
+		if offer := latest.installOffer(); offer != "" {
+			if !prompting.CompareAndSwap(false, true) {
+				return
+			}
+			// Neither the modal dialog nor the network round-trip may block
+			// status updates, teardown, or a concurrent web confirmation.
+			go func() {
+				question := windows.StringToUTF16Ptr("现在更新这台电脑的桌面助手吗？\n\n" + installWarning + "\n\n选择“否”可继续工作，稍后再更新。")
+				title := windows.StringToUTF16Ptr("Databuddy 桌面助手更新")
+				answer, err := windows.MessageBox(0, question, title, windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
+				if err != nil || answer != 6 || ctx.Err() != nil { // IDYES
+					prompting.Store(false)
+					return
+				}
+				if current := display.Load(); current == nil || current.installOffer() != offer || api.confirmInstall(ctx, offer) != nil {
+					offer = ""
+				}
+				if ctx.Err() == nil {
+					result <- offer
+					post.Call(handle, feedback, 0, 0)
+				}
+			}()
+			return
+		}
+		body := latest.text(time.Now())
+		if v := latest.Update; v != nil && !v.UpdatedAt.IsZero() && versionLabel.MatchString(v.UpdatedVersion) {
+			body += "\n上次更新成功 · " + v.UpdatedVersion + " · " + v.UpdatedAt.Local().Format("01-02 15:04")
+		}
+		banner(body)
+	})
+	defer bulletinHandlers.Delete(info.Window)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
-		post := bulletinUser.NewProc("PostMessageW")
 		for {
 			select {
 			case <-ctx.Done():
@@ -91,9 +122,25 @@ func updateTray(ctx context.Context, events <-chan updateSnapshot) {
 		}
 		if msg.Message == redraw {
 			if sample := display.Load(); sample != nil {
-				latest = *sample
+				latest = offers.current(*sample, time.Now())
 			}
 			refresh()
+			offers.remind(latest, banner)
+		} else if msg.Message == feedback {
+			select {
+			case offer := <-result:
+				prompting.Store(false)
+				if offer != "" {
+					offers.pending = offer
+					offers.until = time.Now().Add(90 * time.Second)
+					latest = offers.current(latest, time.Now())
+					refresh()
+					banner("已确认本次更新，可在助手图标或工作台查看进度。")
+				} else {
+					banner("未收到本次更新的确认回执，请在工作台核对最新状态。")
+				}
+			default:
+			}
 		} else {
 			dispatch.Call(uintptr(unsafe.Pointer(&msg)))
 		}

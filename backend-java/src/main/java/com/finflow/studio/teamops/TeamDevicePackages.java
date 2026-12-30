@@ -115,15 +115,15 @@ class TeamDevicePackages {
     }
 
     // Only the immutable Windows installer snapshot is available to paired devices.
-    ResponseEntity<?> update(String target,String expected) throws java.io.IOException {
+    ResponseEntity<?> update(String target,String expected,boolean approved) throws java.io.IOException {
         if (!"windows-amd64".equals(target))
             return ResponseEntity.badRequest().build();
         for (var entry:files.entrySet()) {
             var item=entry.getKey();
             if (!item.target().equals(target) || !(entry.getValue() instanceof FileSystemResource file)) continue;
             var response=ResponseEntity.ok().cacheControl(CacheControl.noStore());
-            if (expected==null) return response.body(Map.of("sha256",item.sha256(),"size",file.contentLength()));
-            if (!item.sha256().equals(expected)) break;
+            if (expected==null) return response.body(Map.of("sha256",item.sha256(),"size",file.contentLength(),"approved",approved));
+            if (!approved || !item.sha256().equals(expected)) break;
             return response.header("X-Content-Type-Options","nosniff").contentType(MediaType.APPLICATION_OCTET_STREAM)
                     .contentLength(file.contentLength()).body(file);
         }

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sync/atomic"
 	"time"
@@ -77,26 +76,9 @@ func (a *API) downloadTo(ctx context.Context, u updateInfo, path string, written
 	return nil
 }
 
-// Owned by the claim loop only. It is the sole party allowed to yield the
-// device lock. Downloads and the installer never cancel an in-flight command.
-// Explicit retries still fetch the current release and check its signature and version.
-func deferDownload(attempt, digest string, manual bool) bool {
-	if manual {
-		return false
-	}
-	last, err := readLimited(attempt, 64)
-	if err != nil || string(last) != digest {
-		return false
-	}
-	info, err := os.Stat(attempt)
-	return err == nil && time.Since(info.ModTime()) < 4*time.Hour
-}
-
 type updateQueue struct {
 	checks    chan struct{}
 	lastCheck string
-	offers    <-chan string
-	dir       string
 }
 
 // A busy updater has no receiver. The server repeats unacknowledged ids on
@@ -112,50 +94,66 @@ func (q *updateQueue) request(id string) {
 	}
 }
 
-func (q *updateQueue) handoff(ctx context.Context, b *browserChild) bool {
-	select {
-	case q.dir = <-q.offers:
-	default:
-	}
-	if q.dir == "" || ctx.Err() != nil {
-		return false
-	}
-	ready := filepath.Join(q.dir, "ready")
-	if !private(ready, false) || !b.drain(ctx) || ctx.Err() != nil {
-		return false
-	}
-	// Timeout and handoff contend for the very same file. If the installer
-	// has withdrawn its offer, keep working and reconnect the browser.
-	commit := filepath.Join(q.dir, "commit")
-	if os.Rename(ready, commit) != nil {
-		return false
-	}
-	// If the installer died after offering the upgrade, keep the worker
-	// alive. Timeout and acknowledgement compete for the commit file.
-	accepted := filepath.Join(q.dir, "accepted")
-	until, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	for until.Err() == nil {
-		if private(accepted, false) {
-			return true
-		}
-		wait(until, 50*time.Millisecond, nil)
-	}
-	return os.Remove(commit) != nil && private(accepted, false)
+// The UI confirms a specific offer. A periodic check, manual check, old server
+// response or update wake hint alone can never authorize download or shutdown.
+type releaseDecision struct {
+	updateInfo
+	Approved bool `json:"approved"`
 }
 
-func (b *browserChild) drain(ctx context.Context) bool {
-	if b.cmd == nil {
-		return true
+type commitQuery struct {
+	Target string `json:"target"`
+}
+
+func (a *API) authorizedCommit(ctx context.Context, digest string) bool {
+	var reply releaseDecision
+	return a.post(ctx, "/update", commitQuery{updateTarget}, &reply) == nil && reply.valid() && reply.Approved && reply.SHA256 == digest
+}
+
+func (r *updateReporter) checkOffer(ctx context.Context, ignored string) (updateInfo, bool) {
+	r.details = r.send(ctx, "CHECKING", "", nil)
+	var reply releaseDecision
+	err := r.api.post(ctx, "/update", map[string]string{"target": updateTarget}, &reply)
+	if phase := checkPhase(reply.updateInfo, err, r.installed, ignored); phase != "" {
+		r.status(ctx, phase)
+		return updateInfo{}, false
 	}
-	// U requests an idle exit, unlike EOF (permission revoked). Never kill.
-	_, _ = b.pipe.Write([]byte{'U'})
-	select {
-	case <-b.done:
-		return true
-	case <-ctx.Done():
-		return false
-	case <-time.After(2 * time.Second):
-		return false
+	if !reply.Approved {
+		r.send(ctx, "AVAILABLE", reply.SHA256, nil)
+		return updateInfo{}, false
+	}
+	return reply.updateInfo, true
+}
+
+// Long reads, sends and imports can outlast the ordinary claim interval.
+// Keep this worker reachable without claiming another job concurrently.
+func (q *updateQueue) duringWork(ctx context.Context, a *API) func() {
+	if q.checks == nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			wait(ctx, 10*time.Second, nil)
+			if ctx.Err() != nil {
+				return
+			}
+			q.pollControl(ctx, a)
+		}
+	}()
+	// q.request has exactly one owner: join before the next ordinary claim.
+	return func() { cancel(); <-done }
+}
+
+func (q *updateQueue) pollControl(ctx context.Context, a *API) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var msg struct {
+		UpdateCheck string `json:"updateCheck"`
+	}
+	if a.post(ctx, "/update/poll", struct{}{}, &msg) == nil {
+		q.request(msg.UpdateCheck)
 	}
 }

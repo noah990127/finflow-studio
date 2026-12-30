@@ -149,6 +149,104 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         return json.readTree(response.body());
     }
 
+    private JsonNode offer(String auth,String mode) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/update"))
+                .header("Content-Type","application/json").header("Authorization",auth)
+                .header("X-Databuddy-Update-Consent",mode)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("target","windows-amd64"))));
+        var response=client.send(request.build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body());
+    }
+
+    private HttpRequest download(String auth,String digest) throws Exception {
+        return HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/update"))
+                .header("Content-Type","application/json").header("Authorization",auth)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                        "target","windows-amd64","sha256",digest)))).build();
+    }
+
+    @Test void notificationsAndChecksNeverDownloadAndConfirmationIsScopedToOneDeviceAndRelease() throws Exception {
+        var tenant=post("/api/teamops/tenants",new TeamOrgService.CreateTenant("升级确认","update-consent",true)).get("id").asString();
+        var path="/api/teamops/"+tenant+"/devices";
+        var code=post(path+"/pairing",Map.of("confirmed",true,"meetingSource","CLI")).get("code").asString();
+        var secret=Base64.getUrlEncoder().withoutPadding().encodeToString(new SecureRandom().generateSeed(32));
+        var paired=post("/device/teamops/pair",new TeamDevices.Enrol(code,"电脑",secret,
+                List.of("LIST","IMPORT"),List.of(),"CLI",true));
+        var id=paired.get("deviceId").asString();
+        var auth="Bearer "+id+"."+secret;
+        var fingerprint=paired.get("fingerprint").asString();
+        var base=path+"/"+id;
+        post(base+"/approve",Map.of("confirmed",true,"fingerprint",fingerprint,
+                "grants",new TeamDevices.Grants(true,false,false,0)));
+        updateClaim(auth);
+        var release=offer(auth,"1");
+        var digest=release.get("sha256").asString();
+        var target=json.writeValueAsString(Map.of("target","windows-amd64"));
+        var binary=download(auth,digest);
+        var old="a".repeat(64);
+        var available=json.writeValueAsString(Map.of("phase","AVAILABLE","version","1.2","installed",old,"target",digest));
+        var checking=json.writeValueAsString(Map.of("phase","CHECKING","version","1.2","installed",old));
+        assertThat(release.get("approved").asBoolean()).isFalse();
+        assertThat(release.get("size").asInt()).isEqualTo(9);
+        assertThat(devicePost("update",auth,target,200).isEmpty()).isTrue();
+        assertThat(client.send(binary,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(409);
+        // Old helpers report UNPUBLISHED after receiving {}. Their web panel must
+        // still surface a usable offer without triggering their auto-downloader.
+        var legacy=json.writeValueAsString(Map.of("phase","UNPUBLISHED","version","1.2","installed",old));
+        devicePost("update/status",auth,legacy,200);
+        assertThat(panel(path+"/summary").at("/0/update/phase").asString()).isEqualTo("AVAILABLE");
+        assertThat(panel(path+"/summary").at("/0/update/offer").asString()).isEqualTo(digest);
+        post(base+"/update/check",Map.of("confirmed",true,"fingerprint",fingerprint));
+        assertThat(devicePost("update/poll",auth,"{}",200).get("updateCheck").asString()).matches("[a-f0-9-]{36}");
+        assertThat(offer(auth,"1").get("approved").asBoolean()).isFalse();
+        assertThat(client.send(binary,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(409);
+        devicePost("update/status",auth,checking,200);
+        devicePost("update/status",auth,available,200);
+        var local=json.writeValueAsString(Map.of("confirmed",true,"offer",digest));
+        devicePost("update/install",auth,json.writeValueAsString(Map.of("confirmed",false,"offer",digest)),401);
+        devicePost("update/install",auth,json.writeValueAsString(Map.of("confirmed",true,"offer",old)),400);
+        try (var actor=ActorContext.bind("default")) {
+            assertThrows(com.finflow.studio.auth.AccessDeniedException.class,()->
+                    devices.requestInstall(tenant,id,"wrong",digest,digest));
+            assertThrows(IllegalArgumentException.class,()->devices.requestInstall(tenant,id,fingerprint,digest,old));
+        }
+        var install=Map.of("confirmed",true,"fingerprint",fingerprint,"offer",digest);
+        assertThat(post(base+"/update/install",install).get("accepted").asBoolean()).isTrue();
+        devicePost("update/install",auth,local,400);
+        var request=devicePost("update/poll",auth,"{}",200).get("updateCheck");
+        assertThat(request.asString()).matches("[a-f0-9-]{36}");
+        assertThat(devicePost("update/poll",auth,"{}",200).get("updateCheck")).isEqualTo(request);
+        devicePost("update/status",auth,checking,200);
+        assertThat(offer(auth,"1").get("approved").asBoolean()).isTrue();
+        assertThat(offer(auth,"commit").get("approved").asBoolean()).isFalse();
+        assertThat(devicePost("update",auth,target,200).get("sha256").asString()).isEqualTo(digest);
+        assertThat(client.send(download(auth,old),HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(409);
+        var a=client.sendAsync(binary,HttpResponse.BodyHandlers.ofByteArray());
+        var b=client.sendAsync(binary,HttpResponse.BodyHandlers.ofByteArray());
+        var first=a.get(10,SECONDS);
+        var second=b.get(10,SECONDS);
+        assertThat(List.of(first.statusCode(),second.statusCode())).containsExactlyInAnyOrder(200,409);
+        var accepted=first.statusCode()==200?first:second;
+        assertThat(accepted.headers().firstValue("Content-Length")).contains("9");
+        assertThat(accepted.body()).isEqualTo("MZrelease".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(offer(auth,"1").get("approved").asBoolean()).isFalse();
+        assertThat(offer(auth,"commit").get("approved").asBoolean()).isTrue();
+        devicePost("status",auth,json.writeValueAsString(Map.of("mode","STOPPED")),200);
+        assertThat(offer(auth,"commit").get("approved").asBoolean()).isTrue();
+        assertThat(panel(path+"/summary").at("/0/online").asBoolean()).isFalse();
+        devicePost("update/status",auth,json.writeValueAsString(Map.of("phase","INSTALL_FAILED","version","1.2","installed",old)),200);
+        assertThat(offer(auth,"commit").get("approved").asBoolean()).isFalse();
+        assertThat(client.send(binary,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(409);
+        updateClaim(auth);
+        devicePost("update/status",auth,available,200);
+        assertThat(offer(auth,"1").get("approved").asBoolean()).isFalse();
+        devicePost("update/install",auth,local,200);
+        assertThat(offer(auth,"1").get("approved").asBoolean()).isTrue();
+        post(base+"/revoke",Map.of("confirmed",true));
+        assertThat(client.send(binary,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+    }
+
     @Test void manualChecksRequireMatchingActiveDesktopAndCoalesceUntilAcknowledged() throws Exception {
         var tenant=post("/api/teamops/tenants",new TeamOrgService.CreateTenant("手动升级","manual-update",true)).get("id").asString();
         var path="/api/teamops/"+tenant+"/devices";
@@ -230,7 +328,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         devicePost(route,auth,json.writeValueAsString(first),401);
         post(path+"/"+id+"/approve",Map.of("confirmed",true,"fingerprint",paired.get("fingerprint"),
                 "grants",new TeamDevices.Grants(true,false,false,0)));
-        var digest=devicePost("update",auth,"{\"target\":\"windows-amd64\"}",200).get("sha256").asString();
+        var digest=offer(auth,"1").get("sha256").asString();
         var progress=new java.util.HashMap<String,Object>(first);
         progress.put("phase","DOWNLOADING");
         for (var value:List.of(-1,101,"42",0.1)) {
@@ -322,19 +420,12 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         devicePost("claim", auth, "{\"mode\":\"STOPPED\",\"mode\":\"LOGIN\"}", 400);
         devicePost("status", auth, "{\"mode\":\"LOGIN\"}", 400);
         assertThat(devicePost("status", auth, "{}", 200)).isEqualTo(json.readTree("{\"state\":\"ACTIVE\"}"));
-        var offer=devicePost("update",auth,target,200);
-        assertThat(offer.get("size").asInt()).isEqualTo(9);
+        assertThat(devicePost("update",auth,target,200).isEmpty()).isTrue();
         devicePost("update",auth,"{\"target\":\"windows-amd64\",\"url\":\"external\"}",401);
-        var download=HttpRequest.newBuilder(URI.create("https://127.0.0.1:"+port+"/device/teamops/update"))
-                .header("Content-Type","application/json").header("Authorization",auth)
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
-                        "target","windows-amd64","sha256",offer.get("sha256").asString()))));
-        var binary=client.send(download.build(),HttpResponse.BodyHandlers.ofByteArray());
-        assertThat(binary.statusCode()).isEqualTo(200);
-        assertThat(binary.headers().firstValue("Content-Length")).contains("9");
-        assertThat(binary.body()).isEqualTo("MZrelease".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertThat(client.send(download.header("Cookie","session=x").build(),HttpResponse.BodyHandlers.discarding())
-                .statusCode()).isEqualTo(401);
+        var download=download(auth,offer(auth,"1").get("sha256").asString());
+        assertThat(client.send(download,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(409);
+        assertThat(client.send(HttpRequest.newBuilder(download,(k,v)->true).header("Cookie","session=x").build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
         var before = panel(path);
         assertThat(before.at("/devices/0/lastSeenAt").isNull()).isTrue();
         assertThat(before.at("/jobs/0/state").asString()).isEqualTo("QUEUED");

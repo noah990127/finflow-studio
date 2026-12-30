@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSHA256,
     [ValidateRange(1,1440)][int]$TimeoutMinutes = 420,
-    [ValidateRange(0,86400)][int]$BusySeconds = 0
+    [Alias('BusySeconds')][ValidateRange(0,86400)][int]$ObserveBeforeConsentSeconds = 90
 )
 $ErrorActionPreference = 'Stop'
 $desktop = Join-Path $env:LOCALAPPDATA 'Databuddy\Desktop'
@@ -44,10 +44,18 @@ $oldStart = $oldWorker.StartTime
 $oldFingerprint = Get-DesktopFingerprint
 $oldStartup = Get-DesktopStartup
 $watch = [Diagnostics.Stopwatch]::StartNew()
-Write-Output 'Observing the paired worker. Release the approved package on the test channel.'
+Write-Output 'Publish the test package and check for updates. Do NOT confirm until instructed.'
+$announced = $false
 while ($watch.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
-    if ($watch.Elapsed.TotalSeconds -lt $BusySeconds -and $oldWorker.HasExited) {
-        throw 'The previous worker stopped during the protected workload.'
+    if (-not $announced) {
+        if ($oldWorker.HasExited -or -not (Test-Path -LiteralPath $baseline) -or
+                (Get-Content -Raw -LiteralPath $baseline) -ne $oldHash) {
+            throw 'The worker stopped or changed before consent.'
+        }
+        if ($watch.Elapsed.TotalSeconds -ge $ObserveBeforeConsentSeconds) {
+            Write-Output 'Verify no download occurred. With a test task still active, confirm this update once now.'
+            $announced = $true
+        }
     }
     if ($oldWorker.HasExited -and (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $baseline)) {
         if ((Get-Content -Raw -LiteralPath $baseline) -eq $ExpectedSHA256) {
@@ -70,4 +78,4 @@ while ($watch.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
     }
     Start-Sleep -Seconds 2
 }
-throw 'Timed out. Check the approved channel, signer, desktop workload and installer preflight.'
+throw 'Timed out. Check the approved channel, signer, confirmation and installer preflight.'

@@ -41,12 +41,34 @@ const usage = `用法
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A cancelled installer must never look like a successful exit to NSIS.
+	if len(os.Args) >= 2 && os.Args[1] == "commit-install" {
+		if len(os.Args) != 4 || (os.Args[3] != "confirmed" && os.Args[3] != "unattended") {
+			os.Exit(1)
+		}
+		s, err := defaultStore()
+		paired := false
+		if err == nil {
+			paired, err = s.commitInstall(ctx, os.Args[2], os.Args[3] == "confirmed")
+		}
+		stop()
+		if err != nil {
+			os.Exit(installExit(err))
+		}
+		if paired {
+			os.Exit(10)
+		} // preserve the previous startup/pause choice
+		return
+	}
 	err := command(ctx, os.Args[1:])
 	cancelled := ctx.Err() != nil
 	stop()
 	// Provisioning may rely on the exit status. An interrupted check never
 	// counts as a successful verification.
 	checking := len(os.Args) > 1 && (os.Args[1] == "check-cli" || os.Args[1] == "commit-update" || os.Args[1] == "check-update")
+	if len(os.Args) > 1 && os.Args[1] == "commit-update" && err != nil {
+		os.Exit(installExit(err))
+	}
 	if err != nil && (!cancelled || checking) {
 		fmt.Fprintln(os.Stderr, err)
 		if embeddedManifest != "" && len(os.Args) >= 2 && (os.Args[1] == "start" || os.Args[1] == "settings" || os.Args[1] == "open-link") && term.IsTerminal(int(os.Stdin.Fd())) {
@@ -131,8 +153,6 @@ func command(ctx context.Context, args []string) error {
 	}
 	if len(args) == 1 {
 		switch op {
-		case "refresh-embedded":
-			return s.refreshEmbedded(ctx)
 		case "settings":
 			return s.settings(ctx)
 		case "pause", "resume", "background":

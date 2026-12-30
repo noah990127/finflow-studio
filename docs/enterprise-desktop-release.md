@@ -6,7 +6,7 @@
 python3 -IB scripts/enterprise_desktop.py publish --profile /srv/company-adapter/release.json
 ```
 
-命令从当前提交离线构建一个 Windows x64 标准版安装包。它核对企业组件的签名，依次签署和验签登录助手、控制台程序和安装包，再切换工作台的下载版本。同一台工作台上已启用自动更新的企业助手会自行检查并在空闲时安装。首次覆盖、签名要求和实机验收见[企业助手自动升级](teamops-desktop-update.md)。发布命令不拉取代码，不改变企业身份、数据库或模型配置。只在已授权的部署环境执行。内置 Compose 发布可能短暂中断 Java 请求，按公司的发布窗口执行。跨主机、集群或要求无中断时用仓外发布程序。
+命令从当前提交离线构建一个 Windows x64 标准版安装包。它核对企业组件的签名，依次签署和验签登录助手、控制台程序和安装包，再切换工作台的下载版本。须先升级所有服务端实例和前端。企业助手自动检查，员工确认指定版本后才会下载并在校验通过后停止本机助手任务、安装并重启。首次覆盖、签名要求和实机验收见[企业助手更新与验收](teamops-desktop-update.md)。发布命令不拉取代码，不改变企业身份、数据库或模型配置。只在已授权的部署环境执行。内置 Compose 发布可能短暂中断 Java 请求，按公司的发布窗口执行。跨主机、集群或要求无中断时用仓外发布程序。
 
 ## 一次性准备
 
@@ -97,7 +97,7 @@ python3 -IB scripts/enterprise_desktop.py build --profile "$PROFILE" --version v
 在干净的 Windows x64 普通账号运行验收脚本。`$Installer` 为保留原名的 EXE 绝对路径，`$InstallerHash` 取自已核准清单中的 EXE 摘要，`$PolicyHash` 取自 `receipt.json` 中的 `policy`。验证签名、以 `-full` 结尾的发行标记、内置 Python 与 Chromium、重复安装和离线沙箱点击。随后按[业务验收任务](teamops-unified-desktop-prompt.md)验证真实配对、账号切换、自启、权限、会议和撤销。
 
 ```powershell
-.\scripts\verify-windows-installer.ps1 -Installer $Installer -ExpectedSHA256 $InstallerHash -EnterprisePolicySHA256 $PolicyHash -RequireSignature
+.\scripts\verify-windows-installer.ps1 -Installer $Installer -ExpectedSHA256 $InstallerHash -EnterprisePolicySHA256 $PolicyHash -RequireSignature -ExerciseLocks
 ```
 
 ### 内置 Compose 首次接入

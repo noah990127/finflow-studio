@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -10,7 +11,13 @@ import (
 
 func private(path string, dir bool) bool {
 	info, err := os.Lstat(path)
-	return err == nil && ((dir && info.IsDir()) || (!dir && info.Mode().IsRegular()))
+	if err != nil {
+		return false
+	}
+	if data, ok := info.Sys().(*syscall.Win32FileAttributeData); !ok || data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return false
+	}
+	return ((dir && info.IsDir()) || (!dir && info.Mode().IsRegular()))
 }
 
 func tryLock(f *os.File) error {

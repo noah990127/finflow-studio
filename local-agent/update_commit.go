@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -15,48 +14,74 @@ type runtimeSwap struct {
 	app, stage, previous string
 }
 
+// A process can have released device.lock while Windows is still unmapping
+// its executable. Only sharing errors are retried, with a bounded delay.
+func retrySharing(attempt func() error, busy func(error) bool, budget time.Duration) error {
+	end := time.Now().Add(budget)
+	delay := 50 * time.Millisecond
+	for {
+		err := attempt()
+		if err == nil || !busy(err) {
+			return err
+		}
+		remaining := time.Until(end)
+		if remaining <= 0 {
+			return errors.Join(errFilesBusy, err)
+		}
+		time.Sleep(min(remaining, delay))
+		delay = min(time.Second, 2*delay)
+	}
+}
+
+func moveRuntime(from, to string) error {
+	var identity os.FileInfo
+	return retrySharing(func() error {
+		info, err := os.Lstat(from)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || !private(from, true) || (identity != nil && !os.SameFile(identity, info)) {
+			return errInstallation
+		}
+		if identity == nil {
+			// Windows FileInfo may resolve its file ID lazily. Pin the ID
+			// before the first move, not after another process changes it.
+			if !os.SameFile(info, info) {
+				return errInstallation
+			}
+			identity = info
+		}
+		if _, err := os.Lstat(to); !os.IsNotExist(err) {
+			if err != nil {
+				return err
+			}
+			return errInstallation
+		}
+		return os.Rename(from, to)
+	}, sharingViolation, 12*time.Second)
+}
+
 func (r runtimeSwap) install() error {
-	if err := os.Rename(r.app, r.previous); err != nil {
+	if err := moveRuntime(r.app, r.previous); err != nil {
 		return err
 	}
-	if err := os.Rename(r.stage, r.app); err != nil {
-		return errors.Join(err, os.Rename(r.previous, r.app))
+	if err := moveRuntime(r.stage, r.app); err != nil {
+		if undo := moveRuntime(r.previous, r.app); undo != nil {
+			return errors.Join(errRecovery, err, undo)
+		}
+		return err
 	}
 	return nil
 }
 
 func (r runtimeSwap) restore() error {
-	if err := os.Rename(r.app, r.stage); err != nil {
+	if err := moveRuntime(r.app, r.stage); err != nil {
 		return err
 	}
-	if err := os.Rename(r.previous, r.app); err != nil {
-		return errors.Join(err, os.Rename(r.stage, r.app))
+	if err := moveRuntime(r.previous, r.app); err != nil {
+		return errors.Join(err, moveRuntime(r.stage, r.app))
 	}
 	return nil
-}
-
-// The background worker and installer race to rename the same offer. Only
-// one can win. Never time out a successful handoff or stop a worker by PID.
-func awaitHandoff(ctx context.Context, root string) bool {
-	ready, commit := filepath.Join(root, "ready"), filepath.Join(root, "commit")
-	f, err := os.OpenFile(ready, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return false
-	}
-	if f.Close() != nil {
-		return false
-	}
-	accepted := filepath.Join(root, "accepted")
-	for ctx.Err() == nil {
-		if private(commit, false) {
-			return os.Rename(commit, accepted) == nil
-		}
-		wait(ctx, 200*time.Millisecond, nil)
-	}
-	if os.Remove(ready) == nil {
-		return false
-	}
-	return os.Rename(commit, accepted) == nil
 }
 
 func (s store) waitForLock(ctx context.Context) (*os.File, error) {

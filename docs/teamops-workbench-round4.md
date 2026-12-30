@@ -34,7 +34,7 @@
 | `FINFLOW_OFFICE_MAX_EDITOR_FILE_BYTES` | `314572800` | 按网关、引擎、Java 堆内存及业务需要确定更低上限，不能据此承诺 300 MiB 并发编辑 |
 
 4. 更新网关和 Web。参考 `deploy/internal/nginx.conf`，保留 WebSocket、签名头，文档服务不接收应用 Cookie。文件票据和编辑器请求不得记录完整 URL、请求体或查询串。只给文档服务必要的内部网络路径，禁止访问元数据服务。共编读取和回调使用限定用途、文档及会话代次的票据，写入还要校验文档服务对状态、文档键和保存地址的签名。其他 API 继续验证员工登录。禁止整段放开 `/api/office/`。
-5. 保留设备 HTTPS 认证，仅增加 `POST /device/teamops/notifications/poll` 与 `POST /device/teamops/notifications/receipt`。按[企业发行](enterprise-desktop-release.md)构建并签名新的标准助手，先灰度验证[自动更新](teamops-desktop-update.md)，再推广。单独更新 Web 和 Java 无法让旧助手显示系统通知。
+5. 保留设备 HTTPS 认证，仅增加 `POST /device/teamops/notifications/poll` 与 `POST /device/teamops/notifications/receipt`。按[企业发行](enterprise-desktop-release.md)构建并签名新的标准助手，先灰度验证[确认更新](teamops-desktop-update.md)，再推广。单独更新 Web 和 Java 无法让旧助手显示系统通知。
 6. 发现错误回写、越权或重复外发，暂停消费，保全版本及回执，关闭测试设备提醒并结束测试共编。确认兼容后回退应用与网关，保留增量表和文件。若必须恢复数据，先在副本对账备份后的每次业务写入。不得重放邮件、工单和附件提交。
 
 ## 隔离验收步骤

@@ -33,7 +33,7 @@ func confirmDesktop(d *device) bool {
 	if !discoverable(d) {
 		return false
 	}
-	message := fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的账号和指纹。是否允许这台电脑连接工作台，登录 Windows 时自动启动并在空闲时更新？\n\n配对后个人和团队工作台共用这台电脑。请在网页上选择权限并确认连接。", d.Server, d.Actor, d.fingerprint())
+	message := fmt.Sprintf("工作台  %s\n工号  %s\n设备指纹  %s\n\n请核对网页上的账号和指纹。是否允许这台电脑连接工作台，登录 Windows 时自动启动并检查更新？安装前会请你确认。\n\n配对后个人和团队工作台共用这台电脑。请在网页上选择权限并确认连接。", d.Server, d.Actor, d.fingerprint())
 	return desktopConsent(message)
 }
 
@@ -171,15 +171,23 @@ func changeStartupEntry(key startupKey, command string, enable bool) error {
 }
 
 func launchBackground(exe string) error {
-	if _, err := loginCommand(exe); err != nil {
+	p, err := startLoginProcess(exe)
+	if err != nil {
 		return err
+	}
+	return p.Release()
+}
+
+func startLoginProcess(exe string) (*os.Process, error) {
+	if _, err := loginCommand(exe); err != nil {
+		return nil, err
 	}
 	cmd := exec.Command(exe, "background")
 	cmd.Dir = filepath.Dir(exe)
 	if err := cmd.Start(); err != nil {
-		return errors.New("无法启动 Databuddy 桌面助手，请检查安装和系统设置")
+		return nil, errors.New("无法启动 Databuddy 桌面助手，请检查安装和系统设置")
 	}
-	return cmd.Process.Release()
+	return cmd.Process, nil
 }
 
 func removeHelper(path string) error {
@@ -190,26 +198,26 @@ func replaceHelper(tmp, dest string) error {
 	return changeHelperFile(dest, func() error { return replace(tmp, dest) })
 }
 
-// A stopped worker releases device.lock just before Windows unmaps its EXE.
-// Wait up to 400 ms for that file, aborting if the destination changes.
+func sharingViolation(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_BUSY)
+}
+
+// Never retry replacing a different file which arrived during a wait.
 func changeHelperFile(path string, change func() error) error {
 	before, statErr := os.Lstat(path)
 	if os.IsNotExist(statErr) {
-		return change() // First install has no previous worker to wait for.
+		return change()
 	}
 	if statErr != nil || !before.Mode().IsRegular() {
 		return errInstallation
 	}
-	for attempts := 0; ; attempts++ {
-		err := change()
-		if attempts == 8 || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
-			return err
-		}
-		time.Sleep(50 * time.Millisecond)
+	return retrySharing(func() error {
 		current, err := os.Lstat(path)
 		if err != nil || !current.Mode().IsRegular() || current.Size() != before.Size() ||
 			!current.ModTime().Equal(before.ModTime()) || !os.SameFile(before, current) {
 			return errInstallation
 		}
-	}
+		return change()
+	}, sharingViolation, 12*time.Second)
 }

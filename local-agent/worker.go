@@ -124,7 +124,9 @@ func (w *worker) run(parent context.Context) error {
 		}
 		if next.Job == nil {
 			if next.State == "ACTIVE" && (!w.d.Unified || next.Grants.Meetings) && c.MeetingSource() == "CLI" {
+				finish := updates.duringWork(ctx, w.api)
 				more, err := series.step(ctx, w, c)
+				finish()
 				if err != nil {
 					return err
 				}
@@ -132,13 +134,13 @@ func (w *worker) run(parent context.Context) error {
 					continue
 				}
 			}
-			if next.State == "ACTIVE" && w.d.Pending == nil && len(series.plan.Rules) == 0 && updates.handoff(ctx, &browser) {
-				return nil
-			}
 			wait(ctx, 13*time.Second+rand.N(4*time.Second), wake)
 			continue
 		}
-		if err := w.process(ctx, c, next.Job, next.Grants); err != nil {
+		finish := updates.duringWork(ctx, w.api)
+		err = w.process(ctx, c, next.Job, next.Grants)
+		finish()
+		if err != nil {
 			return err
 		}
 	}
@@ -205,11 +207,19 @@ func (w *worker) process(ctx context.Context, c connector, j *job, grants *permi
 	} else {
 		var local *welink.Error
 		if errors.As(err, &local) {
-			if !local.Ambiguous {
+			if !local.Ambiguous && (j.Kind != "SEND" || ctx.Err() == nil) {
 				r.Outcome = "FAILED"
 			}
 			fmt.Fprintln(w.log, local.Message)
 		}
+	}
+	if w.login && j.Kind != "SEND" && errors.Is(context.Cause(ctx), context.Canceled) {
+		// This read was interrupted before submitting any receipt. Release its
+		// lease promptly. Do not transmit partial content or start new work.
+		cleanup, stop := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer stop()
+		_ = w.report(cleanup, &receipt{ID: j.ID, Lease: j.Lease, Outcome: "FAILED", Result: json.RawMessage("{}")}, j.Kind)
+		return context.Cause(ctx)
 	}
 	if j.Kind == "SEND" {
 		if err := w.s.save(w.d); err != nil {

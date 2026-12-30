@@ -54,7 +54,7 @@ type bulletinWinMessage struct {
 
 func bulletinProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 	if msg == bulletinMessage && wp == 2 {
-		if lp == 0x0202 || lp == 0x0205 { // WM_LBUTTONUP, WM_RBUTTONUP
+		if lp == 0x0202 || lp == 0x0205 || lp == 0x400+5 { // WM_LBUTTONUP, WM_RBUTTONUP, NIN_BALLOONUSERCLICK
 			if cb, ok := bulletinHandlers.Load(hwnd); ok {
 				cb.(func())()
 			}

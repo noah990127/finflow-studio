@@ -28,7 +28,7 @@ const event = computed(() => {
   const update = device.value.update
   if (!kind || !update) return ''
   return kind + ':' + device.value.id + ':' + (kind === 'active' ? '' :
-    kind === 'success' ? update.updatedAt : update.reportedAt)
+    kind === 'available' ? update.offer : kind === 'success' ? update.updatedAt : update.reportedAt)
 })
 function dismiss() {
   dismissed.value = event.value
@@ -41,6 +41,7 @@ watch(event, value => {
   if (!value) { dismissed.value = ''; return }
   if (value.startsWith('active:')) return
   try { dismissed.value = localStorage.getItem(key.value) ?? '' } catch { /* Optional. */ }
+  if (value.startsWith('available:')) return
   hideTimer = setTimeout(dismiss, value.startsWith('success:') ? 9000 : 18000)
 })
 
@@ -119,9 +120,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside v-if="device && event && event !== dismissed" class="notice tf-form" aria-label="桌面助手更新提示">
+  <aside v-if="device && event && event !== dismissed" class="notice ux-surface tf-form" aria-label="桌面助手更新提示">
     <header>桌面助手 · {{ device.name }}
-      <button type="button" aria-label="关闭更新提示" @click="dismiss"><X :size="16"/></button>
+      <button type="button" :aria-label="event.startsWith('available:') ? '稍后再更新' : '关闭更新提示'"
+        title="关闭更新提示" @click="dismiss"><X :size="16"/></button>
     </header>
     <DesktopUpdateStatus :key="device.id" :tenant="personalDesktop" :device="device" compact @refresh="refresh"/>
   </aside>
@@ -129,8 +131,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .notice { position:fixed; right:16px; bottom:16px; z-index:1850; padding:10px; box-sizing:border-box;
-  width:min(340px,calc(100vw - 32px)); background:white; border:1px solid #dbe4ef; box-shadow:0 8px 30px #152c4a1f; border-radius:14px }
-header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:0 2px 6px 8px; font-size:13px }
-button { display:grid; place-items:center; flex:none; width:28px; height:28px; border:0; border-radius:6px; background:transparent; color:#52627a; cursor:pointer }
+  width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; background:white; border:1px solid #dbe4ef; box-shadow:0 8px 30px #152c4a1f; border-radius:14px }
+header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:0 2px 6px 8px; font-size:var(--font-body) }
+button { display:grid; place-items:center; flex:none; width:36px; height:36px; border:0; border-radius:6px; background:transparent; color:#52627a; cursor:pointer }
 button:hover { background:#eff4fa }
 </style>

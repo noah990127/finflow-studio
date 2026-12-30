@@ -25,7 +25,7 @@ func (s store) status() error {
 	if updateStamp != "" && d.Enterprise && d.Unified {
 		fmt.Println("企业桌面助手版本", version)
 		if d.AutoStart {
-			fmt.Println("自动更新已开启。后台运行时检查，任务空闲后安装。")
+			fmt.Println("后台只检查新版本，确认后才会下载并安装。")
 		}
 	}
 	if d.AutoStart {
@@ -101,9 +101,15 @@ func (s store) settings(ctx context.Context) error {
 	}
 	fmt.Println("\n1 恢复后台运行   2 暂停至下次登录")
 	fmt.Println("3 开启登录自启   4 停止并关闭自启   5 清除本机配对")
+	var client *API
+	var offer string
 	if releasePattern.MatchString(updateStamp) {
-		s.showUpdate(ctx)
-		fmt.Println("6 立即检查更新 / 重试更新")
+		client, offer = s.showUpdate(ctx)
+		fmt.Println("6 立即检查更新（只检查）")
+		if offer != "" {
+			defer client.client.CloseIdleConnections()
+			fmt.Println("7 确认立即更新。" + installWarning)
+		}
 	}
 	fmt.Print("输入序号，直接回车退出：")
 	input := bufio.NewReader(os.Stdin)
@@ -124,6 +130,15 @@ func (s store) settings(ctx context.Context) error {
 		return s.manage(ctx, "disable")
 	case "6":
 		return s.checkUpdate(ctx)
+	case "7":
+		if offer == "" || !s.running() {
+			return errors.New("当前没有可确认的更新，请先在后台运行助手并检查更新")
+		}
+		if err := client.confirmInstall(ctx, offer); err != nil {
+			return err
+		}
+		fmt.Println("已确认本次更新，可在任务栏或工作台查看进度。")
+		return nil
 	case "5":
 		fmt.Print("停止助手、移除登录项并清除本机凭据。输入 YES 确认：")
 		if err := readApproval(ctx, input); err != nil {
@@ -134,23 +149,28 @@ func (s store) settings(ctx context.Context) error {
 	return errors.New("请输入菜单中的序号")
 }
 
-func (s store) showUpdate(ctx context.Context) {
+func (s store) showUpdate(ctx context.Context) (*API, string) {
 	d, err := s.load()
 	if err != nil || !d.Approved || !d.Unified || !d.Enterprise || d.Server != studioOrigin || !d.AutoStart {
-		return
+		return nil, ""
 	}
 	api, err := newAPI(d, false)
 	if err != nil {
-		return
+		return nil, ""
 	}
-	defer api.client.CloseIdleConnections()
 	state, err := api.readUpdate(ctx)
 	if err != nil {
+		api.client.CloseIdleConnections()
 		fmt.Println("暂时无法读取更新进度，请查看任务栏的助手图标。")
-		return
+		return nil, ""
 	}
 	fmt.Println("更新状态 ·", state.text(time.Now()))
 	if v := state.Update; v != nil && !v.UpdatedAt.IsZero() && versionLabel.MatchString(v.UpdatedVersion) {
 		fmt.Println("上次更新成功 ·", v.UpdatedVersion, v.UpdatedAt.Local().Format("2006-01-02 15:04"))
 	}
+	if offer := state.installOffer(); offer != "" && s.running() {
+		return api, offer
+	}
+	api.client.CloseIdleConnections()
+	return nil, ""
 }

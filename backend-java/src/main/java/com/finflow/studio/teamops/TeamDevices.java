@@ -321,32 +321,90 @@ public class TeamDevices {
     public void requestUpdate(String tenant,String id,String fingerprint) {
         var device=owned(panelOwner(tenant),id);
         if (!device.fingerprint().equals(fingerprint)) throw TeamDirectory.denied();
-        requestUpdate(device);
+        requestUpdate(device,null,null);
     }
 
     @Transactional
     public void requestLocalUpdate(String auth) {
-        requestUpdate(authenticate(auth,true));
+        requestUpdate(authenticate(auth,true),null,null);
     }
 
-    // The caller holds this device's row lock. Both web and local requests use the
-    // same capability check, single pending slot, short cooldown and wake channel.
-    private void requestUpdate(Device d) {
+    @Transactional
+    public void requestInstall(String tenant,String id,String fingerprint,String offer,String published) {
+        var device=owned(panelOwner(tenant),id);
+        if (!device.fingerprint().equals(fingerprint)) throw TeamDirectory.denied();
+        requestUpdate(device,Objects.requireNonNull(offer),published);
+    }
+
+    @Transactional
+    public void requestLocalInstall(String auth,String offer,String published) {
+        requestUpdate(authenticate(auth,true),Objects.requireNonNull(offer),published);
+    }
+
+    private TeamDeviceUpdate updateState(String id,Instant now,boolean requireOnline) {
+        return db.queryForObject("select runtime_mode,last_seen,update_status from team_device where id=?",(r,n)->{
+            var seen=r.getTimestamp("last_seen");
+            if (requireOnline)
+                check("LOGIN".equals(r.getString("runtime_mode")) && seen!=null && seen.toInstant().plusSeconds(60).isAfter(now),
+                        "请先让这台电脑上的企业助手在后台联网运行。");
+            String status=r.getString("update_status");
+            return status==null?null:json.readValue(status,TeamDeviceUpdate.class);
+        },id);
+    }
+
+    // Both requests signal the same worker, but only an explicit, digest-bound
+    // install action writes consent. A recent check never delays confirmation.
+    private void requestUpdate(Device d,String offer,String published) {
         if (!d.active() || d.grants()==null) throw TeamDirectory.denied();
         var now=Instant.now();
-        var control=db.queryForObject("select runtime_mode,last_seen,update_status from team_device where id=?",(r,n)->{
-            var seen=r.getTimestamp("last_seen");
-            check("LOGIN".equals(r.getString("runtime_mode")) && seen!=null && seen.toInstant().plusSeconds(60).isAfter(now),
-                    "请先让这台电脑上的企业助手在后台联网运行。");
-            String status=r.getString("update_status");
-            return d.updateCheck().control(status==null?null:json.readValue(status,TeamDeviceUpdate.class).view(),now);
-        },d.id());
+        var state=updateState(d.id(),now,true);
+        var control=d.updateCheck().control(state==null?null:state.view(),now);
         check(control!=null,"此助手暂不支持立即检查，请确认已安装新版企业助手并开启登录自启。");
-        if ("PENDING".equals(control)) return;
-        check(!"BUSY".equals(control),"助手正在检查或安装更新，请等待本轮结束。");
-        if ("COOLDOWN".equals(control)) throw new RateLimitException("刚刚已发起检查，请稍后重试。");
+        if (offer!=null) {
+            check(offer.equals(published) && !"PENDING".equals(control),"版本已变化或请求正在处理中，请刷新更新状态。");
+            var approved=state.approve(offer,now);
+            db.update("update team_device set update_status=? where id=?",json.writeValueAsString(approved),d.id());
+        } else {
+            if ("PENDING".equals(control)) return;
+            check(!"BUSY".equals(control),"助手正在检查或安装更新，请等待本轮结束。");
+            if ("COOLDOWN".equals(control)) throw new RateLimitException("刚刚已发起检查，请稍后重试。");
+        }
         db.update("update team_device set update_check_id=?,update_check_at=? where id=?",uuid(),time(now),d.id());
         signal(d.id(),false);
+    }
+
+    // One transaction consumes the download on exactly one replica. The
+    // installer can recheck that same release even after the worker stops.
+    @Transactional
+    public boolean permitUpdate(String auth,String published,String expected,boolean commit) {
+        var d=authenticate(auth,true);
+        if (!d.active()) throw invalid();
+        if (published==null || d.grants()==null || (expected!=null && !expected.equals(published))) return false;
+        var now=Instant.now();
+        var state=updateState(d.id(),now,false);
+        if (state==null || state.consent()==null || !state.consent().permits(published,now,commit)) return false;
+        if (!commit && !d.updateCheck().supported()) return false;
+        if (expected!=null) {
+            if (commit) return false;
+            db.update("update team_device set update_status=? where id=?",json.writeValueAsString(state.downloaded(now)),d.id());
+        }
+        return true;
+    }
+
+    record UpdatePoll(String updateCheck) {}
+
+    // A long-running desktop command cannot claim another job. Keep only
+    // its existing LOGIN session current; never revive STOPPED or lease work.
+    @Transactional
+    public UpdatePoll pollUpdate(String auth) {
+        var d=authenticate(auth,true);
+        if (!d.active() || d.grants()==null) throw invalid();
+        var now=Instant.now();
+        int updated=db.update("""
+                update team_device set last_seen=?,update_check_supported=true
+                where id=? and runtime_mode='LOGIN'
+                """,time(now),d.id());
+        return updated==1?new UpdatePoll(d.updateCheck().pending(now)):null;
     }
 
     // Only a paired, approved standard helper can read its own public status.
@@ -387,7 +445,15 @@ public class TeamDevices {
     @Transactional
     public String status(String authorization,boolean stopped) {
         var d=authenticate(authorization,stopped);
-        if (stopped) db.update("update team_device set runtime_mode=null,update_check_supported=false,update_check_id=null where id=?",d.id());
+        if (stopped) {
+            var state=updateState(d.id(),Instant.now(),false);
+            // A pause cancels a pending request. Preserve only a downloaded
+            // release during the installer's stop -> final recheck window.
+            if (state!=null && state.consent()!=null && state.consent().downloadedAt()==null)
+                db.update("update team_device set update_status=? where id=?",json.writeValueAsString(
+                        new TeamDeviceUpdate(state.view(),state.pending(),null)),d.id());
+            db.update("update team_device set runtime_mode=null,update_check_supported=false,update_check_id=null where id=?",d.id());
+        }
         return d.state();
     }
     public String socketId(String header) { return authenticate(header,false).id(); }

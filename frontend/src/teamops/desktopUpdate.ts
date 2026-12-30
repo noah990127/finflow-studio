@@ -1,7 +1,7 @@
 import type { DesktopDevice, DesktopUpdate } from './welink'
 
-type Tone = 'neutral' | 'active' | 'ok' | 'warning'
-const stages = ['下载', '校验', '准备', '等待空闲', '安装重启']
+type Tone = 'neutral' | 'active' | 'ok' | 'warning' | 'available'
+const stages = ['下载', '校验', '准备', '停止任务', '安装重启']
 const phaseNumber: Record<string, number> = { DOWNLOADING: 0, VERIFYING: 1, PREPARING: 2, WAITING: 3, INSTALLING: 4 }
 
 function size(bytes: number) {
@@ -26,37 +26,44 @@ function transfer(status: DesktopUpdate, age: number) {
 }
 
 const phases: Record<string, [string, Tone, string?]> = {
-  STARTED: ['自动更新已开启', 'neutral', '后台启动后 1～5 分钟内首次检查，此后每 4～6 小时检查。'],
+  STARTED: ['已开启更新提醒', 'neutral', '助手只自动检查版本，确认后才会下载安装。'],
   CHECKING: ['正在检查更新', 'active'],
+  AVAILABLE: ['有新版桌面助手', 'available', '点击“立即更新”将结束这台助手正在执行的任务并重启助手。请先保存工作，已提交的操作不会撤销。'],
   CURRENT: ['已是最新版本', 'ok'],
   UPDATED: ['更新成功', 'ok', '新版助手已启动并连接工作台。'],
   UNPUBLISHED: ['暂无已发布的安装包', 'neutral', '助手会定期检查。'],
-  DOWNLOADING: ['正在下载更新', 'active', '可以继续工作，任务结束后再安装。'],
+  DOWNLOADING: ['正在下载更新', 'active', '校验通过后会结束助手任务，自动安装并重启助手。'],
   VERIFYING: ['正在校验安装包', 'active', '正在核对文件和企业签名。'],
   PREPARING: ['正在准备更新', 'active', '正在解压并检查新版运行环境。'],
-  WAITING: ['等待任务结束', 'active', '任务完成后自动安装。本轮最多等待 15 分钟，超时会延后重试。'],
+  WAITING: ['正在停止助手任务', 'active', '正在关闭助手专用浏览器并释放文件，无需手动清理进程。'],
   INSTALLING: ['正在安装并重启', 'active', '助手可能短暂离线。新版重新连接后才会确认成功。'],
-  DEFERRED: ['已推迟更新', 'neutral', '当前版本继续运行，下次检查时自动重试。'],
-  CHECK_FAILED: ['检查更新失败', 'warning', '请检查网络和公司内网连接，助手会自动重试。'],
-  DOWNLOAD_FAILED: ['下载更新失败', 'warning', '请检查网络和磁盘空间，助手会自动重试。'],
+  DEFERRED: ['已推迟更新', 'neutral', '当前版本继续运行。可重新检查，再确认更新。'],
+  CHECK_FAILED: ['检查更新失败', 'warning', '请检查公司内网连接，然后重新检查。'],
+  DOWNLOAD_FAILED: ['下载更新失败', 'warning', '请检查网络和磁盘空间，然后重新检查。'],
   VERIFY_FAILED: ['安装包校验失败', 'warning', '已停止安装，请联系管理员检查安装包和企业签名。'],
-  INSTALL_FAILED: ['更新未完成', 'warning', '请检查磁盘空间和终端策略，助手会自动重试。'],
-  RETAINED: ['新版未生效', 'warning', '原版本已重新连接，助手会稍后重试。'],
+  INSTALL_FAILED: ['更新未完成', 'warning', '请检查磁盘空间和终端策略，然后重新检查。'],
+  RETAINED: ['新版未生效', 'warning', '原版本已重新连接。可重新检查，再确认更新。'],
   INCOMPATIBLE: ['未安装此版本', 'warning', '发布版本较旧或授权范围已变化，请联系管理员核对。'],
-  SETUP_REQUIRED: ['无法开启自动更新', 'warning', '请联系管理员检查企业安装包。'],
-  MANUAL: ['本次运行不自动更新', 'neutral', '自动更新需要企业签名版并开启登录自启。'],
+  SETUP_REQUIRED: ['无法检查新版', 'warning', '请联系管理员检查企业安装包。'],
+  MANUAL: ['本次运行不检查更新', 'neutral', '更新提醒需要企业签名版并开启登录自启。'],
 }
 const limits: Record<string, number> = { CHECKING: 2, DOWNLOADING: 32, VERIFYING: 10,
-  PREPARING: 20, WAITING: 17, INSTALLING: 3, STARTED: 8, UPDATED: 12 * 60, CURRENT: 7 * 60 }
+  PREPARING: 20, WAITING: 3, INSTALLING: 3, STARTED: 8, UPDATED: 12 * 60, CURRENT: 7 * 60 }
 
-export function updateView(device: DesktopDevice, now = Date.now()) {
+// A button belongs to the reported package on this exact computer. Replace
+// it when polling changes the release, device or pairing during a click.
+export function updateRevision(device: DesktopDevice) {
+  return JSON.stringify([device.id, device.fingerprint, device.update?.offer, device.update?.reportedAt])
+}
+
+export function updateView(device: DesktopDevice, now = Date.now(), rejected = '') {
   const status = device.state === 'ACTIVE' ? device.update : undefined
   const phase = status?.phase ?? ''
   const age = now - Date.parse(status?.reportedAt ?? '')
   let [label, tone, detail] = Object.hasOwn(phases, phase) ? phases[phase] :
     ['暂无更新信息', 'neutral' as Tone, '等待助手上报。旧版助手可在本机设置中查看版本。']
   const old = !Number.isFinite(age) || age > (limits[phase] ?? 720) * 60000
-  const switching = phase === 'INSTALLING' && !old
+  const switching = (phase === 'INSTALLING' || phase === 'WAITING') && !old
   if (status && (!device.online && !switching || old)) {
     label = device.online ? '更新状态待确认' : '离线，等待重新连接'
     detail = '上次状态 · ' + labelFor(phase)
@@ -69,45 +76,54 @@ export function updateView(device: DesktopDevice, now = Date.now()) {
   const control = eligible ? device.updateControl : null
   const pending = control === 'PENDING'
   const expired = control === 'EXPIRED'
-  if (pending) {
-    label = '已请求检查，等待本机响应'
-    detail = '助手收到请求后会自动检查，无需重复点击。'
+  const offered = phase === 'AVAILABLE' && !old && eligible && typeof status?.offer === 'string' &&
+    /^[0-9a-f]{64}$/.test(status.offer)
+  const refreshNeeded = offered && !pending && rejected === updateRevision(device)
+  if (refreshNeeded) {
+    label = '更新请求未确认'
+    detail = '请重新检查当前版本，再决定是否更新。重新检查不会安装。'
+    tone = 'warning'
+  } else if (pending) {
+    label = '请求已发送，等待助手响应'
+    detail = '无需重复点击。'
     tone = 'active'
+  } else if (offered && expired) {
+    label = '上次请求已过期，仍有新版'
   } else if (expired) {
     label = '未收到助手响应'
     detail = '请确认所选电脑的助手正在后台运行，然后重试。'
     tone = 'warning'
   }
-  const retry = expired || ['CHECK_FAILED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
+  const retry = refreshNeeded || expired || ['CHECK_FAILED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
     'INSTALL_FAILED', 'DEFERRED', 'RETAINED', 'INCOMPATIBLE'].includes(phase)
-  const action = retry ? '重试更新' : '立即检查更新'
-  const enabled = (control === 'READY' || expired) && tone !== 'active'
-  const hint = eligible && !control ? '等待助手连接。旧版需先自动升级一次，或安装新版企业标准版。'
-    : control === 'COOLDOWN' ? '请稍等几秒再试。' : ''
+  const install = offered && !pending && !!control && !refreshNeeded
+  if (tone === 'available' && !install) {
+    detail = control ? '请重新检查，获取当前可用版本。' : '这台设备暂不支持在线更新，请使用企业安装包。'
+    tone = 'neutral'
+  }
+  const action = install ? '立即更新' : retry ? '重新检查' : '立即检查更新'
+  const enabled = (control === 'READY' || expired || (install && control === 'COOLDOWN')) && tone !== 'active'
+  const hint = eligible && !control && phase !== 'AVAILABLE' ? '等待助手连接。若版本过旧，请安装新版企业标准版。'
+    : control === 'COOLDOWN' && !install ? '请稍等几秒再试。' : ''
   const progress = !pending && tone === 'active' && phase === 'DOWNLOADING' && Number.isInteger(status?.progress)
     ? Math.max(0, Math.min(99, status!.progress!)) : null
   const updating = tone === 'active'
   const recentSuccess = status?.updatedAt && status.updatedVersion === status.version &&
     now - Date.parse(status.updatedAt) < 12 * 3600000
-  const notice = updating ? 'active' :
+  const notice = install ? 'available' : updating ? 'active' :
     expired ? 'failure' :
     tone === 'warning' && !old ? 'failure' : recentSuccess && !old && device.online &&
       (phase === 'UPDATED' || phase === 'CURRENT' || phase === 'STARTED') ? 'success' : ''
   const step = updating && !pending && Object.hasOwn(phaseNumber, phase) ? phaseNumber[phase] : -1
   const sample = status && progress !== null ? transfer(status, age) : null
   const entered = Date.parse(status?.phaseStartedAt ?? status?.reportedAt ?? '')
-  if (phase === 'WAITING' && step >= 0 && Number.isFinite(entered)) {
-    const left = 900 - (now - entered) / 1000
-    detail = left > 0 ? '任务结束后自动安装。本轮最多再等 ' + duration(Math.min(left, 900)) + '，超时后延后重试。'
-      : '已到本轮等待时限，正在确认是否推迟更新。'
-  }
   const elapsed = step >= 0 && Number.isFinite(entered) && now >= entered + 10000
     ? '本阶段已用 ' + duration((now - entered) / 1000) : ''
   const nextCheck = status && !old && device.online && device.runtimeMode === 'LOGIN' && !pending && !expired &&
     ['STARTED', 'UPDATED', 'RETAINED', 'CURRENT', 'CHECK_FAILED', 'UNPUBLISHED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
       'INSTALL_FAILED', 'INCOMPATIBLE', 'DEFERRED'].includes(phase)
     ? nextWindow(status, now) : ''
-  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry,
+  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry, install,
     stages, step, elapsed, transfer: sample, nextCheck }
 }
 
@@ -126,4 +142,18 @@ function nextWindow(status: DesktopUpdate, now: number) {
 
 function labelFor(phase: string) {
   return Object.hasOwn(phases, phase) ? phases[phase]![0] : '暂无更新信息'
+}
+
+// A check must never turn into consent if a poll delivers an offer while the
+// user is clicking. Only the install button supplies the exact displayed offer.
+export function updateRequest(device: DesktopDevice, displayed: string, offer: string | null, now = Date.now(), rejected = '') {
+  if (displayed !== updateRevision(device)) return
+  const view = updateView(device, now, rejected)
+  if (!view.enabled || !device.id || !device.fingerprint) return
+  const base = '/devices/' + encodeURIComponent(device.id) + '/update/'
+  const body = { confirmed: true, fingerprint: device.fingerprint }
+  if (offer === null && !view.install) return { path: base + 'check', body }
+  if (view.install && offer && offer === device.update?.offer) {
+    return { path: base + 'install', body: { ...body, offer } }
+  }
 }

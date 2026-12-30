@@ -14,6 +14,8 @@
 
 ## 升级与架构约束
 
+桌面助手更新以[确认更新与实机验收](teamops-desktop-update.md)为准。先部署全部新版 Java、网关和前端，再发布内网签名包。验证不确认就不下载、不停工，确认一次后在长任务期间也能自动安装重启。不得批量清进程、注销配对或绕过本人确认。
+
 ### 1. 先保护现场，再取最新代码
 
 1. 确认源仓库为 [noah990127/finflow-studio](https://github.com/noah990127/finflow-studio) 或其经核实的内网镜像。只操作 `codex/teamops`，保留 `codex/manual-recording`。读[根目录约束](../AGENTS.md)、[前端规范](../frontend/AGENTS.md)、[README](../README.md)、[本版改造和已测范围](teamops-workbench-release.md)、[快速上手](workbench-quickstart.md)。

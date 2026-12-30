@@ -3,6 +3,7 @@ package com.finflow.studio.teamops;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.ResponseEntity;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -27,8 +28,10 @@ class TeamDeviceController {
     private final TeamSeriesAutomation series;
 
     private final DesktopNotifications notifications;
+    private final TeamDevicePackages packages;
     TeamDeviceController(TeamDevices devices,TeamDeviceQueue jobs,TeamDeviceBindings bindings,TeamSeriesAutomation series,
-                         DesktopNotifications notifications) {
+                         DesktopNotifications notifications,TeamDevicePackages packages) {
+        this.packages=packages;
         this.notifications=notifications;
         this.series=series;
         this.devices=devices;
@@ -84,6 +87,14 @@ class TeamDeviceController {
                 "请重新核对设备");
         confirmed(Boolean.TRUE.equals(body.get("confirmed")));
         devices.requestUpdate(tenant,id,(String)body.get("fingerprint"));
+        return Map.of("accepted",true);
+    }
+    @PostMapping(value="/{id}/update/install",consumes="application/json")
+    Map<String,Boolean> install(@PathVariable String tenant,@PathVariable String id,@RequestBody Map<String,Object> body) {
+        check(body.keySet().equals(java.util.Set.of("confirmed","fingerprint","offer")) &&
+                body.get("fingerprint") instanceof String && body.get("offer") instanceof String,"请核对设备和更新版本");
+        confirmed(Boolean.TRUE.equals(body.get("confirmed")));
+        devices.requestInstall(tenant,id,(String)body.get("fingerprint"),(String)body.get("offer"),packages.publishedDigest());
         return Map.of("accepted",true);
     }
     @PostMapping(value="/{id}/revoke",consumes="application/json")
@@ -238,6 +249,20 @@ class TeamDeviceTransport {
         devices.requestLocalUpdate(bearer(request));
         return Map.of("accepted",true);
     }
+    @PostMapping("/update/install")
+    Map<String,Boolean> localInstall(HttpServletRequest request) {
+        var body=read(request,Map.class,192);
+        if (!(body.get("offer") instanceof String offer) ||
+                !Map.of("confirmed",true,"offer",offer).equals(body)) throw invalid();
+        devices.requestLocalInstall(bearer(request),offer,packages.publishedDigest());
+        return Map.of("accepted",true);
+    }
+    @PostMapping("/update/poll")
+    ResponseEntity<?> pollUpdate(HttpServletRequest request) {
+        if (!read(request,Map.class,128).isEmpty()) throw invalid();
+        var poll=devices.pollUpdate(bearer(request));
+        return poll==null ? ResponseEntity.status(409).build() : ResponseEntity.ok(poll);
+    }
     @PostMapping("/update/status")
     Object updateStatus(HttpServletRequest request) {
         var auth=bearer(request);
@@ -249,13 +274,22 @@ class TeamDeviceTransport {
         return Map.of("accepted",true,"details",true,"update",view);
     }
     @PostMapping("/update")
-    org.springframework.http.ResponseEntity<?> update(HttpServletRequest request) throws IOException {
-        if (!devices.authenticate(bearer(request),false).active()) throw invalid();
+    ResponseEntity<?> update(HttpServletRequest request) throws IOException {
+        var auth=bearer(request);
         var body=read(request,Map.class,512);
-        if (!(body.get("target") instanceof String target) || (body.size()!=1 &&
-                (body.size()!=2 || !(body.get("sha256") instanceof String hash) || !hash.matches("[0-9a-f]{64}"))))
-            throw invalid();
-        return packages.update(target,(String)body.get("sha256"));
+        if (!(body.get("target") instanceof String target) || !"windows-amd64".equals(target) ||
+                (body.size()!=1 && (body.size()!=2 || !(body.get("sha256") instanceof String hash) ||
+                        !hash.matches("[0-9a-f]{64}")))) throw invalid();
+        var expected=(String)body.get("sha256");
+        String protocol=request.getHeader("X-Databuddy-Update-Consent");
+        boolean commit="commit".equals(protocol);
+        if (protocol!=null && !"1".equals(protocol) && !commit) throw invalid();
+        var digest=packages.publishedDigest();
+        boolean permitted=devices.permitUpdate(auth,digest,expected,commit);
+        // Previous clients interpret every nonempty offer as an instruction
+        // to download. Only consent-aware clients may see unapproved offers.
+        if (expected==null && protocol==null && !permitted) return ResponseEntity.ok(Map.of());
+        return packages.update(target,expected,permitted);
     }
     @PostMapping("/claim")
     TeamDeviceQueue.Claim claim(HttpServletRequest request) {

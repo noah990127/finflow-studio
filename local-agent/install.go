@@ -81,7 +81,10 @@ func installCopy(source, dest, owned string) (string, error) {
 	if check, err := fileDigest(path); err != nil || check != digest {
 		return "", errInstallation
 	}
-	if replaceHelper(path, dest) != nil {
+	if err := replaceHelper(path, dest); err != nil {
+		if errors.Is(err, errFilesBusy) {
+			return "", errFilesBusy
+		}
 		return "", errInstallation
 	}
 	return digest, nil

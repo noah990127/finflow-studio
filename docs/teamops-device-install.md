@@ -15,7 +15,7 @@
 
 1. 新版助手已在运行且授权有效时直接使用。若首次连接，点击「下载并连接」，按 Windows 提示运行安装包，完成时保持「启动助手」勾选。已安装但未启动时点「已安装，打开助手」。Windows x64 标准版已内置 Python 和独立浏览器，无需预装 Chrome。
 2. 保持工作台页面打开。若浏览器询问是否允许访问本地网络，先核对公司工作台网址。确认后助手自动交换一次性配对信息，不用复制配对码。核对显示的是本人工号。
-3. 在 Windows 弹窗核对地址、账号和网页上的指纹，点击「是」同意登录自启和空闲更新。在网页按需勾选权限，点击「指纹一致，确认授权」。如果只想收通知，不勾选任何操作，核对后点「指纹一致，仅配对」，再点「管理权限和桌面提醒」单独开启。指纹不符时立即取消。以后使用同一系统账号登录即可。
+3. 在 Windows 弹窗核对地址、账号和网页上的指纹，点击「是」同意登录自启和自动检查更新。在网页按需勾选权限，点击「指纹一致，确认授权」。如果只想收通知，不勾选任何操作，核对后点「指纹一致，仅配对」，再点「管理权限和桌面提醒」单独开启。指纹不符时立即取消。以后使用同一系统账号登录即可。
 4. 不需要本机操作可以点「稍后再说」，同一浏览器的同一账号七天内不再主动提示。需要时从「桌面助手」点击「自动检测并连接本机」。浏览器拦截本机访问、旧版助手、端口被占用或希望仅本次运行时，请使用下方手动配对流程。已授权但暂时离线时检查启动状态，无需重装。
 
 桌面助手是否运行与 Windows 是否安装是两个状态。工作台不读取安装清单。普通浏览器不能代替员工运行安装程序，也不会绕过本机和网页的权限确认。内网部署请参阅[首次连接验收任务](teamops-desktop-welcome.md)。
@@ -40,9 +40,9 @@
 
 **关掉网页后收提醒**。在「桌面助手」选择本人已配对的电脑，点「开启桌面提醒」→「发送测试提醒」。允许系统通知并保持本人登录电脑、助手后台运行。收到测试后即可关闭浏览器。锁屏可能显示通用提示，工作详情仍需回工作台查看。多台电脑需分别开启。点「关闭桌面提醒」可单独停用，不影响其他权限。
 
-**检查更新**。在工作台打开「桌面助手」并选择本机，可核对当前版本、下载进度、等待原因和上次升级成功时间。点击「立即检查更新」可提前检查，失败后点击「重试更新」。也可在 Windows 开始菜单的「Databuddy 助手设置」输入 6。旧版需先自动升级一次或覆盖安装新版企业标准版。已开启登录自启的企业版会在空闲时自动升级。看到「正在安装并重启」时请等待重新连接。旧版未上报时，可在本机设置核对版本。详见[后台升级说明](teamops-desktop-update.md#在工作台查看升级进度)。
+**检查更新**。打开「桌面助手」，选中本人电脑。点「立即检查更新」只查询版本。看到新包后点「立即更新」才会下载，校验通过后直接中断本机助手任务、安装并重启。暂时不更新可以关闭提醒。Windows 托盘和开始菜单「Databuddy 助手设置」也可以操作。详见[更新与验收](teamops-desktop-update.md#在工作台查看升级进度)。
 
-**手动升级标准版**时先结束在途任务，再运行新版安装程序，无需先卸载。安装自检未通过会保留现有版本。升级后，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
+**手动升级标准版**时双击新版安装包并确认，安装器会自动停止后台助手，无需先卸载。安装自检未通过会保留现有版本。升级后，同一工作台原有的有效统一配对会保留。Windows 安装版通过「设置 → 应用」卸载，移除登录项与本机设备凭据，个人配置、转写及浏览器资料保留。仍需在工作台撤销设备。
 
 **从旧版独立助手迁移**时，先核对尚未结束的任务。原 WeLink 设备保留已有权限，不会自动得到网页操作权限。换用统一版前，记下项目绑定和周期授权，撤销旧设备并在本机设置中清除配对。撤销会移除原绑定。旧独立浏览器助手请在切换前解除绑定、停止进程并运行其 `desktop_start.py forget` 移除旧自启。不要复制设备文件或网站 Cookie。用统一版重新配对一次，再按需恢复绑定。
 
@@ -115,9 +115,9 @@ Windows 安装版打开开始菜单「Databuddy 助手设置」。其他版本�
 
 ## 给 IT 的分发说明
 
-- **Windows x64 标准版**内置 Python、Playwright 和独立 Chromium。企业签名、受管适配器和空闲更新按[企业发行流程](enterprise-desktop-release.md)办理。通用 EXE 使用[标准版构建说明](windows-desktop-release.md)，每次在独立目录生成一个安装包及 `SHA256SUMS`。
+- **Windows x64 标准版**内置 Python、Playwright 和独立 Chromium。企业签名、受管适配器和确认后更新按[企业发行流程](enterprise-desktop-release.md)办理。通用 EXE 使用[标准版构建说明](windows-desktop-release.md)，每次在独立目录生成一个安装包及 `SHA256SUMS`。
 - **仅 ZIP 版**使用 `python3 scripts/package-teamops-device.py --studio "$STUDIO_ORIGIN"` 构建，地址为不带路径的 HTTPS 源。在目标电脑预装受信的 Python 3.12 和受管浏览器，并配置企业 CA 和用户模型。建议 IT 将 `DATABUDDY_DESKTOP_PYTHON` 设为已装好 `desktop-browser-requirements.txt` 的专用 Python 绝对路径。未设置时安装程序通过系统 Python 3.12 创建用户虚拟环境，经 pip 安装二进制依赖。内网需预设受控 wheel 源或离线目录，禁止访问未批准的包源。
-- **先核对发行目录，再升级服务端并分发新版助手**。如仍使用旧双包清单，请先按[历史发行目录处理](enterprise-desktop-release.md#历史发行目录处理)准备新渠道。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready`、`series/checked`、`update`、`update/status` 和 `update/check`。保留 `X-Databuddy-Series` 与 `X-Databuddy-Update-Check` 请求头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
+- **先核对发行目录，再升级服务端并分发新版助手**。如仍使用旧双包清单，请先按[历史发行目录处理](enterprise-desktop-release.md#历史发行目录处理)准备新渠道。更新数据库、Java、前端与 Nginx，启用个人设备连接。工作站须能通过受信 HTTPS 访问 `/device/teamops/` 下的 `POST` 接口 `pair`、`status`、`claim`、`receipt`、`series`、`series/ready`、`series/checked`、`update`、`update/status`、`update/check`、`update/install` 和 `update/poll`。保留 `X-Databuddy-Series` 、`X-Databuddy-Update-Check` 与 `X-Databuddy-Update-Consent` 请求头。同一域名的 `/device/teamops/wake` 支持 WebSocket 升级时可更快唤醒。无需为电脑开放入站端口。不要记录配对请求正文、授权头或转写内容。
 - **预装本机 CLI**。先按[本机连接器说明](../local-agent/CONNECTOR.md)部署已批准的原生程序。为每个系统用户单独准备 `welink-cli.json`，放在上表默认路径的 `exports` 上一级。Windows 例如 `%APPDATA%\Databuddy\local-agent\welink-cli.json`。限制 Windows 目录及文件的访问控制。Unix 下由该用户持有，目录权限 0700、文件权限 0600。配置 `expectedAccount`、`executable`、`commands.IDENTITY`、`LIST` 和 `IMPORT`，按审批选配 `SEND` 与 `targets`。账号由适配器在配对前和每次调用时核验，启动时显示的是预期值。登录凭据由本机受信程序管理，禁止写入配置、参数和发行包。
 - 首次启动优先校验个人配置目录里的 `welink-cli.json`。文件存在但校验不通过时停止配对。未预装时才建立专用导出目录及 `welink.json`，此模式只能用文件夹配对码。不会从解压目录或当前工作目录自动寻找配置。已经配对的设备固定使用原文件及其摘要。更换数据源必须先在网页撤销旧设备、在电脑上执行 `forget` 后重新配对。
 - 如需自定义目录或证书，可使用独立文件并手动配对。示例命令为 `./local-agent pair --server https://team.example.com --name Office --config /absolute/path/welink.json --ca /absolute/path/root.pem`，系统已信任时省略 `--ca`。先核对账号、设备指纹及权限并在网页确认。手动执行 `./local-agent run` 即表示同意本机连接，只在前台运行，不会开启登录自启。更改配置或配对时指定的证书需撤销后重新配对。

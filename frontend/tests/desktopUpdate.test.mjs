@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { updateView } from '../src/teamops/desktopUpdate.ts'
+import { updateRequest, updateRevision, updateView } from '../src/teamops/desktopUpdate.ts'
 
 const now = Date.parse('2026-03-12T09:00:00Z')
 const time = minutes => new Date(now - 60000 * minutes).toISOString()
@@ -14,7 +14,7 @@ test('no software status is inferred from presence or an unrecognized device', (
   }
   assert.equal(view('CURRENT').label, '已是最新版本')
   assert.equal(view('UNPUBLISHED').notice,'')
-  assert.equal(view('CURRENT',{}, {runtimeMode:'MANUAL'}).label,'本次运行不自动更新')
+  assert.equal(view('CURRENT',{}, {runtimeMode:'MANUAL'}).label,'本次运行不检查更新')
 })
 test('live progress and waiting are distinct from confirmed activation', () => {
   assert.equal(view('DOWNLOADING',{progress:43}).progress,43)
@@ -61,13 +61,13 @@ test('immediate checks require a live, eligible desktop and explicit server capa
   const pending = view('DOWNLOAD_FAILED',{}, {updateControl:'PENDING'})
   assert.equal(pending.enabled,false)
   assert.equal(pending.updating,true)
-  assert.equal(pending.label,'已请求检查，等待本机响应')
+  assert.equal(pending.label,'请求已发送，等待助手响应')
   const expired = view('CURRENT',{}, {updateControl:'EXPIRED'})
   assert.equal(expired.enabled,true)
-  assert.equal(expired.action,'重试更新')
+  assert.equal(expired.action,'重新检查')
   assert.equal(expired.notice,'failure')
   for (const phase of ['CHECK_FAILED','DOWNLOAD_FAILED','VERIFY_FAILED','INSTALL_FAILED','RETAINED','INCOMPATIBLE','DEFERRED']) {
-    assert.equal(view(phase,{},ready).action,'重试更新')
+    assert.equal(view(phase,{},ready).action,'重新检查')
     assert.equal(view(phase,{},ready).enabled,true)
   }
 })
@@ -86,8 +86,12 @@ test('only fresh measured bytes produce a download ETA, and no ETA leaks into in
   }
   assert.equal(view('DOWNLOADING',sample,{online:false}).transfer,null)
   assert.equal(view('DOWNLOADING',sample,{state:'REVOKED'}).transfer,null)
-  assert.match(view('WAITING',{phaseStartedAt:time(7)}).detail,/8 分钟/)
-  assert.match(view('WAITING',{phaseStartedAt:time(16)}).detail,/等待时限/)
+  const stopping = view('WAITING',{phaseStartedAt:time(1)},{online:false})
+  assert.equal(stopping.step,3)
+  assert.equal(stopping.switching,true)
+  assert.match(stopping.label,/停止助手任务/)
+  assert.match(stopping.elapsed,/1 分钟/)
+  assert.doesNotMatch(stopping.detail,/任务结束后|等待时限/)
 })
 test('background check windows are explicit estimates and require fresh eligible telemetry', () => {
   for (const phase of ['CURRENT','STARTED','DOWNLOAD_FAILED','UPDATED']) {
@@ -97,4 +101,72 @@ test('background check windows are explicit estimates and require fresh eligible
     assert.equal(view(phase,{}, {updateControl:'PENDING'}).nextCheck,'')
   }
   for (const phase of ['DOWNLOADING','WAITING','SETUP_REQUIRED','INSTALLING']) assert.equal(view(phase).nextCheck,'')
+})
+
+const offer = 'a'.repeat(64)
+const available = {
+  id:'dev/A', fingerprint:'same', online:true, state:'ACTIVE', runtimeMode:'LOGIN', updateControl:'READY',
+  update:{phase:'AVAILABLE', offer, reportedAt:time(0)},
+}
+
+test('available is a non-installing notice with an explicit action for the exact release', () => {
+  for (const control of ['READY', 'COOLDOWN', 'EXPIRED']) {
+    const device = {...available, updateControl:control}
+    const state = updateView(device, now)
+    assert.equal(state.action,'立即更新')
+    assert.equal(state.notice,'available')
+    assert.equal(state.enabled,true)
+    assert.equal(state.updating,false)
+    assert.equal(state.step,-1)
+    assert.match(state.detail,/保存工作/)
+    assert.match(state.detail,/结束.*任务/)
+    assert.match(state.detail,/不会撤销/)
+    assert.equal(updateRequest(device,updateRevision(device),null,now),undefined)
+    assert.equal(updateRequest(device,updateRevision(device),'b'.repeat(64),now),undefined)
+    assert.deepEqual(updateRequest(device,updateRevision(device),offer,now), {
+      path:'/devices/dev%2FA/update/install',body:{confirmed:true,fingerprint:'same',offer},
+    })
+  }
+})
+test('no stale offer, absent capability, user switch or busy device permits installation', () => {
+  for (const overrides of [{state:'REVOKED'},{state:'PENDING'},{online:false},{runtimeMode:'MANUAL'},
+    {updateControl:undefined},{updateControl:'PENDING'},{updateControl:'BUSY'},{fingerprint:''},
+    {update:{...available.update, reportedAt:time(721)}},{update:{...available.update, phase:'CURRENT'}}]) {
+    assert.equal(updateRequest({...available,...overrides},updateRevision(available),offer,now),undefined)
+  }
+  for (const value of [undefined,'','g'.repeat(64),'A'.repeat(64),'a'.repeat(63)]) {
+    const device = {...available,update:{...available.update,offer:value}}
+    assert.equal(updateView(device,now).install,false)
+    assert.equal(updateRequest(device,updateRevision(device),value,now),undefined)
+  }
+})
+test('ordinary checks and post-failure retries have no package approval even if a poll arrives mid-click', () => {
+  for (const phase of ['CURRENT','CHECK_FAILED','DOWNLOAD_FAILED','INSTALL_FAILED','RETAINED','VERIFY_FAILED']) {
+    const device = {...available,update:{...available.update,phase}}
+    assert.equal(updateView(device,now).install,false)
+    assert.equal(updateRequest(device,updateRevision(device),offer,now),undefined)
+    assert.deepEqual(updateRequest(device,updateRevision(device),null,now), {
+      path:'/devices/dev%2FA/update/check',body:{confirmed:true,fingerprint:'same'},
+    })
+  }
+  assert.equal(updateRequest(available,updateRevision(available),null,now),undefined)
+})
+
+test('a stale install refusal leaves only a check until a new report, never approval for a new device or package', () => {
+  const rejected = updateRevision(available)
+  const failed = updateView(available, now, rejected)
+  assert.equal(failed.action,'重新检查')
+  assert.equal(failed.install,false)
+  assert.equal(failed.notice,'failure')
+  assert.equal(updateRequest(available,rejected,offer,now,rejected),undefined)
+  assert.deepEqual(updateRequest(available,rejected,null,now,rejected), {
+    path:'/devices/dev%2FA/update/check', body:{confirmed:true,fingerprint:'same'},
+  })
+  for (const change of [{id:'dev/B'},{fingerprint:'other'},{update:{...available.update,offer:'b'.repeat(64)}}]) {
+    const latest = {...available,...change}
+    assert.equal(updateRequest(latest,rejected,offer,now),undefined)
+    assert.equal(updateRequest(latest,rejected,latest.update.offer,now),undefined)
+    assert.equal(updateView(latest,now,rejected).action,'立即更新')
+    assert.equal(updateRequest(latest,updateRevision(latest),null,now,rejected),undefined)
+  }
 })

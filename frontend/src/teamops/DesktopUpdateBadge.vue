@@ -26,6 +26,6 @@ const hint = computed(() => item.value && view.value ? item.value.name + ' · ' 
 .indicator i { width:7px; height:7px }
 i[data-tone=ok] { background:#128869 }
 i[data-tone=warning] { background:#ba5204 }
-.indicator .percent,i[data-tone=active] { background:#205cc4 }
+.indicator .percent,i[data-tone=available],i[data-tone=active] { background:#205cc4 }
 .indicator .percent { top:1px; left:50%; right:auto; transform:translateX(-50%); padding:1px 2px; font:600 10px/13px system-ui; color:white; font-variant-numeric:tabular-nums }
 </style>

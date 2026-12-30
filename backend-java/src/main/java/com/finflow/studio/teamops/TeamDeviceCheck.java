@@ -27,8 +27,7 @@ record TeamDeviceCheck(boolean supported,String id,Instant requestedAt) {
             case "DOWNLOADING" -> 32;
             case "VERIFYING" -> 10;
             case "PREPARING" -> 20;
-            case "WAITING" -> 17;
-            case "INSTALLING" -> 3;
+            case "WAITING","INSTALLING" -> 3;
             default -> 0;
         };
         if (minutes>0 && status.reportedAt().plusSeconds(minutes*60L).isAfter(now)) return "BUSY";

@@ -9,7 +9,7 @@ type Operation = keyof typeof operationNames
 export type MeetingSourceMode = 'CLI' | 'EXPORT'
 export type DesktopGrants = { meetings: boolean; send: boolean; browser: boolean; version: number }
 export type DesktopUpdate = {
-  phase: string; version?: string | null; targetVersion?: string | null; progress?: number | null
+  phase: string; offer?: string | null; version?: string | null; targetVersion?: string | null; progress?: number | null
   phaseStartedAt?: string | null; downloadedBytes?: number | null; totalBytes?: number | null; bytesPerSecond?: number | null
   reportedAt: string; checkedAt?: string | null; updatedAt?: string | null; updatedVersion?: string | null
 }

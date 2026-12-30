@@ -891,7 +891,7 @@ class TeamDevicesTest extends TeamDatabaseTest {
             assertThat(server.packages(tenant).get("items")).extracting(TeamDevicePackages.Item::target)
                     .containsExactly("windows-amd64");
             assertThat(server.download(tenant,"windows-amd64-lite").getStatusCode().value()).isEqualTo(404);
-            assertThat(server.update("windows-amd64-lite",null).getStatusCode().value()).isEqualTo(400);
+            assertThat(server.update("windows-amd64-lite",null,false).getStatusCode().value()).isEqualTo(400);
             java.nio.file.Files.writeString(source,"MZchanged");
             var response=server.download(tenant,"windows-amd64");
             assertThat(response.getHeaders().getContentDisposition().getFilename()).isEqualTo(file);
@@ -900,11 +900,11 @@ class TeamDevicesTest extends TeamDatabaseTest {
             assertThatThrownBy(()->server.download("other","windows-amd64")).isInstanceOf(AccessDeniedException.class);
             assertThatThrownBy(()->new TeamDevicePackages(devices,temp.toString(),hash(manifest)))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThat(server.update("windows-amd64",null).getBody())
-                    .isEqualTo(Map.of("sha256",hash("MZapproved"),"size",10L));
-            assertThat(server.update("windows-amd64",hash("MZlite")).getStatusCode().value()).isEqualTo(409);
-            assertThat(server.update("windows-amd64",hash("MZapproved")).getBody()).isSameAs(snapshot);
-            assertThat(server.update("../windows-amd64",null).getStatusCode().value()).isEqualTo(400);
+            assertThat(server.update("windows-amd64",null,false).getBody())
+                    .isEqualTo(Map.of("sha256",hash("MZapproved"),"size",10L,"approved",false));
+            assertThat(server.update("windows-amd64",hash("MZlite"),true).getStatusCode().value()).isEqualTo(409);
+            assertThat(server.update("windows-amd64",hash("MZapproved"),true).getBody()).isSameAs(snapshot);
+            assertThat(server.update("../windows-amd64",null,false).getStatusCode().value()).isEqualTo(400);
             server.cleanup();
             assertThat(snapshot.exists()).isFalse();
             String wrong=manifest.replace("windows","linux");

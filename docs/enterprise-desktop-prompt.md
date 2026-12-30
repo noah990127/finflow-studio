@@ -36,7 +36,7 @@ python3 -IB scripts/enterprise_desktop.py build --profile "$PROFILE" --version i
 
 ## 4. 必须跑通的验证
 
-请按[工作账号接入任务](teamops-work-accounts.md)完成本机扫码及 WeTask 个人委托适配。先按[首次连接任务](teamops-desktop-welcome.md)验证登录引导、自动配对和再次登录。再读 [Windows 企业助手后台升级](teamops-desktop-update.md)，将末尾的实机升级和故障验收加入验收流程。候选包上线前先在隔离同源验收站点完成标准版从旧发行版本到新发行版本的自动升级。不得使用手工覆盖安装的结果替代自动升级验收。
+请按[工作账号接入任务](teamops-work-accounts.md)完成本机扫码及 WeTask 个人委托适配。先按[首次连接任务](teamops-desktop-welcome.md)验证登录引导、自动配对和再次登录。再读 [Windows 企业助手后台升级](teamops-desktop-update.md)，将末尾的实机升级和故障验收加入验收流程。候选包上线前先在隔离同源验收站点完成标准版从旧版本到新版本的确认更新。必须验证只检查或关闭提醒时不下载不停止、用户确认后在执行任务时也能切换、回执不重复。不得以手动覆盖安装替代本项验收。
 
 1. 使用未预装 Python 和 Chrome 的 Windows x64 测试机，以可还原的普通账号运行 `scripts/verify-windows-installer.ps1 -Installer $Installer -ExpectedSHA256 $InstallerHash -RequireSignature -EnterprisePolicySHA256 $PolicyHash`。分别传入 EXE 绝对路径、受信的 EXE 摘要与 `receipt.json` 中的 `policy`。核对首次安装、同版重装、离线浏览器自检、签名中的 `-full` 发行标记与私有组件一致性。
 2. 两名获准员工、两台设备。一次配对、分项授权、重新登录电脑自动恢复。核对 WeLink 与工号不匹配时拒绝配对、切号拒绝执行、跨人访问拒绝、单项关闭互不影响、撤销后任务不再执行。已有旧手工配置的终端保留原审批，按需受控迁移。

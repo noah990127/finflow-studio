@@ -17,7 +17,8 @@ test('a selected computer stays visible after drawer close but is never inferred
   const computer = { id:'a', name:'A', state:'ACTIVE', fingerprint:'ABC', meetingSource:'CLI',
     online:true, runtimeMode:'LOGIN', update:{version:'1.0', phase:'DOWNLOADING', progress:47, reportedAt:new Date().toISOString()} }
   const key = await desktopPreferenceKey(actor)
-  const storage = { getItem: k => k === key ? desktopChoice(computer) : null }
+  const saved = new Map([[key, desktopChoice(computer)]])
+  const storage = { getItem: k => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, v) }
   let devices = [computer], requests = 0
   let ready, timeout
   const restored = new Promise((resolve, reject) => {
@@ -52,6 +53,23 @@ test('a selected computer stays visible after drawer close but is never inferred
     state.panel.value = undefined
     await nextTick()
     assert.match(state.event.value,/^active:/)
+    const offer = 'a'.repeat(64)
+    const newest = { ...computer, updateControl:'READY',
+      update:{ ...computer.update, phase:'AVAILABLE', offer } }
+    devices = [newest]
+    await state.refresh()
+    assert.match(state.event.value,/^available:/)
+    state.dismiss()
+    const dismissed = state.event.value
+    assert.equal(state.dismissed.value,dismissed)
+    devices = [{ ...newest, update:{ ...newest.update, reportedAt:new Date().toISOString() } }]
+    await state.refresh()
+    assert.equal(state.event.value,dismissed,'polling must not nag about the same dismissed package')
+    devices = [{ ...newest, update:{ ...newest.update, offer:'b'.repeat(64) } }]
+    await state.refresh()
+    assert.match(state.event.value,/^available:/)
+    assert.notEqual(state.event.value,state.dismissed.value,'a new package deserves its own decision')
+    assert.equal(requests,4,'dismissal and refresh never post an install')
     devices = [{ ...computer, fingerprint:'DIFFERENT' }]
     await state.refresh()
     assert.equal(state.device.value,undefined)
@@ -59,6 +77,6 @@ test('a selected computer stays visible after drawer close but is never inferred
     assert.equal(state.event.value,'')
     devices = [computer]
     await state.refresh()
-    assert.equal(requests,2,'revoked selection cannot silently activate a lone online device')
+    assert.equal(requests,5,'revoked selection cannot silently activate a lone online device')
   } finally { clearTimeout(timeout); app.unmount() }
 })

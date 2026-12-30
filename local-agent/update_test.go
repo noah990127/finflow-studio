@@ -82,38 +82,6 @@ func TestUpdateDownloadOnlyFromPairedTLSOrigin(t *testing.T) {
 	}
 }
 
-func TestHandoffAndTimeoutAreExclusive(t *testing.T) {
-	dir := t.TempDir()
-	queue := updateQueue{dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if awaitHandoff(ctx, dir) || queue.handoff(t.Context(), &browserChild{}) {
-		t.Fatal("stale handoff")
-	}
-	ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	result := make(chan bool, 1)
-	go func() { result <- awaitHandoff(ctx, dir) }()
-	for !private(filepath.Join(dir, "ready"), false) && ctx.Err() == nil {
-		time.Sleep(time.Millisecond)
-	}
-	if !queue.handoff(ctx, &browserChild{}) || !<-result || queue.handoff(ctx, &browserChild{}) {
-		t.Fatal("handoff must be consumed exactly once")
-	}
-}
-
-func TestCrashedInstallerCannotStopWorker(t *testing.T) {
-	q := updateQueue{dir: t.TempDir()}
-	if err := os.WriteFile(filepath.Join(q.dir, "ready"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer cancel()
-	if q.handoff(ctx, &browserChild{}) || private(filepath.Join(q.dir, "commit"), false) {
-		t.Fatal("abandoned offer stopped worker")
-	}
-}
-
 func TestRuntimeSwapRollbackPreservesPrivateState(t *testing.T) {
 	dir := t.TempDir()
 	r := runtimeSwap{filepath.Join(dir, "app"), filepath.Join(dir, "stage"), filepath.Join(dir, "backup")}
@@ -214,7 +182,7 @@ func TestUpdateReportsStayOnPairedEndpointAndCannotBlockUpgrade(t *testing.T) {
 	}
 }
 
-func TestManualUpdateWakeAndBackoff(t *testing.T) {
+func TestManualUpdateWakeAndDeduplication(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	q := updateQueue{checks: make(chan struct{})}
@@ -239,14 +207,7 @@ func TestManualUpdateWakeAndBackoff(t *testing.T) {
 	if len(q.checks) != 0 || wait(ctx, time.Millisecond, q.checks) {
 		t.Fatal("duplicate or timer triggered manual check")
 	}
-	attempt := filepath.Join(t.TempDir(), "last-update-attempt")
-	digest := strings.Repeat("a", 64)
-	if err := os.WriteFile(attempt, []byte(digest), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if !deferDownload(attempt, digest, false) || deferDownload(attempt, digest, true) || deferDownload(attempt, strings.Repeat("b", 64), false) {
-		t.Fatal("automatic rollback guard or explicit retry broken")
-	}
+
 }
 
 func TestUpdateCapabilityOnlyOnEligibleClaims(t *testing.T) {
