@@ -1,5 +1,7 @@
 # 会前回顾与纪要外发
 
+先阅读[专业纪要技能与邮件验收](teamops-minutes-skill.md)，了解如何从纪要跳到原文、核对正式决策、处理后续更正和预览邮件。
+
 ## 会后先看两处
 
 1. 在团队「今日」或「会议」查看 WeLink 草稿。已从本人桌面助手导入工作台的草稿，即使没有企业事件适配也会显示。按本人主持且当前仍可管理的范围筛选，合并同一场次，不会因为打开列表再次读取本机。设备端和事件端各取最近 50 条候选，更早的记录请从原项目查看。
@@ -24,7 +26,7 @@
 
 1. 原主持人发布纪要后核对收件人、会议时间、版本、正文和行动项。收件人为有权参加的全体成员，不含主持人。任一参会人失去权限或缺少邮箱映射，需先核对名单。未接通时保留纪要。
 2. 自动附列的行动项仅包括本场创建或明确关联、所有收件人都直接担任负责人、验收人或协作人的任务。排除草稿、待确认、已取消项。只列任务标题、负责人、状态、进度、期限和任务版本。共同任务超过 100 条时暂停外发。主持人仍须逐字核对纪要中手写的敏感信息。
-3. 附件默认关闭。需要附件时，全部 Java 副本应用 `team-connectors.sql` 中的 `team_connector_job.attachment_sha256` 增量，升级[内网桥接 SDK](teamops-bridge.md) 至 1.9.0，并先完成企业发送适配。最后在已有 `outlookToken` 的租户启用布尔字段 `outlookMinutesAttachment`。只允许一份 `minutes-v{version}.txt`，内容为确认界面正文的 UTF-8 原始字节。无任意上传、外部链接、录音或转写附件。
+3. 附件默认关闭。需要附件时，全部 Java 副本应用 `team-connectors.sql` 中的 `team_connector_job.attachment_sha256` 增量，升级[内网桥接 SDK](teamops-bridge.md) 至 1.9.1，并先完成企业发送适配。最后在已有 `outlookToken` 的租户启用布尔字段 `outlookMinutesAttachment`。只允许一份 `minutes-v{version}.txt`，内容为确认界面正文的 UTF-8 原始字节。无任意上传、外部链接、录音或转写附件。
 4. 适配器从 `teamops_bridge.v1` 导入 `accept_minutes_attachment`，在具备完整投递和核实能力的同步 `deliver` 回调上使用 `@accept_minutes_attachment`。带附件时读取 `job["payload"]["attachment"]` 的 `name`、`size`、`sha256`、`data`，最后一项是 SDK 本地复算并核对过的 bytes。用同一个幂等键一次发送正文和附件。确认上游实际保存的附件后返回 `Receipt.sent(external_id, attachment_sha256=verified_digest)`。对账回调也须独立核实并返回摘要。无附件时沿用原回执。
 5. 入队和领取时重算权限、收件人和内容。任务进度、版本或附件配置变化使旧审批失效，需要刷新后重新确认。新版 SDK 遇到未声明附件能力的回调时，在调用企业接口前报告失败。旧 SDK 不识别新字段，不能启用附件。发送结果不明、摘要缺失或不匹配时不得重发。核实上游记录后按原租约对账。已受理仍需在收件端确认实际到达。
 

@@ -14,6 +14,8 @@ Databuddy 支持个人和团队两种工作方式。在个人工作台，用户�
 
 ## 团队工作台
 
+主管在「今日」查看[团队分工](docs/teamops-workload.md)，从求助和进度异常直接跟进。团队与个人的[日报和周报](docs/teamops-agent-reports.md)可查来源、复制和下载。会后按[纪要技能与邮件验收](docs/teamops-minutes-skill.md)核对决议、负责人、时限和待确认事项。
+
 升级部署可按[从统一登录到任务验收的实施与回归清单](docs/teamops-rollout.md)操作。
 
 多实例部署请先读[集群部署与故障恢复](docs/teamops-cluster.md)、[千人并发验收](docs/teamops-capacity.md)和[工作台性能与运行监控](docs/teamops-production.md)。[个人与团队协作审计](docs/teamops-ai-native-review.md)说明个人草稿、正式交付和业务目标的区别。

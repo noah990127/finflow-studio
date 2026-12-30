@@ -37,6 +37,12 @@ git merge-base --is-ancestor 366efaa306aac8193513194356add0e72a63ba7f "$SHA"
 git merge-base --is-ancestor 2d441c8de3bd878b3a56f3ca3574c80699039516 "$SHA"
 git merge-base --is-ancestor ac36c61139708e018b17acf5225a8f1e774e235c "$SHA"
 git merge-base --is-ancestor 9ef89999245fd662fe17ea8281b7552fba6e95ca "$SHA"
+git merge-base --is-ancestor 389fcb135141c139f7b5faa8b9f69d17ab1386be "$SHA"
+git cat-file -e "$SHA:backend-java/src/main/resources/skills/meeting-minutes/SKILL.md"
+git cat-file -e "$SHA:frontend/src/teamops/TeamWorkload.vue"
+git cat-file -e "$SHA:frontend/src/teamops/WorkReportCard.vue"
+git cat-file -e "$SHA:scripts/verify-teamops-workload.py"
+git cat-file -e "$SHA:scripts/verify-teamops-minutes.py"
 git cat-file -e "$SHA:scripts/verify-personal-desktop.py"
 git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/WeTaskIdentity.java"
 git cat-file -e "$SHA:frontend/src/teamops/PersonalAgenda.vue"
@@ -89,6 +95,21 @@ git status --porcelain
 3. **走完一个工作日。** 员工登录查看会议和待办，领导查风险，实际召开周期会议并交办。会后获取转写、生成纪要和 WeTask 任务，员工在个人页交给 AI 执行、核对多份成果并提交，领导验收，下一场会议回顾。把做法保存并发布为团队标准，由另一成员复用，最后用原始记录对账管理看板。记录每个角色首次完成耗时、等待、重复操作和失败点。
 
 ### 本轮复测重点
+
+本轮功能提交为 `389fcb135141`，应部署包含该提交的最新 `codex/teamops`。从 `220297e` 升级时，请保留已验证的 SSO、员工电脑 WeLink、WeTask MCP、模型、签名与仓外邮件适配。部署同一版本的 Java、Web 与 Python Worker。确认 JAR 内置 `skills/meeting-minutes/SKILL.md`。本轮不要求更新桌面安装包、重新配对、创建默认组织或额外配置纪要模型。
+
+1. [团队分工与跟进](teamops-workload.md)用负责人、部门主管、项目主管和普通成员分别验收。核对零任务人员与不可用人员、双重隶属、同名、跨项目、离职改派、AI 公开委派及撤权。对照任务明细验证汇总。完整执行员工反馈、管理者协调、负责人确认恢复、手动催办和验收。同一请求重试不得重复通知。恢复后新生成的周报不应再将旧求助展示为当前困难。确认权限变化与旧页面提交被拦截。
+2. [对话和周报](teamops-agent-reports.md)核验直接问答与站点模型多步调用，包括工作量比较、个人周报和项目周报。用企业日历时区的跨周数据对账，复制到内部文档、下载和打印，验证引用链接仍要求当前权限。禁用 `team.get_workload` 后模型不可用此工具，不能改走未授权信息源。
+3. [专业纪要和邮件](teamops-minutes-skill.md)用批准的内部会议和测试邮箱验证绑定例会、手工导入、长记录、改口和否决、数字单位和分工冲突。核对预览、发布版本、收件人、正文及附件与 Outlook 收件结果。发送前若审批依据变化须重新确认。禁止在真实生产群、客户或无关人员上试发。
+4. 非内网可运行 `scripts/verify-teamops-workload.py` 与 `scripts/verify-teamops-minutes.py`。验收记录应分别列出本地功能、真实模型表现和企业系统回执，不把离线协议成功计为签收。
+
+#### 本轮本地验收记录
+
+- 完成 Web 生产构建与应用类型检查。前端 478 项、Worker 专项 17 项通过。Java 任务和分工 32 项通过，包含单独启用 `STUDIO_TEST_PYTHON` 复跑的真实 stdio 网关用例。PostgreSQL 17.5 另复测其中 13 项。千人名册覆盖工作量统计与分页，不能据此推算并发容量。
+- 会议纪要技能、纪要审核、会议处理、自动调度与投递共 44 项通过。WeLink 本机执行边界检查通过。
+- 本地 Chromium 使用隔离账号完成主管与员工双向跟进、周报原任务回跳和打印稿核对，验证 360 像素窄屏和桌面宽度。纪要复测从升级前数据库开始，覆盖原文定位、收件权限、发送确认前队列为空、确认后桥接领取内容与预览一致、重复领取不产生第二封邮件。仍需内网提供真实模型输出、企业系统回执和测试邮箱实际收件证据。
+
+#### 保留上一轮验收项
 
 - **原件共编**。按[共编部署与验收](teamops-workbench-round4.md)检查所有 Java 实例、文件存储和 ONLYOFFICE 的连通、签名与 WebSocket，核实许可并发。用两个获准工号和一个无权账号试真实站点反代，覆盖源文件和交付件。保存中断或回调被 SSO 拦截时禁止宣称保存成功。
 - **关页通知**。先部署服务端和网关，再构建签名仅含标准版的企业助手，验证从已发布旧版后台升级且保留配对。按[桌面验收表](teamops-desktop-notifications.md)在受管电脑上核对默认关闭、开启、测试、退出整个浏览器、断线补发、点击、未读、撤销和错误重试。不得用服务器的操作系统替代员工桌面。
