@@ -63,7 +63,7 @@ def main():
             native = "OfficeCollaborationTest,DesktopNotificationsTest,PersonalDevicesTest"
             tests = native + ",Team*Test,Enterprise*Test,WeTask*Test,WorkTemplatesTest,AssistantCanvasTest,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
             if args.release_check:
-                tests = "TeamReleaseCheckTest,TeamTaskConcurrencyTest,TeamDeliveryUpgradeTest,WeTaskProgressReviewTest"
+                tests = "TeamReleaseCheckTest,TeamTaskConcurrencyTest,TeamDeliveryUpgradeTest,WeTaskProgressReviewTest,TeamCrewHandoffTest"
             if args.cluster:
                 tests = ("TeamFixedRuntimeTest,TeamSchedulingTest,TeamCrewLeaseTest,SpreadsheetLeaseTest,"
                          "TeamTaskConcurrencyTest,TeamTaskTest,TeamStaffingTest,TeamDecisionsTest,TeamStagesTest,"

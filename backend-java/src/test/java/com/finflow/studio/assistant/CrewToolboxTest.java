@@ -12,6 +12,20 @@ import static org.assertj.core.api.Assertions.*;
 class CrewToolboxTest {
     private final CrewToolbox tools = new CrewToolbox(JsonMapper.builder().build());
 
+    @Test void dailyExtractionPreservesEvidenceAndDoesNotAdvertiseToolExamplesToAWriter() {
+        String weekly="写周报 · 仅起草，待本人核对\n用事实证明结果，区分已验收与自报进度。\n"
+                +"表达偏好　\"避免计算\"\n本周已交付两份报告。请精简至一百字。";
+        for(int step=0;step<4;step++) {
+            assertThat(CrewToolbox.preferProse(step,weekly)).isTrue();
+            assertThat(CrewToolbox.proseHint(step)).doesNotContain("<tool>","JSON");
+        }
+        for (var goal:java.util.List.of(weekly+"\n计算完成率","分析数据 · 仅起草，待本人核对","求 1 + 2","calculate total costs")) {
+            assertThat(CrewToolbox.preferProse(0,goal)).isTrue();
+            for (int step=1;step<4;step++) assertThat(CrewToolbox.preferProse(step,goal)).isFalse();
+        }
+        assertThat(tools.instructions()).contains("<tool>");
+    }
+
     @Test void recognizeOnlyExplicitArithmeticWithMatchingUnits() {
         assertThat(tools.direct("计算 7 占 16 的百分比。").orElseThrow().result()).isEqualTo("43.75%");
         assertThat(tools.direct("说明完成比例，已完成 7 项，总共 16 项。").orElseThrow().result()).isEqualTo("43.75%");

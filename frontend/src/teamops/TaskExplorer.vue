@@ -129,7 +129,8 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
   <div class="explorer ux-surface">
     <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL || filtered" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')" @changed="emit('changed')"/>
-    <slot name="today" :counts="dailyCounts" :openQueue="openQueue"/>
+    <slot name="today" :counts="dailyCounts" :openQueue="openQueue"
+          :analyze="!filtered && assistant?.canAnalyze ? assistant.analyzeDependencies : undefined"/>
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
     <template v-if="result">

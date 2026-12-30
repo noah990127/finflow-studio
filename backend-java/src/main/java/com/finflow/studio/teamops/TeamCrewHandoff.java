@@ -89,7 +89,9 @@ public class TeamCrewHandoff {
 
     private void project(String tenant,TaskModels.Task task,Set<String> paused,Selection selected) {
         String id=task.projectId;
-        if (id.isBlank() || !directory.scope(tenant).inProject(id)) return;
+        if (id.isBlank()) return;
+        var scope=directory.scope(tenant);
+        if (!scope.inProject(id)) return;
         if (!paused.contains("project.list_mine")) {
             db.query("select goal,acceptance,version from team_project where tenant_id=? and id=?", r -> {
                 String acceptance=r.getString("acceptance");
@@ -109,14 +111,11 @@ public class TeamCrewHandoff {
             }
         }
         if (!paused.contains("playbook.search")) {
-            var known=playbooks.knowledge(tenant,id,"");
+            var known=playbooks.guides(scope,task);
             selected.omitted |= known.more();
             for (var method:known.items()) {
-                // Exclude executable workflow instructions. A handbook is guidance, not authority to act.
-                if (!"method".equals(method.kind())) continue;
-                if (method.excerpt().endsWith("…")) { selected.omitted=true; continue; }
-                selected.add("playbook.search",method.id(),"方法参考",method.version(),
-                        method.title()+" · "+method.excerpt());
+                // Full method or nothing. Selection also checks length and sensitive input.
+                selected.add("playbook.search",method.id(),"方法参考",method.version(),method.text());
             }
         }
     }

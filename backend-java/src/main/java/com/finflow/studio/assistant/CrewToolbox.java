@@ -65,6 +65,25 @@ public class CrewToolbox {
         }
     }
 
+    // Only the daily goal selects the arithmetic hint. A pasted document, the
+    // output of a previous member or the user's style preferences must not opt in.
+    private static final Pattern CALCULATION=Pattern.compile(
+            "计算|算出|算一?下|求和|合计|加总|总计|总额|累计|平均|相差|差额|相隔|天数|工作日|占比|百分|比例|完成率|增长率|同比|环比|分析数据|"
+            + "[0-9]\\s*[+×÷*/-]\\s*[0-9]|\\b(?:calculate|sum|total|average|percent(?:age)?|ratio|difference|weekdays)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    static boolean preferProse(int index,String goal) {
+        // Extract original values first. Computed values belong in subsequent steps.
+        return index==0 || goal.lines()
+                .filter(line->!line.startsWith("岗位　") && !line.startsWith("表达偏好　") && !line.startsWith("避免　"))
+                .noneMatch(line->CALCULATION.matcher(line).find());
+    }
+
+    static String proseHint(int index) {
+        return index==0 ? "只摘录原文事实和数值，保留出处、单位与待确认项。不计算。直接输出简短证据清单。"
+                : "直接写出本步文字。引用原有数字，不臆造计算结果。";
+    }
+
     public String instructions() {
         return """
                 非计算任务请直接给出正文。仅在确需计算时，可单独返回 <tool> 包裹的 JSON 对象，

@@ -3,6 +3,10 @@ Uses synthetic task text only. No enterprise accounts. Requires a local chat mod
 a local Worker configured for it, and the built Studio JAR and Vue assets.
 """
 import argparse
+import os
+import re
+import unicodedata
+import xml.etree.ElementTree as ET
 from io import BytesIO
 from zipfile import ZipFile
 from hashlib import sha256
@@ -16,12 +20,52 @@ personal = runpy.run_path(str(Path(__file__).with_name("verify-workbench-quickst
 helper, web, button, get = (personal[key] for key in ("helper", "web", "button", "get"))
 
 
+def check_weekly_report(text):
+    # Only the private source mentions a budget. The goal contains instructions,
+    # which must not become part of the report even if split across Word runs.
+    body=re.sub(r"\s+", "", unicodedata.normalize("NFKC",text))
+    assert re.search(r"模块[编号:第#-]*(?:0*1(?!\d)|一(?![一二三四五六七八九十]))|第(?:1|一)个?模块",body), \
+        "Missing module 1 in weekly report"
+    assert re.search(r"验收(?:状态|结果)?[:为]?(?:已)?(?:完成|通过|完毕|合格|成功)|(?:完成|通过)(?:了)?(?:模块[1一])?(?:的)?验收",body), \
+        "Missing acceptance result in weekly report"
+    assert not re.search(r"(?:未|没有|尚待|待)(?:完成|通过)(?:了)?(?:模块[1一])?(?:的)?验收|验收.{0,4}(?:未通过|失败|未完成)",body), \
+        "Contradictory acceptance result in weekly report"
+    assert set(re.findall(r"资料([0-9]+)",body))=={"1"}, "Missing or invalid private source citation"
+    verify=r"(?:核对|复核|核查|校对|确认|核实|检查|核算|审核|对账|审查)"
+    assert re.search(rf"{verify}[^。；!?]{{0,10}}预算|预算[^。；!?]{{0,10}}{verify}",body), \
+        "Missing budget verification in weekly report"
+    assert not re.search(rf"(?:无需|不用|不必|取消){verify}.{{0,10}}预算",body), "Budget action was cancelled"
+    assert not re.search(r"(?:精简|压缩|浓缩|缩短|控制|限制).{0,10}字|(?:一百|百|100)字|列出模块号",body), \
+        "User instructions leaked into weekly report"
+
+
+def check_weekly_docx(page,other,desk,result,index):
+    # Exercise the real file link and its redirect, not the in-memory preview.
+    file=result["work"]["artifacts"][index]
+    assert file["format"]=="docx"
+    link=desk.locator(".crew-files a[download]").nth(index)
+    with page.expect_download() as download:
+        link.click()
+    data=download.value.path().read_bytes()
+    assert file["checksum"]=="sha256:"+sha256(data).hexdigest()
+    for target in (link.get_attribute("href"), f'/api/deliverables/{file["resourceId"]}/download?version={file["version"]}'):
+        assert target and other.request.get(target,max_redirects=0).status in (400,403,404)
+    with ZipFile(BytesIO(data)) as doc:
+        root=ET.fromstring(doc.read("word/document.xml"))
+    check_weekly_report("".join(node.text or "" for node in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")))
+    print("PASS downloaded private DOCX contains module acceptance and budget action without prompt echo",flush=True)
+
+
 def verify(browser, port, passwords, args):
-    helper["bootstrap"](port, *passwords)
+    helper["bootstrap"](port, *passwords, auth_timeout=web["test_auth_timeout"]()//1000)
+    # Keep business timeouts unchanged. A slow CI host can opt into longer local UI waits.
+    nav_timeout=1000*max(1,min(180,int(os.environ.get("STUDIO_TEST_NAV_SECONDS","15"))))
+    expect.set_options(timeout=nav_timeout)
     base = f"http://127.0.0.1:{port}"
     errors = []
     page = web["workbench"](browser, base, args.dist.resolve(), "alice", passwords[1], 360, errors)
     other = web["workbench"](browser, base, args.dist.resolve(), "organizer", passwords[0], 1280, errors)
+    page.set_default_timeout(nav_timeout)
     page.goto("/#/")
     # Distinct evidence at both ends and in the middle. The target never gives away
     # the three identifiers. Input presence and output coverage are separate checks.
@@ -30,7 +74,7 @@ def verify(browser, port, passwords, args):
         state = f"阻塞，风险编号 {markers[n]}。" if n in markers else "验收完成。"
         return f"模块 {n}。{state}后续安排：核对预算。"
     goal = ("本周只列出所有阻塞模块的风险编号和对应资料号。保留字母和数字原样，每项一行，省略其他内容。"
-            if markers else "本周已交付两份报告。请精简至一百字。")
+            if markers else "本周已交付两份报告。列出模块号、验收结果、下一步和资料编号。请精简至一百字。")
     page.get_by_label("个人工作目标", exact=True).fill("/周报 "+goal)
     button(page, "打开场景").click()
     desk = page.locator(".daily")
@@ -48,9 +92,17 @@ def verify(browser, port, passwords, args):
     assert preferences["value"]["chat"] is True and preferences["value"]["crew"] is False
     assert not get(other,"assistant/memory") and not get(page,"projects")
     assert desk.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
-    desk.locator("input[type=file]").set_input_files([dict(
-        name=f"工作记录-{n}.txt", mimeType="text/plain", buffer=source(n).encode())
-        for n in range(1,args.files+1)])
+    # The first record is a captured message, not a prompt or direct model input.
+    notes = desk.get_by_label("本次工作内容",exact=True)
+    expect(notes).to_have_value(goal)
+    notes.fill(source(1))
+    button(desk,"收为资料").click()
+    expect(notes).to_have_value("")
+    notes.fill(goal)
+    if args.files>1:
+        desk.locator("input[type=file]").set_input_files([dict(
+            name=f"工作记录-{n}.txt", mimeType="text/plain", buffer=source(n).encode())
+            for n in range(2,args.files+1)])
     print("PASS zero-project slash launch and private preference, 360px", flush=True)
     if args.formats:
         desk.locator("summary").filter(has_text="成果格式").click()
@@ -71,6 +123,8 @@ def verify(browser, port, passwords, args):
     ctx=page.context
     page.close()
     page=ctx.new_page()
+    page.set_default_timeout(nav_timeout)
+    page.set_default_navigation_timeout(nav_timeout)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_viewport_size(dict(width=1280,height=820))
     desk=page.locator(".daily")
@@ -85,6 +139,7 @@ def verify(browser, port, passwords, args):
         page.wait_for_timeout(1000)
     assert result["status"]=="SUCCEEDED", (result["status"],result["completed"],result.get("error"))
     assert len(result["outputs"])==4 and all(result["outputs"]) and "先结论再列依据" in result["input"]
+    assert source(1) not in result["input"]
     assert not result["work"]["submitted"]
     if args.files==1:
         assert "核对预算" in result["work"]["sourceText"]
@@ -109,10 +164,14 @@ def verify(browser, port, passwords, args):
     if desk.get_by_text("最近的起草记录",exact=False).is_visible() and not button(desk,"在画布中编辑").is_visible():
         desk.locator("summary").filter(has_text="最近的起草记录").click()
         desk.locator("button.file").filter(has_text="协作完成").first.click()
-    expect(button(desk,"在画布中编辑")).to_be_visible(timeout=15000)
+    expect(button(desk,"在画布中编辑")).to_be_visible(timeout=nav_timeout)
     expect(page.locator(".daily-button .unread")).to_have_count(0)
     assert not get(page,"assistant/daily/attention")["results"]
     print("PASS persistent owner-only result, visible acknowledgement, and cross-account read protection",flush=True)
+    if args.files==1:
+        check_weekly_report(result["outputs"][-1])
+        if not args.formats or "docx" in args.formats:
+            check_weekly_docx(page,other,desk,result,args.formats.index("docx") if args.formats else 0)
     if args.formats:
         assert result["dailyFormats"]==args.formats
         outputs=result["work"]["artifacts"]
@@ -183,7 +242,6 @@ def main():
         parser.error("Choose 2 to 4 distinct formats for the archive check")
     if not __debug__ or not all(1<=p<=65535 for p in [args.worker_port,args.model_port]):
         parser.error("Run with assertions and valid local ports")
-    expect.set_options(timeout=15000)
     passwords=[secrets.token_urlsafe(32) for _ in range(2)]
     with tempfile.TemporaryDirectory(prefix="daily-studio-") as tmp:
         work=Path(tmp)

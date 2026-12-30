@@ -53,7 +53,7 @@ public class TeamTools {
     public static final List<Tool> TOOLS = List.of(
             tool("meeting.list_mine","查询本人可见的会议记录和本人组织的已同步日历。q 支持今天、明天、本周、下一场或具体日期。不读取转写或操作设备",List.of(),"q","projectId","unitId"),
             tool("team.get_workload","限管理范围，按成员查看在手和风险。filter 为 FOCUS、MORE、FEWER 或 AI，每页八项。任务数不代表工时",List.of(),"unitId","projectId","filter","page"),
-            tool("team.get_today","按当前身份读取优先事项、变化、待决策和目标偏差。filter 为 SIGNALS 或 TASKS 时按页返回风险或优先任务",List.of(),"filter","page"),
+            tool("team.get_today","按当前身份读取优先事项、变化、待决策、依赖和目标偏差。filter 为 SIGNALS、BLOCKERS 或 TASKS 时按页返回风险、前置影响或优先任务",List.of(),"filter","page"),
             tool("task.get_stages","读取可见任务的核验计划与证据索引",List.of("id"),"id"),
             tool("decision.search","查询决策，filter 为 TODO、MINE、HISTORY 或 ALL，id 为关联任务",List.of(),"id","projectId","filter","q","page","size"),
             tool("project.list_mine","查询本人参与的工作台项目及其 WeTask 连接状态，不读取企业项目目录",List.of(),"projectId","unitId"),
@@ -130,7 +130,7 @@ public class TeamTools {
 
     private static void validate(Tool tool, Map<String,Object> args) {
         if (tool.name().equals("team.get_today") && args.containsKey("page") && !args.containsKey("filter"))
-            throw new IllegalArgumentException("翻页需指定 SIGNALS 或 TASKS");
+            throw new IllegalArgumentException("翻页需指定 SIGNALS、BLOCKERS 或 TASKS");
         var fields = (Map<?,?>) tool.inputSchema().get("properties");
         if (!fields.keySet().containsAll(args.keySet()) || !args.keySet().containsAll(tool.required()))
             throw new IllegalArgumentException("工具参数与契约不符");

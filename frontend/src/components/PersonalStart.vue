@@ -6,6 +6,7 @@ import { request, type FileResource, type WorkspaceResource } from '../api/clien
 
 import { personalRoute } from '../teamops/teamAgent'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
+import { captureRoom, transferInput } from '../domain/dailyCapture'
 import { classify, scenes, slash, type DailyInput } from '../domain/dailyWork'
 import AgentReceipts from '../teamops/AgentReceipts.vue'
 import { teamInvite, workFollowup } from '../teamops/assistantQuery'
@@ -69,18 +70,24 @@ function closeRead() {
   question.value = filter.value = scope.value = ''
 }
 watch(() => props.actor, closeRead)
-function quick(index:number, files?:File[]){
+function quick(index:number, files?:File[], clip?:string){
   if(props.busy || working.value || active.value) return
   const notes=goal.value.trim()
-  emit('daily',{scene:index,notes:slash(notes)?.notes ?? (suggestions.some(s=>s.text===notes)?'':notes),files})
+  emit('daily',{scene:index,notes:slash(notes)?.notes ?? (suggestions.some(s=>s.text===notes)?'':notes),files,clip})
 }
 function dropped(e:DragEvent | ClipboardEvent){
   if(props.busy || working.value || active.value) return
-  const files=Array.from(('clipboardData' in e?e.clipboardData:e.dataTransfer)?.files??[])
-  if(!files.length) return
+  const target=e.target
+  if (target instanceof HTMLElement && target!==field.value &&
+      target.closest('textarea,input,[contenteditable],.personal-answer')) return
+  const paste='clipboardData' in e
+  const result=transferInput(paste?e.clipboardData:e.dataTransfer,
+    paste && target===field.value?captureRoom(field.value):undefined)
+  if(!result) return
   e.preventDefault()
   const current=suggestions.findIndex(s=>s.text===goal.value)
-  quick(slash(goal.value)?.scene ?? (current===0?0:current===2?1:classify(files.map(f=>f.name))),files)
+  const scene=current===0?0:current===2?1:classify(result.files?.map(f=>f.name)??[])
+  quick(slash(goal.value)?.scene ?? scene,result.files,result.clip)
 }
 function prepare() {
   if (working.value) return
@@ -140,7 +147,7 @@ function choose(text: string) {
       </button>
       <button v-for="item in scenes.slice(2)" :key="item.code" type="button" :disabled="busy || working" @click="quick(scenes.indexOf(item))">{{item.title}}</button>
     </div>
-    <p v-if="!hasDraft && !active" class="ux-caption">拖入文档、截图、表格或录音即可整理。也可以用 /周报、/会议 等指令。</p>
+    <p v-if="!hasDraft && !active" class="ux-caption">拖入文档、截图、表格或录音，或点「整理资料」逐条收集消息。也可以用 /周报、/会议。</p>
     <div class="actions">
       <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
         @click="prepare">

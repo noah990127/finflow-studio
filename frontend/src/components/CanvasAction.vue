@@ -94,9 +94,9 @@ function close(){
 
 <template>
   <button v-if="pending" class="open-canvas" type="button" :disabled="busy" @click="open(true)"
-          title="打开上次未保存的私人副本，与最新周报分开">继续上次草稿</button>
+          title="打开上次未保存的私人副本，与最新统计分开">继续上次草稿</button>
   <button type="button" :title="copy?'在个人工作台保存可编辑副本，不发给团队':'在当前个人项目创建或打开可编辑的成果副本'" class="open-canvas"
-          :disabled="busy || (!copy && !sessionId)" @click="open()"><PanelsTopLeft :size="16" aria-hidden="true"/>{{ busy?'正在打开…':pending?'编辑最新周报':copy?'编辑副本':'在画布中编辑' }}</button>
+          :disabled="busy || (!copy && !sessionId)" @click="open()"><PanelsTopLeft :size="16" aria-hidden="true"/>{{ busy?'正在打开…':pending?(copy?.reportScope==='dependencies'?'编辑最新简报':'编辑最新周报'):copy?'编辑副本':'在画布中编辑' }}</button>
   <p v-if="issue" class="canvas-issue" role="alert">{{ issue }}</p>
   <Teleport to="body">
     <dialog ref="panel" class="canvas-dialog ux-surface" aria-label="成果画布" @keydown.esc.stop @cancel.prevent="close" @close="closed">

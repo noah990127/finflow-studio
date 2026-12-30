@@ -132,13 +132,16 @@ public class TeamCrewTasks {
         var task = current(target, true);
         String text = bindLinks.apply("任务名称　" + task.title + "\n说明　" + task.description) +
                 "\n截止时间　" + task.dueAt + "\n验收标准　" + task.criteria;
-        if ("RETURNED_FOR_REVISION".equals(task.status)) {
-            var feedback = db.queryForList("""
-                    select reason from team_activity where tenant_id=? and task_id=? and action='RETURN'
-                    order by version desc limit 1
-                    """, String.class, target.tenantId(), target.taskId());
-            if (!feedback.isEmpty()) text += "\n最近一次退回意见　" + feedback.getFirst();
-        }
+        // A resumed blocker, extension or handover may change status without
+        // resolving a review. Read only the outstanding review of this version.
+        var feedback = db.queryForList("""
+                select case when action='RETURN' then reason else '' end
+                from team_activity where tenant_id=? and task_id=? and version<=?
+                  and action in ('RETURN','SUBMIT','ACCEPT')
+                order by version desc limit 1
+                """, String.class, target.tenantId(), target.taskId(), task.version);
+        if (!feedback.isEmpty() && !feedback.getFirst().isBlank())
+            text += "\n最近一次退回意见　" + feedback.getFirst();
         return minimized(target.tenantId(),text);
     }
 

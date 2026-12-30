@@ -22,7 +22,11 @@ public class TeamToday {
     public record Decision(String id, String question, Instant dueAt, String status, String taskStatus, boolean needsHandover) {}
     public record Digest(Instant asOf, long revision, Instant lastReview, long since, Changes changes,
                          Queue queue, long decisionCount, List<Decision> decisions, TeamObjectives.Summary objectives,
-                         List<TeamFollowThrough.Signal> signals,int signalCount,boolean signalsTruncated) {}
+                         List<TeamFollowThrough.Signal> signals,int signalCount,boolean signalsTruncated,
+                         FollowUp<Blocker> blockers) {}
+    public record Blocker(String id, String title, String owner, String reviewer, String status, long version,
+                          Instant dueAt, boolean activeOwner, long waiting, String firstId, String firstTitle,
+                          Instant firstDue, String reason) {}
     public record Mark(long revision, String requestId,
                        @tools.jackson.databind.annotation.JsonDeserialize(using=TeamDecisions.Confirmation.class) boolean confirmed) {}
     public record FollowUp<T>(List<T> items, long total) {}
@@ -68,7 +72,8 @@ public class TeamToday {
                 d.status(),d.taskStatus(),d.needsHandover())).toList();
         var signals = tasks.signals(scope,now,1);
         return new Digest(now,current,point.marked,point.revision,updates,tasks.focus(scope,now,1),
-                pending.total(),actions,objectives.risks(tenant),signals.items(),Math.toIntExact(signals.total()),false);
+                pending.total(),actions,objectives.risks(tenant),signals.items(),Math.toIntExact(signals.total()),false,
+                tasks.blockers(scope,now,1));
     }
 
     // A fresh, authorized page. No client-supplied owner, project list or previous result IDs.
@@ -80,6 +85,7 @@ public class TeamToday {
         var now = Instant.now();
         return switch (kind) {
             case "SIGNALS" -> tasks.signals(scope, now, page);
+            case "BLOCKERS" -> tasks.blockers(scope, now, page);
             case "TASKS" -> {
                 var queue = tasks.focus(scope, now, page);
                 yield new FollowUp<>(queue.items(),queue.total());

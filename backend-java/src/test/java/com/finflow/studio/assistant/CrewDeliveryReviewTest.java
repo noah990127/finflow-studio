@@ -4,6 +4,26 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CrewDeliveryReviewTest {
+    @Test void dailyDraftRejectsEchoWithoutTreatingBusinessInstructionsAsPrompts() {
+        String task="写周报 · 仅起草，待本人核对\n提供事实\n附资料号\n表达偏好　\"先结论\"\n本周已交付两份报告。请精简至一百字。";
+        assertThat(DailyDraftReview.problem(task,"本周已交付两份报告。请精简至一百字。",1)).contains("复述");
+        assertThat(DailyDraftReview.problem(task,"**请精简至一百字** [资料 1]",1)).contains("复述");
+        assertThat(DailyDraftReview.problem(task,"业务已完成。",1)).contains("出处");
+        assertThat(DailyDraftReview.problem(task,"已验收 [资料 2]",1)).contains("不存在");
+        assertThat(DailyDraftReview.problem(task+"请于本周五提交。","请于本周五提交。[资料 1]",1)).isEmpty();
+        assertThat(DailyDraftReview.problem(task,"已完成两份报告。",0)).isEmpty();
+        var map=DailyDraftReview.original(java.util.Map.of("本次任务",task,
+                "授权资料","资料　随手记.txt　第 1 版\n以下为已解析的文本片段，相邻片段可能有重叠。\n\n模块 1。验收完成。",
+                "上游结果 1 生成初稿","不能照抄的内容","工具结果 1","10 元"));
+        assertThat(map).doesNotContainValue("不能照抄的内容").containsEntry("工具结果 1","10 元")
+                .containsEntry("资料 1","模块 1。验收完成。").containsEntry("用户补充","本周已交付两份报告。请精简至一百字。");
+        assertThat(map.get("工作要求")).contains("表达偏好");
+        assertThat(DailyDraftReview.citeVerbatim("已验收的模块一","已验收的模块二")).isEqualTo("已验收的模块二");
+        String cited=DailyDraftReview.citeVerbatim(map.get("资料 1"),"周报\n模块 1。验收完成。");
+        assertThat(cited).endsWith("[资料 1]");
+        assertThat(DailyDraftReview.problem(task,cited,1)).isEmpty();
+    }
+
     @Test void checkPrivateDraftEvidenceNumbersGapsAndUnknownReferences() {
         assertThat(CrewDeliveryReview.draft("","", "退款 21 元","退款 21 元[依据1]",1)).contains("仍需核对");
         assertThat(CrewDeliveryReview.draft("","", "退款 21 元","退款 22 元[依据2]",1))

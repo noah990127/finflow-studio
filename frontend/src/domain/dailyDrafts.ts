@@ -3,6 +3,7 @@ import type { WorkSource } from './agentCrewRun'
 
 export type PendingDaily = {project:string; session:string; body:string; requestId:string}
 type Draft = {
+  writing?: import('./dailyWork').DraftWriting
   formats?: import('./dailyWork').DraftFormat[]
   scene:number; notes:string; review:boolean; usePrefs:boolean
   files:File[]; selected:WorkSource[]; pending?:PendingDaily

@@ -207,10 +207,13 @@ class TaskQuery {
     // Before this release a RESUME without a note left the old BLOCK reason in last_note.
     // Project the repair for existing tasks too. A later reminder is not an execution update.
     private static final String CURRENT_NOTE = """
-            case when t.status='IN_PROGRESS' and t.last_note<>'' and t.last_note<>'%1$s' then
-              coalesce((select case when prev.action='RESUME' and prev.note='' and prev.reason='' then '%1$s' end
+            case when t.status in ('IN_PROGRESS','PENDING_CLAIM') and t.last_note<>'' then
+              coalesce((select case when prev.action='RESUME' and prev.note='' and prev.reason='' then '%1$s'
+                                    when prev.action='APPROVE_TRANSFER' then ''
+                                    when prev.action='ASSIGN' and prev.note='' and prev.reason='' then '' end
                         from team_activity prev where prev.tenant_id=t.tenant_id and prev.task_id=t.id
-                          and prev.version<=t.version and prev.action not in ('REMIND','GUIDANCE')
+                          and prev.version<=t.version and prev.action not in ('REMIND','GUIDANCE','CLAIM',
+                              'REQUEST_TRANSFER','WITHDRAW_TRANSFER','DENY_TRANSFER','DEPENDENCY_READY')
                         order by prev.version desc limit 1),t.last_note)
               else t.last_note end as current_note
             """.formatted(TaskRules.RESUMED);
@@ -658,6 +661,60 @@ class TaskQuery {
                 default -> "同日有 "+r.getLong("deliveries")+" 项交付，需核对资源";
             };
             return new TeamFollowThrough.Signal(r.getString("id"),r.getString("title"),r.getString("owner"),reason,priority);
+        });
+        return new TeamToday.FollowUp<>(rows,total[0]);
+    }
+
+    // Report a prerequisite only once, together with the earliest affected task.
+    // Apply permission checks on BOTH ends before counting. Otherwise the badge
+    // itself could reveal a hidden workstream. No private notes are read.
+    TeamToday.FollowUp<TeamToday.Blocker> blockers(TeamDirectory.Scope scope, Instant now, int page) {
+        if (!scope.leader() && scope.managedProjects().isEmpty() && scope.managedUnits().isEmpty())
+            return new TeamToday.FollowUp<>(List.of(),0);
+        var s=authorized(scope);
+        s.args.put("clock",Timestamp.from(now));
+        s.args.put("horizon",Timestamp.from(now.plus(java.time.Duration.ofDays(14))));
+        s.args.put("near",Timestamp.from(now.plus(java.time.Duration.ofDays(2))));
+        s.args.put("offset",(page-1L)*5);
+        String managed=" from team_task t"+s.where+" and ("+s.manage+")";
+        var total=new long[1];
+        var rows=db.query("""
+                select ranked.*,count(*) over() as groups_found from (
+                  select p.*,n.id as first_id,n.title as first_title,n.due_at as first_due,
+                    count(*) over(partition by p.id) as waiting,
+                    row_number() over(partition by p.id order by n.due_at,n.priority,n.id) as position_no
+                  from team_dependency edge
+                  join (select t.id,t.title,t.owner,t.reviewer,t.status,t.version,t.due_at,
+                          not (%s) as active_owner
+                        %s and t.status not in ('ACCEPTED','DRAFT','PENDING_CONFIRMATION')) p on p.id=edge.depends_on
+                  join (select t.id,t.title,t.due_at,t.priority
+                        %s and %s and t.status<>'SUBMITTED' and t.due_at<=:horizon) n on n.id=edge.task_id
+                  where edge.tenant_id=:tenant and
+                    (p.status in ('BLOCKED','CANCELLED','REJECTED_CLAIM') or not p.active_owner
+                     or p.due_at<:clock or p.due_at>=n.due_at or n.due_at<=:near)
+                ) ranked where position_no=1
+                order by case when first_due<=:near then 0 else 1 end,waiting desc,first_due,id
+                limit 5 offset :offset
+                """.formatted(INACTIVE.formatted("t.owner"),managed,managed,OPEN),s.args,(r,i)->{
+            total[0]=r.getLong("groups_found");
+            var due=instant(r,"due_at");
+            var first=instant(r,"first_due");
+            String status=r.getString("status");
+            boolean active=r.getBoolean("active_owner");
+            String reason=switch (status) {
+                case "CANCELLED" -> "前置任务已取消，需重新安排依赖";
+                case "SUBMITTED" -> "前置成果已提交，等验收";
+                case "REJECTED_CLAIM" -> "负责人已拒领，需重新分派";
+                default -> !active ? "负责人缺失或不可用，需重新分派" :
+                        status.equals("BLOCKED") ? "前置任务遇阻，需协调" :
+                        status.equals("EXTENSION_REQUESTED") ? "前置任务申请延期，需核对排期" :
+                        due!=null && due.isBefore(now) ? "前置任务已逾期" :
+                        due!=null && !due.isBefore(first) ? "前置截止不早于后续截止" :
+                        first.isBefore(now) ? "后续任务已逾期，前置仍未验收" : "后续任务两天内到期，前置仍未验收";
+            };
+            return new TeamToday.Blocker(r.getString("id"),r.getString("title"),r.getString("owner"),
+                    r.getString("reviewer"),status,r.getLong("version"),due,active,r.getLong("waiting"),
+                    r.getString("first_id"),r.getString("first_title"),first,reason);
         });
         return new TeamToday.FollowUp<>(rows,total[0]);
     }

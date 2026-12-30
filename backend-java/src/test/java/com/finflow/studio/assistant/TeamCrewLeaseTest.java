@@ -344,11 +344,16 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 var invalid=new Start(selected.subList(1,4),"坏顺序",key(),work);
                 assertThatThrownBy(()->runs.submit(session,invalid.requestId(),invalid,null))
                         .isInstanceOf(IllegalArgumentException.class);
-                var input=new Start(selected,"本周工作，独立核查后修订。",key(),work,List.of("docx"));
+                var input=new Start(selected,"本周工作，独立核查后修订。请精简至一百字。",key(),work,List.of("docx"));
                 AtomicInteger stages=new AtomicInteger();
                 AtomicBoolean truncated=new AtomicBoolean();
+                AtomicBoolean echoed=new AtomicBoolean();
                 doAnswer(i->{
+                    var prompt=i.getArgument(0,Map.class).get("prompt").toString();
+                    assertThat(prompt).doesNotContain("<tool>","sum 合计");
+                    if(stages.get()==0) assertThat(prompt).contains("保留出处");
                     if(stages.get()==1 && truncated.compareAndSet(false,true)) throw new WorkerClient.OutputLimit();
+                    if(stages.get()==3 && echoed.compareAndSet(false,true)) return Map.of("content","请精简至一百字。");
                     return Map.of("content","起草结果"+stages.incrementAndGet());
                 }).when(worker).fixedWorkModelStreaming(any(),any());
                 doReturn(new WorkerClient.DeliverableArtifact(bytes.toByteArray(),Map.of())).when(worker)
@@ -360,6 +365,8 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 assertThat(done.dailyFormats()).containsExactly("docx");
                 assertThat(done.outputs()).containsExactly("起草结果1","起草结果2","起草结果3","起草结果4");
                 assertThat(truncated).isTrue();
+                assertThat(echoed).isTrue();
+                assertThat(done.work().log()).anyMatch(entry->entry.contains("丢弃本次终稿"));
                 assertThat(done.work().log()).anyMatch(entry->entry.contains("丢弃残稿"));
                 assertThat(done.work().submitted()).isFalse();
                 assertThat(done.work().artifacts()).hasSize(1);

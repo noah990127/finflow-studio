@@ -298,12 +298,44 @@ public class CrewWorkExecutor {
             return CrewOutputBrief.exactSum(work.context()+"\n"+run.input());
         }
 
+        private String reviewDraft(String body,String format,Map<String,String> fields,boolean canRewrite) {
+            int count=work.batch()!=null ? work.batch().sources().size() : work.source()!=null ? 1 : 0;
+            String issue=DailyDraftReview.problem(run.input(),body,count);
+            if (issue.isEmpty()) return body;
+            if (canRewrite) {
+                // No previous model messages, additional sources, tool loop or external actions.
+                String reason=issue+"，已丢弃本次终稿。";
+                checkpoint(w->w.step("正在根据原始资料重写",reason));
+                check();
+                leases.admit(run.id(),ActorContext.current());
+                var original=DailyDraftReview.original(fields);
+                var retry=worker.fixedWorkModelStreaming(Map.of("snapshot",snapshot,
+                        "prompt",DailyDraftReview.prompt(run.input(),format),
+                        "inputs",original,"jsonOutput",false,"includeUsage",true),ignored->{});
+                check();
+                if (retry.get("content") instanceof String text && !text.isBlank()
+                        && text.length()<=16000 && text.indexOf(0)<0) {
+                    try {
+                        if (tools.parse(text).isPresent()) throw new InvalidToolRequest();
+                    } catch (IllegalArgumentException malformed) { throw new InvalidToolRequest(); }
+                    body=text.strip();
+                    if (count==1 && original.containsKey("资料 1") && !"xlsx".equals(format))
+                        body=DailyDraftReview.citeVerbatim(original.get("资料 1"),body);
+                    issue=DailyDraftReview.problem(run.input(),body,count);
+                    if (issue.isEmpty()) return body;
+                }
+            }
+            throw new DailyEvidence.Invalid("草稿检查未通过，"+issue+"。未生成文件，请核对原始资料和要求后重试。");
+        }
+
         private String answer(int index,String extraFormat,boolean repair) {
             var role=run.crew().roles().get(index);
             var fields=new LinkedHashMap<String,String>();
             fields.put("本次任务",CrewPlan.withoutLinks(run.input()));
             String phase="正在执行 · " + role.name();
             String calculation = null;
+            boolean dailyDraft=daily();
+            boolean preferProse=dailyDraft && CrewToolbox.preferProse(index,run.input());
             for (int round=0;round<=1;round++) {
                 check();
                 leases.admit(run.id(),ActorContext.current());
@@ -376,6 +408,7 @@ public class CrewWorkExecutor {
                             + "区分一致、差异和证据不足。按任务目标综合交付。不要把同名列当成相同口径，不能推断未提供的明细。")
                             + "不要虚构日期、编号、人员、签名或执行记录。未收到真实浏览器结果不得声称已打开、下载、填写或提交。只输出" + (index+1==run.total()?"可直接交付的正文":"本步结果")
                             + "。\n" + (known.isPresent() ? known.get().receipt()
+                            : round==0 && preferProse ? CrewToolbox.proseHint(index)
                             : round==0 ? tools.instructions() : "已有计算结果。根据工具结果作答，不要再调用工具。")
                             + "\n你的职责是：" + role.brief()
                             + (role.deliverable()==null?"":"\n成员的预期交付只作默认要求。具体格式和数量以本轮任务及交付要求为准。")
@@ -394,14 +427,14 @@ public class CrewWorkExecutor {
                     boolean large=work.batch()!=null && work.batch().sources().size()>4;
                     if (large) prompt+="\n优先回应本次任务的具体筛选要求，不满足条件的记录不要展开。多份资料须先归类去重，按主题合并引用。不得按文件逐篇重复。除任务明确要求明细外，优先用不超过 500 字概括最重要的结果、差异和未核实项。";
                     boolean personal=work.automationId()==null && work.browser()==null && work.connections()==null
-                            && work.report()==null && work.target()==null && work.wetaskVersion()==null && !daily();
+                            && work.report()==null && work.target()==null && work.wetaskVersion()==null && !dailyDraft;
                     Map<String,Object> reply;
                     try {
                         reply=worker.fixedWorkModelStreaming(Map.of("snapshot",snapshot,"prompt",prompt,
                                 "inputs",personal ? writing.crew(session,fields) : fields,"jsonOutput",false,"includeUsage",true),ignored -> {});
                     } catch (WorkerClient.OutputLimit limit) {
                         // A second text-only attempt never repeats a tool or submits a partial output.
-                        if (permit!=null || !daily() || repair || round>0) throw limit;
+                        if (permit!=null || !dailyDraft || repair || round>0) throw limit;
                         checkpoint(w->w.step("正在精简本步结果","本步输出超过限额，已丢弃残稿。只重试当前文字步骤。"));
                         check();
                         leases.admit(run.id(),ActorContext.current());
@@ -416,10 +449,13 @@ public class CrewWorkExecutor {
                     Optional<CrewToolbox.Call> call;
                     try {
                         call = tools.parse(text);
+                        if (dailyDraft && index==0 && call.isPresent()) throw new InvalidToolRequest();
                     } catch (IllegalArgumentException malformed) {
                         throw new InvalidToolRequest();
                     }
                     if (call.isEmpty()) {
+                        if (dailyDraft && index+1==run.total())
+                            text=reviewDraft(text,output,fields,!repair && permit==null);
                         if (calculation!=null && !CrewDeliveryReview.reportsToolResult(calculation,text))
                             throw new MissingToolResult();
                         if (permit!=null) permit.success();

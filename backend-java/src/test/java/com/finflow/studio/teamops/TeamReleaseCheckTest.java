@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.*;
 })
 class TeamReleaseCheckTest extends TeamDatabaseTest {
     @Autowired TaskService tasks;
+    @Autowired TeamToday today;
     @Autowired TeamOrgService org;
     @Autowired JdbcTemplate db;
     @Autowired ObjectMapper json;
@@ -76,6 +77,91 @@ class TeamReleaseCheckTest extends TeamDatabaseTest {
 
     private Task update(String actor,Task t,int value,String note,String reason) {
         return act(actor,t,command(t,"PROGRESS",Map.of("progress",value,"note",note,"reason",reason)));
+    }
+
+    private Task waiting(Task prior, String title, int days) {
+        return tasks.create(tenant,new Input(title,"与确认后的差异表对账",unit,"",null,List.of(prior.id),peer,
+                "default",List.of(),"P1",Instant.now().plus(days,ChronoUnit.DAYS),"核对完成",null,null,id(),true)).task();
+    }
+
+    @Test void blockerBriefFollowsReviewNotSelfReportedProgressAndDoesNotLeakPrivateDependencies() {
+        // Outside the two-day window and in the correct order, a mere dependency isn't a warning.
+        waiting(original,"下周培训",7);
+        assertThat(today.today(tenant).blockers().total()).isZero();
+        waiting(original,"后天汇报",2);
+        var first=waiting(original,"明天对账",1);
+        waiting(original,"下月交付",30);
+        try (var ignored=ActorContext.bind(lead)) {
+            var data=today.today(tenant).blockers();
+            assertThat(data.total()).isOne();
+            assertThat(data.items()).singleElement().satisfies(row->{
+                assertThat(row.id()).isEqualTo(original.id);
+                assertThat(row.waiting()).isEqualTo(2);
+                assertThat(row.firstId()).isEqualTo(first.id);
+                assertThat(row.firstTitle()).isEqualTo("明天对账");
+                assertThat(row.reason()).contains("截止");
+                assertThat(row.version()).isEqualTo(original.version);
+                assertThat(row.activeOwner()).isTrue();
+            });
+        }
+        for (String actor:List.of(outsider,peer,owner)) {
+            try (var ignored=ActorContext.bind(actor)) {
+                assertThat(today.today(tenant).blockers().total()).isZero();
+                assertThat(today.followUp(tenant,"BLOCKERS",1).items()).isEmpty();
+            }
+        }
+        var done=update(owner,original,100,"已完成核对","");
+        assertThat(today.today(tenant).blockers().total()).isOne();
+        var submitted=act(owner,done,command(done,"SUBMIT",Map.of("note","请复核","noEvidenceReason","原件由验收人保管")));
+        assertThat(today.today(tenant).blockers().items().getFirst().reason()).contains("等验收");
+        act("default",submitted,command(submitted,"ACCEPT",Map.of()));
+        assertThat(today.today(tenant).blockers().items()).isEmpty();
+    }
+
+    @Test void agentGroundsCoordinationInBothTasksWithoutExpandingPersonalOrFilteredScope(@Autowired TeamAgent agent) {
+        var linked=waiting(original,"区域月结核对",1);
+        var read=new TeamAgent.Step(TeamAgent.Action.TODAY,"");
+        var ask=new TeamAgent.Request("哪些前置任务影响后续交付",List.of(),"","","",false,true);
+        try (var ignored=ActorContext.bind(lead)) {
+            var turn=agent.new Turn(tenant,ask);
+            turn.read(read);
+            var result=turn.evidence().getFirst();
+            assertThat(result.sources()).extracting(TeamAgent.Source::id).contains(original.id,linked.id);
+            assertThat(result.summary()).contains("影响 1 项",linked.title).doesNotContain(owner,peer,linked.id,original.id);
+
+            var personal=agent.new Turn(tenant,new TeamAgent.Request("谁在等谁",List.of(),"","","",true,true));
+            personal.read(read);
+            assertThat(personal.evidence().getFirst().summary()).doesNotContain("影响 1 项");
+            var limited=agent.new Turn(tenant,new TeamAgent.Request("谁在等谁",List.of(),"",unit,"",false,true));
+            assertThatThrownBy(()->limited.read(read)).isInstanceOf(AccessDeniedException.class);
+        }
+        try (var ignored=ActorContext.bind(outsider)) {
+            var unrelated=agent.new Turn(tenant,ask);
+            unrelated.read(read);
+            assertThat(unrelated.evidence().getFirst().sources()).extracting(TeamAgent.Source::id)
+                    .doesNotContain(original.id,linked.id);
+            assertThat(unrelated.evidence().getFirst().summary()).doesNotContain(linked.title,"影响 1 项");
+        }
+    }
+
+    @Test void blockerRankingCountsVisibleDependentsOnceAndPagesAcrossAllManagedWork() {
+        for (int i=0;i<5;i++) waiting(assign(owner),"单独等待"+i,1);
+        waiting(original,"对账",1);
+        waiting(original,"汇报",1);
+        var first=today.today(tenant).blockers();
+        assertThat(first.total()).isEqualTo(6);
+        assertThat(first.items()).hasSize(5);
+        assertThat(first.items().getFirst().id()).isEqualTo(original.id);
+        var second=today.followUp(tenant,"BLOCKERS",2);
+        assertThat(second.items()).hasSize(1);
+        assertThat(first.items()).doesNotContain((TeamToday.Blocker)second.items().getFirst());
+        assertThatThrownBy(()->today.followUp(tenant,"BLOCKERS",0)).isInstanceOf(IllegalArgumentException.class);
+        var outside=org.unit(tenant,new EditUnit(null,"外部部门","","DEPARTMENT",0,id(),true)).id();
+        String otherManager=add("外部门主管",outside,"MANAGER");
+        try (var ignored=ActorContext.bind(otherManager)) {
+            assertThat(today.today(tenant).blockers().items()).isEmpty();
+            assertThat(today.followUp(tenant,"BLOCKERS",1).total()).isZero();
+        }
     }
 
     @Test void oneConcurrentWinnerAndNoSilentOverwriteAfterRefresh() throws Exception {

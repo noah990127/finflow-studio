@@ -156,6 +156,8 @@ final class TaskRules {
                 if (person.equals(task.owner) && !task.status.equals("REJECTED_CLAIM"))
                     throw new IllegalArgumentException("请更换负责人");
                 task.owner = person;
+                // Preserve the former owner's note only on its original activity.
+                task.lastNote = "";
                 task.status = "PENDING_CLAIM";
             }
             case "CLAIM", "RESUME" -> task.status = "IN_PROGRESS";

@@ -414,9 +414,9 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
       <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
-        <template #today="{ counts, openQueue }">
+        <template #today="{ counts, openQueue, analyze }">
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
-            :revision="snapshot" :counts="counts" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
+            :revision="snapshot" :counts="counts" :analyze="analyze" @act="prepareAction" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
             @drill="tab === 'overview' ? openQueue($event) : navigate('tasks', {}, $event)"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
           <TeamWorkload v-if="tab === 'overview' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"

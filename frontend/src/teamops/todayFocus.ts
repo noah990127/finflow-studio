@@ -7,6 +7,7 @@ import type { Task } from './types'
 type Focus = Pick<Task, 'id' | 'title' | 'priority' | 'owner' | 'status' | 'dueAt'> & { reason: string }
 export type Changes = { items: { id: string; title: string; action: string; actor: string; at: string }[]; total: number }
 export type Digest = {
+  blockers?: import('./deliveryRisks').Blockers
   signals?: {id: string; title: string; owner: string; reason: string}[]; signalCount?: number; signalsTruncated?: boolean
   revision: number; lastReview?: string; since: number; changes: Changes; asOf: string
   queue: { total: number; assigned: number; risks: number; items: Focus[] }

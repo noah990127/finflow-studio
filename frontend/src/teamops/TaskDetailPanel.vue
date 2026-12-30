@@ -21,11 +21,13 @@ import WeTaskFilesConsent from './WeTaskFilesConsent.vue'
 const fileGrant = ref<InstanceType<typeof WeTaskFilesConsent>>()
 import ConnectorAction from './ConnectorAction.vue'
 import ExecutionAid from './ExecutionAid.vue'
+import TaskGuide from './TaskGuide.vue'
 import StagePanel from './StagePanel.vue'
 import PrivateSnippet from './PrivateSnippet.vue'
 import { useConnectors } from './useConnectors'
 import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import { actionCue, colleagueAction, deliveryBlock, handoffAction, handoffDraft, handoffRefs, memberActions, openDraft, progressLine, reviewedText, saveDraft, taskActions, type ActionDraft } from './taskActionDraft'
+import { currentNote, reception } from './taskReception'
 import './forms.css'
 
 const props = defineProps<{
@@ -63,15 +65,12 @@ const intentNotice = ref('')
 let prepared = false
 const transfer = computed(() => task.value?.transferPending && history.value.find(h => h.action === 'REQUEST_TRANSFER'))
 const pending = computed(() => task.value?.status === 'SUBMITTED' && history.value.find(h => h.action === 'SUBMIT'))
-const returned = computed(() => task.value?.status === 'RETURNED_FOR_REVISION' && history.value.find(h => h.action === 'RETURN'))
 const progress = computed(() => {
   if (!['IN_PROGRESS', 'RETURNED_FOR_REVISION'].includes(task.value?.status ?? '')) return
   const item = history.value.find(h => ['PROGRESS', 'SUBMIT', 'RETURN', 'ASSIGN', 'APPROVE_TRANSFER', 'BLOCK', 'EXTEND'].includes(h.action))
   return item?.action === 'PROGRESS' ? item : undefined
 })
 const readiness = computed(() => actions.value.some(id => id === 'ACCEPT' || id === 'SUBMIT') ? block.value : '')
-const cue = computed(() => task.value && !guidance.value && !readiness.value
-  ? actionCue(task.value, props.actor, actions.value[0]) : '')
 const maySplit = computed(() => task.value?.actions.includes('CANCEL')
   && !['DRAFT', 'PENDING_CONFIRMATION', 'SUBMITTED'].includes(task.value.status))
 const actorName = (id: string) => props.actor === id ? '我' : names.value.person(id)
@@ -82,6 +81,11 @@ const aiRunning = ref(false)
 const failure = ref('')
 const receipt = ref<{ version: number; message: string }>()
 const latest = ref<TaskDetail>()
+const receiptSummary = computed(() => task.value && !latest.value && !failure.value
+  ? reception(task.value, history.value, props.actor) : undefined)
+const visibleNote = computed(() => task.value && currentNote(task.value, history.value, receiptSummary.value))
+const cue = computed(() => task.value && !receiptSummary.value && !guidance.value && !readiness.value
+  ? actionCue(task.value, props.actor, actions.value[0]) : '')
 const action = ref('')
 const form = ref(newAction(0))
 const colleague = computed(() => colleagueAction(actions.value))
@@ -108,15 +112,21 @@ function suggestPerson() {
   comment.value = ''
 }
 const inspecting = ref<number>()
+const fromReception = ref(false)
 function backToSummary() {
-  const target = content.value?.querySelector<HTMLElement>('textarea[aria-label="交接摘要"],.confirmed-handoff summary')
+  const selector = fromReception.value
+    ? '[data-reception-version="' + inspecting.value + '"]'
+    : 'textarea[aria-label="交接摘要"],.confirmed-handoff summary'
+  const target = content.value?.querySelector<HTMLElement>(selector)
+    ?? content.value?.querySelector<HTMLElement>('.task-title')
   target?.focus({preventScroll:true})
   target?.scrollIntoView({block:'center'})
   inspecting.value = undefined
 }
-async function inspect(version:number) {
+async function inspect(version:number,fromBrief=false) {
   const idx = history.value.findIndex(h => h.version === version)
   if (idx < 0) return
+  fromReception.value = fromBrief
   inspecting.value = version
   activityLimit.value = Math.max(activityLimit.value,idx + 1)
   await nextTick()
@@ -231,7 +241,7 @@ async function load() {
         if (intent.version !== result.task.version || !actions.value.includes(intent.action)) {
           intentNotice.value = '任务或权限刚刚变化，请核对最新进展后选择操作。'
         } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE','PROGRESS'].includes(intent.action)) {
-          begin(intent.action)
+          begin(intent.action, 'dependency' in intent && !!intent.dependency)
         }
       }
     }
@@ -306,7 +316,7 @@ function reviewWithText() {
   content.value?.scrollIntoView({ block: 'start' })
 }
 
-function begin(id: string) {
+function begin(id: string, dependency=false) {
   if (!task.value || busy.value || latest.value || !actions.value.includes(id) || action.value === id) return
   if (action.value) {
     if (![action.value, id].every(name => editorActions.value.includes(name))) return
@@ -326,7 +336,9 @@ function begin(id: string) {
     form.value.reviewer = reviewers.value.some(m => m.value === task.value?.reviewer) ? task.value.reviewer : ''
     form.value.collaborators = task.value.collaborators.filter(id => collaborators.value.some(m => m.value === id))
   }
-  if (id === 'REMIND') form.value.note = reminderText(task.value)
+  if (id === 'REMIND') form.value.note = dependency
+    ? '请核对本项交付时间能否满足后续安排，反馈预计可验收时间、当前卡点和需要协调的资源。'
+    : reminderText(task.value)
   if (!originals.has(id)) originals.set(id, JSON.stringify(form.value))
   intentNotice.value = ''
   if (['CLAIM', 'RESUME'].includes(id)) void execute()
@@ -420,7 +432,7 @@ function historyLabel(entry: Activity) {
           <button v-if="maySplit && !action" class="tf-link" @click="emit('create', task)"><GitBranch :size="15" />拆分子任务</button>
           <slot v-if="!action && !busy && !loading && !failure && !latest && !comment" name="next-item" />
         </div>
-        <h2>{{ task.title }}</h2>
+        <h2 class="task-title" tabindex="-1">{{ task.title }}</h2>
         <div class="tf-row">
           <span class="tf-chip" :class="{done: task.status === 'ACCEPTED'}">{{ statusLabels[task.status] || task.status }}</span>
           <span class="tf-chip">{{ task.priority }}</span>
@@ -440,9 +452,21 @@ function historyLabel(entry: Activity) {
           <div><dt>验收人</dt><dd>{{ actorName(task.reviewer) }}<span v-if="task.reviewer && task.reviewer !== actor && actorName(task.reviewer) !== task.reviewer" class="tf-meta"> · {{ task.reviewer }}</span></dd></div>
           <div v-if="task.collaborators.length" class="wide"><dt>协作人</dt><dd>{{ task.collaborators.map(accountLabel).join('、') }}</dd></div>
         </dl>
+        <section v-if="receiptSummary" class="tf-card reception" :aria-label="receiptSummary.title">
+          <h3 class="ux-section-title">{{ receiptSummary.title }}</h3>
+          <p>{{ receiptSummary.next }}</p>
+          <div v-for="fact in receiptSummary.facts" :key="fact.version">
+            <button class="tf-link" type="button" :data-reception-version="fact.version"
+              @click="inspect(fact.version,true)">{{ fact.label }} · {{ actorName(fact.actor) }} · v{{ fact.version }}</button>
+            <p v-if="fact.reason" class="tf-pre">{{ fact.reason }}</p>
+          </div>
+          <div v-if="receiptSummary.sources.length" class="tf-row">
+            <button v-for="item in receiptSummary.sources" :key="item.version" class="tf-link" type="button"
+              :data-reception-version="item.version" @click="inspect(item.version,true)">{{ item.label }} · v{{ item.version }}</button>
+          </div>
+        </section>
         <p v-if="task.description && task.description !== task.title && task.description !== source?.text" class="tf-pre">{{ task.description }}</p>
         <p v-if="task.criteria && !pending" class="tf-hint tf-pre"><strong>验收标准</strong>　{{ task.criteria }}</p>
-        <p v-if="returned && returned.reason" class="tf-alert tf-pre"><strong>退回意见</strong>　{{ returned.reason }}</p>
         <details v-if="sharedHandoff && !action" :key="sharedHandoff.version" :open="task.status === 'PENDING_CLAIM'"
           class="tf-card handoff confirmed-handoff" aria-label="最近交接摘要">
           <summary>交接摘要 · {{ actorName(sharedHandoff.actor) }} · v{{ sharedHandoff.version }}</summary>
@@ -515,7 +539,7 @@ function historyLabel(entry: Activity) {
               :href="evidenceLink(pending.evidenceUrl)">查看本次交付物<ArrowUpRight :size="14" /></a>
             <p v-else-if="pending.noEvidenceReason" class="tf-meta">无需交付物 · {{ pending.noEvidenceReason }}</p>
           </section>
-          <p v-else-if="task.lastNote && task.lastNote !== sharedHandoff?.note && (!returned || returned.reason !== task.lastNote)" class="tf-pre">{{ task.lastNote }}</p>
+          <p v-else-if="visibleNote && visibleNote !== sharedHandoff?.note" class="tf-pre">{{ visibleNote }}</p>
           <p v-if="progress?.nextStep" class="tf-meta tf-pre"><strong>下一步</strong>　{{ progress.nextStep }}</p>
           <p v-if="progress?.eta" class="tf-meta">预计完成 · {{ dateTime(progress.eta) }}</p>
           <div v-if="guidance" class="tf-hint">
@@ -559,6 +583,9 @@ function historyLabel(entry: Activity) {
         </template>
         <template v-if="!action && !['DRAFT','PENDING_CONFIRMATION','CANCELLED'].includes(task.status)">
           <ImpactSample v-if="task.status === 'ACCEPTED' && task.owner === actor" :key="tenant + '/' + task.id" :tenant="tenant" :task-id="task.id"/>
+          <TaskGuide v-if="!failure && task.status !== 'ACCEPTED' && task.projectId &&
+            directory.projects.some(p=>p.id===task?.projectId && p.status==='ACTIVE')" :actor="actor"
+            :tenant="tenant" :task="task" :revision="revision"/>
           <ExecutionAid v-if="task.owner === actor || task.reviewer === actor" :tenant="tenant" :task="task" :revision="revision"/>
           <StagePanel :task="task" :directory="directory" :actor="actor" :revision="revision" @changed="emit('saved', task.id)"/>
         </template>
@@ -730,7 +757,7 @@ function historyLabel(entry: Activity) {
                   <p class="tf-pre">验收标准 · {{ h.criteria || '待补充' }}</p>
                 </details>
                 <p v-if="h.action === 'CONFIRM' && h.criteria" class="tf-pre">验收标准 · {{ h.criteria }}</p>
-                <button v-if="inspecting === h.version" type="button" class="tf-link" @click="backToSummary">返回交接摘要</button>
+                <button v-if="inspecting === h.version" type="button" class="tf-link" @click="backToSummary">{{ fromReception ? '返回任务要点' : '返回交接摘要' }}</button>
                 <p v-if="h.reason" class="tf-pre"><strong v-if="h.action === 'PROGRESS'">调整原因　</strong>{{ h.reason }}</p>
                 <p v-if="h.note && h.note !== h.reason" class="tf-pre">{{ h.note }}</p>
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
@@ -756,6 +783,9 @@ function historyLabel(entry: Activity) {
 <style scoped>
 .task-log li:focus { outline: 2px solid #215fc8; outline-offset: 2px; }
 .handoff .tf-pre { margin:8px 0; }
+.tf-form .reception { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); background: var(--surface-hover); }
+.tf-form .reception .tf-link { max-width: 100%; justify-content: flex-start; text-align: left; }
+.tf-form .reception .tf-link:focus-visible, .task-title:focus { outline: 2px solid #215fc8; outline-offset: 2px; }
 .tf-form .task-actions .tf-btn { padding-inline: 10px; }
 .tf-form :is(.quick-progress, .task-actions) .tf-btn[aria-pressed="true"] { color: var(--el-color-primary); border-color: currentColor; background: var(--surface-hover); }
 .tf-form .quick-progress .tf-btn { padding-inline: 10px; }

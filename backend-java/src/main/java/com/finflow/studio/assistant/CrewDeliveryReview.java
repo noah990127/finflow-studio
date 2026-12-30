@@ -90,7 +90,7 @@ final class CrewDeliveryReview {
             "将生成PDF使用清晰的短标题和正文", "将生成可编辑的PowerPoint按内容分成多页",
             "将生成Excel工作簿每个工作表用一行短标题");
     private static final Pattern FORMATTING=Pattern.compile("(?U)[\\s\\p{P}\\p{Cf}]++");
-    private static boolean echoed(String text,String input) {
+    static boolean echoed(String text,String input) {
         var body=FORMATTING.matcher(text).replaceAll("");
         if (DIRECTIONS.stream().anyMatch(body::contains)) return true;
         if (input==null || body.length()<12) return false;

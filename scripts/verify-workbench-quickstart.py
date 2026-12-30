@@ -47,21 +47,7 @@ def unsent(page, project_id):
     return session
 
 
-def first_personal(page, password, shots):
-    # The shared loader normally authenticates through the API. Cover the real login screen too.
-    page.context.clear_cookies()
-    page.goto("/#/")
-    page.get_by_placeholder("请输入账号").fill("organizer")
-    page.get_by_placeholder("请输入密码").fill(password)
-    button(page, "登录").click()
-    start = page.locator(".project-manager-panel")
-    goal = start.get_by_label("个人工作目标", exact=True)
-    prepare = button(start, "准备草稿")
-    expect(goal).to_be_visible(timeout=15000)
-    expect(prepare).to_be_disabled()
-    expect(button(start, "团队待办")).not_to_be_visible()
-    assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
-    layout(page, "personal-first", shots)
+def capture_inputs(page, goal, shots):
     # Exercise actual browser attachment handling without touching the operator's clipboard.
     paste_image = """async (target, name) => {
         const canvas = document.createElement('canvas')
@@ -82,6 +68,89 @@ def first_personal(page, password, shots):
     expect(pasted).not_to_be_visible()
     assert not get(page, "projects")
     print("PASS pasted screenshots from both entry points stay local and removable before submit", flush=True)
+    page.set_viewport_size({"width":360,"height":840})
+    goal.evaluate(paste_image,"复核截图.png")
+    box = pasted.get_by_label("本次工作内容", exact=True)
+    first = "采购今天已确认样件，原付款时间待核实。" + MARKER
+    box.fill(first)
+    box.press("Control+Enter")
+    expect(box).to_have_value("")
+    expect(box).to_be_focused()
+    entries = pasted.locator(".capture")
+    expect(entries).to_have_count(1)
+    expect(entries.first).to_contain_text("资料 2")
+    entries.first.locator("summary").click()
+    expect(entries.first.locator("pre")).to_have_text(first)
+    button(entries.first,"取回编辑").click()
+    expect(box).to_have_value(first)
+    button(pasted,"收为资料").click()
+    expect(box).to_have_value("")
+    box.fill(first)
+    button(pasted,"收为资料").click()
+    expect(pasted).to_contain_text("未重复加入")
+    expect(button(pasted,"开始起草")).to_be_disabled()
+    expect(box).to_have_value(first)
+    expect(entries).to_have_count(1)
+    button(pasted,"只保留资料").click()
+    expect(box).to_have_value("")
+    box.fill("只按原始材料整理风险")
+    pasted.locator("summary").filter(has_text="个人写作偏好").click()
+    style = pasted.get_by_label("表达与格式")
+    style.fill("只对本稿有效 " + MARKER)
+    # A native paste over maxlength must not silently lose the end of a transcript.
+    long_text = "长消息" * 4000 + MARKER
+    box.evaluate("""(target, text)=>{
+        const transfer = new DataTransfer()
+        transfer.setData("text/plain",text)
+        target.dispatchEvent(new ClipboardEvent("paste",{clipboardData:transfer,bubbles:true,cancelable:true}))
+    }""",long_text)
+    expect(entries).to_have_count(2)
+    expect(entries.last.locator("pre")).to_have_text(long_text)
+    expect(box).to_have_value("只按原始材料整理风险")
+    page.keyboard.press("Escape")
+    expect(pasted).not_to_be_visible()
+    goal.evaluate(paste_image,"再次追加.png")
+    expect(entries).to_have_count(2)
+    expect(box).to_have_value("只按原始材料整理风险")
+    expect(button(pasted,"再次追加.png · 移除")).to_be_visible()
+    expect(pasted).to_contain_text("未记住更改")
+    expect(style).to_have_value("只对本稿有效 " + MARKER)
+    assert not get(page, "assistant/memory")
+    expect(pasted).to_contain_text("已选 4 / 50")
+    expect(button(pasted,"开始起草")).to_be_enabled()
+    assert pasted.evaluate("""e=>[e,...e.querySelectorAll(".capture,fieldset")]
+        .every(el=>el.clientWidth+1>=el.scrollWidth)""")
+    assert not page.evaluate("""marker=>[localStorage,sessionStorage].some(s=>
+        Object.keys(s).some(k=>k.includes(marker)||s.getItem(k)?.includes(marker)))""",MARKER)
+    assert not get(page, "projects")
+    layout(page, "personal-captures", shots)
+    for title in ("移除资料 3", "移除资料 2", "复核截图.png · 移除", "再次追加.png · 移除"):
+        button(pasted,title).click()
+    box.fill("")
+    expect(button(pasted,"开始起草")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(pasted).not_to_be_visible()
+    assert not get(page, "projects")
+    print("PASS mobile private clips, editable sources, duplicate warning, long paste and incremental capture without upload", flush=True)
+    page.set_viewport_size({"width":1360,"height":920})
+
+
+def first_personal(page, password, shots):
+    # The shared loader normally authenticates through the API. Cover the real login screen too.
+    page.context.clear_cookies()
+    page.goto("/#/")
+    page.get_by_placeholder("请输入账号").fill("organizer")
+    page.get_by_placeholder("请输入密码").fill(password)
+    button(page, "登录").click()
+    start = page.locator(".project-manager-panel")
+    goal = start.get_by_label("个人工作目标", exact=True)
+    prepare = button(start, "准备草稿")
+    expect(goal).to_be_visible(timeout=15000)
+    expect(prepare).to_be_disabled()
+    expect(button(start, "团队待办")).not_to_be_visible()
+    assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
+    layout(page, "personal-first", shots)
+    capture_inputs(page, goal, shots)
     goal.fill("我有哪些 WeTask 项目")
     button(start, "直接查询").click()
     expect(start.locator(".personal-answer")).to_contain_text("还没有可用的团队数据")
@@ -305,6 +374,14 @@ def verify(browser, args, port, passwords):
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     organizer = open_page("organizer", passwords[0], 1360)
+    if args.capture_only:
+        organizer.goto("/#/")
+        goal = organizer.get_by_label("个人工作目标", exact=True)
+        expect(goal).to_be_visible()
+        capture_inputs(organizer,goal,args.screenshots)
+        organizer.context.close()
+        assert not errors, errors
+        return
     first_personal(organizer, passwords[0], args.screenshots)
     organizer.context.close()
     tenant, project = helper["bootstrap"](port, *passwords)
@@ -342,11 +419,12 @@ def main():
     parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
     parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
     parser.add_argument("--chromium")
+    parser.add_argument("--capture-only", action="store_true", help="Verify local personal capture without scheduling inference")
     parser.add_argument("--screenshots", type=Path, help="Optional directory for screenshots of the disposable accounts")
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
         parser.error("Build the backend and frontend first and run without -O")
-    expect.set_options(timeout=12000)
+    expect.set_options(timeout=45000 if args.capture_only else 12000)
     passwords = [secrets.token_urlsafe(32) for _ in range(2)]
     with tempfile.TemporaryDirectory(prefix="workbench-quickstart-") as tmp:
         with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0]) as port, sync_playwright() as pw:

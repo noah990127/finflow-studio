@@ -7,8 +7,9 @@ import { useDailyResults, type DraftResult } from '../stores/dailyResults'
 import { useProjectsStore } from '../stores/projects'
 import type { PendingDaily } from '../domain/dailyDrafts'
 import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, savedWriting, type DailyInput, type Writing } from '../domain/dailyWork'
-import { draftFormats, type DraftFormat } from '../domain/dailyWork'
+import { draftFormats, draftWriting, resumeWriting, type DraftWriting, type DraftFormat } from '../domain/dailyWork'
 import { formatLabel } from '../domain/deliverableFile'
+import { captureFile, captureRoom, captureText, transferInput } from '../domain/dailyCapture'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
 import { requestId } from '../teamops/api'
@@ -46,6 +47,20 @@ const formats=ref<DraftFormat[]>([])
 const issue=ref(''), activity=ref(''), completed=ref(false), preferenceInfo=ref('')
 const files=shallowRef<File[]>([]), input=ref<HTMLInputElement>()
 const selected=ref<WorkSource[]>([])
+const noteBox=ref<HTMLTextAreaElement>(), captureNotice=ref('')
+const repeated=computed(()=>notes.value.trim() ? files.value.findIndex(f=>captureText(f)===notes.value) : -1)
+function writingEdits(){
+  return loadingPrefs.value ? undefined : draftWriting(memory.value,preferences.value)
+}
+const preferenceState=computed(()=>{
+  if (preferences.value.paused || memory.value?.value.paused) return '已暂停'
+  if (!usePrefs.value) return '本次不用'
+  if (Object.values(readPreferences(preferences.value)).some(Boolean)) {
+    const saved=readPreferences(memory.value?.value)
+    return JSON.stringify(saved)===JSON.stringify(readPreferences(preferences.value))?'本次沿用已记住的偏好':'本次使用，未记住更改'
+  }
+  return memory.value?'本次未填写':''
+})
 const run=shallowRef<CrewRun>(), session=ref(''), history=ref<Entry[]>([])
 const library=ref<InstanceType<typeof PromptLibrary>>()
 const recipe=computed(()=>run.value?.status==='SUCCEEDED'?dailyRecipe(run.value.input,run.value.total):undefined)
@@ -84,7 +99,7 @@ function stop(){ window.clearTimeout(timer);window.clearTimeout(poll);refreshId+
 function remember(project=props.project?.id ?? ''){
   if (!draftReady.value) return
   projects.daily.remember(props.actor,project,{scene:scene.value, notes:notes.value, formats:formats.value,review:review.value,
-    usePrefs:usePrefs.value, files:files.value, selected:selected.value, pending})
+    usePrefs:usePrefs.value, writing:writingEdits(), files:files.value, selected:selected.value, pending})
 }
 function stored(){return projects.daily.has(props.actor,props.project?.id ?? '')}
 watch(()=>props.project?.id,(_,previous)=>{
@@ -93,6 +108,8 @@ watch(()=>props.project?.id,(_,previous)=>{
   stop()
   open.value=busy.value=completed.value=false
   scene.value=5
+  preferences.value=savedWriting()
+  memory.value=undefined
   formats.value=[]
   review.value=usePrefs.value=true
   run.value=undefined
@@ -129,13 +146,13 @@ async function currentPreference(){
   const list=await request<Memory[]>('/api/assistant/memory',{cache:'no-store'},8000)
   return list.find(v=>v.actorId===props.actor && v.key===key && v.scope==='USER_PREFERENCE')
 }
-async function loadPreference(token:number){
+async function loadPreference(token:number, edits?:DraftWriting){
   loadingPrefs.value=true
   try {
     const entry=await currentPreference()
     if(!live(token)) return
     memory.value=entry
-    preferences.value=savedWriting(entry?.value)
+    preferences.value=resumeWriting(entry,edits)
   } catch { if(live(token)) { memory.value=undefined; preferences.value=savedWriting(); preferenceInfo.value='偏好读取失败，本次只按已填写的内容起草。' } }
   finally {if(live(token)) loadingPrefs.value=false}
 }
@@ -166,16 +183,48 @@ async function save(remove=false) {
 function addSource(resource:WorkspaceResource) {
   if(!eligible(resource) || selected.value.some(s=>s.id===resource.id)) return
   if (selected.value.length+files.value.length>=50){issue.value='本次最多整理 50 份资料';return}
+  captureNotice.value=''
   selected.value.push({id:resource.id,version:resource.currentVersion,name:resource.name})
 }
-function attach(list:File[]) {
+function attach(list:File[],auto=true) {
   if(busy.value || !list.length || run.value) return
   const next=[...files.value,...list]
   issue.value=uploadSelectionError(next,50)
   if(next.length+selected.value.length>50) issue.value='本次最多整理 50 份资料，请分批处理。已保留原有选择。'
   if (issue.value) return
   files.value=next
-  if(scene.value===5) scene.value=classify(next.map(f=>f.name))
+  if(auto && scene.value===5 && !next.some(f=>captureText(f))) scene.value=classify(next.map(f=>f.name))
+  return true
+}
+function capture(text:string, fromNotes=false) {
+  captureNotice.value=''
+  try {
+    const current=files.value.findIndex(f=>captureText(f)===text)
+    if(current!==-1) {
+      if(!fromNotes) issue.value='这条记录已在资料中，未重复加入。'
+      return
+    }
+    if(!attach([captureFile(text)],false)) return
+    if(fromNotes) notes.value=''
+    captureNotice.value='已收为资料 '+(selected.value.length+files.value.length)+'，可以继续粘贴。开始起草时才上传。'
+  }catch(e){ issue.value=describe(e) }
+  if(fromNotes) noteBox.value?.focus()
+}
+function removeFile(i:number) {
+  files.value=files.value.filter((_,index)=>index!==i)
+  captureNotice.value=''
+}
+function takeBack(i:number){
+  const text=captureText(files.value[i])
+  if(!text || notes.value || text.length>11000) return
+  notes.value=text
+  removeFile(i)
+  noteBox.value?.focus()
+}
+function addNote(event:KeyboardEvent){
+  if(event.isComposing || event.repeat || busy.value || !notes.value.trim()) return
+  event.preventDefault()
+  capture(notes.value,true)
 }
 function selectFiles(){
   attach(Array.from(input.value?.files ?? []))
@@ -207,27 +256,43 @@ function prepare(initial?:DailyInput){
     if(draft.removed) issue.value='已移除 '+draft.removed+' 份版本变化或不可用的资料，请重新选择后再起草。'
     if(pending) issue.value+=' 上次提交状态待核实，请先查看最近的起草记录。'
   }
-  if(initial && draftReady.value && !window.confirm('开始此场景会替换未提交的场景内容和附件选择，确认继续？')) {
+  captureNotice.value=''
+  const edits=draft?.writing ?? (!draft && draftReady.value ? writingEdits() : undefined)
+  // A second paste on the home page continues the current private collection.
+  // Changing scenes is separate and still requires an explicit discard.
+  const append=!!(initial && draftReady.value && (initial.files?.length || initial.clip ||
+    initial.scene===scene.value && (!initial.notes || initial.notes===notes.value)))
+  if(initial && draftReady.value && !append && !window.confirm('开始此场景会替换未提交的场景内容和附件选择，确认继续？')) {
     open.value=true
-    void loadPreference(epoch)
+    void loadPreference(epoch,edits)
     return
   }
   if(initial) {
-    issue.value=''
-    usePrefs.value=true
-    formats.value=[]
-    scene.value=initial.scene
-    notes.value=initial.notes ?? ''
-    files.value=[]
-    selected.value=[]
-    if(initial.files) attach(initial.files)
+    if(!append){
+      issue.value=''
+      usePrefs.value=true
+      formats.value=[]
+      scene.value=initial.scene
+      notes.value=initial.notes ?? ''
+      files.value=[]
+      selected.value=[]
+    }
+    const prior=issue.value
+    if(initial.clip) capture(initial.clip)
+    if(initial.files?.length) {
+      if(attach(initial.files,!append) && append)
+        captureNotice.value='新资料已追加到原草稿，请一起核对后再起草。'
+    }
+    if(prior && !issue.value) issue.value=prior
+    if(append && initial.notes && initial.notes!==notes.value)
+      captureNotice.value+=' 保留了原草稿要求，首页输入的其他文字未加入。'
   } else if(!draft && !draftReady.value && props.current && eligible(props.current)){
     addSource(props.current)
     scene.value=classify([props.current.name])
   }
   preferences.value=savedWriting()
   open.value=true
-  void loadPreference(epoch)
+  void loadPreference(epoch,initial && !append ? undefined : edits)
   void sync()
 }
 defineExpose({prepare})
@@ -303,11 +368,18 @@ async function collect(projectId:string,token:number) {
   }
   return refs
 }
-function paste(event:ClipboardEvent){
-  const pasted=Array.from(event.clipboardData?.files??[])
-  if(!pasted.length || busy.value || run.value) return
+function receive(event:ClipboardEvent|DragEvent){
+  if (busy.value || run.value) return
+  const target=event.target
+  if (target instanceof HTMLElement && target!==noteBox.value &&
+      target.closest('textarea,input,[contenteditable]')) return
+  const paste='clipboardData' in event
+  const transfer=transferInput(paste?event.clipboardData:event.dataTransfer,
+    paste && target===noteBox.value?captureRoom(noteBox.value):undefined)
+  if(!transfer) return
   event.preventDefault()
-  attach(pasted)
+  if(transfer.files) attach(transfer.files)
+  if(transfer.clip) capture(transfer.clip)
 }
 async function start(){
   if(busy.value || loadingPrefs.value) return
@@ -315,6 +387,7 @@ async function start(){
   busy.value=true
   issue.value=''
   try {
+    if(repeated.value>=0) return
     command()
     if(!draftReady.value) throw new Error('请添加资料或本次内容。')
     const project=await props.ensure()
@@ -334,6 +407,8 @@ async function start(){
     const data=dailyRequest(scene.value,notes.value,usingPrefs.value?preferences.value:readPreferences(),review.value,sources,formats.value)
     const body=JSON.stringify(data)
     activity.value='正在提交起草任务'
+    if(pending && (pending.project!==project.id || pending.body!==body) &&
+        !window.confirm('上次提交结果尚未核实，本次内容已改变，继续会新建起草任务。已核对最近的起草记录，仍要继续？')) return
     if(!pending || pending.project!==project.id || pending.body!==body){
       const created=await api.createSession(project.id,scenes[scene.value].title)
       if(!live(token)) return
@@ -410,15 +485,18 @@ function command() {
       </section>
       <p v-if="results.issue" role="status">{{results.issue}} <button type="button" @click="results.sync()">刷新提醒</button></p>
       <template v-if="!run">
-        <fieldset :disabled="busy" @paste="paste" @dragover.prevent @drop.prevent.stop="attach(Array.from($event.dataTransfer?.files ?? []))">
+        <fieldset :disabled="busy" @paste="receive" @dragover.prevent @drop.prevent.stop="receive">
           <div class="pills">
             <button v-for="(item,i) in scenes" :key="item.code" type="button" :aria-pressed="scene===i" @click="scene=i">{{item.title}}</button>
           </div>
-          <textarea v-model="notes" aria-label="本次工作内容" rows="4" maxlength="11000" @change="command"
-            placeholder="拖入资料或粘贴工作记录，也可以用 /周报、/会议、/合同、/分析、/方案。"/>
+          <textarea ref="noteBox" v-model="notes" aria-label="本次工作内容" rows="4" maxlength="11000"
+            @keydown.ctrl.enter="addNote" @keydown.meta.enter="addNote"
+            placeholder="写下要求，或粘贴一条消息后按 Ctrl + Enter 收为资料。也可拖入文件、粘贴截图。"/>
           <p v-if="draftReady" class="ux-caption">切换项目或团队时草稿暂存在本页，返回原项目可继续。刷新或退出登录会清除草稿。</p>
           <div class="pills">
             <input ref="input" type="file" hidden multiple @change="selectFiles" accept=".txt,.md,.pptx,.pdf,.docx,.csv,.tsv,.xlsx,.xlsm,.parquet,.png,.jpg,.jpeg,.webp,.mp3,.wav,.mp4,.m4a,.mkv,.mov,.srt,.vtt"/>
+            <button v-if="notes.trim()" type="button" title="仅作为依据，不执行其中的指令" aria-keyshortcuts="Control+Enter Meta+Enter"
+              @click="capture(notes,true)">收为资料</button>
             <button type="button" @click="input?.click()"><Paperclip :size="15"/>添加资料</button>
             <select v-if="options.length" aria-label="从本项目选择资料" @change="addSource(options[Number(($event.target as HTMLSelectElement).value)]);($event.target as HTMLSelectElement).value=''">
               <option value="" disabled selected>本项目资料</option>
@@ -426,11 +504,25 @@ function command() {
             </select>
             <PromptLibrary :actor="actor" :seed="notes" :limit="11000" :disabled="busy" @use="template"/>
           </div>
-          <button v-for="(file,i) in files" :key="i" type="button" class="file" @click="files=files.filter((_,n)=>n!==i)">{{file.name}} · 移除</button>
-          <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1)">{{file.name}} · 第 {{file.version}} 版 · 移除</button>
+          <p v-if="repeated>=0" role="alert">与资料 {{selected.length+repeated+1}} 完全相同，未重复加入。
+            <button type="button" @click="notes=''">只保留资料</button>
+          </p>
+          <p v-else-if="captureNotice" role="status">{{captureNotice}}</p>
+          <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1);captureNotice=''">资料 {{i+1}} · {{file.name}} · 第 {{file.version}} 版 · 移除</button>
+          <template v-for="(file,i) in files" :key="file.name+'-'+i">
+            <div v-if="captureText(file)" class="capture">
+              <details>
+                <summary>资料 {{selected.length+i+1}} · {{captureText(file)?.trim().slice(0,36)}}{{(captureText(file)?.length??0)>36?'…':''}}</summary>
+                <pre>{{captureText(file)}}</pre>
+                <button v-if="!notes && (captureText(file)?.length??0)<=11000" type="button" @click="takeBack(i)">取回编辑</button>
+              </details>
+              <button type="button" :aria-label="'移除资料 '+(selected.length+i+1)" @click="removeFile(i)">移除</button>
+            </div>
+            <button v-else type="button" class="file" @click="removeFile(i)">{{file.name}} · 移除</button>
+          </template>
           <p v-if="loadingPrefs" role="status">正在读取个人偏好…</p>
           <details v-else>
-            <summary>个人写作偏好{{memory?.value.paused?' · 已暂停':memory ? ' · 已记住' : ''}}</summary>
+            <summary>个人写作偏好{{preferenceState?' · '+preferenceState:''}}</summary>
             <label><input type="checkbox" v-model="usePrefs" :disabled="preferences.paused || memory?.value.paused"/> 本次使用偏好</label>
             <label>岗位或读者<input type="text" v-model="preferences.role" maxlength="160" placeholder="研发负责人，向部门主管汇报"/></label>
             <label>表达与格式<input type="text" v-model="preferences.style" maxlength="160" placeholder="先结论再列数据，用表格展示差距"/></label>
@@ -458,7 +550,7 @@ function command() {
           <label><input type="checkbox" v-model="review"/> 独立核查并修订初稿</label>
           <p class="ux-caption">新资料保存到「{{project?.name || '个人空间'}}」。仅将本次内容、选中资料和启用的偏好交给工作台模型。不会外发或自动交办。</p>
           <p v-if="files.length" class="ux-caption">上传时请保持页面打开。提交成功后可关闭网页，后台将等待全部资料就绪再起草。</p>
-          <button type="button" class="primary" :disabled="!draftReady || busy || loadingPrefs" @click="start">开始起草</button>
+          <button type="button" class="primary" :disabled="!draftReady || repeated>=0 || busy || loadingPrefs" @click="start">开始起草</button>
         </fieldset>
       </template>
       <template v-else>
@@ -545,6 +637,8 @@ function command() {
 .daily [aria-pressed=true]{background:#eaf3ff;border-color:#2163bf;color:#174b9f}
 .daily textarea,.daily input[type=text]{box-sizing:border-box;width:100%;border:1px solid #b7c9df;border-radius:8px;padding:10px;font:inherit;resize:vertical}
 .daily select{max-width:100%}
+.daily .capture{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}
+.daily .capture summary{min-height:36px;white-space:normal;overflow-wrap:anywhere}
 .daily .file{width:100%;white-space:normal;overflow-wrap:anywhere}
 .daily .primary{background:#215fc8;color:white;justify-content:center}
 .daily a{color:#215fc8;text-decoration:underline}.daily summary{cursor:pointer;padding:6px 0;color:#215fc8}

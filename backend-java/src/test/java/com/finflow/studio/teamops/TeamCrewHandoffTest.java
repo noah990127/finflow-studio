@@ -67,6 +67,31 @@ class TeamCrewHandoffTest extends TeamDatabaseTest {
     }
     @AfterEach void close() { admin.close(); }
 
+    @Test void pendingCorrectionSurvivesResumeAndOnlyTheMostRecentReviewReachesTheCrew() {
+        try (var user=ActorContext.bind(owner)) {
+            task=act(act(task,"CLAIM",""),"SUBMIT","非公开提交正文");
+        }
+        task=withReason(task,"RETURN","补齐华南核验记录");
+        try (var user=ActorContext.bind(owner)) {
+            var old=target();
+            task=act(withReason(task,"BLOCK","联系财务的私人沟通"),"RESUME","");
+            assertThat(task.status).isEqualTo("IN_PROGRESS");
+            assertThatThrownBy(()->crew.context(old)).isInstanceOf(IllegalStateException.class);
+            assertThat(crew.context(target())).contains("补齐华南核验记录")
+                    .doesNotContain("非公开提交正文","私人沟通");
+            task=act(task,"SUBMIT","补充依据");
+        }
+        task=withReason(task,"RETURN","核验华北单据");
+        try (var user=ActorContext.bind(owner)) {
+            assertThat(crew.context(target())).contains("核验华北单据").doesNotContain("补齐华南核验记录");
+        }
+    }
+
+    private TaskModels.Task withReason(TaskModels.Task item,String action,String reason) {
+        return tasks.act(tenant,item.id,json.convertValue(Map.of("action",action,"version",item.version,
+                "reason",reason,"confirmed",true,"requestId",key()),TaskModels.Command.class)).task();
+    }
+
     @Test void onlyTheOwnerCanPinTheVisiblePreviewAndAllExpandedDraftsWaitForReview() {
         assertThatThrownBy(()->crew.handoff(target())).isInstanceOf(AccessDeniedException.class);
         try (var user=ActorContext.bind(owner)) {
@@ -114,6 +139,64 @@ class TeamCrewHandoffTest extends TeamDatabaseTest {
         }
     }
 
+
+    TeamPlaybooks.Item publish(String name,String steps) {
+        var source=assign(peer);
+        try (var user=ActorContext.bind(peer)) {
+            source=act(act(source,"CLAIM",""),"SUBMIT","仅本人提交的记录");
+        }
+        source=act(source,"ACCEPT","完成");
+        var content=new TeamPlaybooks.Content(name,"特定场景",steps,"逐行查验","先确认单位");
+        return methods.submit(tenant,new TeamPlaybooks.Submit(key(),source.id,source.version,0,content,30,true,true)).getBody();
+    }
+
+    @Test void aRelevantMethodOutranksNewUnrelatedContentAndCannotBeUsedAfterWithdrawal() {
+        var guide=publish("月末核对","先核对明细再核对总额");
+        for (int i=0;i<4;i++) publish("合同盖章 "+i,"不相关的盖章资料");
+        Target pinned;
+        try (var user=ActorContext.bind(owner)) {
+            var result=methods.forTask(tenant,task.id,task.version);
+            assertThat(result.getHeaders().getCacheControl()).contains("no-store");
+            assertThat(result.getBody().items()).extracting(TeamPlaybooks.Guide::id).containsExactly(guide.id());
+            assertThat(json.writeValueAsString(result.getBody())).doesNotContain(peer,guide.taskId(),"仅本人提交","盖章资料");
+            assertThat(crew.handoff(target()).text()).contains("先核对明细再核对总额").doesNotContain("盖章资料");
+            assertThatThrownBy(()->methods.forTask(tenant,task.id,task.version+1)).isInstanceOf(IllegalStateException.class);
+            pinned=pinned();
+        }
+        methods.act(tenant,guide.id(),new TeamPlaybooks.Action(key(),guide.version(),"WITHDRAW","",true));
+        try (var user=ActorContext.bind(owner)) {
+            assertThat(methods.forTask(tenant,task.id,task.version).getBody().items()).isEmpty();
+            assertThatThrownBy(()->crew.checkExecution(pinned)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test void linkedMethodKeepsItsLineageButLongGuidanceNeverReachesTheModelInFragments() {
+        var edition=publish("结算清单","凭据整理首段"+"按分区核对明细。".repeat(100)+"必须执行的例外条件");
+        var receipt=methods.act(tenant,edition.id(),new TeamPlaybooks.Action(key(),edition.version(),"TASK","",true))
+                .getBody().prefillId();
+        task=tasks.create(tenant,new TaskModels.Input("检查第一批资料","","",project,null,List.of(),
+                owner,"default",List.of(),"P2",due,"出具明细",null,null,key(),true,null,
+                "playbook",receipt+":"+edition.version())).task();
+        try (var user=ActorContext.bind(owner)) {
+            var guide=methods.forTask(tenant,task.id,task.version).getBody().items().getFirst();
+            assertThat(guide.original()).isTrue();
+            assertThat(guide.content().steps()).endsWith("必须执行的例外条件");
+            var bundle=crew.handoff(target());
+            assertThat(bundle.omitted()).isTrue();
+            assertThat(bundle.text()).doesNotContain("凭据整理首段","必须执行的例外条件");
+        }
+        db.update("delete from team_project_member where tenant_id=? and project_id=? and username=?",tenant,project,owner);
+        try (var user=ActorContext.bind(owner)) {
+            assertThatThrownBy(()->methods.forTask(tenant,task.id,task.version)).isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
+    @Test void matchingIgnoresBoilerplateAndRecognizesSpecificTechnicalTerms() {
+        var match=new MethodMatch("请完成审计数据核对工作","梳理 Docker 镜像");
+        assertThat(match.score("完成工作","核对项目数据")).isZero();
+        assertThat(match.score("审计数据核对","特定阶段")).isPositive();
+        assertThat(match.score("DOCKER","特定阶段")).isPositive();
+    }
     @Test void sharedMethodUsesApprovedEditionOnlyAndPolicyPausesInvalidateTheRead() {
         var source=assign(peer);
         try (var user=ActorContext.bind(peer)) {

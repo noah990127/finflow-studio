@@ -39,7 +39,7 @@ export function rowMeta(row:ReportRow) {
     row.due ? '截止 ' + row.due : '', '更新 ' + row.change].filter(Boolean).join(' · ')
 }
 function clean(value:string) { return value.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu,' ').trim() }
-function taskLink(href:string, tenant:string,id:string) {
+export function taskLink(href:string, tenant:string,id:string) {
   const base = new URL(href)
   if (!['https:','http:'].includes(base.protocol)) throw new Error('请在工作台中导出简报。')
   return base.origin + base.pathname + '#/team?' + new URLSearchParams({tenant, task:id})
@@ -70,7 +70,8 @@ export function reportDocument(brief:Brief, tenant:string, href:string, html:boo
     const url=taskLink(href,tenant,id)
     if(html==='canvas'){
       const encoded=url.replaceAll('(','%28').replaceAll(')','%29')
-      text.push('['+plainField(clean(title))+']('+encoded+')')
+      const label=title==='核对原任务' ? '' : plainField(clean(title))+' · '
+      text.push(label+'[核对原任务]('+encoded+')')
       return
     }
     text.push(clean(title)+' · '+url)

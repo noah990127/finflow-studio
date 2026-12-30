@@ -19,7 +19,7 @@ export type Filter = keyof typeof categories
 export const ordering = { focus: '需关注优先', most: '在手从多到少', less: '可接手参考', ai: 'AI 参与' }
 export type Order = keyof typeof ordering
 export type LoadIntent = TaskScope & { order: Order; filter?: Filter; search?: string }
-export type TaskIntent = { id: string; version: number; action: 'GUIDANCE' | 'ASSIGN' | 'BLOCK' | 'REMIND' }
+export type TaskIntent = { id: string; version: number; dependency?: boolean; action: 'GUIDANCE' | 'ASSIGN' | 'BLOCK' | 'REMIND' }
 export type Person = MemberLoad | AgentLoad
 
 export const keyOf = (p: Person) => JSON.stringify([p.username, 'name' in p ? p.name : null])

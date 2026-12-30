@@ -11,10 +11,12 @@ import type { Directory } from './types'
 import { pendingMethodLabel, type ReviewHead, type MethodEntry } from './playbooks'
 import { hostedDrafts, mailPriority, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
+import DeliveryRisks from './DeliveryRisks.vue'
+import type { TaskIntent } from './workload'
 import ImpactPanel from './ImpactPanel.vue'
 
-const props = defineProps<{ directory: Directory; actor: string; revision: number; counts?: Record<string,number> }>()
-const emit = defineEmits<{ open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
+const props = defineProps<{ directory: Directory; actor: string; revision: number; analyze?: () => void; counts?: Record<string,number> }>()
+const emit = defineEmits<{ act:[intent:TaskIntent]; open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
   methods: [entry: MethodEntry]; decisions: []; meetings: []; meeting: [id: string]; brief: [id: string] }>()
 const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
@@ -180,7 +182,7 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else-if="expanded && !pendingMethods && !methodsIssue && !immediate && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="expanded && !pendingMethods && !methodsIssue && !immediate && !agendaIssue && !digest.signalCount && !digest.blockers?.total && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
       <button v-if="immediate" class="team-link priority" :title="immediate.detail" @click="emit('drill',immediate.filter)">{{ immediate.label }}</button>
       <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
@@ -196,6 +198,9 @@ async function mark() {
         <ArrowUpRight :size="16" aria-hidden="true"/>
       </button>
     </div>
+    <DeliveryRisks v-if="digest.blockers" @refresh="retry++" :tenant="tenant" :actor="actor" :person="names.person"
+      :initial="digest.blockers" :as-of="digest.asOf" :analyze="analyze" :key="tenant+':'+actor"
+      @open="emit('open',$event)" @act="emit('act',$event)"/>
     <div class="facts" v-if="pendingMethods || methodsIssue || canCapture || agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
       <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>

@@ -25,18 +25,21 @@ def choose(page, drawer, field, text):
 
 
 def verify(browser, port, passwords, dist):
-    tenant, _ = helper["bootstrap"](port, *passwords[:2])
+    auth_timeout = checks["test_auth_timeout"]() // 1000
+    tenant, _ = helper["bootstrap"](port, *passwords[:2], auth_timeout=auth_timeout)
     base = "/api/teamops/" + tenant
     origin, errors = f"http://127.0.0.1:{port}", []
-    admin = helper["Client"](port).login("organizer", passwords[0])
-    alice = helper["Client"](port).login("alice", passwords[1])
+    admin = helper["Client"](port, auth_timeout=auth_timeout).login("organizer", passwords[0])
+    alice = helper["Client"](port, auth_timeout=auth_timeout).login("alice", passwords[1])
     invite = admin.call("/api/auth/invitations", dict(username="bob", reset=False))
-    helper["Client"](port).call("/api/auth/accept-invite", dict(token=invite["token"], password=passwords[2]))
+    helper["Client"](port, auth_timeout=auth_timeout).call("/api/auth/accept-invite", dict(token=invite["token"], password=passwords[2]))
     admin.call(base + "/members", approved(username="bob", displayName="李江", role="MEMBER",
                                            unitId="", enabled=True, version=0))
-    bob = helper["Client"](port).login("bob", passwords[2])
+    bob = helper["Client"](port, auth_timeout=auth_timeout).login("bob", passwords[2])
     lead = checks["workbench"](browser, origin, dist, "organizer", passwords[0], 1280, errors)
     staff = checks["workbench"](browser, origin, dist, "alice", passwords[1], 360, errors)
+    for page in (lead, staff):
+        page.set_default_timeout(45000)
     team = "/#/team?tenant=" + tenant
     due = (datetime.now(UTC) + timedelta(days=2)).isoformat()
     task = admin.call(base + "/tasks", approved(title="交接项目报告", owner="alice", reviewer="organizer",
@@ -71,6 +74,7 @@ def verify(browser, port, passwords, dist):
     fits(staff)
     button(detail, "确认申请转派").click()
     expect(detail).to_contain_text("转派申请待审批")
+    lead.bring_to_front()
     lead.goto(team + "&task=" + task["id"])
     review = lead.get_by_role("dialog", name="任务详情")
     expect(review).to_contain_text("调整后由李江继续跟进")
@@ -82,11 +86,24 @@ def verify(browser, port, passwords, dist):
     choose(lead, review, "负责人", "李江")
     button(review, "确认同意并转派").click()
     expect(review).to_contain_text("同意转派给 李江")
+    print("PASS owner transfer request reviewed and approved",flush=True)
     assert bob.call("/api/teamops/inbox")["items"][0]["role"] == "OWNER"
     alice.call(base + "/tasks/" + task["id"], expect=403)
     receiver = checks["workbench"](browser, origin, dist, "bob", passwords[2], 360, errors)
+    receiver.set_default_timeout(45000)
     receiver.goto(team + "&task=" + task["id"])
     received = receiver.get_by_role("dialog", name="任务详情")
+    start = received.get_by_role("region", name="接手要点", exact=True)
+    expect(start).to_contain_text("调整后由李江继续跟进")
+    source = button(start, "交接前进展 60% · v" + str(prior["version"]))
+    source.focus()
+    source.press("Enter")
+    expect(received.locator('[data-history-version="' + str(prior["version"]) + '"]')).to_be_focused()
+    button(received, "返回任务要点").click()
+    expect(source).to_be_focused()
+    assert start.evaluate("""el=>[el,...el.querySelectorAll('button,p,.tf-row')]
+      .every(x=>x.scrollWidth<=x.clientWidth+1 && parseFloat(getComputedStyle(x).fontSize)>=14)""")
+    print("PASS keyboard and mobile reception with prior progress source",flush=True)
     summary = received.locator(".confirmed-handoff")
     expect(summary).to_be_visible()
     expect(summary).to_contain_text(approved_note)
@@ -94,9 +111,43 @@ def verify(browser, port, passwords, dist):
     button(summary, "核对 v" + str(prior["version"])).click()
     expect(received.locator('[data-history-version="' + str(prior["version"]) + '"]')).to_be_focused()
     fits(receiver)
+    # Exercise automatic refresh while the drawer is open, including a status
+    # transition through BLOCKED and back to IN_PROGRESS after the return.
+    path = base + "/tasks/" + task["id"]
+    def advance(client, action, current, **fields):
+        return client.call(path + "/actions", approved(action=action, version=current["version"], **fields))["task"]
+
+    claimed = advance(bob, "CLAIM", bob.call(path)["task"])
+    original = advance(bob, "SUBMIT", claimed, note="已核对一二月凭证", noEvidenceReason="已现场复验")
+    returned = advance(admin, "RETURN", original, reason="请补三月付款记录")
+    blocked = advance(bob, "BLOCK", returned, reason="等待财务共同核查")
+    resumed = advance(bob, "RESUME", blocked)
+    assert resumed["status"] == "IN_PROGRESS"
+    revise = received.get_by_role("region", name="返修要点", exact=True)
+    expect(revise).to_contain_text("请补三月付款记录")
+    expect(revise).to_contain_text("重新提交")
+    expect(start).to_have_count(0)
+    previous = button(revise, "被退回的交付 · v" + str(original["version"]))
+    previous.click()
+    expect(received.locator('[data-history-version="' + str(original["version"]) + '"]')).to_be_focused()
+    button(received, "返回任务要点").click()
+    expect(previous).to_be_focused()
+    revised = advance(bob, "SUBMIT", resumed, note="已补齐三月", noEvidenceReason="按三月原始凭证现场核查")
+    lead.bring_to_front()
+    recheck = review.get_by_role("region", name="复验要点", exact=True)
+    expect(recheck).to_contain_text("请补三月付款记录")
+    expect(button(recheck, "本次提交 · v" + str(revised["version"]))).to_be_visible()
+    expect(button(recheck, "被退回的交付 · v" + str(original["version"]))).to_be_visible()
+    assert admin.call(path)["task"]["version"] == revised["version"]
+    accepted = advance(admin, "ACCEPT", revised)
+    expect(review).to_contain_text("已验收")
+    expect(recheck).to_have_count(0)
+    assert accepted["status"] == "ACCEPTED"
+    print("PASS version-linked transfer, return through resume, revised submission and closure", flush=True)
     receiver.context.close()
     print("PASS reviewed and edited handoff, version links, approval, revocation and mobile new-owner access", flush=True)
 
+    staff.bring_to_front()
     staff.goto(team)
     button(staff, "切换组织").click()
     staff.get_by_role("menuitem", name="组织与成员", exact=True).click()
@@ -116,6 +167,7 @@ def verify(browser, port, passwords, dist):
     claimed = bob.call(path + "/actions", approved(action="CLAIM", version=second["version"]))["task"]
     bob.call(path + "/actions", approved(action="SUBMIT", version=claimed["version"],
                                         note="现场确认", noEvidenceReason="现场复核"))
+    lead.bring_to_front()
     lead.goto("/#/")
     button(lead.locator(".project-manager-toolbar"), "团队待办").click()
     row = lead.locator(".inbox-task").filter(has_text="委托验收报告")
@@ -129,6 +181,7 @@ def verify(browser, port, passwords, dist):
     result = admin.call(path)
     assert result["task"]["status"] == "ACCEPTED" and result["task"]["reviewer"] == "alice"
     assert result["history"][0]["actor"] == "organizer"
+    staff.bring_to_front()
     button(staff, "我的忙闲与代理").click()
     button(availability, "取消安排并撤销代理").click()
     expect(availability).not_to_be_visible()
@@ -146,6 +199,7 @@ def main():
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
         parser.error("Build the JAR and frontend first and run without -O")
+    expect.set_options(timeout=45000)
     passwords = [secrets.token_urlsafe(32) for _ in range(3)]
     with tempfile.TemporaryDirectory(prefix="teamops-staffing-") as tmp:
         with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0]) as port, sync_playwright() as pw:

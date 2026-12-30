@@ -67,7 +67,16 @@ function clear() {
   issue.value = ''
   answer.value = undefined
 }
+// Do not pre-empt a typed draft, an action in progress or a narrower search.
+const canAnalyze = computed(() => !!available.value && !asking.value && !running.value && !prompt.value.trim()
+  && !props.scope.unitId && !props.scope.projectId && !props.scope.owner && props.scope.mine!=='true')
+function analyzeDependencies() {
+  if (!canAnalyze.value) return
+  agent.value?.submit('请根据今日重点的前置关系分析谁在等谁。先列最值得协调的三件事，写清关联任务、时间证据、待谁决定和下一步建议。区分事实和推断，不重复累计影响数量。仅分析，不发消息、不执行变更。')
+  editor.value?.scrollIntoView({block:'nearest'})
+}
 defineExpose({
+  canAnalyze, analyzeDependencies,
   async weekly() {
     await run('生成周报', true)
     await nextTick()

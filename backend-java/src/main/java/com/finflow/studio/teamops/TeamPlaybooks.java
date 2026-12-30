@@ -133,6 +133,80 @@ public class TeamPlaybooks {
         return privateResponse(new Page(items,matches.size()>PAGE,outcomes(scope,items)));
     }
 
+
+    /** A project guide carries approved instructions only, never the originating
+     * employee's submission, reviewer notes, source task id or attachments. */
+    public record Guide(String id,int version,String projectId,Instant expiresAt,Content content,boolean original) {
+        String text() {
+            return content.title()+" · 适用 "+content.scenario()+" 步骤 "+content.steps()+" 核对 "+content.checks()
+                    +(content.pitfalls().isBlank()?"":" 风险 "+content.pitfalls());
+        }
+    }
+    public record Guides(List<Guide> items,boolean more) {}
+
+    @GetMapping("/for-task")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public ResponseEntity<Guides> forTask(@PathVariable String tenant,@RequestParam String taskId,
+                                           @RequestParam long version) {
+        var scope=directory.scope(tenant);
+        var task=tasks.get(scope,taskId);
+        if (task.version!=version) throw new IllegalStateException("任务已变化，请重新打开任务。");
+        if (Set.of("DRAFT","PENDING_CONFIRMATION","CANCELLED","ACCEPTED").contains(task.status)) throw denied();
+        return privateResponse(guides(scope,task));
+    }
+
+    // Both the task drawer and the opt-in agent preview use this ranking.
+    // Explicit lineage wins. For ordinary assignments, require meaningful overlap
+    // with a published title or scenario. Recency alone is not a recommendation.
+    Guides guides(Scope scope,TaskModels.Task task) {
+        if (task.projectId.isBlank() || !scope.inProject(task.projectId)) throw denied();
+        String original;
+        if ("playbook".equals(task.sourceType)) {
+            original=db.sql("""
+                    select aggregate_id from team_event where tenant_id=? and id=? and actor=?
+                    and kind='playbook' and action='TASK'
+                    """).params(scope.tenant(),task.sourceId,task.creator).query(String.class).optional().orElse("");
+        } else {
+            original=db.sql("""
+                    select p.method_id from team_execution_item i join team_execution p
+                    on p.tenant_id=i.tenant_id and p.id=i.plan_id where i.tenant_id=? and i.task_id=?
+                    and p.project_id=? and p.method_id is not null
+                    """).params(scope.tenant(),task.id,task.projectId).query(String.class).optional().orElse("");
+        }
+        var rank=new MethodMatch(task.title,task.criteria);
+        record Hit(String id,int score,Instant published) {}
+        var order=Comparator.comparingInt(Hit::score).thenComparing(Hit::published).thenComparing(Hit::id);
+        var top=new PriorityQueue<>(order);
+        String published=FROM+" and b.project_id=:project and b.state='PUBLISHED' and b.expires_at>:now"
+                +" and exists (select 1 from team_project p where p.tenant_id=b.tenant_id and p.id=b.project_id and p.status='ACTIVE')";
+        var args=Map.of("tenant",scope.tenant(),"project",task.projectId,"now",Timestamp.from(Instant.now()));
+        // Score the compact headers across the whole project, not just the first
+        // library page. Only read the full text of at most three editions.
+        boolean more=false;
+        try (var rows=db.sql("select b.id,b.title,b.scenario,b.reviewed_at "+published)
+                .params(args).query((rs,n)->{
+                    var id=rs.getString(1);
+                    int score=original.equals(id)?Integer.MAX_VALUE:rank.score(rs.getString(2),rs.getString(3));
+                    return new Hit(id,score,TaskQuery.instant(rs,"reviewed_at"));
+                }).stream()) {
+            var it=rows.iterator();
+            while (it.hasNext()) {
+                var hit=it.next();
+                if (hit.score()==0) continue;
+                top.add(hit);
+                if (top.size()>3) { top.remove(); more=true; }
+            }
+        }
+        if (top.isEmpty()) return new Guides(List.of(),false);
+        var ids=top.stream().sorted(order.reversed()).map(Hit::id).toList();
+        var items=db.sql("select b.id,b.version,b.expires_at,b.title,b.scenario,b.steps,b.checks,b.pitfalls "
+                +published+" and b.id in (:ids)").params(args).param("ids",ids)
+                .query((rs,n)->new Guide(rs.getString(1),rs.getInt(2),task.projectId,TaskQuery.instant(rs,"expires_at"),
+                        new Content(rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),rs.getString(8)),
+                        original.equals(rs.getString(1)))).list();
+        return new Guides(items.stream().sorted(Comparator.comparingInt(g->ids.indexOf(g.id()))).toList(),more);
+    }
+
     // Narrow agent projection. Never query personal drafts, review notes, files or source task text.
     record Reference(String kind,String id,String projectId,String project,String title,int version,String excerpt) {}
     record Knowledge(List<Reference> items,boolean more) {}
