@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "docker-compose.internal.yml"
 BRIDGE = "teamops-bridge-gateway"
 JAVA, WORKER = "java-api", "python-worker"
+BUILT_SERVICES = ("frontend", JAVA, WORKER, "browser-pool")
+REVISION_LABEL = "studio.site.revision"
 CONTRACTS = ("studio-site/v1", "teamops-bridge/v1", "welink-cli/v1", "oidc-identities/v1",
              "studio-task-v1", "company-portals/v1", "internal-https/v1", "desktop-release/v1")
 # Only these capabilities can introduce host files. Never mount the profile directory.
@@ -380,6 +382,33 @@ def clean_environment():
     return {k: os.environ[k] for k in ("PATH","HOME","LANG","XDG_RUNTIME_DIR","DOCKER_CONFIG") if k in os.environ}
 
 
+def build_revision():
+    """Identify the build input, never infer the running release from a checkout."""
+    def git(*args):
+        return subprocess.run(["git", "--no-replace-objects", "--no-optional-locks", *args],
+                              cwd=ROOT, env=clean_environment(), check=True, capture_output=True).stdout
+    if not (ROOT/".git").exists():
+        return None, False
+    try:
+        revision = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+        if not matches("[0-9a-f]{40}", revision):
+            return None, False
+        dirty = git("status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none")
+        # The frontend Dockerfile copies its entire context, including ignored .env files.
+        ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
+                      "--", "frontend", "backend-java/src", "worker-python/app", "worker-python/skills")
+        for path in ignored.split(b"\0"):
+            # Only skip generated paths excluded from the corresponding Docker contexts.
+            if not path or path.startswith((b"frontend/dist/", b"frontend/node_modules/")):
+                continue
+            if path.startswith(b"worker-python/") and path.endswith((b"/__pycache__/", b".pyc")):
+                continue
+            return revision, False
+        return revision, not dirty
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, False
+
+
 DESKTOP_ENV = re.compile(r"(?i)(?:^|_)(?:WE_?LINK_?(?:CLI|HOME|BIN|EXE|PATH|PROFILE|SESSION|COOKIE|LOGIN|CONFIG|ADAPTER|COMMAND)|DATABUDDY_LOCAL_AGENT)(?:_|$)")
 DESKTOP_FILE = re.compile(r"(?i)we[-_.]?link|local[-_.]agent")
 
@@ -666,12 +695,98 @@ class Deployment:
                         f"原 Java 服务已挂载 {name}，请先核对计划移除的接入项")
         print("PASS 本机 Docker 与全新项目检查" if fresh.exists() else "PASS 本机 Docker、原项目和核心数据卷归属")
 
+    def label_builds(self, revision):
+        # Stamp the built images themselves. A container label on an old image could hide a failed upgrade.
+        overlay = json.loads(self.overlay)
+        services = overlay["services"]
+        for name in BUILT_SERVICES:
+            services.setdefault(name, {})["build"] = {"labels": {REVISION_LABEL: revision}}
+        if "bridgeCert" in self.files:
+            # Stock nginx consumes the checkout's bridge.conf via a bind mount.
+            services[BRIDGE]["labels"][REVISION_LABEL] = revision
+        self.overlay = json.dumps(overlay).encode()
+
+    def running_stamp(self, revision, replicas):
+        """Verify each replica, returning an opaque identity even across rebuilds at the same SHA."""
+        if type(replicas) is not int or replicas < 1:
+            return ""
+        expected = dict.fromkeys(BUILT_SERVICES, 1)
+        expected[JAVA] = replicas
+        if "bridgeCert" in self.files:
+            expected[BRIDGE] = 1
+        ids = self.docker("ps", "-q", "--no-trunc", "--filter",
+                          "label=com.docker.compose.project="+self.project).splitlines()
+        if not ids or len(set(ids)) != len(ids) or not all(matches("[0-9a-f]{64}", cid) for cid in ids):
+            return ""
+        # Health is absent (not null) for the frontend. Direct .State.Health
+        # fails on recent Docker engines. Only inspect the required metadata.
+        fields = ('{{.Id}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.Image}}|'
+                  '{{.State.Status}}|{{with index .State "Health"}}{{.Status}}{{end}}|'
+                  '{{index .Config.Labels "'+REVISION_LABEL+'"}}')
+        rows = self.docker("inspect", "--type", "container", "--format", fields, *ids).splitlines()
+        images, running, pending = {}, [], set(ids)
+        for row in rows:
+            cid, name, image, state, health, label = row.split("|")
+            pending.remove(cid)
+            if name not in expected:
+                if name in (BRIDGE, "browser-agent-a", "browser-agent-b"):
+                    return ""
+                continue
+            if (state != "running" or health != ("" if name == "frontend" else "healthy")
+                    or not matches("sha256:[0-9a-f]{64}", image)
+                    or label != revision or images.setdefault(name, image) != image):
+                return ""
+            expected[name] -= 1
+            running.append((name, cid, image))
+        if pending or any(expected.values()):
+            return ""
+        # Verify the immutable image label as well as the inherited container label.
+        labels = self.docker("image", "inspect", "--format", '{{index .Config.Labels "'+REVISION_LABEL+'"}}',
+                             *(images[name] for name in BUILT_SERVICES)).splitlines()
+        if labels != [revision] * len(BUILT_SERVICES):
+            return ""
+        return hashlib.sha256(json.dumps(sorted(running)).encode()).hexdigest()
+
+    def acceptance(self, action, rollout, *args):
+        command = [sys.executable, "-I", str(ROOT/"scripts/acceptance.py"), action, "--site",
+                   str(self.lock_path.parent), "--source", "compose", "--rollout", rollout, *args]
+        result = subprocess.run(command, cwd=ROOT, env=clean_environment() | {"DOCKER_HOST": self.env["DOCKER_HOST"]})
+        require(not result.returncode, "未能暂停沿用原验收结果，尚未开始部署" if action == "invalidate" else
+                "服务已启动，但部署记录未确认。请核对实际版本并执行完整回归")
+
     def deploy(self):
         require(self.lock_path.is_file(), "部署前请核实站点接入项并执行 pin")
         self.live_check()
+        revision, clean = build_revision()
+        self.label_builds(revision if clean else "unverified")
+        rollout = secrets.token_hex(12)
+        # A failed or interrupted 'up' can leave a mixture of old and new containers.
+        self.acceptance("invalidate", rollout)
         self.compose("up","-d","--build","--wait")
         self.lock_path.with_name("site.fresh").unlink(missing_ok=True)
-        print("PASS Compose 服务已启动并通过健康检查。请继续执行企业业务验收。")
+        print("PASS Compose 服务已启动并通过健康检查。请继续执行企业业务验收。", flush=True)
+        if not revision:
+            print("无法核实构建来源，部署版本未知。请核对实际版本并执行完整回归。")
+            return
+        verified = (clean and build_revision() == (revision, True)
+                    and runtime_stamp(self.lock_path.parent, revision))
+        self.acceptance("deployed", rollout, "--revision", revision, *([] if verified else ["--uncertain"]))
+
+
+def runtime_stamp(site, revision):
+    """Return an empty string when the local Compose deployment cannot be verified."""
+    if not matches("[0-9a-f]{40}", revision):
+        return ""
+    try:
+        deployment = Deployment(external(Path(site)))
+        if not deployment.lock_path.is_file():
+            return ""
+        deployment.select_engine()
+        services = json.loads(deployment.compose("config", "--format", "json"))["services"]
+        replicas = services[JAVA].get("deploy", {}).get("replicas", 1)
+        return deployment.running_stamp(revision, replicas)
+    except (Invalid, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+        return ""
 
 
 def main():

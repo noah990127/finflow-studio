@@ -1,5 +1,7 @@
 # Studio 内网站点与产品升级
 
+每次升级请从[内网任务书](teamops-workbench-agent.md)进入。原生 `deploy` 会在原站点下自动登记部署、生成[本次验收清单](teamops-acceptance.md)，不会自动判定业务通过。
+
 **已经在内网接过 WeLink 或 WeTask 的团队**，首次切换请先把[这份执行任务](teamops-site-agent.md)交给内网 Agent。保留已有部署和所有本地改动，在独立目录迁出企业代码，再用两个获准账号做对照验收。工具不会自动识别并搬运未知的私有实现。
 
 

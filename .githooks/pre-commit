@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+if [ "$(git branch --show-current)" = codex/teamops ]; then
+    exec python3 -I scripts/acceptance_doc.py check
+fi

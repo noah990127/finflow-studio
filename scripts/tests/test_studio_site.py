@@ -1,6 +1,8 @@
 """Exercise Studio site isolation using real Git worktrees and Docker Compose rendering."""
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +48,132 @@ class PersonalConnectorTest(unittest.TestCase):
                 site.validate_connectors(dict(tenants=tenants, personalWeTask=invalid))
         with self.assertRaises(site.Invalid):
             site.validate_connectors(dict(tenants={"personal": team}))
+
+
+class DeploymentTrackingTest(unittest.TestCase):
+    revision = "a"*40
+
+    def setUp(self):
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.dir/"site.json").write_text(json.dumps(dict(version=1, project="tracking", files={})))
+        (self.dir/"site.env").write_text("EXAMPLE=do-not-forward")
+        (self.dir/"site.env").chmod(0o600)
+        self.d = site.Deployment(self.dir)
+        self.d.lock_path.write_text(json.dumps(self.d.expected))
+        self.d.env["DOCKER_HOST"] = "unix:///mock-only"
+        self.d.live_check = mock.Mock()
+        self.d.compose = mock.Mock()
+        self.run = self.enterContext(mock.patch.object(site.subprocess, "run"))
+        self.run.return_value.returncode = 0
+
+    def test_rollout_invalidates_before_up_and_records_after_real_checks_only(self):
+        calls = mock.Mock()
+        calls.attach_mock(self.run, "hook")
+        calls.attach_mock(self.d.compose, "compose")
+        with mock.patch.object(site, "build_revision", return_value=(self.revision, True)), \
+             mock.patch.object(site, "runtime_stamp", return_value="1"*64) as stamp:
+            calls.attach_mock(stamp, "stamp")
+            self.d.deploy()
+        self.assertEqual([call[0] for call in calls.mock_calls], ["hook", "compose", "stamp", "hook"])
+        self.d.compose.assert_called_once_with("up", "-d", "--build", "--wait")
+        stamp.assert_called_once_with(self.dir, self.revision)
+        before, after = (call.args[0] for call in self.run.call_args_list)
+        prefix = [sys.executable, "-I", str(ROOT/"scripts/acceptance.py")]
+        self.assertRegex(before[-1], "^[0-9a-f]{24}$")
+        common = ["--site", str(self.dir), "--source", "compose", "--rollout", before[-1]]
+        self.assertEqual(before, prefix+["invalidate"]+common)
+        self.assertEqual(after, prefix+["deployed"]+common+["--revision", self.revision])
+        self.assertNotIn("do-not-forward", str(self.run.call_args_list))
+        self.assertNotIn("do-not-forward", self.output.getvalue())
+        self.assertIn("请继续执行企业业务验收", self.output.getvalue())
+        for name in site.BUILT_SERVICES:
+            spec = json.loads(self.d.overlay)["services"][name]
+            self.assertEqual(spec["build"]["labels"][site.REVISION_LABEL], self.revision)
+            self.assertNotIn(site.REVISION_LABEL, spec.get("labels", {}))
+
+    def test_interrupted_rollout_never_confirms_deployment(self):
+        with mock.patch.object(site, "build_revision", return_value=(self.revision, True)):
+            self.run.return_value.returncode = 1
+            with self.assertRaises(site.Invalid):
+                self.d.deploy()
+            self.d.compose.assert_not_called()
+            self.run.reset_mock()
+            self.run.return_value.returncode = 0
+            self.d.compose.side_effect = site.Invalid("up failed")
+            with self.assertRaises(site.Invalid):
+                self.d.deploy()
+            self.run.assert_called_once()
+            self.assertIn("invalidate", self.run.call_args.args[0])
+
+    def test_missing_git_allows_rollout_but_never_assigns_a_revision(self):
+        with mock.patch.object(site, "ROOT", self.dir):
+            self.d.deploy()
+        self.d.compose.assert_called_once_with("up", "-d", "--build", "--wait")
+        self.run.assert_called_once()
+        self.assertIn("invalidate", self.run.call_args.args[0])
+        self.assertIn(b"unverified", self.d.overlay)
+
+    def test_generated_frontend_build_paths_are_excluded_but_ignored_build_inputs_are_uncertain(self):
+        excluded = (ROOT/"frontend/.dockerignore").read_text().splitlines()
+        self.assertTrue({"dist/", "node_modules/"}.issubset(excluded))
+        (self.dir/".git").mkdir()
+        generated = b"frontend/dist/\0frontend/node_modules/\0worker-python/app/__pycache__/\0"
+        with mock.patch.object(site, "ROOT", self.dir):
+            for extra in (b"", b"frontend/.env", b"frontend/dist-old/", b"backend-java/src/private.json",
+                          b"worker-python/app/ignored.py"):
+                self.run.side_effect = [mock.Mock(stdout=out) for out in
+                                        (self.revision.encode(), b"", generated + extra + b"\0")]
+                self.assertEqual(site.build_revision(), (self.revision, not extra))
+
+    def test_dirty_or_changed_source_and_unverified_runtime_never_reuse_acceptance(self):
+        clean = (self.revision, True)
+        for revisions, stamp in [([(self.revision, False)], "1"*64), ([clean, ("b"*40, True)], "1"*64),
+                                 ([clean, clean], "")]:
+            with self.subTest(revisions=revisions, stamp=stamp), \
+                 mock.patch.object(site, "build_revision", side_effect=revisions), \
+                 mock.patch.object(site, "runtime_stamp", return_value=stamp):
+                self.d.deploy()
+                self.assertIn("--uncertain", self.run.call_args.args[0])
+                if not revisions[0][1]:
+                    self.assertIn(b"unverified", self.d.overlay)
+
+    def test_runtime_stamp_detects_missing_mixed_or_replaced_replicas(self):
+        def row(index, name, image):
+            health = "" if name == "frontend" else "healthy"
+            return f"{index:064x}|{name}|sha256:{image:064x}|running|{health}|{self.revision}"
+
+        rows = [row(1, "frontend", 1), row(2, site.WORKER, 2), row(3, "browser-pool", 3),
+                row(4, site.JAVA, 4), row(5, site.JAVA, 4)]
+        config = json.dumps({"services": {site.JAVA: {"deploy": {"replicas": 2}}}})
+        self.enterContext(mock.patch.object(site.Deployment, "select_engine"))
+        self.enterContext(mock.patch.object(site.Deployment, "compose", return_value=config))
+        docker = self.enterContext(mock.patch.object(site.Deployment, "docker"))
+
+        def stamp(containers, image_revision=self.revision):
+            docker.side_effect = ["\n".join(record.split("|")[0] for record in containers),
+                                  "\n".join(containers), "\n".join([image_revision]*len(site.BUILT_SERVICES))]
+            return site.runtime_stamp(self.dir, self.revision)
+
+        identity = stamp(rows)
+        self.assertRegex(identity, "^[0-9a-f]{64}$")
+        self.assertEqual(identity, stamp(rows[::-1]))
+        self.assertNotEqual(identity, stamp(rows[:-1]+[row(6, site.JAVA, 4)]))
+        self.assertEqual("", stamp(rows, "0"*40))
+        for bad in [[], rows[:-1], rows[1:], rows+[row(6, site.JAVA, 4)], rows+[row(6, site.BRIDGE, 6)],
+                    rows[:-1]+[row(5, site.JAVA, 5)], rows[:-1]+[rows[-1].replace(self.revision, "0"*40)],
+                    rows[:-1]+[rows[-1].replace("healthy", "starting")]]:
+            with self.subTest(bad=bad):
+                self.assertEqual("", stamp(bad))
+        docker.side_effect = OSError("unavailable")
+        self.assertEqual("", site.runtime_stamp(self.dir, self.revision))
+        self.assertNotIn(".Config.Env", str(docker.call_args_list))
+        queries = [call.args[call.args.index("--format")+1] for call in docker.call_args_list
+                   if "inspect" in call.args and "container" in call.args]
+        self.assertTrue(queries)
+        for query in queries:
+            self.assertIn('with index .State "Health"', query)
+            self.assertNotIn(".State.Health", query)
 
 
 class SiteTest(unittest.TestCase):
@@ -235,6 +364,7 @@ class SiteTest(unittest.TestCase):
         (tree/"untracked").write_text(self.secret)
         old = git("status","--porcelain")
         expected = self.env.read_bytes()
+        original_site = set(self.dir.iterdir())
         dest = self.root / "next"
         args = ("--revision",commit,"--destination",str(dest))
         self.cli("stage",*args,script=tree/"scripts/studio_site.py")
@@ -246,6 +376,11 @@ class SiteTest(unittest.TestCase):
         self.assertEqual((tree/"VERSION").read_text(),"private changes")
         self.assertEqual(self.env.read_bytes(),expected)
         self.assertFalse((dest/"untracked").exists())
+        self.assertEqual(set(self.dir.iterdir()), original_site)
+        with mock.patch.object(site, "ROOT", tree):
+            self.assertEqual(site.build_revision(), (before, False))
+        with mock.patch.object(site, "ROOT", dest):
+            self.assertEqual(site.build_revision(), (commit, True))
 
     @unittest.skipUnless(shutil.which("docker") and shutil.which("openssl"), "Needs Docker Compose and OpenSSL")
     def test_all_services_render_only_their_own_files_and_detect_rotation(self):
@@ -372,7 +507,12 @@ class SiteTest(unittest.TestCase):
         self.cli("check",ok=False)
         archive.write_bytes(original)
         instance = site.Deployment(self.dir)
+        instance.label_builds("a"*40)
         services = json.loads(instance.compose("config","--format","json"))["services"]
+        for name in site.BUILT_SERVICES:
+            self.assertEqual(services[name]["build"]["labels"][site.REVISION_LABEL], "a"*40)
+        self.assertEqual(services[site.WORKER]["build"]["dockerfile"], "deploy/internal/Dockerfile.worker")
+        self.assertEqual(services[site.BRIDGE]["labels"][site.REVISION_LABEL], "a"*40)
         mounted = {name:{v["target"] for v in service.get("volumes", [])}
                    for name,service in services.items()}
         self.assertEqual({site.JAVA}, {n for n,v in mounted.items() if "/opt/databuddy/auth/oidc.json" in v})

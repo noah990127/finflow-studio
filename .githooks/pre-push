@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+while read -r local_ref head remote_ref base; do
+    if [ "$remote_ref" = refs/heads/codex/teamops ] && [ "$head" != 0000000000000000000000000000000000000000 ]; then
+        python3 -I scripts/acceptance_doc.py check --base "$base" --head "$head" </dev/null
+    fi
+done

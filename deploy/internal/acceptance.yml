@@ -1,0 +1,35 @@
+name: Acceptance document
+
+on:
+  pull_request:
+    branches: [codex/teamops]
+  push:
+    branches: [codex/teamops]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check each incoming commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          : "${BASE:?Missing event base}" "${HEAD_SHA:?Missing event head}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            BASE=$(git merge-base "$BASE" "$HEAD_SHA")
+          fi
+          python3 -I scripts/acceptance_doc.py check --base "$BASE" --head "$HEAD_SHA"
+      - name: Test acceptance tools and desktop boundary
+        run: |
+          python3 -I -m unittest discover -s scripts/tests -p 'test_acceptance*.py'
+          python3 -I scripts/check_welink_boundary.py
