@@ -64,6 +64,11 @@ def verify(browser, port, passwords, args):
     note = detail.get_by_label("进展说明",exact=True)
     draft = "对账依据已齐，等待区域复核。"
     note.fill(draft)
+    staff.keyboard.press("Escape")
+    keep = button(staff,"继续编辑")
+    expect(keep).to_be_visible()
+    keep.click()
+    expect(note).to_have_value(draft)
     changed = admin.call(actions,approved(action="REMIND",version=claimed["version"],note="请补充完成比例"))["task"]
     expect(detail).to_contain_text("编辑期间任务有更新")
     submit = button(detail,"确认更新进展")
@@ -71,7 +76,11 @@ def verify(browser, port, passwords, args):
     button(detail,"保留文字并核对新版").click()
     expect(note).to_have_value(draft)
     assert admin.call(path)["task"]["version"] == changed["version"]
+    note.fill("当前进度：25%，还缺华南数据")
     button(detail,"75%").click()
+    expect(detail).to_contain_text("与填写的进度不一致")
+    expect(submit).to_be_disabled()
+    note.fill(draft)
     submit.click()
     expect(detail).to_contain_text("进度已同步到团队工作台")
     close(staff,detail)
@@ -80,7 +89,22 @@ def verify(browser, port, passwords, args):
     saved = admin.call(path)["task"]
     assert saved["progress"] == 75 and saved["lastNote"] == draft
     assert admin.call(api+"/workload/tasks")["items"][0]["progress"] == 75
-    print("PASS explicit edits, concurrent reminder invalidates version, retained note, one authorized update",flush=True)
+    button(day,"更新进展").click()
+    note.fill("去重后按新口径重算")
+    button(detail,"25%").click()
+    expect(submit).to_be_disabled()
+    reason = detail.get_by_label("下调原因",exact=True)
+    reason.fill("剔除重复记录")
+    expect(submit).to_be_enabled()
+    web["fits"](staff)
+    button(detail,"保留当前 75%").click()
+    expect(reason).not_to_be_visible()
+    button(detail,"返回").click()
+    button(staff,"放弃草稿").click()
+    expect(note).not_to_be_visible()
+    close(staff,detail)
+    assert admin.call(path)["task"]["version"] == saved["version"]
+    print("PASS dirty exit, stale version, retained text, numeric checks, correction guard and explicit discard",flush=True)
 
     staff.set_viewport_size({"width":1360,"height":920})
     fit(staff,day,args.screenshots,"home-desktop")

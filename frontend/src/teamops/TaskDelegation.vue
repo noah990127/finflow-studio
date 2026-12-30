@@ -170,7 +170,7 @@ async function show(view: 'new' | 'latest' | 'history') {
   </span>
   <AgentCrewDesk v-if="session?.sessionId" ref="desk" :key="session.sessionId" :session-id="session.sessionId"
     :project-name="session.projectName" :quick-prepare="task.status === 'IN_PROGRESS' && latest?.status !== 'RUNNING'"
-    :target="target" :criteria="task.criteria" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
+    :target="target" :description="task.description" :criteria="task.criteria" :delivery-block="deliveryBlock" :has-attachment="false" :disabled="disabled || !allowed"
     draft="请根据任务要求和验收标准完成工作，标注需要核对的信息。"
     @change="emit('refresh')" @close="close">
     <template #task-passages="{text,limit,blocked,insert}">

@@ -9,17 +9,29 @@ const task = {
   unitId: 'finance', projectId: 'report', status: 'IN_PROGRESS', progress: 65,
 }
 
-test('one line supplies progress and a next step, with manual percentage taking precedence', () => {
+test('explicit status and structured progress must agree before posting', () => {
   for (const text of ['已完成 65%，下一步：核对余额', '已完成 65%\n下一步: 核对余额']) {
     const parts = progressLine(text, '')
     assert.deepEqual(parts, { note: '已完成 65%', nextStep: '核对余额', separate: true, percent: 65 })
-    assert.deepEqual(actionBody('PROGRESS', task, { ...newAction(75), ...parts }), {
+    assert.throws(() => actionBody('PROGRESS', task, { ...newAction(75), ...parts }), /进度不一致/)
+    assert.deepEqual(actionBody('PROGRESS', task, { ...newAction(65), ...parts }), {
       action: 'PROGRESS', confirmed: true, note: '已完成 65%', nextStep: '核对余额',
-      progress: 75, eta: undefined, version: task.version,
+      progress: 65, eta: undefined, version: task.version,
     })
   }
   for (const text of ['进展为65%', '已复核 65％，有两处差异', '本周已核对 65%，等待复核', '65% 已对账', '完成65%'])
     assert.equal(progressLine(text, '').percent, 65)
+})
+
+test('only a correction carries a reason, unrelated metrics and source quotations remain valid', () => {
+  const changed = { ...newAction(25), note: '已核实 3 项，当前进度：25％' }
+  assert.throws(() => actionBody('PROGRESS', task, changed), /下调原因/)
+  assert.throws(() => actionBody('PROGRESS', task, {...changed, progress: 90}), /进度不一致/)
+  assert.equal(actionBody('PROGRESS', task, {...changed, reason:' 去除重复记录 '}).reason, '去除重复记录')
+  for (const note of ['误差率 5%','〔v2〕核对 · 第1段　已完成 25%', '预计完成 25%', '进度 25% 至 50%']) {
+    const body = actionBody('PROGRESS', task, {...newAction(75), note, reason:'不应送出'})
+    assert.equal(body.reason, undefined)
+  }
 })
 
 test('business metrics, ambiguous estimates or a future step do not imply task completion', () => {

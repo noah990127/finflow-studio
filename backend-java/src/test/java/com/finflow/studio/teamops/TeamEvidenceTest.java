@@ -195,6 +195,26 @@ class TeamEvidenceTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void reopenedOldAndPendingCopiesCannotUseThePickerOrDirectApi() {
+        try (var ignored=ActorContext.bind(employee)) {
+            var second=csv("改名后的副本",CSV,"{}");
+            db.update("""
+                    insert into assistant_crew_delivery(resource_id,version_number,owner_id,checksum,bound_task,state)
+                    values(?,1,?,?,false,'LEGACY')
+                    """,file.id(),employee,file.checksum());
+            for (String state:List.of("LEGACY","CHECK","BLOCKED")) {
+                db.update("update assistant_crew_delivery set state=? where resource_id=?",state,file.id());
+                assertThat(evidence.outputs(tenant,task.id,project,"",1).items()).isEmpty();
+                for (var copy:List.of(second,file))
+                    assertThatThrownBy(()->tasks.act(tenant,task.id,command("SUBMIT",select(copy))))
+                            .isInstanceOf(AccessDeniedException.class);
+            }
+            db.update("update assistant_crew_delivery set state='VERIFIED' where resource_id=?",file.id());
+            assertThat(evidence.outputs(tenant,task.id,project,"",1).items()).hasSize(2);
+            assertThat(tasks.act(tenant,task.id,command("SUBMIT",select(file))).task().status).isEqualTo("SUBMITTED");
+        }
+    }
+
     @Test void staticOfficeContentAndFormatGuards() throws Exception {
         try (var document = new XWPFDocument(); var buffer = new ByteArrayOutputStream()) {
             document.createParagraph().createRun().setText("复核结果");

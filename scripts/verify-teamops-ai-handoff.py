@@ -110,7 +110,42 @@ def verify(browser, port, passwords, args):
     expect(auto).not_to_be_checked()
     assert not runs and not errors, (runs, errors)
     assert owner.call(path)["task"]["version"] == current["version"]
-    print("PASS scoped owner, preview redaction, fresh evidence, manual review, keyboard, 360/1320 and zero model runs")
+    print("PASS scoped owner, preview redaction, fresh evidence, manual review, keyboard, 360/1320 and zero model runs", flush=True)
+
+    # A clear task must retain its existing fast path. A second, vague task can use
+    # the very same saved member but must not auto-run or silently gain submission.
+    ambiguous = admin.call(api + "/tasks", approved(title="这个尽快弄好，发一下", criteria="搞定就行",
+        owner="alice", reviewer="organizer", projectId=project,
+        dueAt=(datetime.now(UTC) + timedelta(days=2)).isoformat()))["task"]
+    unclear_path = api + "/tasks/" + ambiguous["id"]
+    claimed = owner.call(unclear_path + "/actions",
+                         approved(action="CLAIM", version=ambiguous["version"]))["task"]
+    page.goto("about:blank")
+    page.goto("/#/team?tenant=" + tenant + "&task=" + ambiguous["id"])
+    expect(detail).to_contain_text(ambiguous["title"])
+    button(detail, "委派 AI 成员").click()
+    pick = button(picker, "选择 差额核对助理")
+    expect(pick).to_be_visible()
+    expect(picker.get_by_text("本次直接准备成果", exact=False)).to_have_count(0)
+    pick.click()
+    button(picker, "使用所选成员").click()
+    brief = desk.locator(".crew-brief")
+    start = button(desk, "开始协作")
+    expect(brief).to_have_attribute("data-state", "missing")
+    expect(start).to_be_disabled()
+    expect(auto).to_have_count(0)
+    request = desk.get_by_label("协作任务", exact=True)
+    request.focus()
+    expect(request).to_be_focused()
+    web["fits"](page)
+    request.fill("整理本周采购差异表，列出每笔订单、负责人和缺口")
+    expect(brief).to_have_attribute("data-state", "review")
+    expect(start).to_be_enabled()
+    expect(auto).to_have_count(0)
+    web["fits"](page)
+    assert owner.call(unclear_path)["task"]["version"] == claimed["version"]
+    assert not runs and not errors, (runs, errors)
+    print("PASS unclear delegation stopped, targeted clarification on mobile, draft-only mode and unchanged team task")
 
 
 def main():

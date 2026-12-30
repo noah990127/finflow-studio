@@ -12,6 +12,7 @@ import { formatLabel } from '../domain/deliverableFile'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
 import { requestId } from '../teamops/api'
+import CrewDeliveryCheck from './CrewDeliveryCheck.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
 import CanvasAction from './CanvasAction.vue'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
@@ -502,6 +503,8 @@ function command() {
         <p v-if="run.error" role="alert">{{run.error}}</p>
         <p v-if="run.status==='RUNNING'">可关窗继续其他工作。结果保留在本项目的「场景起草」。</p>
         <CrewArtifactList v-if="run.status==='SUCCEEDED'" :path="path" :files="crewArtifacts(run.work)"/>
+        <CrewDeliveryCheck v-if="run.status==='SUCCEEDED' && run.work?.output" :key="run.id" :run="run" :path="path"
+          :disabled="busy" @verified="received" @correct="reuse(recipe?.instructions ?? run.input)"/>
         <div class="pills">
           <CanvasAction v-if="run.status==='SUCCEEDED' && run.outputs.length" :session-id="session" :run-id="run.id"/>
           <button v-if="recipe" type="button" :disabled="busy" @click="library?.startRecipe(recipe)">存为我的常用流程</button>

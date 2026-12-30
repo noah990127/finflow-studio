@@ -70,8 +70,20 @@ export function newAction(progress: number) {
   return { reason: '', owner: '', reviewer: '', collaborators: [] as string[], progress, note: '', nextStep: '', eta: '', dueAt: '', evidenceUrl: '', noEvidenceReason: '' }
 }
 
+// Keep in sync with TaskRules. Never reinterpret ratios in source data as task progress.
+export function inconsistentProgress(note: string, value: number) {
+  const declared = /(?:^|[，,。；;\s])(?:当前|目前)?(?:进展|进度|任务进度|完成度|已完成|已经完成)(?:为|达到)?\s*[：:]?\s*(100|[0-9]{1,2})\s*[%％](?!\s*(?:[-~–到至]|以下|以上|左右))/gu
+  for (const line of note.trim().split(/\r\n?|\n/u)) {
+    if (line.startsWith('〔v') && line.includes(' · 第')) continue
+    for (const stated of line.matchAll(declared)) {
+      const percent = Number(stated[1])
+      if (percent !== value) return percent
+    }
+  }
+}
+
 // Keep confirmation tied to the reviewed version. Never resubmit a changed task silently.
-export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'> & { status?: string }, fields: ReturnType<typeof newAction>, output?: OutputChoice) {
+export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' | 'reviewer' | 'dueAt'> & { status?: string; progress?: number }, fields: ReturnType<typeof newAction>, output?: OutputChoice) {
   if (!Object.hasOwn(actionLabels, action) || ['CONFIRM', 'CREATE', 'DRAFT'].includes(action)) throw new Error('请选择可用操作')
   const { reason, note, nextStep, eta, progress, owner, dueAt, noEvidenceReason } = fields
   const input: Record<string, unknown> = { action, version: task.version, confirmed: true }
@@ -82,7 +94,7 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
     return input
   }
   if (needsReason(action, task.owner) && !reason.trim()) throw new Error('请填写原因')
-  if (reason.trim()) input.reason = reason.trim()
+  if (reason.trim() && action !== 'PROGRESS') input.reason = reason.trim()
   if (action === 'ASSIGN' || action === 'APPROVE_TRANSFER') {
     if (!owner || (owner === task.owner && task.status !== 'REJECTED_CLAIM')) throw new Error('请选择新的负责人')
     if (owner === task.reviewer) throw new Error('负责人和验收人需要由不同成员担任')
@@ -104,6 +116,11 @@ export function actionBody(action: string, task: Pick<Task, 'version' | 'owner' 
   if (note.trim()) input.note = note.trim()
   if (action === 'PROGRESS') {
     if (!Number.isInteger(progress) || progress < 0 || progress > 100) throw new Error('进展应为 0 至 100 的整数')
+    if (inconsistentProgress(note, progress) != null) throw new Error('说明与填写的进度不一致，请核对后再提交')
+    if (task.progress != null && progress < task.progress) {
+      if (!reason.trim()) throw new Error('请填写下调原因')
+      input.reason = reason.trim()
+    }
     Object.assign(input, { progress, nextStep: nextStep.trim(), eta: toInstant(eta) })
   }
   if (output) {

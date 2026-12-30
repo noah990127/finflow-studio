@@ -20,6 +20,8 @@ def run(*args, **options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--release-check", action="store_true",
+                           help="Verify ten-person task edits, progress corrections, reminders and concurrent retries")
     selection.add_argument("--cluster", action="store_true",
                            help="Run multi-instance, scheduling, inbox and delivery regression tests")
     selection.add_argument("--collaboration", action="store_true",
@@ -60,6 +62,8 @@ def main():
                        FINFLOW_TEAMOPS_EXECUTION_MODEL_BASE_URL="", FINFLOW_TEAMOPS_MEETING_MODEL_BASE_URL="")
             native = "OfficeCollaborationTest,DesktopNotificationsTest,PersonalDevicesTest"
             tests = native + ",Team*Test,Enterprise*Test,WeTask*Test,WorkTemplatesTest,AssistantCanvasTest,OidcLoginTest,SpreadsheetLeaseTest,TaskWriteAdmissionTest,CrewDeliveryReviewTest,!TeamS3CacheTest"
+            if args.release_check:
+                tests = "TeamReleaseCheckTest,TeamTaskConcurrencyTest,TeamDeliveryUpgradeTest,WeTaskProgressReviewTest"
             if args.cluster:
                 tests = ("TeamFixedRuntimeTest,TeamSchedulingTest,TeamCrewLeaseTest,SpreadsheetLeaseTest,"
                          "TeamTaskConcurrencyTest,TeamTaskTest,TeamStaffingTest,TeamDecisionsTest,TeamStagesTest,"

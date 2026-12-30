@@ -28,7 +28,7 @@ public class TeamEvidence {
     public record Output(String projectId, String projectName, String resourceId, String name,
                          String format, int version, long sizeBytes, String checksum) {}
     public record Outputs(List<Output> items, boolean hasMore) {}
-    record Snapshot(Output source, byte[] bytes) {}
+    record Snapshot(Output source, byte[] bytes, boolean delegated) {}
     record Download(Attachment attachment, byte[] bytes) {}
 
     private final JdbcClient jdbc;
@@ -60,6 +60,18 @@ public class TeamEvidence {
               and not exists (select 1 from technical_artifact a where a.project_id=p.id and a.resource_id=r.id)
             """;
 
+    // A task-bound file can only leave via the authorized delegation. Enforce this against
+    // raw command submissions and exact reimports, not just the picker.
+    private static final String GENERIC = """
+            and not exists (select 1 from assistant_crew_delivery d
+                where d.owner_id=p.owner_id and d.checksum=v.checksum
+                and (d.bound_task=true or d.state not in ('CLEAR','VERIFIED')))
+            """;
+    private static final String DELEGATED = """
+            and not exists (select 1 from assistant_crew_delivery d
+                where d.owner_id=p.owner_id and d.checksum=v.checksum and d.state not in ('CLEAR','VERIFIED'))
+            """;
+
     private static Optional<Output> candidate(ResultSet rs, int n) throws SQLException {
         var name = rs.getString("name");
         if (!TeamEvidencePolicy.shareable(name, rs.getString("source_spec_json"))) return Optional.empty();
@@ -77,7 +89,7 @@ public class TeamEvidence {
         var hidden = visibility.internalIds(project.id());
         var term = text(search, 120, "关键词").toLowerCase(Locale.ROOT)
                 .replace("!", "!!").replace("%", "!%").replace("_", "!_");
-        var pageRows = jdbc.sql(SELECT + """
+        var pageRows = jdbc.sql(SELECT + GENERIC + """
                 and lower(r.name) like :q escape '!' order by r.updated_at desc,r.id limit 21 offset :offset
                 """).param("project", project.id()).param("actor", scope.actor()).param("q","%" + term + "%")
                 .param("offset", (page-1)*20).query(TeamEvidence::candidate).list();
@@ -85,15 +97,15 @@ public class TeamEvidence {
                 .filter(row -> !hidden.contains(row.resourceId())).toList(), pageRows.size() > 20);
     }
 
-    private Output current(Scope scope, String projectId, String resourceId, boolean lock) {
-        var row = jdbc.sql(SELECT + " and r.id=:id" + (lock ? " for update" : ""))
+    private Output current(Scope scope, String projectId, String resourceId, boolean lock, boolean delegated) {
+        var row = jdbc.sql(SELECT + (delegated ? DELEGATED : GENERIC) + " and r.id=:id" + (lock ? " for update" : ""))
                 .param("project", projectId).param("actor", scope.actor()).param("id",resourceId)
                 .query(TeamEvidence::candidate).optional().flatMap(value -> value).orElseThrow(TeamDirectory::denied);
         if (visibility.internalIds(projectId).contains(resourceId)) throw denied();
         return row;
     }
 
-    Snapshot prepare(Scope scope, String taskId, Command command) {
+    Snapshot prepare(Scope scope, String taskId, Command command, boolean delegated) {
         // An earlier successful command remains replayable even after deleting the source.
         var request = command.requestId();
         if (request == null || request.isBlank() || request.length() > 128) throw new IllegalArgumentException("缺少有效的请求编号");
@@ -102,20 +114,20 @@ public class TeamEvidence {
         var task = tasks.get(scope,taskId);
         if (command.version() != task.version) throw new IllegalStateException("任务已更新，请刷新后重试");
         apply(task,command); // policy and state validation on an unsaved copy, before touching personal storage
-        return snapshot(scope,command.output());
+        return snapshot(scope,command.output(),delegated);
     }
 
-    Snapshot snapshot(Scope scope,OutputSelection selection) {
+    Snapshot snapshot(Scope scope,OutputSelection selection,boolean delegated) {
         if (!Boolean.TRUE.equals(selection.consent())) throw denied();
         var row = current(scope, required(selection.projectId(),64,"个人项目"),
-                required(selection.resourceId(),64,"个人输出件"),false);
+                required(selection.resourceId(),64,"个人输出件"),false,delegated);
         if (!Objects.equals(selection.version(),row.version()) || !row.checksum().equals(selection.checksum()))
             throw stale();
         try (var stream = Files.newInputStream(deliverables.path(row.resourceId(),row.version()))) {
             var bytes = stream.readNBytes(Math.toIntExact(row.sizeBytes()) + 1);
             verify(bytes, row.sizeBytes(), row.checksum());
             TeamEvidencePolicy.validate(row.format(), bytes);
-            return new Snapshot(row, bytes);
+            return new Snapshot(row, bytes,delegated);
         } catch (IOException ex) {
             throw new IllegalStateException("个人输出件读取失败，请重新选择");
         }
@@ -128,7 +140,7 @@ public class TeamEvidence {
     void attach(Scope scope, Task task, Snapshot snapshot,int index) {
         if (snapshot == null) throw stale();
         var source = snapshot.source();
-        if (!source.equals(current(scope,source.projectId(),source.resourceId(),true))) throw stale();
+        if (!source.equals(current(scope,source.projectId(),source.resourceId(),true,snapshot.delegated()))) throw stale();
         if (index>0) {
             jdbc.sql("""
                     insert into team_output_evidence_file(tenant_id,task_id,version,file_index,file_name,file_format,

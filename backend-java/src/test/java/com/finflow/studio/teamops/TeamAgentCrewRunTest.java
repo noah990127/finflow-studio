@@ -8,6 +8,8 @@ import com.finflow.studio.assistant.AgentCrewRunController.Start;
 import com.finflow.studio.assistant.AgentCrewRuns;
 import com.finflow.studio.assistant.AssistantService;
 import com.finflow.studio.assistant.CrewArtifacts;
+import com.finflow.studio.assistant.CrewDeliveryCheck;
+import com.finflow.studio.assistant.WeTaskCrewSessions.Reviewed;
 import com.finflow.studio.assistant.CrewJobs;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
@@ -55,6 +57,7 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
     @Autowired TeamOrgService org;
     @Autowired TaskService tasks;
     @Autowired TeamInbox inbox;
+    @Autowired TeamEvidence evidence;
     @Autowired JsonMapper json;
     @MockitoSpyBean WorkerClient worker;
 
@@ -208,10 +211,11 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
         }
     }
 
-    @Test void unsupportedMoneyStopsAutomaticSubmissionButAnOwnerCanDeliverAfterReview() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings={"预计节约 8万元","实际30万元，预算20万元","预算30万元，实际待核实","实际20万元[依据2]"})
+    void ownerMustResolveDeliveryProblemsBeforeSending(String sentence) throws Exception {
         doReturn(Map.of("baseUrl","http://127.0.0.1:17493/v1","executor","direct-api-v2","tools",List.of()))
                 .when(worker).fixedWorkModel(eq("snapshot"),any(),any());
-        String sentence = "预计节约 8万元";
         doReturn(Map.of("content",sentence)).when(worker).fixedWorkModelStreaming(any(),any());
         try (var doc = new XWPFDocument(); var bytes = new ByteArrayOutputStream()) {
             doc.createParagraph().createRun().setText(sentence);
@@ -228,16 +232,56 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
             try (var user = ActorContext.bind(owner)) {
                 var session = jobs.open(tenant,task.id,task.version,null).sessionId();
                 var target = new TeamCrewTasks.Target(tenant,task.id,task.version,"SUBMIT");
-                var run = start(session,new Start(List.of(member("主笔")),"整理月报",key(),new CrewJobs.Request(null,target)));
+                var run = start(session,new Start(List.of(member("主笔")),"整理月报，预算30万元，实际20万元",key(),new CrewJobs.Request(null,target)));
                 await().pollInSameThread().until(() -> !runs.get(session,run.id()).status().equals("RUNNING"));
                 var saved = runs.get(session,run.id());
                 assertThat(saved.status()).isEqualTo("SUCCEEDED");
                 assertThat(saved.work().submitted()).isFalse();
-                assertThat(saved.work().log().getLast()).contains("8万元");
+                var output=saved.work().output();
+                var selection=new TaskModels.OutputSelection(output.projectId(),output.resourceId(),output.version(),output.checksum(),true);
+                var bypass=new TaskModels.Command("SUBMIT",saved.work().target().version(),key(),true,"",null,
+                        "绕开协作窗口","",null, "", "",null,"",null,null,null,selection);
+                assertThat(evidence.outputs(tenant,task.id,output.projectId(),"",1).items()).isEmpty();
+                assertThatThrownBy(()->tasks.act(tenant,task.id,bypass)).isInstanceOf(AccessDeniedException.class);
+                var check=saved.work().deliveryCheck();
+                assertThat(check.issues()).hasSize(1);
+                assertThat(saved.work().log().getLast()).contains("自动提交已暂停");
+                assertThatThrownBy(()->runs.deliver(session,run.id())).isInstanceOf(IllegalStateException.class);
+                assertThat(jdbc.queryForObject("select work_json from assistant_crew_run where id=?",String.class,run.id()))
+                        .doesNotContain("\"output\":");
                 assertThat(inbox.list("AI_ATTENTION",1,2).items().getFirst().delegation()).isEqualTo("REVIEW");
+                assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("IN_PROGRESS");
+                String note="已按采购对账单第七行确认节约八万元";
+                if (!sentence.contains("8万元")) {
+                    assertThat(check.state()).isEqualTo(CrewDeliveryCheck.State.BLOCKED);
+                    assertThatThrownBy(()->runs.verifyDelivery(session,run.id(),check.files(),note))
+                            .isInstanceOf(IllegalStateException.class);
+                    assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("IN_PROGRESS");
+                    return;
+                }
+                assertThat(check.state()).isEqualTo(CrewDeliveryCheck.State.CHECK);
+                var file=check.files().getFirst();
+                var newer=new Reviewed(file.resourceId(),file.version()+1,file.checksum());
+                assertThatThrownBy(()->runs.verifyDelivery(session,run.id(),List.of(newer),note))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThatThrownBy(()->runs.verifyDelivery(session,run.id(),check.files(),"好"))
+                        .isInstanceOf(IllegalArgumentException.class);
+                try (var other=ActorContext.bind("default")) {
+                    assertThatThrownBy(()->runs.verifyDelivery(session,run.id(),check.files(),note))
+                            .isInstanceOf(AccessDeniedException.class);
+                }
+                var checked=runs.verifyDelivery(session,run.id(),check.files(),note).work().deliveryCheck();
+                assertThat(checked.state()).isEqualTo(CrewDeliveryCheck.State.VERIFIED);
+                assertThat(evidence.outputs(tenant,task.id,output.projectId(),"",1).items()).isEmpty();
+                assertThatThrownBy(()->tasks.act(tenant,task.id,bypass)).isInstanceOf(AccessDeniedException.class);
+                assertThat(checked.note()).isEqualTo(note);
+                assertThat(runs.verifyDelivery(session,run.id(),check.files(),note).work().deliveryCheck()).isEqualTo(checked);
+                assertThatThrownBy(()->runs.verifyDelivery(session,run.id(),check.files(),"另一份不一致的确认记录"))
+                        .isInstanceOf(IllegalStateException.class);
                 assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("IN_PROGRESS");
                 runs.deliver(session,run.id());
                 assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("SUBMITTED");
+                assertThat(tasks.detail(tenant,task.id).history().toString()).doesNotContain(note);
             }
         }
     }

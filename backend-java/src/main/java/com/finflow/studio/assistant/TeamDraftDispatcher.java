@@ -95,6 +95,11 @@ class TeamDraftDispatcher {
         return Boolean.TRUE.equals(tx.execute(s->{
             policy.lockOwner();
             verify(job,true);
+            // No member matching, quota use or model call for placeholder-only assignments.
+            if (tasks.brief(job.target())!=CrewBrief.READY) {
+                manual(job,CrewBrief.NEED);
+                return false;
+            }
             if (!db.queryForList("select 1 from team_draft_job where id=? and started_at is not null",job.id).isEmpty())
                 return false;
             if (db.queryForObject("""

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { workspaceFile } from '../src/domain/deliverableFile.ts'
-import { artifactPath, crewArtifacts, crewFile, crewSubmission, requestsCrewFile, appendIssue, suggestCrewBrief, canSubmitArtifact, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
+import { deliveryState, verificationBody, artifactPath, crewArtifacts, crewFile, crewSubmission, requestsCrewFile, appendIssue, suggestCrewBrief, canSubmitArtifact, sameTaskVersion, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, stageStatus } from '../src/domain/agentCrewRun.ts'
 
 test('a suggested brief preserves text, respects the limit and never creates tool permissions', () => {
   const task = '按原标准核查。\n'
@@ -188,11 +188,13 @@ test('a batch downloads by ordered zero-based index and can only be submitted as
 })
 
 test('a completed artifact can only be submitted from its current team task and not after submission', () => {
-  const work = { output: { name: '成果.docx', version: 1 }, submitted: false, target: { ...task, mode: 'REVIEW' } }
+  const file = { resourceId: 'r', checksum: 'sha256:' + 'a'.repeat(64), version: 1 }
+  const work = { output: { name: '成果.docx', ...file }, submitted: false, target: { ...task, mode: 'REVIEW' },
+    deliveryCheck: { state: 'CLEAR', files: [file], issues: [] } }
   const complete = { ...busy, status: 'SUCCEEDED', completed: 2, outputs: ['初稿', '结论'], work }
   assert.equal(canSubmitArtifact(task, complete), true)
   for (const format of ['docx', 'pptx', 'xlsx', 'pdf'])
-    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', version: 1, format } } }), true)
+    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', ...file, format } } }), true)
   assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, output: { name: '成果', format: 'xlsm' } } }), false)
   assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, target: { ...task, mode: 'SUBMIT' } } }), true)
   for (const bound of [undefined, { ...task, tenantId: 'other' }, { ...task, taskId: 'next' }, { ...task, version: 5 }]) {
@@ -257,4 +259,23 @@ test('handoff is an explicit, revision-bound task read and never enables automat
   for (const option of [{ handoff }, { target, handoff: true }, { target, handoff: 'bad' },
     { target, handoff, autoSubmit: true }, { target, handoff, browser: null },
     { target, handoff, connections: null }, { target, handoff, report: {} }]) assert.equal(prepare(option), undefined)
+})
+
+test('only an owner verification on the exact reviewed set can make a flagged artifact eligible', () => {
+  const file = { resourceId: 'r', checksum: 'sha256:' + 'a'.repeat(64), version: 1 }
+  const review = { state: 'CHECK', files: [file], issues: ['金额需核对'] }
+  const work = { output: { name: '成果.docx', ...file }, submitted: false, target: { ...task, mode: 'REVIEW' }, deliveryCheck: review }
+  const complete = { ...busy, status: 'SUCCEEDED', completed: 2, outputs: ['初稿', '结论'], work }
+  const note = '按六月对账单核实回款八万元'
+  assert.deepEqual(verificationBody(work, note), { files: [file], note })
+  for (const text of ['', '已确认', '已核对已核对', '均已核实无误', '测试测试测试', '00000000', '仍然待核实金额', '我'.repeat(501)])
+    assert.equal(verificationBody(work, text), undefined)
+  for (const check of [undefined, review, { ...review, state: 'BLOCKED' }, { ...review, state: 'CLEAR' },
+    { ...review, state: 'VERIFIED' }, { ...review, state: 'VERIFIED', note, verifiedAt: 'today', files: [{ ...file, version: 2 }] }]) {
+    assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, deliveryCheck: check } }), false)
+  }
+  assert.equal(deliveryState({ ...work, deliveryCheck: { ...review, files: [] } }), 'UNKNOWN')
+  assert.equal(verificationBody({ ...work, deliveryCheck: { ...review, state: 'BLOCKED' } }, note), undefined)
+  const verified = { ...review, state: 'VERIFIED', note, verifiedAt: '2026-12-01T12:00:00Z' }
+  assert.equal(canSubmitArtifact(task, { ...complete, work: { ...work, deliveryCheck: verified } }), true)
 })

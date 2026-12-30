@@ -199,13 +199,14 @@ public class WeTaskCrewSessions {
         return item;
     }
 
-    CrewJobs.Work prepare(String session,CrewJobs.Work work) {
+    CrewJobs.Work prepare(String session,CrewJobs.Work work,String input) {
         var link=binding(session);
         if (link==null) {
             if (work!=null && work.wetaskVersion()!=null) throw denied();
             return work;
         }
         var item=current(link,work);
+        CrewBrief.ticket(item.title(),item.description()).require(input,false);
         if (work.wetaskRequirements()!=null) return work; // retry, verified before execution
         if (work.browser()!=null && work.browser().tools().contains(WebObjective.GOAL)) {
             // Verify the original destinations before the privacy layer strips every link.
@@ -229,6 +230,14 @@ public class WeTaskCrewSessions {
         var item=current(link,work);
         if (!requirements(item).equals(work.wetaskRequirements())) throw denied();
         return link.tenant();
+    }
+
+    void checkForReview(String session,CrewJobs.Work work) {
+        var link=binding(session);
+        if (link==null || work.target()!=null || work.wetaskVersion()==null) throw denied();
+        var item=inbox.requireCurrent(link.tenant(),link.key(),link.external());
+        if (work.wetaskVersion()>item.version() || !requirements(item).equals(work.wetaskRequirements()))
+            throw new IllegalStateException("工单要求已改变，请按最新要求重新委派");
     }
 
     /** This method never sends data. The caller must require an explicit, versioned submit action. */
@@ -263,6 +272,7 @@ public class WeTaskCrewSessions {
             throw new IllegalStateException("请核对本次生成的全部成果及版本，确认后一起提交");
         if (!requirements(item).equals(work.wetaskRequirements()))
             throw new IllegalStateException("工单要求已改变，请按最新要求重新委派");
+        CrewDeliveryCheck.requireReady(work,false);
         var result=new ArrayList<Artifact>();
         int remaining=MAX_TOTAL;
         for (var file:outputs) {

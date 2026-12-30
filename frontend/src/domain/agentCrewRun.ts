@@ -46,7 +46,15 @@ type WorkRequest = {
 export type CrewOutput = { format?: string; name: string; resourceId: string; projectId: string; version: number; checksum: string }
 export type CrewFile = Omit<CrewOutput, 'format'> & { format: string; label: string }
 export type ReviewedArtifact = Pick<CrewOutput, 'resourceId' | 'version' | 'checksum'>
+export type DeliveryCheck = {
+  state: 'CLEAR' | 'CHECK' | 'BLOCKED' | 'VERIFIED'
+  files: ReviewedArtifact[]
+  issues: string[]
+  note?: string
+  verifiedAt?: string
+}
 export type WorkReport = WorkRequest & {
+  deliveryCheck?: DeliveryCheck
   context?: string
   sourceText?: string
   batch?: WorkBatch
@@ -138,8 +146,39 @@ export function requestsCrewFile(text: string) {
   return false
 }
 
+// Only the server can authorize release. A malformed or legacy report is preview-only.
+export function deliveryState(work?: WorkReport) {
+  const check = work?.deliveryCheck
+  const files = crewArtifacts(work)
+  if (!files.length || !Array.isArray(check?.files) || !Array.isArray(check.issues)
+    || files.length !== check.files.length || files.some(({ resourceId, checksum, version }, i) => {
+      const saved = check.files[i]
+      return !resourceId || !checksum || saved?.resourceId !== resourceId || saved.checksum !== checksum || saved.version !== version
+    })) return 'UNKNOWN'
+  if (check.state === 'CLEAR') return check.issues.length === 0 ? check.state : 'UNKNOWN'
+  if (check.issues.length === 0) return 'UNKNOWN'
+  if (check.state === 'VERIFIED') return check.note?.trim() && check.verifiedAt ? check.state : 'UNKNOWN'
+  return check.state === 'BLOCKED' || check.state === 'CHECK' ? check.state : 'UNKNOWN'
+}
+
+export function deliveryReady(work?: WorkReport) {
+  const state = deliveryState(work)
+  return state === 'CLEAR' || state === 'VERIFIED'
+}
+
+export function verificationBody(work: WorkReport | undefined, evidence: string) {
+  const note = evidence.trim()
+  if (deliveryState(work) !== 'CHECK' || note.length > 500) return
+  const text = note.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const detail = text.replace(/已核对|已核实|已确认|核验|核对|核实|确认|完成|逐份|本人|全部|无误|没问题|没有问题|可以|通过|同意|好的|提交|正确|无异常|测试|test|ok/g, '')
+  if (Array.from(text).length < 6 || /^(.{1,20})\1+$/u.test(text)
+    || /待核实|尚未核对|未确认|未经核实|待确认|待补充|未核对|未核实|todo|tbd/.test(text)
+    || new Set(detail.match(/\p{L}/gu)).size < 3) return
+  return { files: crewArtifacts(work).map(({ resourceId, version, checksum }) => ({ resourceId, version, checksum })), note }
+}
+
 export function canSubmitArtifact(current?: WorkTarget, run?: CrewRun) {
-  return !!(current && run?.work && crewArtifacts(run.work).length && !run.work.submitted && finalOutput(run)
+  return !!(current && run?.work && deliveryReady(run.work) && !run.work.submitted && finalOutput(run)
     && sameTaskVersion(current, run.work.target))
 }
 

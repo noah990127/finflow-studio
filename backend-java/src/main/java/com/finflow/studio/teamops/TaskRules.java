@@ -47,12 +47,14 @@ final class TaskRules {
             if (draft) actions.addAll(List.of("CONFIRM","SAVE_DRAFT"));
             else {
                 actions.add("HANDOVER");
-                if (!owner && !t.owner.isEmpty() && t.status.equals("BLOCKED")) actions.add("GUIDANCE");
+                // Events never notify the author. Do not offer a message with no reachable recipient.
+                boolean reachable = !owner && !t.owner.isEmpty() && !t.risks.contains("OWNER_INACTIVE");
+                if (reachable && t.status.equals("BLOCKED")) actions.add("GUIDANCE");
                 if (t.transferPending && !owner) actions.addAll(List.of("APPROVE_TRANSFER","DENY_TRANSFER"));
                 if (!t.transferPending && (!Set.of("SUBMITTED","EXTENSION_REQUESTED").contains(t.status)
                         || t.risks.contains("OWNER_INACTIVE"))) actions.add("ASSIGN");
                 if (!owner && t.status.equals("EXTENSION_REQUESTED")) actions.addAll(List.of("APPROVE_EXTENSION","DENY_EXTENSION"));
-                if (!t.owner.isEmpty() && !t.status.equals("REJECTED_CLAIM")) actions.add("REMIND");
+                if (reachable && !Set.of("SUBMITTED","REJECTED_CLAIM").contains(t.status)) actions.add("REMIND");
             }
         }
         if (owner) {
@@ -90,6 +92,27 @@ final class TaskRules {
             }
         } else if ("SUBMIT".equals(c.action()) && c.output() == null) required(c.noEvidenceReason(), 2000, "无需交付物的原因");
         text(c.noEvidenceReason(), 2000, "无需交付物的原因");
+    }
+
+    // Only an explicit current task percentage is evidence of a contradiction. Do not
+    // treat a metric, a range, or a quoted entry from another version as task progress.
+    private static final java.util.regex.Pattern STATED_PROGRESS = java.util.regex.Pattern.compile(
+            "(?U)(?:^|[，,。；;\\s])(?:当前|目前)?(?:进展|进度|任务进度|完成度|已完成|已经完成)"
+            + "(?:为|达到)?\\s*[：:]?\\s*(100|[0-9]{1,2})\\s*[%％](?!\\s*(?:[-~–到至]|以下|以上|左右))");
+
+    private static void checkProgress(Command c) {
+        var note = clean(c.note());
+        if (note.isEmpty()) throw new IllegalArgumentException("请填写进展说明");
+        if (c.progress() == null || c.progress() < 0 || c.progress() > 100)
+            throw new IllegalArgumentException("进度应在 0 到 100 之间");
+        for (var line : note.split("\\R")) {
+            if (line.startsWith("〔v") && line.contains(" · 第")) continue;
+            var stated = STATED_PROGRESS.matcher(line);
+            while (stated.find()) {
+                if (Integer.parseInt(stated.group(1)) != c.progress())
+                    throw new IllegalArgumentException("说明与填写的进度不一致，请核对后再提交");
+            }
+        }
     }
 
     /** Called only after authorization and an optimistic version check under the tenant lock. */
@@ -138,9 +161,11 @@ final class TaskRules {
             case "CLAIM", "RESUME" -> task.status = "IN_PROGRESS";
             case "REJECT" -> task.status = "REJECTED_CLAIM";
             case "PROGRESS" -> {
-                required(c.note(),2000,"进展说明");
-                if (c.progress() == null || c.progress() < 0 || c.progress() > 100)
-                    throw new IllegalArgumentException("进度应在 0 到 100 之间");
+                checkProgress(c);
+                if (c.progress() < task.progress) {
+                    if (!c.confirmed()) throw new IllegalArgumentException("请确认进度下调");
+                    required(c.reason(),2000,"下调原因");
+                }
                 task.progress = c.progress();
             }
             case "BLOCK" -> task.status = "BLOCKED";

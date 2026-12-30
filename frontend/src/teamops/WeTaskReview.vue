@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import CrewDeliveryCheck from '../components/CrewDeliveryCheck.vue'
 import CrewArtifactList from '../components/CrewArtifactList.vue'
 import { request } from '../api/client'
-import { compareFigures, figureSummary, type CrewRun } from '../domain/agentCrewRun'
+import { deliveryReady, compareFigures, figureSummary, type CrewRun } from '../domain/agentCrewRun'
 import type { WeTaskItem } from './weTaskInbox'
 import { automaticReview, type WorkArtifact } from './weTaskWork'
 
@@ -10,6 +11,7 @@ import { automaticReview, type WorkArtifact } from './weTaskWork'
 const props = defineProps<{ item: WeTaskItem; disabled: boolean; canSubmit: boolean }>()
 const emit = defineEmits<{ approve: [file: WorkArtifact]; attach: [file: WorkArtifact]; recheck: [] }>()
 const result = shallowRef<ReturnType<typeof automaticReview>>()
+const delivery = shallowRef<CrewRun>()
 const log = shallowRef<string[]>([])
 const figures = shallowRef<ReturnType<typeof compareFigures>>()
 const issue = ref('')
@@ -25,6 +27,7 @@ async function read() {
     const review = automaticReview(props.item, run)
     if (!review) throw new Error('这份成果已变更或尚未完成，请刷新工单重新核对。')
     result.value = review
+    delivery.value = run
     log.value = run.work?.log ?? []
     figures.value = compareFigures([props.item.title, props.item.description].join('\n'), review.text)
   } catch (e) {
@@ -55,7 +58,9 @@ onBeforeUnmount(() => controller.abort())
         <p v-if="figures.added.length">结果新增了 {{ figureSummary(figures.added) }}，请核对依据。</p>
         <p v-if="figures.omitted.length">工单中的 {{ figureSummary(figures.omitted) }} 未在结果中列出，请确认是否需要补充。</p>
       </div>
-      <template v-if="canSubmit">
+      <CrewDeliveryCheck v-if="delivery" :run="delivery" :path="path" :disabled="disabled || !canSubmit" automatic
+        @verified="delivery = $event; log = $event.work?.log ?? []"/>
+      <template v-if="canSubmit && deliveryReady(delivery?.work)">
         <p v-if="result.files.length > 1">确认后，将把 {{ result.files.map(file => file.label).join('、') }} 共 {{ result.files.length }} 份附件一并提交，工单可见者可查看全部文件。</p>
         <p v-else>确认后，工单可见者可在 WeTask 查看这个版本的 {{ result.files[0]?.label }} 文件。</p>
         <div class="tf-row">
@@ -65,7 +70,7 @@ onBeforeUnmount(() => controller.abort())
           <button type="button" class="tf-link" :disabled="disabled" @click="emit('attach', result.file)">先添加说明</button>
         </div>
       </template>
-      <p v-else class="tf-alert" role="status">当前工单暂无提交权限，可下载成果留存。</p>
+      <p v-else-if="!canSubmit" class="tf-alert" role="status">当前工单暂无提交权限，可下载成果留存。</p>
     </template>
   </section>
 </template>

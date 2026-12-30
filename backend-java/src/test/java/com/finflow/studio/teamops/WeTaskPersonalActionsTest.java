@@ -141,15 +141,16 @@ class WeTaskPersonalActionsTest extends TeamDatabaseTest {
         String requirements="sha256:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(json.writeValueAsBytes(List.of(todo.title(),todo.description()))));
         var manifest=List.of(sheet,report);
+        var selection=manifest.stream().map(f->new Reviewed(f.resourceId(),f.version(),f.checksum())).toList();
         var work=Map.of("phase","已完成","log",List.of(),"output",sheet,"submitted",false,
-                "wetaskVersion",7L,"wetaskRequirements",requirements,"artifacts",manifest);
+                "wetaskVersion",7L,"wetaskRequirements",requirements,"artifacts",manifest,
+                "deliveryCheck",Map.of("state","CLEAR","files",selection,"issues",List.of()));
         db.update("""
                 insert into assistant_crew_run(id,session_id,owner_id,request_id,request_hash,name,title,
                     members_json,crew_json,input_text,outputs_json,completed,total,status,created_at,work_json)
                 values(?,?,'host',?,?,'交付','审核','[]','{}','','[]',1,1,'SUCCEEDED',current_timestamp,?)
                 """,run,session,id(),id(),json.writeValueAsString(work));
-        return new Review(session,run,manifest.stream()
-                .map(f->new Reviewed(f.resourceId(),f.version(),f.checksum())).toList());
+        return new Review(session,run,selection);
     }
 
     @Test void multiFileReviewMustIdentifyEveryVersionInOrder() throws Exception {

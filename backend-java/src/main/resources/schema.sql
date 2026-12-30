@@ -1126,6 +1126,33 @@ create table if not exists assistant_crew_run (
 );
 create index if not exists idx_crew_run_history on assistant_crew_run(session_id, owner_id, created_at);
 
+-- Keep minimal provenance across a private history/file deletion. A renamed byte-for-byte
+-- duplicate must not bypass review. No task text, employee evidence or file body lives here.
+create table if not exists assistant_crew_delivery (
+    resource_id varchar(64) not null,
+    version_number integer not null,
+    owner_id varchar(64) not null,
+    checksum varchar(128) not null,
+    run_id varchar(64),
+    bound_task boolean not null,
+    -- On H2 2.4 a constant IN list in a CHECK can retain the initializer's closed
+    -- session. CASE keeps validation working across pooled connections and restarts.
+    state varchar(12) not null check(case state
+        when 'LEGACY' then true when 'CHECK' then true when 'BLOCKED' then true
+        when 'CLEAR' then true when 'VERIFIED' then true else false end),
+    primary key(resource_id,version_number)
+);
+create index if not exists idx_crew_delivery_owner on assistant_crew_delivery(owner_id,checksum);
+-- Existing original AI files have no reliable evidence of review, even after an old
+-- session was deleted. Manual edits with distinct bytes are separate versions.
+insert into assistant_crew_delivery(resource_id,version_number,owner_id,checksum,bound_task,state)
+select v.resource_id,v.version_number,p.owner_id,v.checksum,true,'LEGACY'
+from deliverable_version v join deliverable_resource r on r.id=v.resource_id join project p on p.id=r.project_id
+where v.version_number=1 and p.owner_id is not null
+  and not exists (select 1 from assistant_crew_delivery d where d.resource_id=v.resource_id and d.version_number=1)
+  and v.source_spec_json like '%"crewRun"%'
+on conflict do nothing;
+
 -- Explicitly authorized tool jobs extend existing private member runs. Null keeps plain text runs tool-free.
 alter table assistant_crew_run add column if not exists work_json text;
 -- Private routing metadata. Polling the owner's inbox must not read work_json, prompts or outputs.

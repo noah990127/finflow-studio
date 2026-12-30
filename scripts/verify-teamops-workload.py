@@ -76,6 +76,132 @@ def capture_method(admin, member, lead, staff, api, project, shots):
     print("PASS approved source, employee extraction, pending visibility, explicit review and publication",flush=True)
 
 
+def concurrent_canvas(lead, team, report, canvas, made, document_route, original, heading, shots, errors):
+    second = lead.context.new_page()
+    second.set_default_timeout(40000)
+    second.set_default_navigation_timeout(120000)
+    second.on("pageerror", lambda error: errors.append(str(error)))
+    second.goto(team)
+    prompt = second.get_by_label("查询团队进展",exact=True)
+    prompt.fill("生成周报")
+    prompt.press("Enter")
+    # Reports contain an as-of timestamp. Open the exact same frozen snapshot
+    # in both tabs, forwarding the original POST body to the real Java API.
+    # No response is intercepted, and all reads, writes and retries use the UI.
+    second.route(made.url, lambda route: route.continue_(post_data=made.request.post_data), times=1)
+    with second.expect_response(lambda r:r.url == made.url) as duplicate:
+        button(second.locator(".work-report"), "编辑副本").click()
+    assert duplicate.value.ok and duplicate.value.json()["resourceId"] == made.json()["resourceId"]
+    other = second.get_by_role("dialog", name="成果画布", exact=True)
+    other_source = other.get_by_label("Markdown 原文", exact=True)
+    source = canvas.get_by_label("Markdown 原文", exact=True)
+    expect(other_source).to_have_value(original)
+    local = original.replace(heading,"本地标题",1) + "\n本地补充 · 联系财务\n"
+    remote = original.replace(heading,"项目标题",1)
+    source.fill(local)
+    # A failed reload (after confirming discard) must not clear the cache.
+    key="finflow:document:deliverables:"+made.json()["resourceId"]
+    cached=lead.evaluate("key=>sessionStorage.getItem(key)",key)
+    assert cached
+    lead.route("**"+document_route,lambda route:route.abort(),times=1)
+    lead.once("dialog",lambda d:d.accept())
+    button(canvas,"重新载入最新版本").click()
+    expect(canvas).to_contain_text("网络连接暂时中断")
+    expect(source).to_have_value(local)
+    assert lead.evaluate("key=>sessionStorage.getItem(key)",key)==cached
+    # Exhaust real per-tab storage in the disposable test browser only.
+    try:
+        assert lead.evaluate("""() => {
+            try {
+                for(let i=0;i<256;i++) sessionStorage.setItem("quota-test-"+i,"x".repeat(32768));
+            } catch (e) { return e.name==="QuotaExceededError" }
+            return false;
+        }""")
+        source.fill(local+"另存附件"*9000)
+        expect(canvas).to_contain_text("草稿未暂存")
+        expect(canvas).not_to_contain_text("草稿暂存于本标签页")
+        assert lead.evaluate("key=>sessionStorage.getItem(key)",key)==cached
+        with lead.expect_download() as manual:
+            button(canvas,"下载草稿").click()
+        assert manual.value.path().read_text(encoding="utf-8")==local+"另存附件"*9000
+    finally:
+        lead.evaluate("() => { for(let i=0;i<256;i++) sessionStorage.removeItem('quota-test-'+i) }")
+    source.fill(local)
+    expect(canvas).to_contain_text("草稿暂存于本标签页")
+    print("PASS failed reload kept the session draft, quota warning and manual recovery",flush=True)
+    other_source.fill(remote)
+    button(other,"保存文档").click()
+    expect(other).to_contain_text("第 4 版 · 已保存")
+    lead.set_viewport_size({"width":360,"height":840})
+    with lead.expect_response(lambda r:r.request.method=="PUT" and r.url.endswith(document_route)) as stale:
+        button(canvas,"保存文档").click()
+    assert stale.value.request.post_data_json["expectedVersion"] == 3 and not stale.value.ok
+    comparison=canvas.get_by_role("region",name="文档版本对照")
+    expect(comparison).to_contain_text("还有 1 处待选择")
+    expect(button(canvas,"保存文档")).to_be_disabled()
+    expect(button(comparison,"生成合并草稿")).to_be_disabled()
+    expect(comparison.locator("h3")).to_be_focused()
+    fit(lead,canvas,shots,"weekly-conflict-mobile")
+    assert comparison.evaluate("""el=>[el,...el.querySelectorAll('fieldset,.pair,footer')]
+        .every(x=>x.scrollWidth<=x.clientWidth+1)""")
+    button(comparison,"返回本地草稿").click()
+    expect(source).to_have_value(local)
+    source.press("Control+s")
+    expect(button(canvas,"保存文档")).to_be_disabled()
+    assert lead.request.get(document_route).json()["content"] == remote
+
+    # Reopen the *same* v3 draft against v4. Even when the report refreshes,
+    # continuing the draft must never send a new copy or reuse a newer snapshot.
+    lead.once("dialog",lambda d:d.accept())
+    button(canvas,"关闭画布").click()
+    expect(canvas).not_to_be_visible()
+    assert lead.evaluate("key=>sessionStorage.getItem(key)",key)==cached
+    copies=[]
+    def track_copy(request):
+        if request.method=="POST" and request.url==made.url:
+            copies.append(request.url)
+    lead.on("request",track_copy)
+    try:
+        with lead.expect_response(lambda r:r.request.method=="GET" and r.url.endswith(document_route)) as reopened:
+            button(lead,"继续上次草稿").click()
+        assert reopened.value.ok, reopened.value.status
+        restored=reopened.value.json()
+        assert restored["id"]==made.json()["resourceId"] and restored["version"]==4 and restored["content"]==remote
+        expect(comparison).to_contain_text("还有 1 处待选择")
+        assert not copies, "Resuming a private draft must not create a new copy"
+    except Exception:
+        if shots:
+            lead.screenshot(path=shots/"weekly-reopen-failure.png")
+        raise
+    finally:
+        lead.remove_listener("request",track_copy)
+    comparison.get_by_role("radio", name="保留服务器段落").check()
+    expect(comparison.get_by_label("合并预览全文")).to_contain_text("本地补充")
+    button(comparison,"生成合并草稿").click()
+    expect(source).to_have_value(remote+"\n本地补充 · 联系财务\n")
+    with lead.expect_download() as backup:
+        button(canvas,"下载合并前的本地稿").click()
+    assert backup.value.path().read_text(encoding="utf-8") == local
+    assert lead.request.get(document_route).json()["version"] == 4
+
+    # A third update can arrive after comparing. Require another merge.
+    newer = remote.replace("项目标题","再次修正标题",1)
+    other_source.fill(newer)
+    button(other,"保存文档").click()
+    expect(other).to_contain_text("第 5 版 · 已保存")
+    button(canvas,"保存文档").click()
+    expect(comparison).to_contain_text("没有冲突段落")
+    result = newer+"\n本地补充 · 联系财务\n"
+    button(comparison,"生成合并草稿").click()
+    expect(source).to_have_value(result)
+    button(canvas,"保存文档").click()
+    expect(canvas).to_contain_text("第 6 版 · 已保存")
+    assert lead.request.get(document_route).json()["content"] == result
+    assert lead.request.get(document_route+"?requestedVersion=4").json()["content"] == remote
+    second.close()
+    print("PASS two tabs: rejected stale PUT, explicit choice, restored draft, backup, second race and merged v6",flush=True)
+
+
 def verify(browser, port, passwords, args):
     tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=120)
     admin = helper["Client"](port, auth_timeout=120).login("organizer", passwords[0])
@@ -143,7 +269,7 @@ def verify(browser, port, passwords, args):
     assert admin.call(path)["task"]["version"] == work["version"]
     ask.fill("请反馈华南数据差异，需要协调哪些资源？")
     button(detail,"确认催办").click()
-    expect(detail).to_contain_text("已提醒负责人跟进")
+    expect(detail).to_contain_text("催办已写入负责人工作台，尚未确认已读")
     after = admin.call(path)
     assert after["task"]["progress"] == 68 and after["task"]["updatedAt"] == work["updatedAt"]
     assert sum(a["action"]=="REMIND" for a in after["history"]) == 1
@@ -167,10 +293,26 @@ def verify(browser, port, passwords, args):
     lead.set_viewport_size({"width":360,"height":840})
     fit(lead,today,args.screenshots,"today-mobile")
     lead.set_viewport_size({"width":1340,"height":930})
-    button(panel,"回复求助").click()
-    detail.get_by_label("协调意见",exact=True).fill("已协调财务同事，下午三点共同核对原表。")
+    current = admin.call(path)["task"]
+    assert current["status"] == "BLOCKED" and "GUIDANCE" in current["actions"]
+    # Let the responsive layout settle after returning from the mobile check.
+    lead.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))")
+    respond = button(panel,"回复求助")
+    expect(respond).to_be_enabled()
+    respond.focus()
+    expect(respond).to_be_focused()
+    respond.press("Enter")
+    try:
+        expect(detail).to_be_visible()
+        expect(detail).to_contain_text("已阻塞")
+        detail.get_by_label("协调意见",exact=True).fill("已协调财务同事，下午三点共同核对原表。")
+    except Exception:
+        if args.screenshots:
+            lead.screenshot(path=args.screenshots/"guidance-failure.png")
+        print("Could not open the authorized guidance form", detail.count(), errors, flush=True)
+        raise
     button(detail,"确认协调意见").click()
-    expect(detail).to_contain_text("协调意见已通知负责人")
+    expect(detail).to_contain_text("协调意见已写入负责人工作台，尚未确认已读")
     close(lead,detail)
     assert admin.call(api + "/workload")["summary"]["feedback"] == 0
     latest = member.call(path)
@@ -226,6 +368,27 @@ def verify(browser, port, passwords, args):
     expect(canvas).to_contain_text("将选中 5 字发给工作台模型")
     expect(source).to_have_value(original)
     fit(lead,canvas,args.screenshots,"weekly-edit-mobile")
+    # Inject an intentionally wrong suggestion on this one isolated request.
+    # This tests the shipped editor controls, not the quality of a live model.
+    suggestion_url = origin + "/api/assistant/canvases/" + resource + "/suggest"
+    lead.route(suggestion_url, lambda r: r.fulfill(json={"text":"已解除 3 处阻塞"}), times=1)
+    with lead.expect_request(suggestion_url) as asked:
+        button(canvas,"改专业点").click()
+    assert asked.value.post_data_json["text"] == "已解除阻塞"
+    suggested = canvas.get_by_role("region", name="AI 建议")
+    expect(suggested).to_contain_text("数字有变化")
+    accept = button(suggested,"替换选区")
+    confirm = suggested.get_by_role("checkbox", name="我已核对数字变化")
+    expect(confirm).not_to_be_checked()
+    expect(accept).to_be_disabled()
+    confirm.check()
+    expect(accept).to_be_enabled()
+    confirm.uncheck()
+    expect(accept).to_be_disabled()
+    button(suggested,"保留原文").click()
+    expect(source).to_have_value(original)
+    expect(button(canvas,"保存文档")).to_be_disabled()
+    print("PASS injected wrong figure: confirmation required, revocable and original retained",flush=True)
     button(canvas,"取消选区").click()
     lead.set_viewport_size({"width":1340,"height":930})
     heading = canvas.locator(".native-rendered h1").first
@@ -251,6 +414,7 @@ def verify(browser, port, passwords, args):
     button(canvas,"保存文档").click()
     expect(canvas).to_contain_text("第 3 版 · 已保存")
     assert lead.request.get(document_route+"?requestedVersion=2").json()["content"] == revised
+    concurrent_canvas(lead, team, report, canvas, made.value, document_route, original, old_heading, args.screenshots, errors)
     button(canvas,"关闭画布").click()
     expect(canvas).not_to_be_visible()
     assert admin.call(path)["task"]["version"] == baseline

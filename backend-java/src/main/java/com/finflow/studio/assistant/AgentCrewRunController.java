@@ -109,6 +109,14 @@ public class AgentCrewRunController {
         throw new IllegalArgumentException("请重新核对 WeTask 目标");
     }
 
+    public record VerifyDelivery(List<WeTaskCrewSessions.Reviewed> files,String note) {}
+
+    @PostMapping("/{id}/verify-delivery")
+    public ResponseEntity<Run> verifyDelivery(@PathVariable String sessionId,@PathVariable String id,
+                                              @RequestBody VerifyDelivery command) {
+        return privateResponse(runs.verifyDelivery(sessionId,id,command.files(),command.note()));
+    }
+
     @PostMapping("/{id}/submit")
     public ResponseEntity<Run> submit(@PathVariable String sessionId,@PathVariable String id,
                                       @RequestBody java.util.Map<String,Object> command) {

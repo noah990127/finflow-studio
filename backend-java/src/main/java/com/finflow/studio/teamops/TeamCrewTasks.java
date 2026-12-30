@@ -1,6 +1,7 @@
 package com.finflow.studio.teamops;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.finflow.studio.assistant.CrewBrief;
 import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.teamops.TaskModels.Command;
 import com.finflow.studio.teamops.TaskModels.OutputSelection;
@@ -83,6 +84,15 @@ public class TeamCrewTasks {
         if (claiming && task.actions.contains("CLAIM")) return;
         if (!task.actions.contains("PROGRESS") || !task.actions.contains("SUBMIT"))
             throw new IllegalStateException("仅可委派本人待认领、进行中或已退回的任务");
+    }
+
+    private static CrewBrief brief(Task task) {
+        return CrewBrief.team(task.title,task.description,task.criteria);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CrewBrief brief(Target target) {
+        return brief(current(target,true));
     }
 
     private Task current(Target target, boolean mayClaim) {
@@ -230,10 +240,16 @@ public class TeamCrewTasks {
 
     @Transactional
     public Target claim(Target target, String runId, String names) {
+        return claim(target,runId,names,null);
+    }
+
+    @Transactional
+    public Target claim(Target target, String runId, String names, String input) {
         var task = owned(target);
         var request = request(runId, "claim");
         if (!replay(target, task, request)) {
             executionAllowed(task, true);
+            brief(task).require(input,"SUBMIT".equals(target.mode()));
             if (target.handoff()!=null) briefs.load(target,task,false);
             if (!task.actions.contains("CLAIM")) return target;
         }
@@ -271,6 +287,8 @@ public class TeamCrewTasks {
         var request = request(runId, "submit");
         if (!replay(target,task,request)) {
             executionAllowed(task,false);
+            // Also fence pre-upgrade automatic runs that had already claimed the task.
+            if ("SUBMIT".equals(target.mode())) brief(task).require(null,true);
             if (target.handoff()!=null) briefs.load(target,task,false);
         }
         var selected = new OutputSelection(projectId, resourceId, version, checksum, true,destination);

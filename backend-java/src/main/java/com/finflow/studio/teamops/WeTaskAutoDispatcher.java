@@ -269,6 +269,7 @@ public class WeTaskAutoDispatcher {
             return;
         }
         if (success) db.update("delete from team_wetask_material where job_id=?",job.id());
+        if (success && guard.pauseUnverified(job.id(),job.grant().actor())) return;
         var writes=db.query("""
                 select state,remote_version from team_wetask_personal_action where automation_id=?
                 order by source_version desc

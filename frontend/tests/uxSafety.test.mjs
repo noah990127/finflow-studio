@@ -13,10 +13,11 @@ test('a changed stage output opens the exact referenced version and keeps the cu
 })
 test('historical documents cannot save or restore current drafts', () => {
   const doc = source('components/NativeDocument.vue')
-  assert.match(doc, /restore && !props.requestedVersion/)
-  assert.match(doc, /!dirty.value \|\| props.requestedVersion \|\| props.shareId\) return/)
-  assert.match(doc, /!version.value \|\| props.requestedVersion \|\| props.shareId\) return/)
-  assert.match(doc, /if \(!props.requestedVersion && !props.shareId\) sessionStorage.removeItem\(draftKey\)/)
+  assert.match(doc, /const readOnly = computed\(\(\) => !!props\.requestedVersion \|\| !!props\.shareId\)/)
+  assert.match(doc, /if \(restore && !readOnly\.value\) \{[^}]*sessionStorage\.getItem\(draftKey\)/)
+  assert.match(doc, /!dirty\.value \|\| readOnly\.value \|\| conflict\.value\) return/)
+  assert.match(doc, /function persist\(\) \{\s*if \(!version\.value \|\| readOnly\.value \|\| loading\.value\) return/)
+  assert.match(doc, /if \(!readOnly\.value && \(!restore \|\| \(saved && !dirty\.value\)\)\) \{\s*try \{ sessionStorage\.removeItem\(draftKey\)/)
 })
 test('work navigation verifies session binding before sending resource context', () => {
   const work = source('views/ProjectWorkbench.vue')

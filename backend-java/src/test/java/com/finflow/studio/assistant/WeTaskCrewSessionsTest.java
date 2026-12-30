@@ -106,11 +106,28 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         db.update("delete from team_wetask_auto_policy where tenant_id=?",ORG);
     }
 
+    @Test void vagueTicketNeedsHumanInputBeforeAWorkSessionCanStart() {
+        refresh(7L,"这个尽快弄好，发一下","待确认");
+        var session=open();
+        var empty=command(personal());
+        assertThatThrownBy(()->runs.submit(session,empty.requestId(),empty,null)).hasMessage(CrewBrief.NEED);
+        assertThat(runs.recent(session)).isEmpty();
+        assertThatThrownBy(()->sessions.prepare(session,CrewJobs.Work.requested(personal()),null))
+                .hasMessage(CrewBrief.NEED);
+        var prepared=sessions.prepare(session,CrewJobs.Work.requested(personal()),"整理本周采购差异表，列出每笔订单、负责人和缺口");
+        assertThat(prepared.wetaskVersion()).isEqualTo(7L);
+        assertThat(prepared.target()).isNull();
+    }
+
     private void refresh(long version,String description) {
+        refresh(version,"整理清单",description);
+    }
+
+    private void refresh(long version,String title,String description) {
         db.update("delete from team_wetask_todo_read where tenant_id=?",ORG);
         inbox.inbox(Map.of());
         var job=(WeTaskInbox.Claim) inbox.claim(ORG,"Bearer "+TOKEN);
-        var item=new WeTaskInbox.Todo(ID,project,"E2","项目","整理清单","进行中","P1",35,null,
+        var item=new WeTaskInbox.Todo(ID,project,"E2","项目",title,"进行中","P1",35,null,
                 version,description,List.of("PROGRESS","SUBMIT"));
         var other=new WeTaskInbox.Todo(ID,project+"b","E2","项目二","整理清单","进行中","P1",35,null,
                 version,description,List.of("SUBMIT"));
@@ -182,9 +199,25 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         var result=done(session,runs.submit(session,start.requestId(),start,null).id());
         assertThat(result.status()).isEqualTo("SUCCEEDED");
         assertThat(result.work().artifacts()).hasSize(2);
+        var check=result.work().deliveryCheck();
+        assertThat(check.state()).isEqualTo(CrewDeliveryCheck.State.BLOCKED);
+        assertThatThrownBy(()->sessions.artifacts(ORG,project,ID,7,session,result.id(),check.files()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("未解决");
+        assertThatThrownBy(()->runs.verifyDelivery(session,result.id(),check.files(),"两份文件均已确认"))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(result.work().output()).isEqualTo(result.work().artifacts().getFirst());
         var stored=db.queryForObject("select work_json from assistant_crew_run where id=?",String.class,result.id());
         assertThat(stored).contains("\"artifacts\"").doesNotContain("\"output\":");
+        var output=result.work().output();
+        var same=java.nio.file.Files.readAllBytes(files.path(output.resourceId(),output.version()));
+        var attached=new org.springframework.mock.web.MockMultipartFile("file","改名副本."+output.format(),null,same);
+        var raw=new WeTaskPersonalActions.Command(ORG,project,ID,7L,"SUBMIT",null,"改名",id(),true,null,null);
+        assertThatThrownBy(()->actions.upload(raw,attached)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("原协作记录");
+        runs.delete(session,result.id());
+        assertThatThrownBy(()->actions.upload(raw,attached)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("原协作记录");
+        assertThat(db.queryForObject("select count(*) from team_wetask_personal_action",Long.class)).isZero();
     }
 
     @Test void missingBrowserConsentCannotSilentlyProduceAReportForAnUnexecutedAction() {
@@ -219,7 +252,7 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
             prompt.set(i.getArgument(0).toString());
             entered.countDown();
             release.await(20,TimeUnit.SECONDS);
-            return Map.of("content","清单待确认");
+            return Map.of("content","回款共8万元");
         }).when(worker).fixedWorkModelStreaming(any(),any());
         renderDocument();
         var run=startAutomatic(job);
@@ -242,6 +275,11 @@ class WeTaskCrewSessionsTest extends TeamDatabaseTest {
         assertThat(result.work().target()).isNull();
         assertThat(result.work().report()).isNull();
         assertThat(result.work().submitted()).isFalse();
+        var check=result.work().deliveryCheck();
+        assertThat(check.state()).isEqualTo(CrewDeliveryCheck.State.CHECK);
+        assertThatThrownBy(()->sessions.artifact(ORG,project,ID,8,session,run.id()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("核实");
+        runs.verifyDelivery(session,run.id(),check.files(),"按六月对账单核实回款八万元");
         var manual=new CrewJobs.Request(null,null,null,null,8L);
         for (String state:List.of("RUNNING","REVIEW","SUBMITTING")) {
             db.update("update team_wetask_auto_job set state=? where id=?",state,job);

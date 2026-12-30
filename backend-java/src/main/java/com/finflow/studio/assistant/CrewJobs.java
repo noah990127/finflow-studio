@@ -72,7 +72,15 @@ public class CrewJobs {
                        @JsonInclude(JsonInclude.Include.NON_NULL) String automationId,
                        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Output> artifacts,
                        @JsonInclude(JsonInclude.Include.NON_NULL) CrewDesktop.Consent browser,
-                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewGoalSources.Grant connections) {
+                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewGoalSources.Grant connections,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) CrewDeliveryCheck deliveryCheck) {
+        public Work(Source source,Target target,String phase,List<String> log,Output output,boolean submitted,
+                    String sourceText,String context,Grant report,Receipt receipt,Batch batch,Long wetaskVersion,
+                    String wetaskRequirements,String automationId,List<Output> artifacts,CrewDesktop.Consent browser,
+                    CrewGoalSources.Grant connections) {
+            this(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,
+                    wetaskRequirements,automationId,artifacts,browser,connections,null);
+        }
         public Work(Source source,Target target,String phase,List<String> log,Output output,boolean submitted,
                     String sourceText,String context,Grant report,Receipt receipt,Batch batch,Long wetaskVersion,
                     String wetaskRequirements,String automationId,List<Output> artifacts,CrewDesktop.Consent browser) {
@@ -84,7 +92,9 @@ public class CrewJobs {
             artifacts = artifacts == null ? (output == null ? List.of() : List.of(output)) : List.copyOf(artifacts);
             // Multi-file rows deliberately omit the legacy slot in storage. Only a reader
             // that understands all artifacts may expose an output or send a reviewed set.
-            if (output==null && artifacts.size()>1) output=artifacts.getFirst();
+            if (deliveryCheck!=null && !deliveryCheck.files().equals(CrewDeliveryCheck.manifest(artifacts)))
+                throw new IllegalStateException("核验记录与成果版本不一致");
+            if (output==null && (artifacts.size()>1 || deliveryCheck!=null)) output=artifacts.getFirst();
             if (artifacts.size()>4 || !java.util.Objects.equals(output,artifacts.isEmpty()?null:artifacts.getFirst())
                     || artifacts.stream().map(Output::resourceId).distinct().count()!=artifacts.size()
                     || artifacts.stream().map(Output::format).distinct().count()!=artifacts.size())
@@ -102,21 +112,21 @@ public class CrewJobs {
         }
         Work withBrowser(CrewDesktop.Consent consent) {
             return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
-                    wetaskVersion,wetaskRequirements,automationId,artifacts,consent,connections);
+                    wetaskVersion,wetaskRequirements,automationId,artifacts,consent,connections,deliveryCheck);
         }
         // No Request field for this identifier. Only the scheduler can bind a running job.
         Work withAutomation(String id) {
             return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,
-                    wetaskVersion,wetaskRequirements,id,artifacts,browser,connections);
+                    wetaskVersion,wetaskRequirements,id,artifacts,browser,connections,deliveryCheck);
         }
         Work withBatch(Batch saved) {
             if (batch==null || !batch.sources().equals(saved.sources())) throw new IllegalStateException("授权资料已改变");
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,saved,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck)
                     .step("已核对资料","已读取 " + saved.inputs().size() + " 份授权资料" +
                             (saved.comparison().isBlank() ? "" : "并核对同名数值列"));
         }
         Work withReceipt(Receipt result) {
-            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,result,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck)
                     .step("已核对项目统计","已读取" + result.label() + "，请在项目统计中核对");
         }
         static Work requested(Request request) {
@@ -132,10 +142,14 @@ public class CrewJobs {
             if (entry != null && !entry.isBlank()) history.add(entry);
             // Long-running retries should not grow a single response without bound.
             if (history.size() > 40) history.removeFirst();
-            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections);
+            return new Work(source,target,label,List.copyOf(history),output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck);
         }
         Work prepared(Target next, String text, String material) {
-            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections);
+            return new Work(source,next,phase,log,output,submitted,material,text,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck);
+        }
+        Work inspected(CrewDeliveryCheck check) {
+            return new Work(source,target,phase,log,output,submitted,sourceText,context,report,receipt,batch,wetaskVersion,
+                    wetaskRequirements,automationId,artifacts,browser,connections,check);
         }
         Work published(List<Output> saved) {
             return new Work(source,target,phase,log,saved.getFirst(),false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,saved,browser,connections);
@@ -149,11 +163,11 @@ public class CrewJobs {
         }
         Work forReview(String warning) {
             var manual = new Target(target.tenantId(),target.taskId(),target.version(),"REVIEW");
-            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
-                    .step(artifacts.size()>1?"成果已保存，等待核对全部文件":"成果已保存，等待核对数字",warning);
+            return new Work(source,manual,phase,log,output,false,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck)
+                    .step(artifacts.size()>1?"成果已保存，等待核对全部文件":"成果已保存，需本人核对",warning);
         }
         Work delivered(Target next) {
-            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections)
+            return new Work(source,next,phase,log,output,true,sourceText,context,report,receipt,batch,wetaskVersion,wetaskRequirements,automationId,artifacts,browser,connections,deliveryCheck)
                     .step("已提交，等待人工验收","已提交成果副本，等待验收人核对");
         }
     }
@@ -316,13 +330,19 @@ public class CrewJobs {
             int pending=files.pendingDaily(project(session),sources);
             if (pending>0) return new Preparation(work.step("后台解析资料 · 已就绪 "+(sources.size()-pending)+" / "+sources.size(),null),true);
         }
-        return new Preparation(prepare(session,work),false);
+        return new Preparation(prepare(session,work,null),false);
     }
 
-    Work prepare(String session, Work work) {
+    Work prepare(String session, Work work, String input) {
         if (work!=null && work.browser()!=null) work=work.withBrowser(desktop.pin(work.browser()));
-        var prepared=wetask.prepare(session,work);
+        var prepared=wetask.prepare(session,work,input);
         if (prepared!=null) verify(session,prepared);
+        if (prepared!=null && prepared.target()!=null) {
+            var target=prepared.target();
+            tasks.brief(target).require(input,"SUBMIT".equals(target.mode()));
+        } else if (input!=null && (prepared==null || prepared.wetaskVersion()==null)) {
+            CrewBrief.personal(input);
+        }
         return prepared;
     }
 

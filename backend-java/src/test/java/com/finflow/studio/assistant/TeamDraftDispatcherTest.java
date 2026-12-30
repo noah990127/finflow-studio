@@ -175,13 +175,19 @@ class TeamDraftDispatcherTest extends TeamDatabaseTest {
             try (var bytes=java.nio.file.Files.newInputStream(deliverables.path(output.resourceId(),output.version()));
                  var doc=new org.apache.poi.xwpf.usermodel.XWPFDocument(bytes);
                  var reader=new org.apache.poi.xwpf.extractor.XWPFWordExtractor(doc)) {
-                assertThat(reader.getText()).contains("51");
+                var report=reader.getText().replaceAll("[\\p{Z}\\s*#]","");
+                assertThat(report).contains("23元+28元=51元")
+                        .doesNotContain("正文要明确","禁止复述提问","你的职责是","请保留其他交付要求",
+                                "不请求工具","将生成Word文档","<tool>");
             }
             assertThat(run.work().submitted()).isFalse();
             assertThat(run.work().target().mode()).isEqualTo("REVIEW");
             assertThat(tasks.detail(tenant,task.id).task().version).isEqualTo(task.version);
             assertThat(runs.recent(session.sessionId())).hasSize(1);
             policy.save(change(false));
+            var review=run.work().deliveryCheck();
+            if (review.state()==CrewDeliveryCheck.State.CHECK)
+                runs.verifyDelivery(session.sessionId(),run.id(),review.files(),"按采购费用原单核实二十三加二十八合计五十一元");
             assertThat(runs.deliver(session.sessionId(),run.id()).work().submitted()).isTrue();
             assertThat(tasks.detail(tenant,task.id).task().status).isEqualTo("SUBMITTED");
         }

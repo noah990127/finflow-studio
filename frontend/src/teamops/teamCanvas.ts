@@ -2,7 +2,7 @@ import { lexer, type Token } from 'marked'
 import type { Turn } from './teamAgent'
 
 export type TeamCopy = {
-  actor:string; tenant:string; projectId?:string; kind:'REPORT_COPY'|'ANSWER_COPY'; compose:()=>string
+  actor:string; tenant:string; projectId?:string; kind:'REPORT_COPY'|'ANSWER_COPY'; reportScope?:string; compose:()=>string
 }
 
 // Plain task fields and model prose must stay inert in the editable Markdown.

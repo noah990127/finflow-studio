@@ -54,6 +54,10 @@ def workbench(browser, origin, dist, username, password, width, errors):
     # Playwright streams the production bundles over its own pipe before running the UI checks.
     page.set_default_navigation_timeout(1000 * max(1, min(180, int(os.environ.get("STUDIO_TEST_NAV_SECONDS", "15")))))
     page.on("pageerror", lambda error: errors.append(str(error)))
+    # Vue may catch an exception in an immediate watcher and log it instead of
+    # dispatching a pageerror. A later task revision can hide this first-open bug.
+    page.on("console", lambda msg: errors.append("ReferenceError in the production web client")
+            if msg.type == "error" and "ReferenceError" in msg.text else None)
     return page
 
 

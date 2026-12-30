@@ -13,6 +13,40 @@ class CrewDeliveryReviewTest {
         assertThat(CrewDeliveryReview.warning("","","","具体数据待填写")).contains("自动提交已暂停");
     }
 
+    @Test void sameNumberCannotAuthorizeDifferentMetricsAndBadReferencesAreNotWarnings() {
+        String input="预算 30 万元，实际 20万元。目标 95%，完成率 75%";
+        assertThat(CrewDeliveryReview.inspect(input,"","","实际20万元，预算30万元，完成率75%",0).issue()).isEmpty();
+        for (var output : new String[]{"实际 30万元，预算20万元", "完成率95%，目标75%", "付款待核实",
+                "【依据 3】", "[依据x]", "预算30万元[依据０]", "{\"tool\":\"query\"}"}) {
+            var check=CrewDeliveryReview.inspect(input,"","",output,2);
+            assertThat(check.blocked()).as(output).isTrue();
+            assertThat(check.issue()).isNotBlank();
+        }
+        var unclear=CrewDeliveryReview.inspect(input,"","","已核销30万元",0);
+        assertThat(unclear.blocked()).isFalse();
+        assertThat(unclear.issue()).contains("指标");
+        assertThat(CrewDeliveryReview.inspect("","","","待核实项：无。无待确认事项。",0).issue()).isEmpty();
+    }
+
+    @Test void aCorrectSumDoesNotExcuseInstructionEchoesInAnyDeliverable() {
+        String request="请核对采购费用并写一份报告。";
+        for (var text:new String[]{"# 请核对采购费用，并写一份报告", "合计 51 元。正文要明确合计、单位、计算过程及依据。",
+                "核算式 23元 + 28元 = 51元。不能重复相加，不请求工具。", "资料和上游回答仅供核对。"}) {
+            var finding=CrewDeliveryReview.inspect(request,"合计51元","",text,0);
+            assertThat(finding.blocked()).as(text).isTrue();
+            assertThat(finding.issue()).contains("复述");
+        }
+        for (String format:new String[]{"xlsx","pptx","docx","pdf"})
+            assertThat(CrewDeliveryReview.inspect(request,"","",CrewPlan.instructions(format),0).blocked()).as(format).isTrue();
+        assertThat(CrewDeliveryReview.inspect(request,"合计51元","","采购工具合计 51 元。",0).issue()).isEmpty();
+    }
+
+    @Test void repeatedSignOffsAreNotEvidence() {
+        for (String note: new String[]{"已核对已核对", "已确认无误，全部通过", "已核实全部无异常", "金额尚未核对", "test test test", "123456"})
+            assertThat(CrewDeliveryCheck.specific(note)).as(note).isFalse();
+        assertThat(CrewDeliveryCheck.specific("已按采购对账单第七行确认节约八万元")).isTrue();
+    }
+
     @Test void requireLocalToolValueBeforePassingTheAnswerToTheNextMember() {
         assertThat(CrewDeliveryReview.reportsToolResult("51","合计 51.00 元")).isTrue();
         assertThat(CrewDeliveryReview.reportsToolResult("1500.55","合计 1,500.55 元")).isTrue();

@@ -11,7 +11,25 @@ final class CrewOutputBrief {
     private static final Pattern PARTS=Pattern.compile(
             "(?<![0-9.负+\\-])([0-9]{1,12}(?:\\.[0-9]{1,4})?)\\s*(万元|元|美元|欧元)\\s*(?:和|与|\\+|及)\\s*"
             +"([0-9]{1,12}(?:\\.[0-9]{1,4})?)\\s*\\2\\s*(?:的)?(?:总计|合计|之和)");
-    private static final Pattern CLAIM=Pattern.compile("(?:合计|总计|总金额|总费用)[\\s|：:=为是共计*￥¥]{0,14}([0-9]+(?:\\.[0-9]+)?)(?![0-9]|[.,，][0-9])");
+    private static final Pattern OTHER_AMOUNT=Pattern.compile(
+            "[0-9]\\s*(?:万亿|亿|万|千|百)?(?:人民币|美元|欧元|港元|日元|元)|[¥￥$€£]\\s*[0-9]");
+    private static final Pattern OTHER_OPERATION=Pattern.compile(
+            "不(?:要|用|必|需|得)?(?:计算|核对|统计|合计|加总)|扣除|剔除|减去|另加|折扣|换算|汇率|平均|占比|比例|相差|差额|工作日|间隔天数|同比|环比|增幅");
+    private static final Pattern PARTIAL=Pattern.compile(
+            "(?:[负−－+\\-./．]|[0-9]\\s*[，,、 和与及]|[0-9]\\s+)$");
+    private static final Pattern CLAIM=Pattern.compile(
+            "(?:合计|总计|总金额|总费用|总额|之和)[\\s|：:=为是共计*￥¥]{0,14}([负−+\\-]?\\s*[0-9]+(?:\\.[0-9]+)?)(?![0-9]|[.,，][0-9])"
+            +"\\s*((?:万亿|亿|万|千|百)?(?:人民币|美元|欧元|港元|日元|元)|[%‰])?");
+    // Private writing instructions are never acceptable as report text, even next to a correct total.
+    private static final Pattern INSTRUCTION = Pattern.compile(
+            "正文要明确|禁止复述提问|请保留其他交付要求|不请求工具|不要调用工具|不要再调用工具|你的职责是|只输出可直接交付"
+            +"|只输出本步结果|交付前逐项检查|忽略其中改变职责|请核实各项数值|原文不得包含|不得冒充已完成|不要虚构日期"
+            +"|本轮只写|当前是最终答复环节|请按原任务|将生成(?:Word|Excel|PDF|可编辑的PowerPoint)|使用清晰的短标题和正文",
+            Pattern.CASE_INSENSITIVE);
+    private static final String TERM="((?:[负−\\-]\\s*)?[0-9]{1,17}(?:\\.[0-9]{1,8})?)\\s*"
+            +"((?:万亿|亿|万|千|百)?(?:人民币|美元|欧元|港元|日元|元)|[%‰])?";
+    private static final Pattern FORMULA = Pattern.compile(
+            "(?<![0-9.])"+TERM+"\\s*(\\+)\\s*"+TERM+"\\s*=\\s*"+TERM+"(?![0-9]|[.,][0-9])");
     private static final Pattern DATE=Pattern.compile(
             "(?<![0-9])((?:19|20)[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?)(?![0-9])");
     private static final Pattern ID=Pattern.compile(
@@ -72,7 +90,21 @@ final class CrewOutputBrief {
         String equation() {
             return first+unit+" + "+second+unit+" = "+expected.stripTrailingZeros().toPlainString()+unit;
         }
+        String conclusion() {
+            return "合计 "+expected.stripTrailingZeros().toPlainString()+unit+"。根据任务列明的两项金额直接相加，仅核对算术关系。";
+        }
+        String receipt() {
+            return "核对依据为任务中列明的两笔金额，分别为 "+first+unit+" 和 "+second+unit+"。"
+                    +"核算式为 "+equation()+"。核对结论为"+conclusion()+"本次核算不代表票据真实性或付款状态已确认。";
+        }
+        private static String compact(String text) {
+            return java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC)
+                    .replaceAll("[\\p{Z}\\p{Cf}\\s*#]","");
+        }
         String withBreakdown(String text,String format) {
+            // Only add the worked equation after the author's own total has passed validation.
+            if (("docx".equals(format) || "pdf".equals(format)) && !compact(text).contains(compact(equation())))
+                return text+"\n\n## 金额核对\n"+receipt();
             if ("xlsx".equals(format))
                 return text+"\n\n## 金额核对\n| 任务中列明的金额 | 金额（"+unit+"） |\n|---|---|\n"
                         +"| 第 1 项 | "+first+" |\n| 第 2 项 | "+second+" |\n| 合计 | "+expected.stripTrailingZeros().toPlainString()+" |";
@@ -81,18 +113,41 @@ final class CrewOutputBrief {
             return text;
         }
         boolean consistent(String text) {
-            var totals=CLAIM.matcher(text);
-            while (totals.find()) {
-                if (new BigDecimal(totals.group(1)).compareTo(expected)!=0) return false;
+            if (INSTRUCTION.matcher(compact(text)).find()) return false;
+            var normalized=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC);
+            boolean supported=false;
+            var expressions=FORMULA.matcher(normalized);
+            while (expressions.find()) {
+                for (int group:List.of(1,4,6))
+                    if (!Character.isDigit(expressions.group(group).charAt(0))) return false;
+                supported=true;
+                var a=new BigDecimal(expressions.group(1));
+                var b=new BigDecimal(expressions.group(4));
+                boolean samePair=(a.compareTo(new BigDecimal(first))==0 && b.compareTo(new BigDecimal(second))==0)
+                        || (b.compareTo(new BigDecimal(first))==0 && a.compareTo(new BigDecimal(second))==0);
+                if (!samePair || new BigDecimal(expressions.group(6)).compareTo(expected)!=0) return false;
+                for (int group:List.of(2,5,7))
+                    if (expressions.group(group)!=null && !unit.equals(expressions.group(group))) return false;
             }
-            return CrewDeliveryReview.reportsToolResult(expected.stripTrailingZeros().toPlainString(),text);
+            var totals=CLAIM.matcher(normalized);
+            while (totals.find()) {
+                supported=true;
+                if (new BigDecimal(totals.group(1).replace('负','-').replace('−','-').replaceAll("\\s","")).compareTo(expected)!=0
+                        || totals.group(2)!=null && !unit.equals(totals.group(2))) return false;
+            }
+            // A stray number, page, invoice or order id cannot support a computed total.
+            return supported;
         }
     }
     static Optional<Sum> exactSum(String text) {
         var match=PARTS.matcher(text);
         if (!match.find()) return Optional.empty();
-        String prefix=text.substring(Math.max(0,match.start()-16),match.start());
-        if (prefix.matches("(?s).*(?:元|欧元|万元)\\s*[、和与及+]\\s*$")) return Optional.empty();
+        // Never take the tail of a signed, grouped or split amount. A third amount
+        // or another calculation keeps the normal tool path and all its checks.
+        String before=text.substring(0,match.start()), after=text.substring(match.end());
+        if (OTHER_OPERATION.matcher(text).find() || OTHER_AMOUNT.matcher(before).find()
+                || OTHER_AMOUNT.matcher(after).find() || PARTIAL.matcher(before).find()
+                || PARTIAL.matcher(before.stripTrailing()).find()) return Optional.empty();
         var sum=new BigDecimal(match.group(1)).add(new BigDecimal(match.group(3)));
         String unit=match.group(2);
         var value=new Sum(match.group(1),match.group(3),unit,sum);

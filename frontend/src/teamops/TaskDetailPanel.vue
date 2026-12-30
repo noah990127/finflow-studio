@@ -6,7 +6,7 @@ import type { Activity, Directory, Task, TaskDetail } from './types'
 import { get, write } from './api'
 import { memberOptions } from './directory'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
-import { actionBody, actionLabels, evidenceLink, inScope, message, needsReason, newAction, reviewersInScope, timeZone, unitPath } from './formSupport'
+import { actionBody, actionLabels, evidenceLink, inScope, inconsistentProgress, message, needsReason, newAction, reviewersInScope, timeZone, unitPath } from './formSupport'
 import AssigneeField from './AssigneeField.vue'
 import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
@@ -46,6 +46,9 @@ const block = computed(() => detail.value && deliveryBlock(detail.value))
 const actions = computed(() => task.value ? taskActions(task.value, !!block.value) : [])
 const editorActions = computed(() => memberActions(actions.value))
 const drafts = new Map<string, ActionDraft>()
+// The immediate task watcher calls stopEditing() during setup, before the first request.
+const originals = new Map<string, string>()
+let deciding = false
 const history = computed(() => [...(detail.value?.history || [])].sort((a, b) => b.version - a.version))
 const guidance = computed(() => {
   if (task.value?.status !== 'BLOCKED') return
@@ -128,6 +131,15 @@ function insertPassages(text:string) {
   form.value.note=text
 }
 const report = computed(() => progressLine(form.value.note, form.value.nextStep))
+const discrepancy = computed(() => action.value === 'PROGRESS'
+  ? inconsistentProgress(report.value.note, form.value.progress) : undefined)
+const lowering = computed(() => action.value === 'PROGRESS' && Number.isInteger(form.value.progress)
+  && form.value.progress >= 0 && form.value.progress < (task.value?.progress ?? 0))
+watch(lowering, active => {
+  if (!active && action.value === 'PROGRESS') form.value.reason = ''
+})
+const progressBlocked = computed(() => discrepancy.value != null
+  || (lowering.value && (props.actor !== task.value?.owner || !form.value.reason.trim())))
 const rechecked = ref(false)
 const editor = ref<HTMLElement>()
 const content = ref<HTMLElement>()
@@ -240,7 +252,29 @@ async function load() {
   } finally { if (marker === epoch) loading.value = false }
 }
 
+// Do not persist task text or attachment grants in browser storage. Switching action
+// tabs retains their distinct fields in memory until an explicit discard or success.
+async function leaveEditor(close: boolean) {
+  if (busy.value || deciding) return
+  const active = context
+  const changed = (key: string, fields: ReturnType<typeof newAction>) =>
+    originals.has(key) && originals.get(key) !== JSON.stringify(fields)
+  const dirty = action.value && (output.value || changed(action.value, form.value)
+    || [...drafts].some(([key, draft]) => key !== action.value && changed(key, draft.fields)))
+  if (dirty) {
+    deciding = true
+    const discard = await ElMessageBox.confirm('本次填写的进展、求助或其他操作还未提交，退出会清空这些内容。', '还有未提交的内容', {
+      confirmButtonText: '继续编辑', cancelButtonText: '放弃草稿', distinguishCancelAndClose: true,
+      closeOnClickModal: false,
+    }).then(() => false, reason => reason === 'cancel').finally(() => { deciding = false })
+    if (!discard || active !== context || busy.value) return
+  }
+  if (close) emit('close')
+  else stopEditing()
+}
+
 function stopEditing() {
+  originals.clear()
   inspecting.value = undefined
   action.value = comment.value = proposed.value = ''
   receipt.value = undefined
@@ -265,6 +299,7 @@ function reviewWithText() {
   const id = action.value
   stopEditing()
   action.value = id
+  originals.set(id, JSON.stringify(newAction(draft.progress)))
   // Start from the latest shared percentage even if an older note contains one.
   editedProgress.value = rechecked.value = true
   form.value = draft
@@ -292,6 +327,7 @@ function begin(id: string) {
     form.value.collaborators = task.value.collaborators.filter(id => collaborators.value.some(m => m.value === id))
   }
   if (id === 'REMIND') form.value.note = reminderText(task.value)
+  if (!originals.has(id)) originals.set(id, JSON.stringify(form.value))
   intentNotice.value = ''
   if (['CLAIM', 'RESUME'].includes(id)) void execute()
   else void nextTick(() => {
@@ -303,7 +339,7 @@ function begin(id: string) {
 }
 
 async function execute() {
-  if (busy.value || !task.value || latest.value || !actions.value.includes(action.value)) return
+  if (busy.value || !task.value || latest.value || failure.value || progressBlocked.value || !actions.value.includes(action.value)) return
   const id = action.value
   if (['SUBMIT', 'ACCEPT'].includes(id) && readiness.value) return
   const active = context
@@ -337,7 +373,7 @@ async function execute() {
     stopEditing()
     receipt.value = {
       version: result.task.version,
-      message: id === 'GUIDANCE' ? '协调意见已通知负责人' : id === 'REMIND' ? '已提醒负责人跟进'
+      message: id === 'GUIDANCE' ? '协调意见已写入负责人工作台，尚未确认已读' : id === 'REMIND' ? '催办已写入负责人工作台，尚未确认已读'
         : id === 'CLAIM' ? '已认领，进展会同步到团队工作台。'
         : id === 'PROGRESS' ? '进度已同步到团队工作台。'
         : (statusLabels[result.task.status] || '任务已更新') + ' · 已保存到团队工作台',
@@ -366,7 +402,7 @@ function historyLabel(entry: Activity) {
 
 <template>
   <el-drawer :model-value="true" append-to-body class="tf-drawer" title="任务详情" size="min(580px, 100vw)"
-    :close-on-click-modal="!action && !delegating" :close-on-press-escape="!busy && !delegating" :show-close="!busy" :before-close="() => emit('close')">
+    :close-on-click-modal="!action && !delegating" :close-on-press-escape="!busy && !delegating" :show-close="!busy" :before-close="() => leaveEditor(true)">
     <div ref="content" class="ux-surface tf-form tf-stack">
       <p v-if="loading" class="tf-meta" role="status">正在读取任务…</p>
       <div v-if="failure" class="tf-row tf-error" role="alert">{{ failure }}
@@ -381,7 +417,7 @@ function historyLabel(entry: Activity) {
             </button>
             <a v-else class="tf-link" :href="personalTaskPath(tenant, task.id)">在个人工作台处理</a>
           </template>
-          <button v-if="maySplit" class="tf-link" @click="emit('create', task)"><GitBranch :size="15" />拆分子任务</button>
+          <button v-if="maySplit && !action" class="tf-link" @click="emit('create', task)"><GitBranch :size="15" />拆分子任务</button>
           <slot v-if="!action && !busy && !loading && !failure && !latest && !comment" name="next-item" />
         </div>
         <h2>{{ task.title }}</h2>
@@ -418,15 +454,15 @@ function historyLabel(entry: Activity) {
           <p class="ux-caption">交接时的记录，当前进展以最新活动为准。</p>
         </details>
         <div v-if="detail?.parent || detail?.dependencies?.length" class="tf-row tf-meta">
-          <button v-if="detail.parent" class="tf-link" @click="emit('open', detail.parent.id)">父任务 · {{ detail.parent.title }}</button>
-          <button v-for="dep in detail.dependencies" :key="dep.id" class="tf-link" @click="emit('open', dep.id)">
+          <button v-if="detail.parent" class="tf-link" :disabled="!!action" @click="emit('open', detail.parent.id)">父任务 · {{ detail.parent.title }}</button>
+          <button v-for="dep in detail.dependencies" :key="dep.id" class="tf-link" :disabled="!!action" @click="emit('open', dep.id)">
             前置任务 · {{ dep.title }} · {{ statusLabels[dep.status] }}
           </button>
         </div>
         <details v-if="detail?.children?.length">
           <summary>子任务 · {{ detail.children.length }}{{ detail.children.length === 100 ? '（显示前 100 项）' : '' }}</summary>
           <div v-for="child in detail.children" :key="child.id" class="tf-row tf-between">
-            <button class="tf-link" @click="emit('open', child.id)">{{ child.title }}</button>
+            <button class="tf-link" :disabled="!!action" @click="emit('open', child.id)">{{ child.title }}</button>
             <span class="tf-meta">{{ statusLabels[child.status] }}</span>
           </div>
         </details>
@@ -438,7 +474,7 @@ function historyLabel(entry: Activity) {
             由已核验的参会人交办，主持人 {{ accountLabel(source.authorizingHost) }} 授权并负责初始验收。原文第 {{ source.speakerLine }} 行 · 授权版本 {{ source.grantVersion }}
           </p>
           <p v-else-if="task.sourceType === 'welink_auto'" class="tf-meta">已根据主持人授权自动派发。此处仅展示相关发言。</p>
-          <button v-else class="tf-link" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
+          <button v-else class="tf-link" :disabled="!!action" @click="emit('meeting', source.meetingId)"><FileText :size="14" />受邀成员可查看完整记录</button>
         </details>
         <div class="tf-stack task-progress">
           <div class="tf-between tf-row">
@@ -536,13 +572,15 @@ function historyLabel(entry: Activity) {
                 :disabled="busy || !!latest" @click="begin(name)">{{ name === 'BLOCK' ? '求助' : label(name) }}</button>
             </div>
             <h3 v-else class="ux-section-title">{{ label(action) }}</h3>
-            <button class="tf-link" :disabled="busy" @click="stopEditing">返回</button>
+            <button class="tf-link" :disabled="busy" @click="leaveEditor(false)">返回</button>
           </div>
           <div v-if="latest" class="tf-alert" role="alert">
             <p>编辑期间任务有更新，请先核对最新进展。</p>
+            <p>v{{ task.version }} → v{{ latest.task.version }} · {{ statusLabels[latest.task.status] }} · {{ latest.task.progress }}%</p>
+            <p v-if="latest.task.lastNote" class="tf-pre">当前记录　{{ latest.task.lastNote }}</p>
             <div class="tf-row">
               <button v-if="recover" class="tf-link" :disabled="busy" @click="reviewWithText">保留文字并核对新版</button>
-              <button class="tf-link" :disabled="busy" @click="stopEditing">{{ recover ? '放弃草稿' : '查看最新版本' }}</button>
+              <button class="tf-link" :disabled="busy" @click="leaveEditor(false)">查看最新版本</button>
             </div>
           </div>
           <p v-if="rechecked" class="tf-hint" role="status">已切到最新版本，仅保留本次操作的文字。请核对进度，需要时重新添加成果。</p>
@@ -596,7 +634,7 @@ function historyLabel(entry: Activity) {
             </div>
           </section>
           <div v-if="action === 'REMIND'" class="tf-hint">
-            <p>本次只通知 {{accountLabel(task.owner)}}，催办内容将记入任务活动记录。</p>
+            <p>催办写入 {{accountLabel(task.owner)}} 的工作台，并保留在活动记录。负责人更新前，10 分钟内不重复发送相同内容。</p>
             <p v-if="lastReminder">上次催办 · {{dateTime(lastReminder.createdAt)}} · {{actorName(lastReminder.actor)}}</p>
           </div>
           <p v-if="action === 'BLOCK'" class="tf-hint">确认后任务将标为阻塞，并通知相关管理者和任务参与人。请写明影响、需要的支持和最晚协调时间。</p>
@@ -620,13 +658,24 @@ function historyLabel(entry: Activity) {
                   :disabled="busy || !!latest" @click="editedProgress = true; form.progress = value">{{ value }}%</button>
               </div>
             </div>
-            <div v-if="editedProgress && report.percent != null && report.percent !== form.progress" class="tf-row tf-alert" role="status">
+            <div v-if="discrepancy != null" class="tf-row tf-alert" role="alert">
+              <span>说明中的 {{ discrepancy }}% 与填写的进度不一致。请修改说明或调整进度。</span>
+              <button v-if="report.percent === discrepancy" class="tf-link" :disabled="busy || !!latest" @click="followNote">采用说明中的进度</button>
+            </div>
+            <div v-else-if="editedProgress && report.percent != null && report.percent !== form.progress" class="tf-row tf-alert" role="status">
               <span>说明里是 {{ report.percent }}%，将以手动设置为准。</span>
               <button class="tf-link" :disabled="busy || !!latest" @click="followNote">采用说明中的进度</button>
             </div>
             <p v-if="report.separate" class="tf-hint tf-pre">已从说明中分出下一步 · {{ report.nextStep }}</p>
             <p v-if="form.progress === 100" class="tf-meta">{{ actions.includes('SUBMIT') ? '更新到 100% 仍需提交验收。可直接切换到「提交验收」。' : '更新到 100% 后，仍需负责人提交验收。' }}</p>
-            <p v-else-if="form.progress < task.progress && Number.isInteger(form.progress)" class="tf-alert">本次进度将从 {{ task.progress }}% 调整为 {{ form.progress }}%，请核对。</p>
+            <template v-else-if="lowering">
+              <label v-if="task.owner === actor" class="tf-field">
+                <span>下调原因（{{ task.progress }}% → {{ form.progress }}%）</span>
+                <textarea v-model="form.reason" aria-label="下调原因" rows="2" maxlength="2000" placeholder="例如，去除重复订单后重新计算" />
+              </label>
+              <p v-else class="tf-alert" role="alert">只有负责人能下调任务进度。可保留现有进度，在说明中反馈差异。</p>
+              <button type="button" class="tf-link" :disabled="busy || !!latest" @click="editedProgress = true; form.progress = task.progress">保留当前 {{ task.progress }}%</button>
+            </template>
           </div>
           <details v-if="action === 'PROGRESS'" :open="!!(form.eta || form.nextStep || (!personalEvidence && form.evidenceUrl))">
             <summary>{{ personalEvidence ? '补充时间或下一步' : '补充时间、下一步或成果链接' }}</summary>
@@ -660,7 +709,7 @@ function historyLabel(entry: Activity) {
           <p v-if="comment" class="tf-error" role="alert">{{ comment }}</p>
           <div class="tf-buttons">
             <button class="tf-btn" :class="negative.includes(action) ? 'danger' : 'primary'"
-              :disabled="busy || !!latest || (personalEvidence && !output?.consent) || (!!readiness && ['SUBMIT', 'ACCEPT'].includes(action))" @click="execute">
+              :disabled="busy || !!latest || !!failure || progressBlocked || (personalEvidence && !output?.consent) || (!!readiness && ['SUBMIT', 'ACCEPT'].includes(action))" @click="execute">
               {{ busy ? '同步中…' : action === 'HANDOVER' ? '核对交接' : action === 'REMIND' ? '确认催办' : '确认' + label(action) }}
             </button>
           </div>
@@ -682,7 +731,7 @@ function historyLabel(entry: Activity) {
                 </details>
                 <p v-if="h.action === 'CONFIRM' && h.criteria" class="tf-pre">验收标准 · {{ h.criteria }}</p>
                 <button v-if="inspecting === h.version" type="button" class="tf-link" @click="backToSummary">返回交接摘要</button>
-                <p v-if="h.reason" class="tf-pre">{{ h.reason }}</p>
+                <p v-if="h.reason" class="tf-pre"><strong v-if="h.action === 'PROGRESS'">调整原因　</strong>{{ h.reason }}</p>
                 <p v-if="h.note && h.note !== h.reason" class="tf-pre">{{ h.note }}</p>
                 <p v-if="h.nextStep" class="tf-meta">下一步 · {{ h.nextStep }}</p>
                 <p v-if="h.eta" class="tf-meta">预计完成 · {{ dateTime(h.eta) }}</p>

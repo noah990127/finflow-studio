@@ -20,7 +20,9 @@ test('editing saves expected versions, preserves drafts and warns on navigation'
   assert.match(source, /saveNativeDocument\(props.kind, props.resourceId, submitted, version.value\)/)
   assert.match(source, /sessionStorage.setItem/)
   assert.match(source, /beforeunload/)
-  assert.match(source, /saved.version !== version.value/)
+  assert.match(source, /saved\.version\s*!==\s*doc\.version/)
+  assert.match(source, /api\.nativeDocument\(props\.kind,\s*props\.resourceId,\s*saved\.version\)/)
+  assert.match(source, /!dirty\.value \|\| readOnly\.value \|\| conflict\.value/)
 })
 
 test('Markdown process maps separate Mermaid fences from surrounding report text', async () => {

@@ -130,6 +130,8 @@ public class WeTaskCrewRouter {
         var ticket=verified.title()+"\n"+Objects.toString(verified.description(),"");
         var normalizedTicket=normalized(ticket);
         if (UNSAFE.matcher(normalizedTicket).find()) return MANUAL;
+        if (CrewBrief.ticket(verified.title(),verified.description())!=CrewBrief.READY)
+            return new Decision(null,CrewBrief.NEED);
         boolean goal=WebObjective.applicable(ticket,grants);
         boolean memory=grants.contains(WebObjective.MEMORY) && !WebObjective.excluded(ticket);
         // The existing fast path for arithmetic with all operands on the ticket needs

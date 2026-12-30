@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { TaskProposal } from './teamAgent'
 import type { TaskDetail } from './types'
 import { get, write } from './api'
@@ -19,6 +19,8 @@ const receipt = ref('')
 const error = ref('')
 const stale = ref(false)
 const disabled = computed(() => waiting.value || props.locked || stale.value)
+const lowering = computed(() => action === 'PROGRESS' && percent.value !== '' && percent.value < card.currentProgress)
+watch(lowering, active => { if (!active && action === 'PROGRESS') fields.value.reason = '' })
 const label = computed(() => actionLabels[action])
 let closed = false
 onBeforeUnmount(() => { closed = true })
@@ -41,7 +43,7 @@ async function confirm() {
     const body = actionBody(action, task, { ...fields.value, progress: Number(percent.value) })
     const result = await write<TaskDetail>(tenant, path + '/actions', body)
     if (result.task.id !== task.id) throw new Error('未收到对应任务的回执，请打开任务核对。')
-    receipt.value = action === 'REMIND' ? '已提交跟进提醒' : action === 'GUIDANCE' ? '已提交协调意见'
+    receipt.value = action === 'REMIND' ? '催办已写入负责人工作台，尚未确认已读' : action === 'GUIDANCE' ? '协调意见已写入负责人工作台，尚未确认已读'
       : '已提交 · ' + (statusLabels[result.task.status] || result.task.status) + ' · ' + result.task.progress + '%'
     emit('changed')
   } catch (e) {
@@ -64,6 +66,9 @@ async function confirm() {
       <p class="ux-caption">{{ owner }} · {{ statusLabels[card.status] || card.status }} · 当前进度 {{ card.currentProgress }}%</p>
       <label v-if="action === 'PROGRESS'" class="tf-field">实际进度（%）
         <input v-model.number="percent" type="number" min="0" max="100" step="1" :disabled="disabled"/>
+      </label>
+      <label v-if="lowering" class="tf-field">下调原因（仅负责人可调整）
+        <textarea v-model="fields.reason" maxlength="2000" :disabled="disabled" rows="2"/>
       </label>
       <label v-if="action === 'BLOCK'" class="tf-field">阻塞原因
         <textarea v-model="fields.reason" maxlength="1200" :disabled="disabled" rows="2"/>

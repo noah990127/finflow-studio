@@ -17,7 +17,7 @@ const sources=ref<Evidence>(), source=ref(''), evidenceError=ref('')
 const selected=ref<Passage>()
 const opened=ref<'history'|'review'|'suggestion'|'handoff'>(), chosen=ref(1), previous=ref('')
 const error=ref(''), busy=ref(false), suggestion=ref<Answer>(), edit=ref<DraftEdit>()
-const review=ref(false)
+const review=ref(false), outdated=ref(false), verified=ref(false)
 const changes=computed(()=>!review.value && edit.value ? compareCanvasFigures(edit.value.selection.text,edit.value.text):undefined)
 const ready=computed(()=>!busy.value && !props.disabled && !!props.passage && props.passage.text.length<=8000)
 const keyOf=(ref:Source)=>ref.id+'/'+ref.version
@@ -32,6 +32,7 @@ watch(source,()=>{keyword.value=''})
 let generation=0
 function dismiss(){
   generation++
+  outdated.value=verified.value=false
   busy.value=false
   error.value=''
   suggestion.value=edit.value=undefined
@@ -65,7 +66,13 @@ async function download(){
   }catch(e){if(token===generation) error.value=e instanceof Error?e.message:'导出未完成'}
   finally{if(token===generation)busy.value=exporting.value=false}
 }
-watch(()=>[props.body,props.version],dismiss)
+watch([()=>props.body,()=>props.version],()=>{
+  if (opened.value==='suggestion') {
+    // A response can still help, but it belongs to the old snapshot forever.
+    outdated.value=true
+    verified.value=false
+  } else dismiss()
+})
 onBeforeUnmount(dismiss)
 onMounted(async()=>{
   try{ sources.value=await request<Evidence>(root+'/evidence') }
@@ -99,11 +106,17 @@ async function ask(action:'POLISH'|'EXPAND'|'CHECK'){
       source:review.value && choice?{id:choice.id,version:choice.version}:undefined,
       keyword:review.value && choice && search?search:undefined,
     })},105000)
-    if (token!==generation || props.body!==original) return
+    if (token!==generation) return
+    if (props.body!==original) outdated.value=true
     suggestion.value=answer
     edit.value={selection,original,text:answer.text}
   }catch(e){ if (token===generation) error.value=e instanceof Error?e.message:'未收到建议，请稍后重试。' }
   finally{ if (token===generation) busy.value=false }
+}
+function applySuggestion(){
+  if (!edit.value || review.value || outdated.value || props.disabled || (changes.value && !verified.value)) return
+  emit('edit',edit.value)
+  dismiss()
 }
 function toggleReview(){
   const was=opened.value
@@ -179,8 +192,9 @@ function toggleReview(){
       <pre v-if="previous">{{ previous }}</pre>
     </template>
     <p v-if="evidenceError && (opened==='history'||opened==='review')" role="alert">{{ evidenceError }}</p>
-    <p v-if="busy" role="status">{{ exporting?'正在排版导出…':opened==='history'?'读取历史版本…':'正在处理选区，修改草稿将忽略这次建议…' }}</p>
+    <p v-if="busy" role="status">{{ exporting?'正在排版导出…':opened==='history'?'读取历史版本…':'正在处理选区，修改草稿后建议只供参考…' }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="outdated" role="alert">原稿或版本已变，旧建议仅供参考。请收起后重新选取文字。</p>
     <section v-if="suggestion && edit" aria-label="AI 建议">
       <strong>{{ review?'核对意见':'建议稿' }}</strong>
       <pre>{{ suggestion.text }}</pre>
@@ -193,12 +207,15 @@ function toggleReview(){
       </p>
       <details v-if="suggestion.evidence"><summary>实际核对的资料片段</summary><pre>{{ suggestion.evidence }}</pre></details>
       <details><summary>所选原文</summary><pre>{{ edit.selection.text }}</pre></details>
-      <button v-if="!review" type="button" :disabled="disabled" @click="emit('edit',edit);dismiss()">替换选区</button>
-      <button type="button" @click="dismiss">保留原文</button>
+      <label v-if="!outdated && changes" class="verify"><input type="checkbox" v-model="verified">我已核对数字变化</label>
+      <button v-if="!review && !outdated" type="button" :disabled="disabled || (!!changes && !verified)" @click="applySuggestion">替换选区</button>
+      <button v-if="!outdated" type="button" @click="dismiss">保留原文</button>
     </section>
   </aside>
 </template>
 <style scoped>
+.verify input{width:16px;min-height:16px}
+.verify{display:flex;align-items:center;gap:6px;min-height:36px}
 .canvas-tools{padding:0 12px;background:#f2f7fc;border-bottom:1px solid #d8dee4;line-height:1.5;overflow:auto;overflow-wrap:anywhere;max-height:39%;flex:none}
 .tools{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap}
 .tools span{display:inline-flex;align-items:center;gap:4px}

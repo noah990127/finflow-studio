@@ -4,7 +4,7 @@ import { request } from '../api/client'
 import { maxCrewSources, type WorkSource, type TeamReport } from '../domain/agentCrewRun'
 import CrewProjectTool from './CrewProjectTool.vue'
 
-const props = defineProps<{ root: string; team: boolean; withHandoff?: boolean; hasBrowser: boolean; independent?: boolean; disabled: boolean; deliveryBlock?: string; projectName?: string }>()
+const props = defineProps<{ root: string; team: boolean; briefRequired?: boolean; withHandoff?: boolean; hasBrowser: boolean; independent?: boolean; disabled: boolean; deliveryBlock?: string; projectName?: string }>()
 const fileId = useId()
 const sources = defineModel<WorkSource[]>('sources', { required: true })
 const report = defineModel<TeamReport>('report')
@@ -75,6 +75,7 @@ onBeforeUnmount(() => controller.abort())
     <p v-else-if="!loading && !issue && !choices.length">本项目暂无可用资料，可直接根据任务文字生成。</p>
     <CrewProjectTool v-if="!independent && !withHandoff" v-model="report" :root="root" :team="team" :disabled="disabled" @update:model-value="autoSubmit = false"/>
     <p v-if="team && deliveryBlock">{{ deliveryBlock }}</p>
+    <p v-else-if="team && briefRequired">原任务要求不完整，本次不可自动提交验收。</p>
     <p v-else-if="team && withHandoff">带入项目依据后，成果需由你核对再提交。</p>
     <p v-else-if="team && hasBrowser">使用系统授权或成员验收标准时，必须由你确认后再提交团队验收。</p>
     <p v-else-if="team && (report || sources.length > 1)">使用项目统计或多份资料时，请先核对成果，再提交给团队。</p>

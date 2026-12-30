@@ -10,6 +10,10 @@ const props=defineProps<{ brief:Brief; tenant:string; actor:string; projectId?:s
 function compose(){ return reportDocument(props.brief,props.tenant,location.href,'canvas') }
 const emit=defineEmits<{ open:[id:string] }>()
 const report=computed(()=>props.brief.report)
+const reportScope=computed(()=>{
+  const {filter,unitId,projectId,owner}=props.brief
+  return JSON.stringify([filter,unitId,projectId,owner,report.value?.scope,report.value?.period])
+})
 const note=ref('')
 const manual=ref('')
 const field=ref<HTMLTextAreaElement>()
@@ -58,7 +62,7 @@ function toggle(key:string) {
         <div class="ux-caption">{{ report.period }} · {{ report.zone }}</div>
       </div>
       <div class="commands">
-        <CanvasAction :copy="{actor,tenant,projectId,kind:'REPORT_COPY',compose}"/>
+        <CanvasAction :copy="{actor,tenant,projectId,kind:'REPORT_COPY',reportScope,compose}"/>
         <button type="button" class="copy" @click="copy"><ClipboardCopy :size="15" aria-hidden="true"/>复制简报</button>
         <button type="button" title="下载可打印的 HTML 报告" @click="download"><Download :size="15" aria-hidden="true"/>下载简报</button>
       </div>

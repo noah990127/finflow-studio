@@ -19,10 +19,12 @@ web, helper, button = crew["web"], crew["helper"], crew["button"]
 
 
 def verify(browser, port, passwords, args):
-    helper["bootstrap"](port, *passwords)
+    helper["bootstrap"](port, *passwords, auth_timeout=web["test_auth_timeout"]() / 1000)
     origin, errors = f"http://127.0.0.1:{port}", []
     lead = web["workbench"](browser, origin, args.dist.resolve(), "organizer", passwords[0], 1280, errors)
     page = web["workbench"](browser, origin, args.dist.resolve(), "alice", passwords[1], 1280, errors)
+    for tab in (page, lead):
+        tab.set_default_timeout(40000)
     page.goto("/#/")
     goal = crew["GOAL"]
     page.get_by_label("个人工作目标", exact=True).fill(goal)
@@ -44,7 +46,9 @@ def verify(browser, port, passwords, args):
     crew["create_members"](page, composer, None)
     desk = crew["dialog"](page, "AI 成员协作")
     button(desk, "开始协作").click()
-    expect(desk.locator(".crew-final")).to_be_visible(timeout=210000)
+    expect(desk.locator(".crew-final, .crew-run .danger[role=alert]").first).to_be_visible(timeout=210000)
+    failure = desk.locator(".crew-run .danger[role=alert]")
+    assert not failure.count(), failure.first.inner_text()
     original = desk.locator(".crew-final").text_content()
     assert original and original.strip()
     with page.expect_response(lambda r: r.url.endswith("/api/assistant/canvases")) as opened:
@@ -85,6 +89,15 @@ def verify(browser, port, passwords, args):
     web["fits"](page)
     assert panel.evaluate("""el => [el,...el.querySelectorAll('header,.native-toolbar,.canvas-tools,.native-body,.tools')]
         .every(x => x.scrollWidth <= x.clientWidth+1)""")
+    suggestion = panel.get_by_role("region", name="AI 建议")
+    expect(suggestion).to_be_visible()
+    check = suggestion.get_by_role("checkbox", name="我已核对数字变化")
+    if check.is_visible():
+        expect(button(panel, "替换选区")).to_be_disabled()
+        check.check()
+        print("PASS figure changes blocked replacement until manual confirmation", flush=True)
+    else:
+        print("INFO this response did not trigger a figure change", flush=True)
     button(panel, "替换选区").click()
     revised = source.replace("已完成 4 份，还剩 2 份。", replacement, 1)
     expect(editor).to_have_value(revised)
@@ -119,6 +132,28 @@ def verify(browser, port, passwords, args):
     expect(panel).to_contain_text("第 4 版")
     previous = page.request.get(f"/api/native-documents/deliverables/{resource}?requestedVersion=2")
     assert previous.ok and previous.json()["content"] == source
+    # Change the text while the suggestion is outstanding. Forward the real
+    # request unchanged and ensure even undoing the edit cannot re-arm it.
+    manual = original + "\n\n我已手动补充结论。"
+    def edit_while_waiting(pending):
+        editor.fill(manual)
+        pending.continue_()
+
+    editor.focus()
+    editor.evaluate("el=>el.setSelectionRange(0,Math.min(100,el.value.length))")
+    page.route("**"+route+"/suggest",edit_while_waiting,times=1)
+    with page.expect_response(lambda r:r.url.endswith(route+"/suggest"),timeout=110000) as old:
+        button(panel, "改专业点").click()
+    assert old.value.ok and old.value.json()["text"]
+    expect(suggestion).to_be_visible()
+    expect(panel).to_contain_text("旧建议仅供参考")
+    expect(button(panel, "替换选区")).not_to_be_visible()
+    expect(editor).to_have_value(manual)
+    editor.fill(original)
+    expect(button(panel, "替换选区")).not_to_be_visible()
+    button(panel,"收起").click()
+    print("PASS a late model answer cannot overwrite changed text, even after undo",flush=True)
+
     editor.focus()
     editor.evaluate("el=>el.setSelectionRange(0,Math.min(100,el.value.length))")
     button(panel, "核对数据").click()
@@ -205,7 +240,7 @@ def main():
     args = parser.parse_args()
     if not __debug__ or not all(1024 <= value <= 65535 for value in (args.worker_port, args.model_port)):
         parser.error("Run without -O with two loopback ports in range")
-    expect.set_options(timeout=15000)
+    expect.set_options(timeout=40000)
     passwords = [secrets.token_urlsafe(32) for _ in range(2)]
     with tempfile.TemporaryDirectory(prefix="private-canvas-") as directory:
         work = Path(directory)

@@ -160,6 +160,8 @@ public class WeTaskPersonalActions {
     /** Only the scheduler can exercise standing consent, and only for the two progress milestones. */
     @Transactional
     public Status progress(String job,long original,WeTaskInbox.Item item,boolean ready) {
+        if (ready && !guard.readyForProgress(job,WeTaskAutomationGuard.actor()))
+            throw new IllegalStateException("成果仍需本人处理，未同步自动进度。");
         int progress=Math.max(item.progress()==null?0:item.progress(),ready?80:10);
         var command=new Command(item.tenantId(),item.projectKey(),item.externalId(),item.version(),"PROGRESS",progress,
                 ready?"AI 成员已生成成果，等待负责人审核。":"AI 成员已开始处理，成果将由负责人审核。",
@@ -219,6 +221,11 @@ public class WeTaskPersonalActions {
             throw new IllegalStateException("上一条工单操作正在同步或核对，请勿重复提交");
         if (last.remoteVersion()>c.version() || ("CONFLICT".equals(last.state()) && last.version()>=c.version()))
             throw new IllegalStateException("请刷新 WeTask 待办并核对新版本");
+        if (upload!=null && !db.queryForList("""
+                select 1 from assistant_crew_delivery where owner_id=? and checksum=?
+                and (bound_task=true or state not in ('CLEAR','VERIFIED')) limit 1
+                """,actor,"sha256:"+upload.info().sha256()).isEmpty())
+            throw new IllegalStateException("该文件为任务绑定或待核验的 AI 成果，请从原协作记录核实提交，或上传修正后的新版本。");
         var bundle=new ArrayList<Copy>();
         if (artifact) {
             var outputs=crews.artifacts(tenant,c.projectKey(),c.externalId(),c.version(),c.sessionId(),c.runId(),c.reviewedArtifacts());

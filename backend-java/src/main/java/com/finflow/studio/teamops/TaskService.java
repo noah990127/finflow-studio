@@ -371,11 +371,11 @@ public class TaskService {
         // Check the account first. Resolve immutable bytes before acquiring any locks. The full
         // scope is loaded after the lock, including on replay, never cached across transactions.
         if (c.output()==null) directory.actor();
-        var snapshot = c.output()==null ? null : evidence.prepare(directory.scope(tenant),id,c);
+        var snapshot = c.output()==null ? null : evidence.prepare(directory.scope(tenant),id,c,mode!=null);
         var extra=new ArrayList<TeamEvidence.Snapshot>();
         if (snapshot!=null && !additional.isEmpty()) {
             var owner=directory.scope(tenant);
-            for (var file:additional) extra.add(evidence.snapshot(owner,file));
+            for (var file:additional) extra.add(evidence.snapshot(owner,file,mode!=null));
         }
         Object operation = !additional.isEmpty()?new Bundle(id,c,mode,additional):
                 mode==null ? new Targeted(id,c) : new Delegated(id,c,mode);
@@ -394,7 +394,15 @@ public class TaskService {
                     || !eligible.contains(t.reviewer)) throw TeamDirectory.denied();
         }
         String previous = t.status;
+        int priorProgress = t.progress;
         TaskRules.apply(t,c);
+        if ("PROGRESS".equals(c.action()) && t.progress < priorProgress && !scope.actor().equals(t.owner))
+            throw new com.finflow.studio.auth.AccessDeniedException("只有负责人可下调任务进度，请在进展说明中反馈差异");
+        if (ownerMessage(c.action())) {
+            if (!directory.eligible(tenant,t.owner,t.unitId,t.projectId))
+                throw new IllegalStateException("负责人已不在任务范围内，请先改派");
+            preventDuplicateMessage(tenant,t,c);
+        }
         if (t.delegatedReview && Set.of("ACCEPT","RETURN").contains(c.action())) {
             directory.requireMember(tenant,t.reviewer,t.unitId,t.projectId);
         }
@@ -470,6 +478,28 @@ public class TaskService {
             } else outbox.progress(scope,t,c.action());
         }
         return saved;
+    }
+
+    // Called with the task locked, after normal request replay. Multiple managers can
+    // have different request ids for the same reminder. An owner response, handoff or
+    // different message must still go through. Never mark a suppressed message as sent.
+    private void preventDuplicateMessage(String tenant, Task task, Command c) {
+        var recent = db.queryForList("""
+                select m.note from team_activity m
+                where m.tenant_id=? and m.task_id=? and m.action=? and m.owner=? and m.created_at>?
+                  and not exists (select 1 from team_activity a
+                    where a.tenant_id=m.tenant_id and a.task_id=m.task_id and a.version>m.version
+                      and (a.actor=m.owner or a.action in ('ASSIGN','APPROVE_TRANSFER')))
+                """,String.class,tenant,task.id,c.action(),task.owner,stamp(Instant.now().minusSeconds(600)));
+        String text = compactMessage(c.note());
+        if (recent.stream().anyMatch(s -> compactMessage(s).equals(text))) {
+            String label = "REMIND".equals(c.action()) ? "催办" : "协调意见";
+            throw new IllegalStateException("10 分钟内已有相同"+label+"，负责人还未更新。本次未重复通知，可在活动记录查看。");
+        }
+    }
+
+    private static String compactMessage(String value) {
+        return clean(value).replaceAll("(?U)\\s+", " ").replaceAll("(?<=\\p{IsHan}) (?=\\p{IsHan})","");
     }
 
     private void record(TeamDirectory.Scope scope, Task t, String previous, String action, Command c) {

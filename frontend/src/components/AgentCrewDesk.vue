@@ -2,23 +2,25 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, Copy, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-next'
 import { request } from '../api/client'
+import { crewBrief } from '../domain/crewBrief'
 import WeTaskFilesConsent from '../teamops/WeTaskFilesConsent.vue'
 const fileGrant = ref<InstanceType<typeof WeTaskFilesConsent>>()
 import { get as teamGet, requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
-  canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type CrewGrant, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
+  canSubmitArtifact, deliveryReady, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type CrewGrant, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
 import AgentCrewEditor from './AgentCrewEditor.vue'
 import CrewWorkOptions from './CrewWorkOptions.vue'
 import CrewGoalSources from './CrewGoalSources.vue'
 import { personalDesktop } from '../teamops/desktopScopes'
 import CrewBrowserPermission from './CrewBrowserPermission.vue'
 import CrewArtifactList from './CrewArtifactList.vue'
+import CrewDeliveryCheck from './CrewDeliveryCheck.vue'
 import CanvasAction from './CanvasAction.vue'
 import { browserInputLimit, desktopConfirmation, requestsBrowser, suggestedBrowserPage, type BrowserGrant } from '../domain/crewBrowser'
 
 const props = defineProps<{ sessionId: string; draft: string; hasAttachment: boolean; disabled: boolean;
-  wetask?: {tenantId: string; title: string; description?: string; version: number; canSubmit: boolean}; target?: WorkTarget; criteria?: string; deliveryBlock?: string; projectName?: string; initialTenant?: string; quickPrepare?: boolean }>()
+  wetask?: {tenantId: string; title: string; description?: string; version: number; canSubmit: boolean}; target?: WorkTarget; description?: string; criteria?: string; deliveryBlock?: string; projectName?: string; initialTenant?: string; quickPrepare?: boolean }>()
 const emit = defineEmits<{ append: [text: string]; selectArtifact: [run: CrewRun]; close: []; change: [] }>()
 // Parent keys this component by private conversation. Discard all local data on a switch.
 const root = '/api/assistant/sessions/' + encodeURIComponent(props.sessionId) + '/crew-runs'
@@ -97,6 +99,25 @@ watch([withHandoff, draftTarget, refreshHandoff], async ([enabled, target], _, c
 const current = computed(() => props.wetask
   ? props.wetask.version === run.value?.work?.wetaskVersion
   : sameTaskVersion(props.target, run.value?.work?.target))
+const ready = computed(() => deliveryReady(run.value?.work))
+const correcting = ref(false)
+const canCorrect = computed(() => !posting.value && !loading.value && !readOnly.value
+  && (props.target ? current.value : !!props.wetask || !run.value?.work?.target && !run.value?.work?.wetaskVersion))
+function correct() {
+  const active = run.value
+  if (!active || !canCorrect.value) return
+  if (dirty.value && task.value !== active.input) {
+    issue.value = '已有未提交的协作草稿，请先打开「新协作」保留或处理草稿。'
+    return
+  }
+  resetWork()
+  quotedVersion.value = undefined
+  task.value = active.input
+  sourceDraft.value = props.draft
+  dirty.value = correcting.value = true
+  compose()
+  void nextTick(() => taskBox.value?.setSelectionRange(task.value.length, task.value.length))
+}
 const maySubmit = computed(() => !props.disabled && !props.deliveryBlock && canSubmitArtifact(props.target, run.value))
 const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED' && !run.value.work?.browser && !run.value.work?.connections && current.value
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
@@ -144,7 +165,14 @@ function insertTaskPassages(next:string) {
   })
 }
 const workTenant = computed(() => props.target?.tenantId ?? props.wetask?.tenantId ?? report.value?.tenantId ?? props.initialTenant)
+const briefContext = computed(() => props.target
+  ? { title: props.target.title, description: props.description, criteria: props.criteria ?? '' }
+  : props.wetask)
+const brief = computed(() => crewBrief(task.value, briefContext.value))
+const draftNeedsBrief = computed(() => !!briefContext.value && !!crewBrief('', briefContext.value))
+watch(draftNeedsBrief, () => { autoSubmit.value = false })
 const prepared = computed(() => {
+  if (brief.value?.missing || autoSubmit.value && draftNeedsBrief.value) return
   if (working.value && browser.value && browser.value.tenantId !== (workTenant.value ?? personalDesktop)) return
   if (stale.value || reviewQuotes.value || autoSubmit.value && props.deliveryBlock || withHandoff.value && !handoff.value) return
   return prepareCrewRun(members.value, task.value, working.value ? {
@@ -157,7 +185,7 @@ let ticket = 0
 let timer = 0
 const dirty = ref(false)
 const sourceDraft = ref('')
-const suggestion = computed(() => working.value && !readOnly.value && !stale.value
+const suggestion = computed(() => !brief.value && working.value && !readOnly.value && !stale.value
   ? suggestCrewBrief(task.value, sources.value.length, report.value?.tool, !!props.target || !!props.wetask) : undefined)
 watch(task, () => {
   autoSubmit.value = false
@@ -174,8 +202,10 @@ function addBrief() {
   })
 }
 function useCurrentDraft() {
+  correcting.value = false
   quotedVersion.value=undefined
-  task.value = sourceDraft.value = props.draft
+  sourceDraft.value = props.draft
+  task.value = draftNeedsBrief.value ? '' : sourceDraft.value
   dirty.value = false
 }
 
@@ -231,7 +261,7 @@ function choose(value: Crew[]) {
 }
 // Only offer the shortcut when starting from an already claimed team task.
 // Build the request synchronously before mounting any optional source picker.
-const quick = computed(() => editing.value && props.quickPrepare && !!props.target && !desk.value?.open && !dirty.value
+const quick = computed(() => editing.value && props.quickPrepare && !!props.target && !draftNeedsBrief.value && !desk.value?.open && !dirty.value
   && !props.disabled && !stale.value && !posting.value && !loading.value)
 function prepareMatched(member: Crew) {
   if (desk.value?.open || !quick.value) return
@@ -375,7 +405,7 @@ async function act(action: 'start' | 'retry' | 'cancel' | 'delete' | 'submit') {
     if (seq === ticket) {
       if (action === 'start') {
         quotedVersion.value=undefined
-        dirty.value = false
+        dirty.value = correcting.value = false
         resetWork()
       }
       showRun(data)
@@ -411,7 +441,7 @@ async function copy() {
 function selectArtifact() {
   const active = run.value
   if (!props.wetask?.canSubmit || props.disabled || !artifact.value || !active?.work?.wetaskVersion ||
-      active.work.target || !output.value || posting.value || loading.value) return
+      active.work.target || !ready.value || !output.value || posting.value || loading.value) return
   emit('selectArtifact', active)
   close()
 }
@@ -456,9 +486,14 @@ function append() {
             <label :for="id + '-task'">协作任务</label>
             <span class="ux-caption" :class="{ danger: task.length > crewInputLimit }">{{ task.length }} / {{ crewInputLimit }}</span>
           </div>
-          <textarea ref="taskBox" :id="id + '-task'" v-model="task" :disabled="posting" rows="7"
-            :maxlength="crewInputLimit" placeholder="写下要完成的工作，粘贴所需资料，说明希望得到的结果。"
-            :aria-describedby="id + '-scope'" @input="dirty = true"/>
+          <p v-if="correcting" role="status" class="notice">已带回原要求。请填入修正后的事实和依据，再按需选择资料或授权。旧成果仍保留，本次不会沿用自动提交。</p>
+          <div v-if="brief" class="crew-brief" :id="id + '-brief'" role="status" :data-state="brief.missing ? 'missing' : 'review'">
+            <p>{{ brief.message }}</p>
+            <p v-if="brief.missing">例如，整理本周采购差异表，列出每笔订单、负责人和缺口。</p>
+          </div>
+          <textarea ref="taskBox" :id="id + '-task'" v-model="task" :disabled="posting" :rows="brief ? 4 : 7"
+            :maxlength="crewInputLimit" :placeholder="brief ? '用一句话补充要求。拿不准时，先向交办人确认。' : '写下要完成的工作，粘贴所需资料，说明希望得到的结果。'"
+            :aria-describedby="brief ? id + '-brief' : id + '-scope'" :aria-invalid="brief?.missing" @input="dirty = true"/>
           <div v-if="reviewQuotes && !stale && !readOnly" class="line">
             <span role="alert">所引记录来自任务 v{{quotedVersion}}，请先核对当前任务和草稿内容。</span>
             <button type="button" @click="quotedVersion=target?.version;autoSubmit=false">已重新核对摘录</button>
@@ -502,7 +537,7 @@ function append() {
           <CrewBrowserPermission v-if="!withHandoff && connections === undefined && (working || !toolsPicked)" v-model="browser" @busy="checkingSystems = $event"
             :tenant-id="workTenant" :disabled="posting || readOnly || stale"
             :suggested="suggestBrowser" :suggested-page="suggestedBrowserPage(task)"/>
-          <CrewWorkOptions v-if="working" :with-handoff="withHandoff" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
+          <CrewWorkOptions v-if="working" :brief-required="draftNeedsBrief" :with-handoff="withHandoff" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
             v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
           <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将任务描述精简至 {{ browserInputLimit }} 字以内。</p>
@@ -537,10 +572,13 @@ function append() {
             </ol>
             <CrewArtifactList v-if="artifact" :path="root + '/' + encodeURIComponent(run.id)" :files="artifacts" :allow-archive="run.status === 'SUCCEEDED'"/>
             <p v-else-if="run.work.output" role="alert" class="danger">无法核对成果格式，请刷新记录或重新委派。</p>
+            <CrewDeliveryCheck v-if="artifact && (target || wetask || !run.work.target && !run.work.wetaskVersion) && run.status === 'SUCCEEDED' && !run.work.submitted"
+              :key="run.id" :path="root + '/' + encodeURIComponent(run.id)" :run="run" :disabled="!canCorrect"
+              @verified="showRun" @correct="correct"/>
             <template v-if="run.work.target">
               <p v-if="run.work.submitted" class="complete">已提交验收，验收结果请查看原任务。</p>
               <p v-else-if="run.status === 'RUNNING'">{{ run.work.target.mode === 'SUBMIT' ? '已授权单文件自动提交。多份附件或数字待核对时，会等你确认。' : '完成后先由你核对成果，不会自动提交。' }}</p>
-              <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : '请逐份核对文件，确认后再提交。') }}</p>
+              <p v-else-if="run.status === 'SUCCEEDED'" class="notice" role="status">尚未提交验收。{{ !target ? '请回到原团队任务查看。' : deliveryBlock || (!current || readOnly ? '任务已更新，请查看最新任务详情。' : ready ? '请逐份核对文件，确认后再提交。' : '请先处理上方的核验问题。') }}</p>
               <p v-else>本次未提交成果。已认领的任务仍由你负责。</p>
             </template>
           </section>
@@ -606,7 +644,7 @@ function append() {
             <p v-if="artifact" class="ux-caption">以下为协作结果文字。请预览或下载 {{ formats }} 核对各文件的内容和排版。</p>
             <p ref="resultText" class="crew-final crew-result" tabindex="0">{{ output }}</p>
             <p role="status" v-if="copied">{{ copied }}</p>
-            <p v-if="wetask && artifact">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? (multiple ? '选用后可添加说明，确认后会一并提交全部 ' + artifacts.length + ' 份附件。' : '选用后可添加说明，确认后才会提交。') : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
+            <p v-if="wetask && artifact && ready">{{ !current ? '工单已更新，请核对这份成果是否仍适用。' : '' }}{{ wetask.canSubmit ? (multiple ? '选用后可添加说明，确认后会一并提交全部 ' + artifacts.length + ' 份附件。' : '选用后可添加说明，确认后才会提交。') : '工单目前不允许提交，可稍后再从协作记录查看。' }}</p>
             <p v-else-if="!initialTenant && !target && !wetask && !run.work?.target">{{ appendBlock || '请核对结果。追加会保留原草稿，不会自动发送。' }}</p>
           </template>
         </article>
@@ -652,7 +690,7 @@ function append() {
             <button v-if="mayRetry" type="button" class="primary" :disabled="posting || loading"
               @click="run.work?.target?.mode === 'SUBMIT' ? confirming = 'retry' : act('retry')">从失败处继续</button>
             <button v-if="maySubmit" type="button" class="primary" :disabled="posting || loading" @click="confirming = 'submit'">提交验收</button>
-            <button v-if="wetask?.canSubmit && output && run.work?.wetaskVersion && artifact && !run.work.target" type="button" class="primary"
+            <button v-if="wetask?.canSubmit && ready && output && run.work?.wetaskVersion && artifact && !run.work.target" type="button" class="primary"
               :disabled="posting || loading || disabled" @click="selectArtifact"><Check :size="16"/>{{ multiple ? '选用全部 ' + artifacts.length + ' 份成果' : '选用这份成果' }}</button>
             <button v-if="output && !initialTenant && !target && !wetask && !run.work?.target" type="button" class="primary" :disabled="posting || loading || disabled || !!appendBlock" @click="append">
               <Check :size="16"/>追加到个人草稿
@@ -677,6 +715,9 @@ function append() {
 .work-log { margin-bottom: 0; padding-left: 21px; max-height: 18dvh; overflow-y: auto; }
 .work-log li + li { margin-top: 4px; }
 .complete { color: #07684b; }
+.crew-brief { padding:10px 12px; border-radius:8px; background:var(--surface-subtle); overflow-wrap:anywhere; }
+.crew-brief[data-state="missing"] { color:#7c410f; background:#fff5e6; }
+.crew-brief p { margin:0; line-height:1.6; }
 .handoff { display:grid; gap:8px; padding:12px; border-radius:8px; background:#f4f7fc; overflow-wrap:anywhere; }
 .handoff summary { min-height:36px; cursor:pointer; }
 .handoff button { justify-self:start; }

@@ -236,7 +236,7 @@ public class AgentCrewRuns {
                 var result=jobs.prepareDaily(session,work);
                 work=result.work();
                 waiting=result.pending();
-            } else work=jobs.prepare(session,work);
+            } else work=jobs.prepare(session,work,automatic!=null || draft!=null ? null : input);
             if (automatic!=null) work=work.withAutomation(automatic.id());
             if (roles.isEmpty() && work!=null && work.batch()!=null && work.batch().sources().size()>4)
                 throw new IllegalArgumentException("超过 4 份资料请使用个人场景起草");
@@ -401,6 +401,8 @@ public class AgentCrewRuns {
                     message=e.getMessage();
                 if (e instanceof CrewWorkExecutor.MissingToolResult)
                     message = "正文未引用本步工具的准确结果，已停止后续协作。请核对执行记录中的计算结果、符号和单位。";
+                if (e instanceof CrewWorkExecutor.AmountMismatch)
+                    message = "重写后的草稿仍有核算问题或夹带写作指令，已停止交付。请对照执行记录的核算式检查金额、单位和正负号。";
                 if (e instanceof CrewWorkExecutor.InvalidToolRequest)
                     message = "模型给出的工具请求无效，本步已停止。请明确计算方式和输入，或让成员直接生成正文，再发起协作。";
                 fail(run.id(), message);
@@ -488,6 +490,38 @@ public class AgentCrewRuns {
 
     private void fail(String id, String message) {
         leases.fail(id,message);
+    }
+
+    /** Record a private, owner-only review. This action never submits a file, even after a timeout and retry. */
+    @Transactional
+    public Run verifyDelivery(String session,String id,List<WeTaskCrewSessions.Reviewed> files,String note) {
+        var actor=owner(session);
+        if (db.queryForList("select username from user_account where username=? and enabled=true for update",
+                String.class,actor).isEmpty()) throw new AccessDeniedException("账号不可用");
+        var row=db.query("""
+                select * from assistant_crew_run where session_id=? and owner_id=? and id=?
+                and status='SUCCEEDED' for update
+                """,this::row,session,actor,id).stream().findFirst()
+                .orElseThrow(()->new IllegalStateException("请刷新协作记录并重新核对"));
+        var work=row.work();
+        if (work==null || work.submitted() || work.output()==null || work.deliveryCheck()==null)
+            throw new IllegalStateException("这版成果不可核验，请重新打开协作记录。");
+        if (work.wetaskVersion()!=null) wetask.checkForReview(session,work);
+        else jobs.verify(session,work);
+        var checked=work.deliveryCheck().verify(files,note);
+        if (work.deliveryCheck()!=checked) {
+            for (var file:checked.files()) {
+                if (db.update("""
+                        update assistant_crew_delivery set state='VERIFIED'
+                        where owner_id=? and run_id=? and resource_id=? and version_number=? and checksum=? and state='CHECK'
+                        """,actor,id,file.resourceId(),file.version(),file.checksum())!=1)
+                    throw new IllegalStateException("文件核验记录不匹配，请按最新要求重新生成。");
+            }
+            var updated=work.inspected(checked).step("已记录本人核验","本人已核对本版全部文件并记录依据。");
+            db.update("update assistant_crew_run set work_json=? where id=? and session_id=? and owner_id=?",
+                    executor.storedWork(updated),id,session,actor);
+        }
+        return get(session,id);
     }
 
     public Run deliver(String session,String id) {
