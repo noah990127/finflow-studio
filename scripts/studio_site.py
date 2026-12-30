@@ -248,12 +248,28 @@ def validate_mail(policy):
 def validate_connectors(policy):
     def identifier(value, limit=64):
         return matches(r"[^\s\x00-\x1f\x7f-\x9f]+", value) and len(value) <= limit
-    require(set(policy) == {"tenants"} and isinstance(policy["tenants"], dict) and policy["tenants"],
-            "连接策略缺少租户或包含未知字段")
+    require(isinstance(policy, dict) and set(policy) <= {"tenants", "personalWeTask"}
+            and isinstance(policy.get("tenants"), dict) and "personal" not in policy["tenants"]
+            and (policy["tenants"] or "personalWeTask" in policy),
+            "连接策略缺少租户、使用保留名称 personal 或包含未知字段")
+    entries = dict(policy["tenants"])
+    if "personalWeTask" in policy:
+        channel = policy["personalWeTask"]
+        require(isinstance(channel, dict) and "wetaskToken" in channel
+                and set(channel) <= {"wetaskToken", "people", "wetaskTaskBaseUrl", "sharedTenants"},
+                "个人 WeTask 通道只能配置个人读取密钥、人员、受信工单链接和同源组织")
+        shared = channel.get("sharedTenants", [])
+        require(isinstance(shared, list) and all(identifier(org) and isinstance(entries.get(org), dict)
+                and "wetaskToken" in entries[org] for org in shared) and len(set(shared)) == len(shared),
+                "同源组织必须是启用 WeTask 的已配置组织，不能重复")
+        # Apply exactly the same token uniqueness, roster and URL checks as for
+        # team connectors, without changing the supplied document or granting writes.
+        entries["personal"] = dict(channel, wetaskWorkspace=True)
+        entries["personal"].pop("sharedTenants", None)
     tokens = set()
     providers = {"welinkToken", "wetaskToken", "outlookToken"}
     maps = {"people", "projects", "wetaskProjects"}
-    for tenant, entry in policy["tenants"].items():
+    for tenant, entry in entries.items():
         require(identifier(tenant) and isinstance(entry, dict) and set(entry) <= providers | maps | {
                     "chatEnabled", "wetaskWorkspace", "wetaskTeamFiles", "wetaskTaskBaseUrl", "outlookMinutesAttachment"}
                 and all(isinstance(entry.get(k, {}), dict) for k in maps)

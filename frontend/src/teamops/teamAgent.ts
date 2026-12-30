@@ -80,12 +80,29 @@ export function workGoal(text: string) {
     /we[\s_-]?tasks?|团队(?:的|里|中)?(?:工作|任务|进度|项目|目标|成员|协作|交办)|我的(?:待办|任务)|任务[「“《]|[「“》」”].*任务|任务进度|(?:今天|明天|我的|本周|团队).*(?:会议|日程)|待办|工单|逾期任务|阻塞任务|负责人|待验收|交办给我|工作台/i.test(q)
     && goal.test(q))
 }
+// The personal workspace has no implicit "last organization" for these reads.
+// Team goals, scoped searches, minutes and operations still take the agent path.
+export function personalList(text: string) {
+  const q = text.normalize('NFKC').toLowerCase().replace(/\s+/g,'').replace(/[?!。]+$/,'')
+  if (!q || q.startsWith('@') || q.length > 160) return ''
+  if (myWeTaskLookup(text) || /^(?:请|麻烦)?(?:帮我|给我)?(?:查看|查一下|查询|看看|看一下|列出|显示)?(?:我的?|我在)?we[-_]?tasks?(?:里|中|上)?(?:的|有哪些|有什么)?(?:全部|所有|未完成)?的?(?:待办(?:任务)?|任务|工单|issues?)(?:有哪些|列表|清单|呢)?$/.test(q))
+    return 'wetask'
+  if (/^(?:请|麻烦)?(?:帮我|给我)?(?:查看|查一下|查询|看看|看一下|列出|显示)?(?:我|本人)(?:的|有|还有|所有的?|全部的?)?(?:哪些|什么|多少)?待办(?:任务)?(?:有哪些|列表|清单|呢)?$/.test(q))
+    return 'inbox'
+  if (/^(?:请)?(?:帮我)?(?:看看|看一下|查一下|查看)?(?:我|本人)?(?:今天|今日)?(?:都)?(?:有|的)?(?:哪些|什么)?(?:会议和待办|待办和会议|welink会议和wetask待办)(?:有哪些)?$/.test(q))
+    return 'today'
+  if (meetingLookup(text) && !goal.test(q) && !needsConnections(text) &&
+      !/组织|团队|项目|已发布|上次|上一场|上一次|上回|内容|讨论|决定|纪要|记录|转写|查找资料|冲突|准备|提醒|如何|建议|分析|资料|参会人|名单|谁参加|谁的|邀请|邮件|(?:工|总|老师|同事|经理|领导)的|别人的|对方的/.test(q))
+    return 'meetings'
+  return ''
+}
+
 // An open work conversation owns free-form replies, including answers to
 // clarification questions. Never copy those replies into the project transcript.
 export function personalRoute(text: string, active: boolean) {
   const q = text.trim()
   if (!q || q.startsWith('@')) return 'project'
-  if (teamInvite(q)) return 'read'
+  if (teamInvite(q) || personalList(q)) return 'read'
   const direct = directQuestion(q)
   if (workQuestion(q) && (direct || !workGoal(q) && !active)) return 'read'
   if (active || workGoal(q) && !direct) return 'goal'

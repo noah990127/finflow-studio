@@ -1,6 +1,30 @@
-import type { DesktopDevice } from './welink'
+import type { DesktopDevice, DesktopUpdate } from './welink'
 
 type Tone = 'neutral' | 'active' | 'ok' | 'warning'
+const stages = ['下载', '校验', '准备', '等待空闲', '安装重启']
+const phaseNumber: Record<string, number> = { DOWNLOADING: 0, VERIFYING: 1, PREPARING: 2, WAITING: 3, INSTALLING: 4 }
+
+function size(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MiB' : (bytes / 1024).toFixed(1) + ' KiB'
+}
+
+function duration(seconds: number) {
+  return seconds < 60 ? Math.max(1, Math.ceil(seconds)) + ' 秒' : Math.ceil(seconds / 60) + ' 分钟'
+}
+
+// Never extrapolate beyond a fresh speed sample. The package has to be
+// verified, tested and installed after the final byte arrives.
+function transfer(status: DesktopUpdate, age: number) {
+  const { downloadedBytes: done, totalBytes: total, bytesPerSecond: speed } = status
+  if (age > 15000) return { estimate: '等待助手上报最新下载进度' }
+  if (done == null || !total || total < done || done < 0) return { estimate: '暂时无法估算下载时间' }
+  const amount = size(done) + ' / ' + size(total)
+  if (done === total) return { amount, estimate: '下载即将完成，等待校验' }
+  if (!speed || speed <= 0) return { amount, estimate: done ? '等待下载继续，剩余时间待估算' : '正在估算下载时间' }
+  return { amount: amount + ' · ' + size(speed) + '/s', estimate: '下载约剩 ' + duration((total - done) / speed) }
+}
+
 const phases: Record<string, [string, Tone, string?]> = {
   STARTED: ['自动更新已开启', 'neutral', '后台启动后 1～5 分钟内首次检查，此后每 4～6 小时检查。'],
   CHECKING: ['正在检查更新', 'active'],
@@ -10,8 +34,8 @@ const phases: Record<string, [string, Tone, string?]> = {
   DOWNLOADING: ['正在下载更新', 'active', '可以继续工作，任务结束后再安装。'],
   VERIFYING: ['正在校验安装包', 'active', '正在核对文件和企业签名。'],
   PREPARING: ['正在准备更新', 'active', '正在解压并检查新版运行环境。'],
-  WAITING: ['等待任务结束', 'active', '电脑空闲后会自动安装，无需停止任务或关闭浏览器。'],
-  INSTALLING: ['正在安装并重启', 'active', '助手会短暂离线，请等待新版重新连接。'],
+  WAITING: ['等待任务结束', 'active', '任务完成后自动安装。本轮最多等待 15 分钟，超时会延后重试。'],
+  INSTALLING: ['正在安装并重启', 'active', '助手可能短暂离线。新版重新连接后才会确认成功。'],
   DEFERRED: ['已推迟更新', 'neutral', '当前版本继续运行，下次检查时自动重试。'],
   CHECK_FAILED: ['检查更新失败', 'warning', '请检查网络和公司内网连接，助手会自动重试。'],
   DOWNLOAD_FAILED: ['下载更新失败', 'warning', '请检查网络和磁盘空间，助手会自动重试。'],
@@ -65,11 +89,39 @@ export function updateView(device: DesktopDevice, now = Date.now()) {
   const updating = tone === 'active'
   const recentSuccess = status?.updatedAt && status.updatedVersion === status.version &&
     now - Date.parse(status.updatedAt) < 12 * 3600000
-  const notice = updating && (pending || phase !== 'CHECKING') ? 'active' :
+  const notice = updating ? 'active' :
     expired ? 'failure' :
     tone === 'warning' && !old ? 'failure' : recentSuccess && !old && device.online &&
       (phase === 'UPDATED' || phase === 'CURRENT' || phase === 'STARTED') ? 'success' : ''
-  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry }
+  const step = updating && !pending && Object.hasOwn(phaseNumber, phase) ? phaseNumber[phase] : -1
+  const sample = status && progress !== null ? transfer(status, age) : null
+  const entered = Date.parse(status?.phaseStartedAt ?? status?.reportedAt ?? '')
+  if (phase === 'WAITING' && step >= 0 && Number.isFinite(entered)) {
+    const left = 900 - (now - entered) / 1000
+    detail = left > 0 ? '任务结束后自动安装。本轮最多再等 ' + duration(Math.min(left, 900)) + '，超时后延后重试。'
+      : '已到本轮等待时限，正在确认是否推迟更新。'
+  }
+  const elapsed = step >= 0 && Number.isFinite(entered) && now >= entered + 10000
+    ? '本阶段已用 ' + duration((now - entered) / 1000) : ''
+  const nextCheck = status && !old && device.online && device.runtimeMode === 'LOGIN' && !pending && !expired &&
+    ['STARTED', 'UPDATED', 'RETAINED', 'CURRENT', 'CHECK_FAILED', 'UNPUBLISHED', 'DOWNLOAD_FAILED', 'VERIFY_FAILED',
+      'INSTALL_FAILED', 'INCOMPATIBLE', 'DEFERRED'].includes(phase)
+    ? nextWindow(status, now) : ''
+  return { label, tone, detail, progress, updating, notice, switching, action, enabled, hint, retry,
+    stages, step, elapsed, transfer: sample, nextCheck }
+}
+
+function nextWindow(status: DesktopUpdate, now: number) {
+  const start = Date.parse(status.reportedAt)
+  const first = ['STARTED', 'UPDATED', 'RETAINED'].includes(status.phase)
+  const earliest = start + (first ? 1 : 240) * 60000
+  const latest = start + (first ? 5 : 360) * 60000
+  if (now > latest) return '等待下次检查回报'
+  const clock = (t: number) => {
+    const d = new Date(t)
+    return (d.toDateString() !== new Date(now).toDateString() ? '明天 ' : '') + d.toTimeString().slice(0, 5)
+  }
+  return '下次自动检查预计 ' + clock(earliest) + ' 至 ' + clock(latest)
 }
 
 function labelFor(phase: string) {

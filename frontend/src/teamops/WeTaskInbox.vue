@@ -4,7 +4,7 @@ import { ChevronRight, Copy, RefreshCw } from 'lucide-vue-next'
 import { ElMessage } from 'element-plus'
 import { dateTime } from './labels'
 import { automationLabel, sourceIssue, weTaskPageSize, type WeTaskInboxPage } from './weTaskInbox'
-import CompanyPortals from '../components/CompanyPortals.vue'
+import DesktopAccounts from './DesktopAccounts.vue'
 import WeTaskAutomatic from './WeTaskAutomatic.vue'
 import TeamPager from './TeamPager.vue'
 import { workKey } from './weTaskWork'
@@ -33,6 +33,8 @@ const items = computed(() => {
 })
 const checking = computed(() => props.data?.sources.some(s => s.state === 'CHECKING'))
 const errors = computed(() => props.data?.sources.filter(s => sourceIssue(s.state)) ?? [])
+const authErrors = computed(() => errors.value.filter(s => s.state === 'LOGIN_REQUIRED' || s.state === 'MISMATCH'))
+const sourceErrors = computed(() => errors.value.filter(s => !authErrors.value.includes(s)))
 watch(() => props.page, () => {
   heading.value?.focus({ preventScroll: true })
   heading.value?.scrollIntoView({ block: 'start' })
@@ -61,8 +63,11 @@ async function copy(id: string) {
     </header>
     <p v-if="failed" role="alert" class="team-alert">无法读取 WeTask 待办，请稍后重试。</p>
     <template v-else-if="data">
-      <p v-for="s in errors" :key="s.tenantId" role="alert" class="team-alert">{{ s.tenantName }} · {{ sourceIssue(s.state) }}</p>
-      <CompanyPortals v-if="errors.some(s => s.state === 'LOGIN_REQUIRED' || s.state === 'MISMATCH')" only="wetask"/>
+      <p v-for="s in sourceErrors" :key="s.tenantId" role="alert" class="team-alert">{{ s.tenantName }} · {{ sourceIssue(s.state) }}</p>
+      <div v-if="authErrors.length" class="team-alert">
+        <p role="alert">部分待办暂时无法读取 · {{ authErrors.map(s => s.tenantName).join('、') }}</p>
+        <DesktopAccounts :quiet="false" task-only embedded inbox/>
+      </div>
       <WeTaskAutomatic :sources="data.sources" :loading="loading" @recheck="emit('recheck')"/>
       <p v-if="checking" role="status">正在同步 WeTask 待办…</p>
       <p v-if="reviewOnly && data.total" role="status">仅显示待审核成果 · {{ data.total }} 项</p>

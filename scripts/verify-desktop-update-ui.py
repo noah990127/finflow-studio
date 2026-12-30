@@ -34,8 +34,11 @@ def release(work):
 
 
 def verify(browser, port, args, passwords, target):
-    tenant, _ = helper["bootstrap"](port, *passwords)
-    user = api["Client"](port).login("organizer", passwords[0])
+    # Allow cold password hashing on shared CI hardware. Business and
+    # connector requests retain the normal client deadline.
+    expect.set_options(timeout=15000)
+    tenant, _ = helper["bootstrap"](port, *passwords, auth_timeout=120)
+    user = api["Client"](port, auth_timeout=120).login("organizer", passwords[0])
     path = "/api/teamops/" + tenant + "/devices"
     peer = api["desktop"](port, user, path)
     peer.headers["X-Databuddy-Update-Check"] = "1"
@@ -44,6 +47,7 @@ def verify(browser, port, args, passwords, target):
     errors = []
     page = web["workbench"](browser, f"http://127.0.0.1:{port}", args.dist.resolve(),
                             "organizer", passwords[0], 1280, errors)
+    page.set_default_navigation_timeout(60000)
     page.goto("/#/team?tenant=" + tenant + "&entry=device")
     device, = user.call(path + "/summary")
     page.get_by_role("combobox", name="执行电脑").select_option(device["id"])
@@ -71,18 +75,43 @@ def verify(browser, port, args, passwords, target):
         return queued
 
     expect(status.get_by_role("button")).to_be_disabled()
+    peer.call("/claim", dict(mode="LOGIN"))
     report("STARTED", "自动更新已开启")
     first = check("立即检查更新")
-    report("DOWNLOADING", "正在下载更新", progress=46)
+    peer.call("/claim", dict(mode="LOGIN"))
+    report("DOWNLOADING", "正在下载更新", progress=46, downloadedBytes=4600, totalBytes=10000, bytesPerSecond=100)
+    expect(status).to_contain_text("下载约剩 54 秒")
+    expect(status).to_contain_text("4.5 KiB / 9.8 KiB")
+    assert peer.call("/update/status", dict(read=True))["update"]["bytesPerSecond"] == 100
     expect(status.get_by_role("progressbar")).to_have_attribute("value", "46")
     for width in (1280, 360):
         page.set_viewport_size(dict(width=width, height=820))
         assert status.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    # The drawer can close, and local discovery need not be available. Follow
+    # only the saved employee + device choice across the team and personal pages.
+    page.keyboard.press("Escape")
+    toast = page.locator('[aria-label="桌面助手更新提示"]')
+    expect(toast).to_contain_text("46%", timeout=10000)
+    peer.call("/claim", dict(mode="LOGIN"))
+    assert peer.call("/update/status", dict(phase="DOWNLOADING", version="1.0", installed=old,
+                                           progress=71, downloadedBytes=7100, totalBytes=10000, bytesPerSecond=100))["accepted"]
+    expect(toast).to_contain_text("71%", timeout=12000)
+    page.goto("/#/")
+    page.reload()
+    expect(toast).to_contain_text("71%", timeout=12000)
+    web["button"](toast, "关闭更新提示").click()
+    expect(toast).to_have_count(0)
+    entry = web["button"](page, "桌面助手").first
+    expect(entry).to_contain_text("71%")
+    entry.click()
+    expect(status).to_contain_text("71%", timeout=12000)
+    print("PASS live byte progress, estimated download time, drawer close, team to personal restore and persistent badge")
     report("VERIFY_FAILED", "校验失败")
     assert check("重试更新") != first
     report("PREPARING", "正在准备更新", target=target)
     report("WAITING", "等待任务结束", version="1.1", target=target)
     expect(status).to_contain_text("1.0 → 1.1")
+    expect(status).not_to_contain_text("下载约剩")
     report("INSTALLING", "安装并重启", version="1.1", target=target)
     peer.call("/status", dict(mode="STOPPED"))
     web["button"](page, "刷新助手状态").click()

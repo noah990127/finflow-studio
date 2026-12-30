@@ -11,27 +11,48 @@ import (
 type updateReporter struct {
 	api       *API
 	installed string
+	details   bool
+	events    chan updateSnapshot
 }
 
 type updateReport struct {
-	Phase     string `json:"phase"`
-	Version   string `json:"version"`
-	Installed string `json:"installed,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Progress  *int   `json:"progress,omitempty"`
+	Phase      string `json:"phase"`
+	Version    string `json:"version"`
+	Installed  string `json:"installed,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Progress   *int   `json:"progress,omitempty"`
+	Downloaded *int64 `json:"downloadedBytes,omitempty"`
+	Total      int64  `json:"totalBytes,omitempty"`
+	Rate       *int64 `json:"bytesPerSecond,omitempty"`
 }
 
-func (r updateReporter) send(ctx context.Context, phase, target string, progress *int) {
+func (r updateReporter) send(ctx context.Context, phase, target string, progress *int) bool {
+	return r.report(ctx, updateReport{Phase: phase, Version: version, Installed: r.installed, Target: target, Progress: progress})
+}
+
+func (r updateReporter) report(ctx context.Context, sample updateReport) bool {
+	target := sample.Target
 	// Do not echo corrupt content from the old installation's baseline file.
 	if target != "" && (!installerHash.MatchString(target) || !installerHash.MatchString(r.installed)) {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	var ack struct {
-		Accepted bool `json:"accepted"`
+		Accepted bool           `json:"accepted"`
+		Details  bool           `json:"details"`
+		Update   *updateDisplay `json:"update"`
 	}
-	_ = r.api.post(ctx, "/update/status", updateReport{phase, version, r.installed, target, progress}, &ack)
+	ok := r.api.post(ctx, "/update/status", sample, &ack) == nil && ack.Accepted
+	if r.events != nil {
+		view := ack.Update
+		if !ok || view == nil {
+			view = &updateDisplay{Phase: sample.Phase, Version: version, Progress: sample.Progress, Downloaded: sample.Downloaded,
+				Total: sample.Total, Rate: sample.Rate, ReportedAt: time.Now()}
+		}
+		r.publish(updateSnapshot{Update: view, Online: true, Unsynced: !ok})
+	}
+	return ok && ack.Details
 }
 
 func (r updateReporter) status(ctx context.Context, phase string) {
@@ -47,8 +68,9 @@ func (r updateReporter) download(ctx context.Context, next updateInfo, path stri
 		defer close(stopped)
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		pct := 0
-		r.send(ctx, "DOWNLOADING", "", &pct)
+		last, sent := time.Now(), time.Now()
+		previous := int64(0)
+		r.measure(ctx, 0, next.Size, 0)
 		for {
 			select {
 			case <-done:
@@ -56,11 +78,16 @@ func (r updateReporter) download(ctx context.Context, next updateInfo, path stri
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				current := downloadPercent(written.Load(), next.Size)
-				if current-pct >= 5 {
-					pct = current
-					r.send(ctx, "DOWNLOADING", "", &pct)
+				// A slow connection can take minutes to gain 5%. Report actual
+				// movement, plus a zero-rate heartbeat when the transfer stalls.
+				now := time.Now()
+				current := min(written.Load(), next.Size)
+				if current != previous || now.Sub(sent) >= 6*time.Second {
+					rate := min(next.Size, int64(float64(current-previous)/now.Sub(last).Seconds()))
+					r.measure(ctx, current, next.Size, rate)
+					sent = now
 				}
+				previous, last = current, now
 			}
 		}
 	}()
@@ -68,6 +95,15 @@ func (r updateReporter) download(ctx context.Context, next updateInfo, path stri
 	close(done)
 	<-stopped
 	return err
+}
+
+func (r updateReporter) measure(ctx context.Context, written, total, rate int64) {
+	percent := downloadPercent(written, total)
+	sample := updateReport{Phase: "DOWNLOADING", Version: version, Installed: r.installed, Progress: &percent}
+	if r.details {
+		sample.Downloaded, sample.Total, sample.Rate = &written, total, &rate
+	}
+	r.report(ctx, sample)
 }
 
 func downloadPercent(written, total int64) int {

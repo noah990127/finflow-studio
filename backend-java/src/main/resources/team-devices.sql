@@ -332,3 +332,16 @@ create table if not exists team_wetask_device_account (
     primary key(tenant_id,device_id)
 );
 create index if not exists team_wetask_device_checks on team_wetask_device_account(tenant_id,state,requested_at);
+
+-- Employee delegation belongs to the authenticated Studio account. Only an
+-- expiring identity observation is stored here, never MCP credentials/data.
+create table if not exists team_wetask_identity_check (
+    username varchar(64) primary key references user_account(username) on delete cascade,
+    route varchar(64) not null, member_version integer not null,
+    session_version integer not null, employee_hash varchar(64) not null,
+    state varchar(20) not null check (state in ('CHECKING','CONNECTED','LOGIN_REQUIRED','MISMATCH','UNAVAILABLE')),
+    requested_at timestamp with time zone not null, expires_at timestamp with time zone not null,
+    lease_id varchar(36) unique, lease_until timestamp with time zone
+);
+create index if not exists idx_wetask_identity_checks on team_wetask_identity_check(route,state,requested_at);
+create index if not exists idx_wetask_identity_expiry on team_wetask_identity_check(expires_at);

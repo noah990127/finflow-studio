@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { post } from './api'
 import { message } from './formSupport'
 import { CheckCircle2, CircleAlert, RefreshCw } from 'lucide-vue-next'
@@ -18,7 +18,10 @@ watch(() => props.device, (device, previous) => {
       device.update?.reportedAt !== previous.update?.reportedAt) error.value = ''
 })
 const status = computed(() => props.device.update)
-const view = computed(() => updateView(props.device))
+const now = ref(Date.now())
+const ticker = setInterval(() => { if (!document.hidden) now.value = Date.now() }, 3000)
+onBeforeUnmount(() => clearInterval(ticker))
+const view = computed(() => updateView(props.device, now.value))
 
 async function check() {
   if (!view.value.enabled || sending.value || accepted.value) return
@@ -51,11 +54,21 @@ async function check() {
         {{ status?.version }}<template v-if="status?.targetVersion">{{ status.version ? ' → ' : '目标 ' }}{{ status.targetVersion }}</template>
       </span>
     </header>
+    <ol v-if="view.step >= 0 && !compact" class="stages" aria-label="更新阶段">
+      <li v-for="(name, index) in view.stages" :key="name" :aria-current="index === view.step ? 'step' : undefined"
+        :class="{ done: index < view.step }">{{ name }}</li>
+    </ol>
     <progress v-if="view.progress !== null" :value="view.progress" max="100" aria-label="安装包下载进度"/>
+    <div class="sample" v-if="view.transfer">
+      <span v-if="view.transfer.amount">{{ view.transfer.amount }}</span>
+      <strong>{{ view.transfer.estimate }}</strong>
+    </div>
     <p v-if="view.detail && !(compact && view.notice === 'success')">{{ view.detail }}</p>
     <footer v-if="status && !compact">
-      <span v-if="status.checkedAt">最近检查 {{ dateTime(status.checkedAt) }}</span>
-      <span v-else>最近上报 {{ dateTime(status.reportedAt) }}</span>
+      <span v-if="view.elapsed">{{ view.elapsed }}</span>
+      <span v-if="view.updating || !status.checkedAt">最近上报 {{ new Date(status.reportedAt).toLocaleTimeString() }}</span>
+      <span v-if="status.checkedAt && !view.updating">最近检查 {{ dateTime(status.checkedAt) }}</span>
+      <span v-if="view.nextCheck">{{ view.nextCheck }}</span>
       <span v-if="status.updatedAt">上次更新成功 {{ dateTime(status.updatedAt) }} · {{ status.updatedVersion }}</span>
     </footer>
     <div v-if="!compact || (view.notice === 'failure' && view.retry)" class="controls">
@@ -80,7 +93,13 @@ header,footer,.controls { display:flex; align-items:center; flex-wrap:wrap; gap:
 .version { margin-left:auto; font-variant-numeric:tabular-nums }
 p,footer { margin:0; color:#52627a }
 footer { font-size:12px; column-gap:14px }
-progress { width:100%; height:6px; accent-color:#215fc8 }
+.sample { display:flex; justify-content:space-between; flex-wrap:wrap; column-gap:8px; font-variant-numeric:tabular-nums }
+.sample strong { font-size:13px }
+.stages { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); margin:4px 0; padding:0; gap:3px; list-style:none; font-size:12px; color:#546984 }
+.stages li { text-align:center; padding-top:4px; border-top:3px solid #c7d5e7 }
+.stages .done { border-color:#288267 }
+.stages [aria-current] { color:#124caa; border-color:#2465d0; font-weight:600 }
+progress { width:100%; height:8px; accent-color:#215fc8 }
 [data-tone=active] { color:#195cc3; background:#edf4ff }
 [data-tone=ok] { color:#126c53; background:#eff9f5 }
 [data-tone=warning] { color:#955100; background:#fff5e6 }

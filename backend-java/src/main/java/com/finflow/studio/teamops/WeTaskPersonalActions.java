@@ -98,7 +98,7 @@ public class WeTaskPersonalActions {
                  where tenant_id=? and actor=? and project_key=? and external_id=? and employee_id=?
                  order by created_at desc,id desc limit 1
                 """,WeTaskPersonalActions::row,key.tenantId(),actor,key.projectKey(),key.externalId(),
-                policy.employeeId(key.tenantId(),actor)).stream().findFirst().map(Previous::status)
+                policy.weTaskEmployee(key.tenantId(),actor)).stream().findFirst().map(Previous::status)
                 .orElse(new Status("","","NONE",0,0,null));
     }
 
@@ -194,7 +194,7 @@ public class WeTaskPersonalActions {
         String auth=identity.identity(tenant,actor);
         String fingerprint=hash(json.writeValueAsString(new Fingerprint(c,upload==null?null:upload.info())));
         var prior=db.query("select * from "+TABLE+" where tenant_id=? and actor=? and request_id=? and employee_id=?",
-                WeTaskPersonalActions::row,tenant,actor,c.requestId(),policy.employeeId(tenant,actor));
+                WeTaskPersonalActions::row,tenant,actor,c.requestId(),policy.weTaskEmployee(tenant,actor));
         if (!prior.isEmpty()) {
             if (!fingerprint.equals(prior.getFirst().fingerprint())) throw new IllegalStateException("请求编号已用于其他操作");
             return prior.getFirst().status();
@@ -238,7 +238,7 @@ public class WeTaskPersonalActions {
                 project_key,external_id,source_version,operation,progress,note,file_name,media_type,size_bytes,checksum,
                 state,due_at,created_at,updated_at,file_hashes,reviewed_run_id)
             values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,id,tenant,actor,auth,policy.employeeId(tenant,actor),c.requestId(),fingerprint,c.projectKey(),c.externalId(),
+            """,id,tenant,actor,auth,policy.weTaskEmployee(tenant,actor),c.requestId(),fingerprint,c.projectKey(),c.externalId(),
                 c.version(),c.action(),c.progress(),note.isEmpty()?null:note,file==null?null:file.name(),
                 file==null?null:file.mediaType(),file==null?null:file.size(),file==null?null:file.sha256(),
                 bundle.isEmpty()?"QUEUED":"FILES_QUEUED",time(now),time(now),time(now),

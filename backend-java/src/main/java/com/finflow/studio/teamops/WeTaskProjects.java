@@ -46,7 +46,7 @@ public class WeTaskProjects {
 
     private String employee(String tenant,String actor) {
         if (!policy.enabled(tenant,"wetask") || "default".equalsIgnoreCase(actor)) return null;
-        try { return policy.employeeId(tenant,actor); }
+        try { return policy.weTaskEmployee(tenant,actor); }
         catch (AccessDeniedException denied) { return null; }
     }
 

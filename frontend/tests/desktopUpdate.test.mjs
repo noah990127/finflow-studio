@@ -23,7 +23,7 @@ test('live progress and waiting are distinct from confirmed activation', () => {
     assert.equal(view(phase).updating,true)
   }
   assert.equal(view('INSTALLING',{}, {online:false}).switching,true)
-  assert.equal(view('CHECKING').notice,'')
+  assert.equal(view('CHECKING').notice,'active')
   const success = {updatedAt:time(6),updatedVersion:'v2'}
   assert.equal(view('UPDATED',success).notice,'success')
   assert.equal(view('CURRENT',success).notice,'success')
@@ -70,4 +70,31 @@ test('immediate checks require a live, eligible desktop and explicit server capa
     assert.equal(view(phase,{},ready).action,'重试更新')
     assert.equal(view(phase,{},ready).enabled,true)
   }
+})
+
+test('only fresh measured bytes produce a download ETA, and no ETA leaks into installation', () => {
+  const sample = { progress: 40, downloadedBytes: 4096, totalBytes: 10240, bytesPerSecond: 1024 }
+  const live = view('DOWNLOADING',sample)
+  assert.equal(live.transfer.amount,'4.0 KiB / 10.0 KiB · 1.0 KiB/s')
+  assert.equal(live.transfer.estimate,'下载约剩 6 秒')
+  assert.equal(live.step,0)
+  assert.match(view('DOWNLOADING',{...sample,bytesPerSecond:0}).transfer.estimate,/待估算/)
+  assert.match(view('DOWNLOADING',{...sample,reportedAt:time(1)}).transfer.estimate,/等待助手/)
+  assert.equal(view('DOWNLOADING',{progress:45}).transfer.estimate,'暂时无法估算下载时间')
+  for (const phase of ['WAITING','PREPARING','VERIFYING','INSTALLING','CURRENT','UPDATED','RETAINED']) {
+    assert.equal(view(phase,sample).transfer,null)
+  }
+  assert.equal(view('DOWNLOADING',sample,{online:false}).transfer,null)
+  assert.equal(view('DOWNLOADING',sample,{state:'REVOKED'}).transfer,null)
+  assert.match(view('WAITING',{phaseStartedAt:time(7)}).detail,/8 分钟/)
+  assert.match(view('WAITING',{phaseStartedAt:time(16)}).detail,/等待时限/)
+})
+test('background check windows are explicit estimates and require fresh eligible telemetry', () => {
+  for (const phase of ['CURRENT','STARTED','DOWNLOAD_FAILED','UPDATED']) {
+    assert.match(view(phase).nextCheck,/预计/)
+    assert.equal(view(phase,{}, {runtimeMode:'MANUAL'}).nextCheck,'')
+    assert.equal(view(phase,{}, {online:false}).nextCheck,'')
+    assert.equal(view(phase,{}, {updateControl:'PENDING'}).nextCheck,'')
+  }
+  for (const phase of ['DOWNLOADING','WAITING','SETUP_REQUIRED','INSTALLING']) assert.equal(view(phase).nextCheck,'')
 })

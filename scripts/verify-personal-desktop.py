@@ -7,6 +7,8 @@ Uses temporary HOME, XDG settings, TLS and H2. No corporate tools, website autom
 """
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from hashlib import file_digest
 import json
 import os
@@ -133,6 +135,9 @@ def pair(page, drawer, desk, origin, path, other):
     auto["wait_for"](lambda: read(page.request, device_path + "/notifications")["supported"], "device polling")
     button(drawer, "刷新助手状态").click()
     expect(drawer.get_by_text("在线", exact=True)).to_be_visible()
+    expect(drawer.get_by_text("在其他电脑安装桌面助手", exact=True)).to_have_count(0)
+    expect(button(drawer, "配对另一台电脑")).not_to_be_visible()
+    expect(drawer.get_by_role("link", name="下载 Linux x64", exact=True)).not_to_be_visible()
     expect(button(drawer, "开启桌面提醒")).to_be_visible()
     item, = read(page.request, path)["devices"]
     assert item["state"] == "ACTIVE" and item["online"] and item["grants"]["browser"] is False
@@ -370,6 +375,55 @@ def check_team_reuse(page, admin, exports, personal_job, errors):
     return a, b
 
 
+def verify_private_reads(page, goal, draft, job_id):
+    # Explicit read intents stay off the model path and need no Studio team.
+    panel = page.get_by_role("region", name="个人工作查询", exact=True)
+    requested = []
+    def capture(req):
+        if req.method == "POST" and "/api/teamops/" in req.url:
+            requested.append(req)
+    page.on("request", capture)
+    try:
+        goal.fill("2026-05-13有哪些会议")
+        button(page, "直接查询").click()
+        expect(panel).to_contain_text("个人日程验收", timeout=25000)
+        expect(panel.get_by_role("combobox")).to_have_count(0)
+        fits(page, button(panel, "刷新"))
+        assert_jobs(page.request, PERSONAL, [job_id])
+        assert any(req.url.endswith("/personal/agenda/day") for req in requested)
+        button(panel, "关闭").click()
+        goal.fill("我有哪些 WeTask 待办")
+        with page.expect_request(lambda req: req.url.endswith("/my-wetask-inbox")) as feed:
+            button(page, "直接查询").click()
+        assert "tenantId" not in feed.value.post_data_json
+        expect(panel).to_contain_text("还没有可用的 WeTask 待办来源")
+        expect(panel.get_by_role("combobox")).to_have_count(0)
+        assert not any(req.url.endswith(("/brief", "/assistant")) for req in requested)
+        button(panel, "关闭").click()
+        goal.fill(draft)
+    finally:
+        page.remove_listener("request", capture)
+    print("PASS personal queries reused the selected computer and private LIST without any team or duplicate job", flush=True)
+
+
+def verify_calendar(page, exports):
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    source = create_export(exports, today, "今日交付会" + "个人数据验证" * 16)
+    entry = button(page, "我的会议")
+    fits(page, entry)
+    entry.focus()
+    expect(entry).to_be_focused()
+    entry.press("Enter")
+    drawer = page.get_by_role("dialog", name="我的会议", exact=True)
+    expect(drawer).to_contain_text(source["title"], timeout=25000)
+    expect(drawer).not_to_contain_text(source["text"])
+    expect(drawer.get_by_label("日期", exact=True)).to_have_value(today)
+    expect(drawer.get_by_role("combobox")).to_have_count(0)
+    fits(page, button(drawer, "刷新"))
+    assert drawer.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    close_settings(page, drawer)
+
+
 def verify(args, root, cert, origin, browser, password):
     errors = []
     def workbench(actor, secret, width):
@@ -411,6 +465,7 @@ def verify(args, root, cert, origin, browser, password):
         assert not read(page.request, "/api/projects") and not read(lead.request, PERSONAL)["devices"]
         print("PASS no membership, personal download and standard install, grants, 360px and unsent draft", flush=True)
 
+        verify_private_reads(page, goal, draft, request["id"])
         a, b = check_team_reuse(page, lead.request, desk.profile / "exports", request["id"], errors)
         expect(goal).to_have_value(draft)
         assert page.url == start
@@ -431,12 +486,16 @@ def verify(args, root, cert, origin, browser, password):
         assert lead.url == start
         same_device(lead.request, (PERSONAL, a, b), current, True)
         expect(composer).to_have_value(draft)
+        verify_calendar(lead, desktop.profile / "exports")
         check_notification_shortcut(lead)
         expect(composer).to_have_value(draft)
         lead.set_viewport_size(dict(width=360, height=840))
         mobile = open_settings(lead, args.screenshots, "personal-mobile")
         expect(mobile.get_by_label(MEETINGS)).to_be_checked()
         close_settings(lead, mobile)
+        verify_calendar(lead, desktop.profile / "exports")
+        assert len(read(lead.request, PERSONAL)["jobs"]) == 1
+        print("PASS personal calendar in desktop and 360px layouts, one LIST with two current teams", flush=True)
         expect(composer).to_have_value(draft)
         assert lead.url == start
         lead.set_viewport_size(dict(width=1360, height=840))

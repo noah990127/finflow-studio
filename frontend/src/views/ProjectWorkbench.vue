@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import DesktopUpdateBadge from "../teamops/DesktopUpdateBadge.vue"
 import AccountSettings from '../components/AccountSettings.vue'
 import { takePersonalDraft } from '../teamops/agentHandoff'
 import PersonalInbox from '../teamops/PersonalInbox.vue'
+import { showInboxKey } from '../teamops/usePersonalWeTask'
 import { provideOfficeRooms } from '../stores/officeRooms'
 import { get as teamGet, post as teamPost, write as teamWrite } from '../teamops/api'
 import { useTaskReturn } from '../teamops/taskReturn'
@@ -11,8 +13,8 @@ import type { Playbook } from '../teamops/playbooks'
 import type { StagePlan } from '../teamops/stages'
 import type { Task, TaskDetail } from '../teamops/types'
 import { desktopManagerKey } from '../teamops/desktopScopes'
-import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowLeft, Check, Laptop, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+import { ArrowLeft, CalendarDays, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
 import ProjectLibrary from '../components/ProjectLibrary.vue'
@@ -235,6 +237,8 @@ function addConnection(kind: 'database' | 'api') { openAdd('DATA'); chooseAdd(ki
 async function refreshLibrary(){await loadWorkspace();await libraryRef.value?.refresh()}
 const internalFiles = computed(() => internalResourceIds(workspace.value?.internalResourceIds, works.value))
 const inbox = ref<InstanceType<typeof PersonalInbox>>()
+provide(showInboxKey, () => inbox.value?.show())
+const calendarAvailable = computed(() => !!props.account && props.account.toLowerCase() !== 'default' && !sharedActive.value && !sharedRouteLoading.value)
 const inboxCount = ref<number | null>(0)
 const inboxHint = ref('')
 const weTaskInbox = ref(false)
@@ -1132,12 +1136,16 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           :materials="starterMaterials" :loaded-project="workspace?.project.id" :ensure="dailyProject" @refresh="loadWorkspace()" @notice="notice=$event"/>
         <button v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
           aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
-          <Laptop :size="17"/><span>桌面助手</span>
+          <DesktopUpdateBadge :actor="account"/><span>桌面助手</span>
         </button>
         <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <button class="icon-button" title="专注阅读" aria-label="专注阅读" @click="focusMode = !focusMode; assistant.open = false"><Eye :size="19"/></button>
       </header>
       <nav v-if="!sharedActive" class="work-tabs">
+        <button type="button" v-if="calendarAvailable && !projectManagerOpen" class="agenda-entry"
+          aria-label="我的会议" title="查看我的会议" aria-haspopup="dialog" @click="inbox?.agenda()">
+          <CalendarDays :size="15"/>我的会议
+        </button>
         <button v-if="inboxVisible && !projectManagerOpen" class="inbox-entry" :aria-label="inboxLabel"
           :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
           <ListChecks :size="15"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
@@ -1176,8 +1184,10 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
       <template #team-actions>
         <div v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="mobile-inbox">
           <button type="button" aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
-            <Laptop :size="17"/>
+            <DesktopUpdateBadge :actor="account"/>
           </button>
+          <button type="button" v-if="calendarAvailable" aria-label="我的会议" title="查看我的会议"
+            aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/></button>
           <button v-if="inboxVisible" :aria-label="inboxLabel" :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
             <ListChecks :size="16"/><span v-if="inboxCount == null">重试</span><template v-else><span v-if="!related || !inboxCount">待办</span>{{ inboxCount > 99 ? '99+' : inboxCount || '' }}</template>
           </button>
@@ -1225,12 +1235,14 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div>
           <button v-if="!sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
             aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
-            <Laptop :size="17"/>桌面助手
+            <DesktopUpdateBadge :actor="account"/>桌面助手
           </button>
           <button class="icon-button" type="button" title="关闭" aria-label="关闭我的项目" :disabled="openingDraft" @click="projectManagerOpen = false"><X :size="18"/></button>
         </header>
         <div class="project-manager-toolbar">
           <span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span>
+          <button type="button" v-if="calendarAvailable" class="team-entry agenda-entry" aria-label="我的会议"
+            title="查看我的会议" aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/>我的会议</button>
           <button v-if="inboxVisible && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel"
             :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
             <ListChecks :size="16"/>{{ inboxLabel }}<b v-if="inboxCount">{{ inboxCount }}</b>
@@ -1354,14 +1366,14 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
   font-weight: 600;
   color: var(--blue-700);
 }
-.inbox-entry { flex: 0 0 auto; gap: 6px; color: #1f56a6; font-size: var(--font-control); white-space: nowrap; min-height: 36px; }
+.inbox-entry, .agenda-entry { flex: 0 0 auto; gap: 6px; color: #1f56a6; font-size: var(--font-control); white-space: nowrap; min-height: 36px; }
 .work-tabs .inbox-entry { max-width: 220px; }
-.inbox-entry:focus-visible, .mobile-inbox button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
+.inbox-entry:focus-visible, .agenda-entry:focus-visible, .mobile-inbox button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 .inbox-entry b { font-size: var(--font-caption); border-radius: 10px; padding: 1px 6px; color: white; background: #255bba; }
 .inbox-entry .inbox-hint { font-size: var(--font-caption); font-weight: 500; color: #385688; }
 @media (max-width: 640px) {
   .work-tabs .inbox-hint { display: none; }
-  .project-manager-toolbar .inbox-entry { max-width: 100%; margin-right: 0; flex-wrap: wrap; }
+  .project-manager-toolbar :is(.inbox-entry, .agenda-entry) { max-width: 100%; margin-right: 0; flex-wrap: wrap; }
 }
 .personal-draft { display: grid; gap: 12px; line-height: 1.6; }
 .personal-draft p { margin: 0; }
@@ -1371,7 +1383,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 .team-btn + .team-btn { margin-left: 8px; }
 .mobile-inbox { display: none; }
 @media (max-width: 980px) {
-  .project-shell.assistant-open .work-tabs .inbox-entry { display: none; }
+  .project-shell.assistant-open .work-tabs :is(.inbox-entry, .agenda-entry) { display: none; }
   .mobile-inbox { display: inline-flex; align-items: center; flex: none; gap: 4px; }
   .mobile-inbox button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; min-height: 36px; border: 0; border-radius: 6px; color: #2052a3; background: #eef5ff; white-space: nowrap; font-size: var(--font-control); }
   .project-shell :deep(.assistant-control-row:has(.mobile-inbox)) { gap: 5px; }

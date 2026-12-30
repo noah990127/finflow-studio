@@ -61,6 +61,8 @@ class Transport:
         self.tenant = tenant
         if self.provider not in ("outlook", "welink", "wetask"):
             raise BridgeError("请检查 TEAMOPS_BRIDGE_PROVIDER。")
+        if tenant == "personal" and self.provider != "wetask":
+            raise BridgeError("个人通道仅支持 WeTask 身份核验和个人待办。")
         if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,159}", tenant):
             raise BridgeError("请检查 TEAMOPS_BRIDGE_TENANT。")
         token = _token()
@@ -87,6 +89,10 @@ class Transport:
         self._authorization = "Bearer " + token
 
     def request(self, route: str, data: dict | None = None) -> dict:
+        if self.tenant == "personal":
+            allowed = ("ready",) if data is None else ("account/claim", "account/receipt", "todos/claim", "todos/receipt")
+            if route not in allowed:
+                raise BridgeError("个人通道仅支持 WeTask 身份核验和个人待办。")
         headers = {"Authorization": self._authorization, "Accept": "application/json"}
         body = None
         if data is not None:

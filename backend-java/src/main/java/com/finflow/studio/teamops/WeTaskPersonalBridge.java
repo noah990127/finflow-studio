@@ -252,11 +252,23 @@ public class WeTaskPersonalBridge {
     // Invalidate any read begun before the write. Only the next complete source snapshot can replace
     // the list. A successful submit is not assumed to mean approval or removal from the upstream inbox.
     private void refresh(Job row,Instant now) {
-        var reads=db.queryForList("""
-                select id from team_wetask_todo_read where tenant_id=? and username=? and employee_hash=?
-                and state in ('READY','CHECKING') for update
-                """,String.class,row.tenant(),row.actor(),hash(row.employee()));
-        for (String id:reads) {
+        // Match the inbox lock order (site first). A write can invalidate a duplicate in the
+        // private index only if this connector shares its upstream and authenticated employee.
+        record ReadToRefresh(String id,boolean site) {}
+        var reads=db.query("""
+                select id,tenant_id from team_wetask_todo_read where username=? and employee_hash=?
+                and state in ('READY','CHECKING') and (tenant_id=? or
+                   (? and tenant_id is null and personal_owner=? and expires_at>? and session_version=
+                      (select session_version from user_account where username=? and enabled=true)))
+                order by tenant_id nulls first for update
+                """,(r,n)->new ReadToRefresh(r.getString(1),r.getString(2)==null),
+                row.actor(),hash(row.employee()),row.tenant(),policy.sharesWeTask(row.tenant()),row.actor(),time(now),row.actor());
+        for (var read:reads) {
+            String id=read.id();
+            // Never expose a stale private copy if the team refresh completes first.
+            if (read.site()) db.update("""
+                    delete from team_wetask_todo_item where read_id=? and project_key=? and external_id=?
+                    """,id,row.project(),row.external());
             db.update("""
                     delete from team_wetask_todo_item where read_id=? and batch_id in
                       (select lease_id from team_wetask_todo_read where id=?)

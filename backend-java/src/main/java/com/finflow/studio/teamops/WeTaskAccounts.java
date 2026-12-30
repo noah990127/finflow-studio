@@ -13,8 +13,7 @@ import java.util.Set;
 
 import static com.finflow.studio.teamops.TeamDevices.*;
 
-/** Read-only verification of a personal MCP delegation through the tenant's authenticated bridge.
- * The device is a scoping key, never a source of WeTask credentials or project permissions. */
+/** The primary route is per employee. Older desktops retain their scoped verification protocol. */
 @RestController
 public class WeTaskAccounts {
     static final String WEB="/api/teamops/{tenant}/devices/{device}/wetask-account";
@@ -22,11 +21,13 @@ public class WeTaskAccounts {
     final TeamDevices devices;
     final EnterprisePolicy policy;
     final JdbcTemplate db;
+    private final WeTaskIdentity identity;
 
     WeTaskAccounts(TeamDevices devices, EnterprisePolicy policy, JdbcTemplate db) {
         this.devices=devices;
         this.policy=policy;
         this.db=db;
+        this.identity=new WeTaskIdentity(db,policy);
     }
     record Status(String state) {}
     record Claim(String leaseId,String employeeId) {}
@@ -43,17 +44,32 @@ public class WeTaskAccounts {
     private String employee(Device d) {
         if (d==null || !d.active() || d.grants()==null || !devices.valid(d.owner()) ||
                 "default".equalsIgnoreCase(d.owner().actor())) return null;
-        try { return policy.employeeId(d.owner().tenant(),d.owner().actor()); }
+        try { return policy.weTaskEmployee(d.owner().tenant(),d.owner().actor()); }
         catch (AccessDeniedException denied) { return null; }
+    }
+
+    @Transactional
+    @PostMapping(value="/api/teamops/my-wetask-account",consumes="application/json")
+    public Status myAccount(@RequestBody Map<String,Boolean> request) {
+        return identity.request(request,null);
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
+    public void purgeObservations() {
+        db.update("delete from team_wetask_identity_check where expires_at<=?",time(Instant.now()));
     }
 
     @Transactional
     @PostMapping(value=WEB,consumes="application/json")
     public Status checkAccount(@PathVariable String tenant,@PathVariable String device,
                                @RequestBody Map<String,Boolean> request) {
-        var d=devices.owned(devices.panelOwner(tenant),device);
+        var owner=devices.panelOwner(tenant);
+        boolean accountScope=personal(tenant) || policy.sharesWeTask(tenant);
+        if (accountScope) db.queryForList("select username from user_account where username=? for update",owner.actor());
+        var d=devices.owned(owner,device);
         if (!d.active() || d.grants()==null) throw TeamDirectory.denied();
-        if (personal(tenant) || !policy.enabled(tenant,"wetask")) return new Status("DISABLED");
+        if (!personal(tenant) && !policy.enabled(tenant,"wetask")) return new Status("DISABLED");
+        if (accountScope) return identity.request(request,personal(tenant)?null:tenant);
         var id=employee(d);
         if (id==null) return new Status("UNMAPPED");
         var now=Instant.now();
@@ -96,7 +112,10 @@ public class WeTaskAccounts {
     @Transactional
     @PostMapping(BRIDGE+"/claim")
     public Claim claim(@PathVariable String tenant,@RequestHeader(value="Authorization",required=false) String auth) {
-        policy.authorize(tenant,"wetask",auth);
+        policy.authorizeWeTaskRead(tenant,auth);
+        var next=identity.claim(tenant);
+        if (next!=null) return next;
+        if (personal(tenant) || policy.sharesWeTask(tenant)) return new Claim(null,null);
         var now=Instant.now();
         var rows=db.query("""
                 select device_id,employee_hash,member_version from team_wetask_device_account where tenant_id=? and state='CHECKING'
@@ -120,10 +139,12 @@ public class WeTaskAccounts {
     @PostMapping(BRIDGE+"/receipt")
     public Map<String,Boolean> receipt(@PathVariable String tenant,
             @RequestHeader(value="Authorization",required=false) String auth,@RequestBody Receipt body) {
-        policy.authorize(tenant,"wetask",auth);
+        policy.authorizeWeTaskRead(tenant,auth);
         var state=body.state();
         check(state!=null && Set.of("CONNECTED","LOGIN_REQUIRED","MISMATCH","UNAVAILABLE").contains(state)
                 && ("CONNECTED".equals(state)==(body.verifiedEmployeeId()!=null)), "WeTask 账号核对结果无效");
+        if (identity.receipt(tenant,body)) return Map.of("accepted",true);
+        if (personal(tenant) || policy.sharesWeTask(tenant)) throw TeamDirectory.denied();
         var now=Instant.now();
         var rows=db.query("""
                 select device_id,employee_hash,member_version from team_wetask_device_account where tenant_id=? and lease_id=?

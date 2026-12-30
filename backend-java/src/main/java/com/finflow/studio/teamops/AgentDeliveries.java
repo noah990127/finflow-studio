@@ -175,7 +175,11 @@ public class AgentDeliveries {
 
     private boolean owned(Row row,String actor) {
         if ("SEND_WELINK".equals(row.source())) return true;
-        try { return hash(policy.employeeId(row.tenant(),actor)+row.expected()).equals(row.identity()); }
+        try {
+            String employee="SEND_MAIL".equals(row.source()) ? policy.employeeId(row.tenant(),actor)
+                    : policy.weTaskEmployee(row.tenant(),actor);
+            return hash(employee+row.expected()).equals(row.identity());
+        }
         catch (AccessDeniedException unavailable) { return false; }
     }
 

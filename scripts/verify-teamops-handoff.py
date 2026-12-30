@@ -5,6 +5,7 @@ Runs on loopback and a disposable H2 database. No intranet credentials or extern
 """
 import argparse
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import runpy
@@ -23,10 +24,16 @@ def button(root, name):
     return root.get_by_role("button", name=name, exact=True)
 
 
+def test_auth_timeout():
+    # Keep the normal 30s budget unless a slow CI worker opts in for local password hashing.
+    return 1000 * max(1, min(180, int(os.environ.get("STUDIO_TEST_AUTH_SECONDS", "30"))))
+
+
 def workbench(browser, origin, dist, username, password, width, errors):
     context = browser.new_context(base_url=origin, locale="zh-CN", timezone_id="Asia/Shanghai",
                                   viewport={"width": width, "height": 840}, service_workers="block")
-    response = context.request.post("/api/auth/login", data=dict(username=username, password=password))
+    response = context.request.post("/api/auth/login", data=dict(username=username, password=password),
+                                    timeout=test_auth_timeout())
     assert response.ok and response.json()["username"] == username
 
     # Serve the local production bundles at the Java origin. Only real API requests go to Java.
@@ -44,6 +51,8 @@ def workbench(browser, origin, dist, username, password, width, errors):
     context.route("**/*", serve)
     page = context.new_page()
     page.set_default_timeout(15000)
+    # Playwright streams the production bundles over its own pipe before running the UI checks.
+    page.set_default_navigation_timeout(1000 * max(1, min(180, int(os.environ.get("STUDIO_TEST_NAV_SECONDS", "15")))))
     page.on("pageerror", lambda error: errors.append(str(error)))
     return page
 

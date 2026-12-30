@@ -223,6 +223,9 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         String route="update/status";
         String old="a".repeat(64);
         var first=Map.of("phase","STARTED","version","1.2","installed",old);
+        String snapshot=json.writeValueAsString(Map.of("read",true));
+        devicePost(route,null,snapshot,401);
+        devicePost(route,auth,snapshot,401);
         devicePost(route,null,json.writeValueAsString(first),401);
         devicePost(route,auth,json.writeValueAsString(first),401);
         post(path+"/"+id+"/approve",Map.of("confirmed",true,"fingerprint",paired.get("fingerprint"),
@@ -240,6 +243,24 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(summary.at("/update/progress").asInt()).isEqualTo(42);
         assertThat(summary.get("online").asBoolean()).isFalse();
         assertThat(summary.toString()).doesNotContain(old,secret,digest);
+        var local=devicePost(route,auth,snapshot,200);
+        assertThat(local.get("online").asBoolean()).isFalse();
+        assertThat(local.get("update")).isEqualTo(summary.get("update"));
+        assertThat(local.toString()).doesNotContain(old,secret,digest,id);
+        devicePost(route,auth,json.writeValueAsString(Map.of("read",true,"deviceId",id)),401);
+        var detailed=new java.util.HashMap<>(progress);
+        detailed.putAll(Map.of("downloadedBytes",420,"totalBytes",1000,"bytesPerSecond",60));
+        var ack=devicePost(route,auth,json.writeValueAsString(detailed),200);
+        assertThat(ack.get("details").asBoolean()).isTrue();
+        assertThat(ack.at("/update/downloadedBytes").asInt()).isEqualTo(420);
+        assertThat(ack.at("/update/phaseStartedAt")).isEqualTo(summary.at("/update/phaseStartedAt"));
+        assertThat(panel(path+"/summary").at("/0/update/bytesPerSecond").asInt()).isEqualTo(60);
+        for (var bad:java.util.List.of(Map.of("bytesPerSecond",-1), Map.of("downloadedBytes",0),
+                Map.of("downloadedBytes",1001),Map.of("totalBytes",536870913),Map.of("totalBytes","1000"))) {
+            var invalid=new java.util.HashMap<>(detailed);
+            invalid.putAll(bad);
+            devicePost(route,auth,json.writeValueAsString(invalid),401);
+        }
         progress.put("url","https://example.org");
         devicePost(route,auth,json.writeValueAsString(progress),401);
         var change=new java.util.HashMap<String,Object>(first);
@@ -257,6 +278,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(installing.get("version").asString()).isEqualTo("1.2");
         assertThat(installing.get("targetVersion").asString()).isEqualTo("1.3");
         assertThat(installing.get("updatedAt").isNull()).isTrue();
+        assertThat(installing.get("downloadedBytes").isNull()).isTrue();
         devicePost("claim",auth,"{\"mode\":\"LOGIN\"}",200);
         devicePost(route,auth,json.writeValueAsString(first),200);
         assertThat(panel(path+"/summary").at("/0/update/phase").asString()).isEqualTo("RETAINED");
@@ -273,6 +295,7 @@ class TeamDeviceSocketTest extends TeamDatabaseTest {
         assertThat(panel(path+"/summary").at("/0/update/updatedAt")).isEqualTo(activated.get("updatedAt"));
         post(path+"/"+id+"/revoke",Map.of("confirmed",true));
         devicePost(route,auth,json.writeValueAsString(started),401);
+        devicePost(route,auth,snapshot,401);
         assertThat(panel(path+"/summary").at("/0/update").isNull()).isTrue();
     }
 

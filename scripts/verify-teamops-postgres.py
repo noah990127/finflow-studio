@@ -81,7 +81,8 @@ def main():
             if args.desktop:
                 tests = ("PersonalDevicesTest,TeamDevicesTest,TeamDeviceSocketTest,TeamAgentBindingTest,"
                          "AgentConnectionsTest,TeamAgentMeetingsTest,EnterpriseAgendaTest,DesktopNotificationsTest,"
-                         "CrewDesktopTest,CrewSystemsTest,WeTaskAutoDispatcherTest,WeTaskBrowserReaderTest")
+                         "CrewDesktopTest,CrewSystemsTest,WeTaskAutoDispatcherTest,WeTaskBrowserReaderTest,"
+                         "PersonalWeTaskInboxTest,WeTaskPersonalActionsTest,EnterpriseProgressTest,TeamInboxTest")
             if args.native:
                 tests = native + ",TeamInboxTest"
             if args.assistant:

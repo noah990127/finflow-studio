@@ -19,6 +19,34 @@ site = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(site)
 
 
+class PersonalConnectorTest(unittest.TestCase):
+    def test_personal_before_membership_and_no_config_mutation(self):
+        channel = dict(wetaskToken=secrets.token_hex(32), wetaskTaskBaseUrl="https://work.example/items/",
+                       people={"employee": {"employeeId": "007"}})
+        policy = dict(tenants={}, personalWeTask=channel)
+        original = json.dumps(policy)
+        site.validate_connectors(policy)
+        self.assertEqual(json.dumps(policy), original)
+        policy["tenants"]["north"] = dict(wetaskToken=secrets.token_hex(32))
+        channel["sharedTenants"] = ["north"]
+        site.validate_connectors(policy)
+        self.assertEqual(channel["sharedTenants"], ["north"])
+
+    def test_only_approved_routes_tokens_and_mappings(self):
+        team = dict(wetaskToken=secrets.token_hex(32))
+        tenants = dict(north=team, south=dict(outlookToken=secrets.token_hex(32)))
+        channel = dict(wetaskToken=secrets.token_hex(32))
+        for invalid in (None, {}, team, dict(channel, wetaskTaskBaseUrl="http://plain.example/"),
+                        dict(channel, wetaskWorkspace=True), dict(channel, outlookToken=secrets.token_hex(32)),
+                        dict(channel, people={"a": {"employeeId":"007"}, "b": {"employeeId":"007"}}),
+                        *(dict(channel, sharedTenants=value) for value in (
+                            ["missing"], ["personal"], ["north", "north"], ["south"], "north", [[]], [None]))):
+            with self.assertRaises(site.Invalid):
+                site.validate_connectors(dict(tenants=tenants, personalWeTask=invalid))
+        with self.assertRaises(site.Invalid):
+            site.validate_connectors(dict(tenants={"personal": team}))
+
+
 class SiteTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

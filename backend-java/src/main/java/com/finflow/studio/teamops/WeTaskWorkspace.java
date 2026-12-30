@@ -332,7 +332,7 @@ public class WeTaskWorkspace {
             boolean collaborator=p.action().equals("PROGRESS") && t.collaborators.contains(scope.actor())
                     && directory.eligible(tenant,scope.actor(),t.unitId,t.projectId);
             if (!(collaborator || t.owner.equals(scope.actor()) || t.reviewer.equals(scope.actor()) || scope.manages(t.unitId,t.projectId))
-                    || !policy.employeeId(tenant,t.owner).equals(p.employeeId())
+                    || !policy.weTaskEmployee(tenant,t.owner).equals(p.employeeId())
                     || !bindings.projectKey(tenant,t.projectId).equals(row.key()) || row.key().isEmpty()
                     || db.queryForList("""
                         select 1 from team_connector_link where tenant_id=? and task_id=? and external_id=?
@@ -411,7 +411,7 @@ public class WeTaskWorkspace {
                 return new WeTaskPersonalBridge.FilesClaim(lease,verify,row.id(),p.employeeId(),row.key(),p.externalId(),
                         row.approvedRevision(),"SUBMIT",null,manifest,hashes);
             }
-            return new Claim(lease,row.id(),policy.employeeId(tenant,row.actor()),row.operation(),row.key(),
+            return new Claim(lease,row.id(),policy.weTaskEmployee(tenant,row.actor()),row.operation(),row.key(),
                     revision(tenant,row),verify,verify?Map.of():fields);
         } catch (com.finflow.studio.auth.AccessDeniedException | IllegalArgumentException | IllegalStateException e) {
             if (verify) {
@@ -528,7 +528,7 @@ public class WeTaskWorkspace {
         } else if (outcome.equals("SENT")) {
             try (var ignored=ActorContext.bind(row.actor())) {
                 var fields=check(tenant,row);
-                if (!policy.employeeId(tenant,row.actor()).equals(receipt.verifiedEmployeeId())) throw denied();
+                if (!policy.weTaskEmployee(tenant,row.actor()).equals(receipt.verifiedEmployeeId())) throw denied();
                 require(row.operation().equals("CREATE") || row.key().equals(receipt.projectKey()),"WeTask 项目不一致");
                 long base=revision(tenant,row);
                 require(receipt.remoteVersion()!=null && receipt.remoteVersion()>0 &&

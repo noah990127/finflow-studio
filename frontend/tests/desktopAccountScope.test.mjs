@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { desktopChoice, desktopPreferenceKey } from '../src/teamops/welink.ts'
 
-test('device controls follow the account, while jobs and WeTask stay in the active team', async t => {
+test('device controls and WeTask identity follow the employee while jobs stay in the active team', async t => {
   const server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, plugins: [vue()],
     server: { middlewareMode: true, watch: null, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
@@ -43,6 +43,7 @@ test('device controls follow the account, while jobs and WeTask stay in the acti
     calls.push(path)
     if (path === '/api/teamops/tenants') return Response.json(teams)
     if (path === '/api/auth/company-portals') return Response.json({})
+    if (path === '/api/teamops/my-wetask-account') return Response.json({ state: 'CONNECTED' })
     for (const id of ['personal', 'a', 'b']) {
       const base = '/api/teamops/' + id + '/devices'
       if (id === 'a' && removed && path.startsWith(base)) return new Response('', { status: 403 })
@@ -54,7 +55,6 @@ test('device controls follow the account, while jobs and WeTask stay in the acti
       }] })
       if (path === base + '/computer/bindings') return Response.json({})
       if (path === base + '/packages') return Response.json({ items: [] })
-      if (path === base + '/computer/wetask-account') return Response.json({ state: 'CONNECTED' })
       if (path === base + '/computer/permissions' || path === base + '/computer/jobs') return Response.json({})
     }
     throw new Error('Unexpected path ' + path)
@@ -119,9 +119,23 @@ test('device controls follow the account, while jobs and WeTask stay in the acti
   await team.load()
   assert.equal(team.device.value.id, device.id)
   assert.deepEqual(team.jobs.value.map(job => job.id), ['b'])
-  const accounts = await mount('DesktopAccounts', { actor, taskOnly: b, device, quiet: false })
-  assert.equal(accounts.task.value, 'CONNECTED')
-  assert.deepEqual(calls.filter(path => path.endsWith('/wetask-account')), ['/api/teamops/b/devices/computer/wetask-account'])
+  const start = calls.length
+  let refreshed = 0
+  window.addEventListener('studio:wetask-connected', () => refreshed++)
+  for (const computer of [undefined, device]) {
+    const accounts = await mount('DesktopAccounts', { actor, taskOnly: true, device: computer, quiet: false, embedded: true })
+    assert.equal(accounts.task.value, 'CONNECTED')
+  }
+  assert.deepEqual(calls.slice(start).filter(path => path.startsWith('/api/teamops/')), Array(2).fill('/api/teamops/my-wetask-account'))
+  const inboxCard = await mount('DesktopAccounts', { taskOnly: true, quiet: false, embedded: true, inbox: true })
+  assert.equal(inboxCard.task.value, 'CONNECTED')
+  assert.equal(refreshed, 2, 'cached success in an error card must not trigger a new sync loop')
+  inboxCard.refresh()
+  await setImmediate()
+  assert.equal(refreshed, 3)
+  assert.equal(panel.installing.value, false)
+  assert.equal(team.installing.value, false)
+  assert.ok(!calls.some(path => path.includes('/packages')))
   assert.ok(!calls.some(path => path.includes('127.0.0.1')))
   const changes = []
   const selector = await mount('DesktopBusinessTeam', { actor, requested: 'personal', disabled: false, onChange: team => changes.push(team?.id) })

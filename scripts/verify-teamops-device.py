@@ -50,7 +50,8 @@ def configure(work, packages):
 
 
 def post(client, path, body):
-    response = client.post(path, data=body)
+    auth = path in ("/api/auth/login", "/api/auth/accept-invite")
+    response = client.post(path, data=body, timeout=web["test_auth_timeout"]() if auth else None)
     assert response.ok, (path, response.status)
     return response.json()
 

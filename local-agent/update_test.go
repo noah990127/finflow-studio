@@ -192,8 +192,8 @@ func TestUpdateReportsStayOnPairedEndpointAndCannotBlockUpgrade(t *testing.T) {
 	defer srv.Close()
 	w.api.base = srv.URL + apiPath
 	w.api.client.Transport = srv.Client().Transport
-	r := updateReporter{w.api, old}
-	updateReporter{w.api, "invalid"}.send(t.Context(), "INSTALLING", next.SHA256, nil)
+	r := updateReporter{api: w.api, installed: old}
+	updateReporter{api: w.api, installed: "invalid"}.send(t.Context(), "INSTALLING", next.SHA256, nil)
 	r.status(t.Context(), "CHECKING")
 	dest := filepath.Join(t.TempDir(), "package")
 	if r.download(t.Context(), next, dest) != nil || !matchesFile(dest, next.SHA256) {
@@ -272,5 +272,108 @@ func TestUpdateCapabilityOnlyOnEligibleClaims(t *testing.T) {
 	}
 	if api.post(t.Context(), "/update/check", nil, &next) != nil {
 		t.Fatal("request failed")
+	}
+}
+
+func TestDownloadDetailsNegotiationAndLocalUpdateDisplay(t *testing.T) {
+	w := fixture(t)
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if req.RequestURI != apiPath+"/update/status" || req.Method != "POST" || req.Header.Get("Authorization") != w.d.authorization() {
+			t.Error("unpaired read or write")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		switch requests.Add(1) {
+		case 1:
+			if body["phase"] != "CHECKING" || len(body) != 3 {
+				t.Error("negotiation not backward compatible")
+			}
+			fmt.Fprint(rw, `{"accepted":true,"details":true}`)
+		case 2:
+			if body["phase"] != "DOWNLOADING" || body["progress"] != 46.0 || body["downloadedBytes"] != 4600.0 ||
+				body["totalBytes"] != 10000.0 || body["bytesPerSecond"] != 100.0 {
+				t.Error("inconsistent progress")
+			}
+			fmt.Fprint(rw, `{"accepted":true}`)
+		case 3:
+			if body["read"] != true || len(body) != 1 {
+				t.Error("status lookup cannot issue a check or name another computer")
+			}
+			fmt.Fprint(rw, `{"online":true,"update":{"phase":"UPDATED","version":"v3","reportedAt":"2026-03-12T09:00:00Z"}}`)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer srv.Close()
+	w.api.base = srv.URL + apiPath
+	w.api.client.Transport = srv.Client().Transport
+	r := updateReporter{api: w.api, installed: strings.Repeat("c", 64), events: make(chan updateSnapshot, 1)}
+	r.details = r.send(t.Context(), "CHECKING", "", nil)
+	r.measure(t.Context(), 4600, 10000, 100)
+	latest := <-r.events
+	if !strings.Contains(latest.text(time.Now()), "下载约剩 54 秒") || !strings.Contains(latest.text(time.Now()), "46%") {
+		t.Fatalf("expected live progress, got %q", latest.text(time.Now()))
+	}
+	if strings.Contains(latest.text(time.Now().Add(time.Minute)), "约剩") {
+		t.Fatal("stale ETA")
+	}
+	latest.Online = false
+	if strings.Contains(latest.text(time.Now()), "约剩") {
+		t.Fatal("offline ETA")
+	}
+	view, err := w.api.readUpdate(t.Context())
+	if err != nil || !strings.Contains(view.text(time.Now()), "更新成功 · v3") {
+		t.Fatal("missing acknowledged restart")
+	}
+	view.Update.Version = "do not echo\x1b[32m"
+	view.Update.Phase = "bad status"
+	if view.text(time.Now()) != "暂无更新信息" {
+		t.Fatal("untrusted text in status")
+	}
+}
+
+func TestSlowDownloadPublishesSubFivePercentProgressBeforeFinish(t *testing.T) {
+	w := fixture(t)
+	body := strings.Repeat("0123456789", 1000)
+	next := updateInfo{fmt.Sprintf("%x", sha256.Sum256([]byte(body))), int64(len(body))}
+	progress := make(chan struct{}, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case apiPath + "/update":
+			rw.Header().Set("Content-Length", "10000")
+			fmt.Fprint(rw, body[:100])
+			rw.(http.Flusher).Flush()
+			select {
+			case <-progress:
+			case <-time.After(15 * time.Second):
+				t.Error("no live progress before end of transfer")
+			}
+			fmt.Fprint(rw, body[100:])
+		case apiPath + "/update/status":
+			var report updateReport
+			if json.NewDecoder(req.Body).Decode(&report) != nil || report.Downloaded == nil || report.Rate == nil ||
+				report.Progress == nil || report.Total != 10000 || *report.Progress >= 100 {
+				t.Error("invalid measurement")
+			} else if *report.Progress == 1 && *report.Downloaded == 100 && *report.Rate > 0 {
+				select {
+				case progress <- struct{}{}:
+				default:
+				}
+			}
+			fmt.Fprint(rw, `{"accepted":true,"details":true}`)
+		default:
+			t.Error("unexpected route")
+		}
+	}))
+	defer server.Close()
+	w.api.base = server.URL + apiPath
+	w.api.client.Transport = server.Client().Transport
+	r := updateReporter{api: w.api, installed: strings.Repeat("c", 64), details: true}
+	path := filepath.Join(t.TempDir(), "package")
+	if err := r.download(t.Context(), next, path); err != nil || !matchesFile(path, next.SHA256) {
+		t.Fatal("download or digest verification failed", err)
 	}
 }

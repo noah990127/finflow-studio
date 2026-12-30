@@ -105,7 +105,7 @@ public class EnterpriseProgress {
     private boolean matches(String tenant, Current c, Access access) {
         try {
             return !access.projectKey.isEmpty() && access.projectKey.equals(c.projectKey)
-                    && access.owners.contains(c.owner) && policy.username(tenant,c.employeeId).equals(c.owner);
+                    && access.owners.contains(c.owner) && policy.weTaskEmployee(tenant,c.owner).equals(c.employeeId);
         } catch (AccessDeniedException unmapped) {
             return false;
         }
@@ -115,7 +115,7 @@ public class EnterpriseProgress {
         if (!policy.enabled(tenant,"wetask") || task.projectId.isEmpty() || !LINKABLE.contains(task.status)
                 || !directory.scope(tenant).manages(task.unitId,task.projectId)) return "";
         try {
-            policy.employeeId(tenant,task.owner);
+            policy.weTaskEmployee(tenant,task.owner);
             directory.requireMember(tenant,task.owner,task.unitId,task.projectId);
         } catch (AccessDeniedException unmapped) {
             return "";
@@ -163,7 +163,7 @@ public class EnterpriseProgress {
         db.update("""
                 insert into team_connector_link(tenant_id,task_id,external_id,employee_id,project_key,linked_at)
                 values(?,?,?,?,?,?)
-                """,tenant,id,request.externalId,policy.employeeId(tenant,task.owner),
+                """,tenant,id,request.externalId,policy.weTaskEmployee(tenant,task.owner),
                 key,Timestamp.from(Instant.now()));
         // This is an existing work item. Never apply progress intended for a failed creation to it.
         workspace.discardWaiting(tenant,id);

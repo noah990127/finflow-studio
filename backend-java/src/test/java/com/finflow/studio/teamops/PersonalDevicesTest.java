@@ -358,4 +358,67 @@ class PersonalDevicesTest extends TeamDatabaseTest {
                 .isInstanceOf(AccessDeniedException.class);
         assertThat(db.queryForObject("select count(*) from personal_browser_call where username=?",Integer.class,me)).isEqualTo(2);
     }
+
+    @Autowired PersonalAgenda agenda;
+    @Autowired TeamMeetings meetings;
+
+    @Test void privateCalendarUsesLiveMembershipAndDoesNotReadATranscriptOrStartADeviceJob() {
+        var question=new PersonalAgenda.Query("2026-03-20有哪些会议");
+        assertThat(agenda.read(question).days()).containsExactly("2026-03-20");
+        assertThat(agenda.read(new PersonalAgenda.Query("下周的会议")).days()).hasSize(7);
+        assertThatThrownBy(()->agenda.read(new PersonalAgenda.Query("2026-02-30会议")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(agenda.read(question).result().items()).isEmpty();
+        join();
+        var second=newTeam();
+        for (var id:List.of(team,second)) {
+            var project=project(id);
+            meetings.create(id,new TeamMeetings.Request(uuid(),"",project,"观点：只保留在原会议",false,"Asia/Shanghai",
+                    "项目进展会","",List.of(me),false,Instant.parse("2026-03-20T02:00:00Z")),null);
+        }
+        var rows=agenda.read(question).result().items();
+        assertThat(rows).hasSize(2).allMatch(row->row.meetingId().isEmpty() && row.title().equals("项目进展会"));
+        assertThat(agenda.read(new PersonalAgenda.Query("2026-03-20关于评审的会议")).result().items()).isEmpty();
+        assertThat(queue.panel(PERSONAL).jobs()).isEmpty();
+        membership(team,false);
+        assertThat(agenda.read(question).result().items()).hasSize(1);
+        try (var ignored=ActorContext.bind(other)) {
+            assertThat(agenda.read(question).result().items()).isEmpty();
+        }
+    }
+
+    @Test void privateReadsCoalesceAcrossTabsAndCannotReuseRevokedOrTeamReceipts() {
+        var d=activate();
+        var day=new PersonalAgenda.Day(uuid(),true,"2026-03-20",d.id(),d.fingerprint(),1,false);
+        var refresh=new PersonalAgenda.Day(uuid(),true,day.date(),d.id(),d.fingerprint(),1,true);
+        assertThatThrownBy(()->agenda.day(new PersonalAgenda.Day(uuid(),false,day.date(),d.id(),d.fingerprint(),1,false)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->agenda.day(new PersonalAgenda.Day(uuid(),true,day.date(),d.id(),"wrong",1,false)))
+                .isInstanceOf(AccessDeniedException.class);
+        var id=agenda.day(day).get("id");
+        assertThat(agenda.day(refresh)).containsEntry("id",id);
+        var active=queue.claim(d.auth()).job();
+        assertThat(active.id()).isEqualTo(id);
+        assertThat(agenda.day(refresh)).containsEntry("id",id);
+        finishList(d,active);
+        assertThat(agenda.day(new PersonalAgenda.Day(uuid(),true,day.date(),d.id(),d.fingerprint(),1,false)))
+                .containsEntry("id",id);
+        assertThat(queue.listing(PERSONAL,d.id(),id).items()).hasSize(1);
+        try (var ignored=ActorContext.bind(other)) {
+            assertThatThrownBy(()->agenda.day(day)).isInstanceOf(AccessDeniedException.class);
+        }
+        join();
+        var teamJob=list(team,d);
+        finishList(d,queue.claim(d.auth()).job());
+        assertThat(queue.listing(team,d.id(),teamJob).items()).hasSize(1);
+        assertThat(queue.panel(PERSONAL).jobs()).hasSize(1);
+        devices.permissions(team,d.id(),d.fingerprint(),new Grants(false,false,false,1));
+        assertThatThrownBy(()->agenda.day(refresh)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->queue.listing(PERSONAL,d.id(),id)).isInstanceOf(AccessDeniedException.class);
+        devices.permissions(PERSONAL,d.id(),d.fingerprint(),new Grants(true,false,false,2));
+        assertThatThrownBy(()->queue.listing(team,d.id(),teamJob)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->agenda.day(day)).isInstanceOf(AccessDeniedException.class);
+        var fresh=agenda.day(new PersonalAgenda.Day(uuid(),true,day.date(),d.id(),d.fingerprint(),3,false));
+        assertThat(fresh.get("id")).isNotIn(id,teamJob);
+    }
 }

@@ -41,6 +41,32 @@ class EnterprisePolicyTest {
         return new EnterprisePolicy(file.toString(), json);
     }
 
+    @Test void siteWeTaskCanOnlyReadAndOnlyApprovedTeamsCanInheritItsIdentity() throws IOException {
+        String shared="""
+                {"personalWeTask":{"wetaskToken":"%s","sharedTenants":["north","conflict"],
+                     "people":{"alice":{"employeeId":"E-1"}}},
+                 "tenants":{"north":{"wetaskToken":"%s"},"south":{"wetaskToken":"%s"},
+                    "conflict":{"wetaskToken":"%s","people":{"bob":{"employeeId":"E-1"}}}}}
+                """.formatted(wetask,other,welink,outlook);
+        var policy=load(shared);
+        policy.authorizeWeTaskRead("personal","Bearer "+wetask);
+        assertThat(policy.workspace("personal")).isTrue();
+        assertThat(policy.weTaskEmployee("personal","alice")).isEqualTo("E-1");
+        assertThat(policy.weTaskEmployee("north","alice")).isEqualTo("E-1");
+        assertThatThrownBy(()->policy.employeeId("north","alice")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.weTaskEmployee("south","alice")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.weTaskEmployee("conflict","alice")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.weTaskEmployee("personal","default")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.authorize("personal","wetask","Bearer "+wetask)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.authorizeWeTaskRead("north","Bearer "+wetask)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->policy.authorizeWeTaskRead("personal","Bearer "+other)).isInstanceOf(AccessDeniedException.class);
+        for (String invalid:List.of(shared.replace(other,wetask),shared.replace("south","personal"),
+                shared.replace("\"north\",\"conflict\"","\"unknown\""),
+                shared.replace("sharedTenants","projects"),shared.replace("sharedTenants","outlookToken"))) {
+            assertThatThrownBy(()->load(invalid)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
     @Test void taskLinksOnlyUseAnOperatorConfiguredHttpsPrefix() throws IOException {
         var template = config.replace("\"north\":{", "\"north\":{\"wetaskWorkspace\":true,\"wetaskTaskBaseUrl\":\"URL\",");
         var policy = load(template.replace("URL", "https://tasks.example/issues"));

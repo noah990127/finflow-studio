@@ -35,7 +35,7 @@ public class WeTaskAutomationGuard {
     }
 
     public String employeeHash(String tenant) {
-        return hash(policy.employeeId(tenant,actor()));
+        return hash(policy.weTaskEmployee(tenant,actor()));
     }
 
     static String requirements(String title,String description) {

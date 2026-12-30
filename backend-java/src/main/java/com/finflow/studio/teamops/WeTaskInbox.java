@@ -88,7 +88,7 @@ public class WeTaskInbox {
 
     private String employee(String tenant,String actor) {
         if (!policy.workspace(tenant) || "default".equalsIgnoreCase(actor)) return null;
-        try { return policy.employeeId(tenant,actor); }
+        try { return policy.weTaskEmployee(tenant,actor); }
         catch (AccessDeniedException denied) { return null; }
     }
 
@@ -113,6 +113,7 @@ public class WeTaskInbox {
         if (body.containsKey("tenantId")) {
             require(body.get("tenantId") instanceof String);
             selected=text((String)body.get("tenantId"),64,false);
+            if (personal(selected)) throw denied(); // Only the authenticated, unfiltered inbox may read the site channel.
         }
         int page=number(body.getOrDefault("page",1),10_000_000);
         int size=number(body.getOrDefault("size",20),100);
@@ -121,13 +122,15 @@ public class WeTaskInbox {
         String actor=ActorContext.current();
         if ("default".equalsIgnoreCase(actor)) return new Page(false,0,List.of(),List.of(),0,0,0,0);
         // Serialize only this employee's tabs. Do not queue work for inactive users or lock an entire tenant.
-        if (db.queryForList("select username from user_account where username=? and enabled=true for update",actor).isEmpty())
-            throw denied();
+        var session=db.queryForList("select session_version from user_account where username=? and enabled=true for update",
+                Long.class,actor).stream().findFirst().orElseThrow(TeamDirectory::denied);
         var members=db.query("""
                 select m.tenant_id,t.name,m.version,u.session_version from team_member m
                 join team_tenant t on t.id=m.tenant_id join user_account u on u.username=m.username
-                where m.username=? and m.enabled=true and u.enabled=true order by m.tenant_id
+                where m.username=? and m.enabled=true and u.enabled=true and m.tenant_id<>'personal' order by m.tenant_id
                 """,(r,i)->new Member(r.getString(1),r.getString(2),r.getInt(3),r.getLong(4)),actor);
+        if (selected==null && policy.workspace(PERSONAL))
+            members.addFirst(new Member(PERSONAL,"个人 WeTask",0,session));
         if (selected!=null) {
             String filter=selected;
             members=members.stream().filter(m->filter.equals(m.tenant())).toList();
@@ -136,14 +139,20 @@ public class WeTaskInbox {
         List<Source> sources=new ArrayList<>();
         List<String> visible=new ArrayList<>();
         Set<String> activeTenants=new HashSet<>();
+        Set<String> shared=new HashSet<>();
+        String siteEmployee=null;
         Instant now=Instant.now();
         int memberCount=db.queryForObject("select count(*) from assistant_crew where owner_id=?",Integer.class,actor);
         for (var member:members) {
             String tenant=member.tenant();
             if (!policy.workspace(tenant)) continue;
             String employee=employee(tenant,actor);
-            Job previous=db.query("select * from team_wetask_todo_read where tenant_id=? and username=? for update",
-                    WeTaskInbox::job,tenant,actor).stream().findFirst().orElse(null);
+            boolean site=personal(tenant);
+            // The optional site channel comes first. Never collapse two distinct upstream identities.
+            if (site) siteEmployee=employee;
+            else if (policy.sharesWeTask(tenant) && employee!=null && employee.equals(siteEmployee)) shared.add(tenant);
+            Job previous=db.query("select * from team_wetask_todo_read where tenant_id is not distinct from ? and username=? for update",
+                    WeTaskInbox::job,storageTenant(tenant),actor).stream().findFirst().orElse(null);
             if (previous!=null && (employee==null || !hash(employee).equals(previous.employeeHash())
                     || member.version()!=previous.version() || member.session()!=previous.session() || !previous.expires().isAfter(now))) {
                 db.update("delete from team_wetask_todo_read where id=?",previous.id());
@@ -158,8 +167,9 @@ public class WeTaskInbox {
             if (previous==null) {
                 db.update("""
                         insert into team_wetask_todo_read(id,tenant_id,username,member_version,session_version,
-                            employee_hash,state,requested_at,expires_at) values(?,?,?,?,?,?,'CHECKING',?,?)
-                        """,uuid(),tenant,actor,member.version(),member.session(),hash(employee),time(now),time(now.plusSeconds(180)));
+                            employee_hash,state,requested_at,expires_at,personal_owner) values(?,?,?,?,?,?,'CHECKING',?,?,?)
+                        """,uuid(),storageTenant(tenant),actor,member.version(),member.session(),hash(employee),
+                        time(now),time(now.plusSeconds(180)),site?actor:null);
             } else {
                 state=previous.state();
                 synced=previous.synced();
@@ -170,7 +180,7 @@ public class WeTaskInbox {
                 } else {
                     if (previous.visible()!=null) {
                         visible.add(previous.id());
-                        activeTenants.add(tenant);
+                        if (!site) activeTenants.add(tenant);
                     }
                     Instant last=synced!=null ? synced : previous.requested();
                     if (!state.equals("CHECKING") && last.isBefore(now.minusSeconds(refresh ? 5 : 50))) {
@@ -182,20 +192,24 @@ public class WeTaskInbox {
                     }
                 }
             }
+            if (site) {
+                sources.add(new Source(PERSONAL,member.name(),state,synced,false,0,List.of(),"",""));
+                continue;
+            }
             String auth=hash(employee+"\n"+member.version()+"\n"+member.session());
             var grants=guard.permissions(tenant,actor,auth);
             sources.add(new Source(tenant,member.name(),state,synced,grants.enabled(),memberCount,grants.names(),grants.url(),grants.revision()));
         }
         if (visible.isEmpty()) return new Page(!sources.isEmpty(),0,List.of(),sources,0,0,0,0);
         var args=new HashMap<String,Object>(Map.of("actor",actor,"ids",visible,"size",size,"start",(page-1)*size));
-        var filter=VISIBLE.formatted(team.visibleTaskKeys(args,activeTenants));
+        var filter=inboxRows(args,activeTenants,shared,siteEmployee);
         String condition="";
         if (!keyword.isEmpty()) {
             args.put("term",keyword);
             condition="""
                     (position(:term in lower(i.title))>0 or position(:term in lower(i.project_key))>0
                         or position(:term in lower(i.external_id))>0 or position(:term in lower(i.project_name))>0
-                        or position(:term in lower(t.name))>0)
+                        or position(:term in lower(i.tenant_name))>0)
                     """;
         }
         String matching=condition.isEmpty()?"":",count(case when "+condition+" then 1 end),count(case when "+
@@ -205,20 +219,22 @@ public class WeTaskInbox {
         if (!condition.isEmpty()) filter+=" and "+condition;
         boolean only=Boolean.TRUE.equals(body.get("reviewOnly"));
         if (only) filter+=" and "+REVIEW;
-        var items=pages.query(COLUMNS+filter+" order by case when "+REVIEW+" then 0 else 1 end, "+
-                "i.due_at asc nulls last,r.tenant_id,i.project_key,i.external_id limit :size offset :start",args,this::item);
+        var items=pages.query("select i.* "+filter+" order by case when "+REVIEW+" then 0 else 1 end, "+
+                "i.due_at asc nulls last,i.tenant_id,i.project_key,i.external_id limit :size offset :start",args,this::item);
         return new Page(true,only?counts[3]:counts[2],items,sources,counts[3],counts[0],counts[2],counts[1]);
     }
 
-    private static final String REVIEW="(j.state='REVIEW' and j.requirements_hash=i.requirements_hash "+
+    private static final String REVIEW="(i.auto_state='REVIEW' and i.original_requirements=i.requirements_hash "+
             "and i.permitted_actions like '%SUBMIT%')";
     private static final String COLUMNS="""
-            select t.name as tenant_name,r.tenant_id,i.*,j.state as auto_state,j.member_name,j.reason,
+            select coalesce(t.name,'个人 WeTask') as tenant_name,coalesce(r.tenant_id,'personal') as tenant_id,
+                   i.*,j.state as auto_state,j.member_name,j.reason,
                    j.session_id,j.run_id,j.output_format,j.output_formats,j.planned_tools,j.retryable,j.requirements_hash as original_requirements
             """;
 
     // Scan the whole verified snapshot, including items several pages below the employee's viewport.
     List<Item> candidates(String tenant,int limit) {
+        if (personal(tenant)) throw denied();
         var actor=ActorContext.current();
         var args=new HashMap<String,Object>();
         var ids=db.queryForList("""
@@ -280,7 +296,7 @@ public class WeTaskInbox {
     }
 
     private Map<String,Object> currentSnapshot(String tenant) {
-        if (!ActorContext.isBound() || tenant==null) throw denied();
+        if (!ActorContext.isBound() || tenant==null || personal(tenant)) throw denied();
         String actor=ActorContext.current();
         String employee=employee(tenant,actor);
         if (employee==null) throw denied();
@@ -333,27 +349,62 @@ public class WeTaskInbox {
 
     // Keep an external item unless the exact same, still-open assignment is already in TeamInbox.
     // An identical title or an external ID in another project is never sufficient.
-    private static final String VISIBLE="""
+    private static final String SNAPSHOT="""
              from team_wetask_todo_item i join team_wetask_todo_read r on i.read_id=r.id and i.batch_id=r.visible_id
-             join team_tenant t on r.tenant_id=t.id
-             join team_member m on m.tenant_id=r.tenant_id and m.username=r.username and m.version=r.member_version and m.enabled=true
+             left join team_tenant t on r.tenant_id=t.id
+             left join team_member m on m.tenant_id=r.tenant_id and m.username=r.username and m.version=r.member_version and m.enabled=true
              join user_account u on u.username=r.username and u.session_version=r.session_version and u.enabled=true
              left join team_wetask_auto_job j on j.tenant_id=r.tenant_id and j.actor=r.username
                and j.employee_hash=r.employee_hash and j.project_key=i.project_key and j.external_id=i.external_id
              where r.username=:actor and r.id in (:ids)
+            """;
+    private static final String TEAM_ROW="(t.id is not null and m.username is not null)";
+    private static final String UNLINKED="""
                and not exists (select 1 from team_connector_link l join (%s) a
                     on a.tenant_id=l.tenant_id and a.id=l.task_id
-                    where l.tenant_id=r.tenant_id and l.project_key=i.project_key and l.external_id=i.external_id)
+                    where (%s) and l.project_key=i.project_key and l.external_id=i.external_id)
             """;
+    private static final String VISIBLE=SNAPSHOT+" and "+TEAM_ROW+UNLINKED.formatted("%s","l.tenant_id=r.tenant_id");
+
+    // Only the employee's own list includes the read-only site snapshot. Resolve duplicates before
+    // counting, searching or paging. An authorized team route retains its version, actions and review.
+    private String inboxRows(Map<String,Object> args,Set<String> active,Set<String> shared,String employee) {
+        if (employee==null)
+            return " from ("+COLUMNS+VISIBLE.formatted(team.visibleTaskKeys(args,active))+") i where 1=1 ";
+        args.put("siteHash",hash(employee));
+        String eligible=" and ("+TEAM_ROW+" or (r.tenant_id is null and r.personal_owner=:actor and r.employee_hash=:siteHash))";
+        // Only the explicitly configured same-upstream group shares project and ticket identifiers.
+        // Identical employee IDs alone are not proof that two installations share a namespace.
+        if (shared.isEmpty())
+            return " from ("+COLUMNS+SNAPSHOT+eligible+UNLINKED.formatted(
+                    team.visibleTaskKeys(args,active),"l.tenant_id=r.tenant_id")+") i where 1=1 ";
+        args.put("shared",shared);
+        active.addAll(shared); // A linked team assignment may already exist before this tenant's first sync.
+        String same="l.tenant_id=r.tenant_id or ((r.tenant_id is null or r.tenant_id in (:shared)) and l.tenant_id in (:shared))";
+        String ranking="""
+                ,row_number() over(partition by case when r.tenant_id in (:shared) then null else r.tenant_id end,
+                   i.project_key,i.external_id order by
+                     case when r.tenant_id is null then 4
+                          when j.state='REVIEW' and j.requirements_hash=i.requirements_hash
+                               and i.permitted_actions like '%SUBMIT%' then 0
+                          when j.id is not null then 1 when i.permitted_actions<>'' then 2 else 3 end,
+                     i.source_version desc,r.tenant_id) as position_in_group
+                """;
+        return " from ("+COLUMNS+ranking+SNAPSHOT+eligible+
+                UNLINKED.formatted(team.visibleTaskKeys(args,active),same)+") i where i.position_in_group=1 ";
+    }
 
     private void authorize(String tenant,String auth) {
-        policy.authorize(tenant,"wetask",auth);
+        policy.authorizeWeTaskRead(tenant,auth);
         if (!policy.workspace(tenant)) throw denied();
     }
 
     private String verified(String tenant,Job job) {
         String employee=employee(tenant,job.actor());
         if (employee==null || !hash(employee).equals(job.employeeHash())) return null;
+        if (personal(tenant)) return job.version()==0 && !db.queryForList("""
+                select 1 from user_account where username=? and session_version=? and enabled=true
+                """,job.actor(),job.session()).isEmpty() ? employee : null;
         return db.queryForList("""
                 select 1 from team_member m join user_account u on u.username=m.username
                 where m.tenant_id=? and m.username=? and m.version=? and u.session_version=?
@@ -367,10 +418,10 @@ public class WeTaskInbox {
         authorize(tenant,auth);
         Instant now=Instant.now();
         var work=db.query("""
-                select * from team_wetask_todo_read where tenant_id=? and state='CHECKING'
+                select * from team_wetask_todo_read where tenant_id is not distinct from ? and state='CHECKING'
                 and expires_at>? and requested_at>? and (lease_until is null or lease_until<=?)
                 order by requested_at,id limit 1 for update skip locked
-                """,WeTaskInbox::job,tenant,time(now),time(now.minusSeconds(90)),time(now));
+                """,WeTaskInbox::job,storageTenant(tenant),time(now),time(now.minusSeconds(90)),time(now));
         if (work.isEmpty()) return Map.of();
         var job=work.getFirst();
         String employee=verified(tenant,job);
@@ -417,9 +468,9 @@ public class WeTaskInbox {
         authorize(tenant,auth);
         var now=Instant.now();
         var job=db.query("""
-                select * from team_wetask_todo_read where tenant_id=? and state='CHECKING'
+                select * from team_wetask_todo_read where tenant_id is not distinct from ? and state='CHECKING'
                 and lease_id=? and lease_until>? and expires_at>? for update
-                """,WeTaskInbox::job,tenant,receipt.leaseId(),time(now),time(now)).stream()
+                """,WeTaskInbox::job,storageTenant(tenant),receipt.leaseId(),time(now),time(now)).stream()
                 .findFirst().orElseThrow(TeamDirectory::denied);
         String actor=verified(tenant,job);
         if (actor==null) {
@@ -454,7 +505,7 @@ public class WeTaskInbox {
             entries.add(new Object[]{job.id(),job.lease(),item.externalId(),item.projectKey(),text(item.projectName(),160,true),
                     text(item.title(),240,false),text(item.status(),64,false),text(item.priority(),32,true),
                     item.progress(),item.dueAt()==null?null:time(item.dueAt()),item.version()==null?0L:item.version(),
-                    detail(item.description()),String.join(",",actions),
+                    detail(item.description()),personal(tenant)?"":String.join(",",actions),
                     WeTaskAutomationGuard.requirements(item.title(),item.description())});
         }
         if (!entries.isEmpty()) db.batchUpdate("""
@@ -471,6 +522,7 @@ public class WeTaskInbox {
                     lease_id=null,lease_until=null,next_page=1 where id=?
                     """,job.lease(),time(now),time(now.plusSeconds(180)),job.id());
             db.update("delete from team_wetask_todo_item where read_id=? and batch_id<>?",job.id(),job.lease());
+            if (personal(tenant)) return ack;
             db.update("update team_wetask_auto_policy set due_at=? where tenant_id=? and actor=? and enabled=true",
                     time(now),tenant,job.actor());
             // A completed, authoritative read can retire a review. A temporary read failure cannot.

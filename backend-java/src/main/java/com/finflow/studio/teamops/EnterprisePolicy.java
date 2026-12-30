@@ -35,36 +35,55 @@ public class EnterprisePolicy {
                           Map<String, String> wetaskProjects, boolean chatEnabled, boolean wetaskWorkspace,
                           boolean teamFiles, String taskBaseUrl, boolean outlookMinutesAttachment) {}
     private final Map<String, Tenant> tenants;
+    private final Set<String> siteWeTaskTeams;
     private final java.util.function.Predicate<String> employeeAllowed;
+    private final OidcAccounts directory;
 
     @Autowired
     public EnterprisePolicy(@Value("${finflow.teamops.connectors:}") String path, ObjectMapper json, OidcAccounts accounts) {
-        this(path,json,accounts::allowsEmployee);
-    }
-
-    EnterprisePolicy(String path, ObjectMapper json) { this(path,json,name->true); }
-
-    private EnterprisePolicy(String path, ObjectMapper json, java.util.function.Predicate<String> employeeAllowed) {
-        this.employeeAllowed=employeeAllowed;
+        this.directory=accounts;
+        this.employeeAllowed=accounts==null ? name -> true : accounts::allowsEmployee;
         if (path == null || path.isBlank()) {
             tenants = Map.of();
+            siteWeTaskTeams=Set.of();
             return;
         }
         try (var input = Files.newInputStream(Path.of(path))) {
             var root = json.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(input);
-            checkFields(root, Set.of("tenants"));
+            checkFields(root, Set.of("tenants","personalWeTask"));
             var configured = new HashMap<String, Tenant>();
             var tokens = new HashSet<String>();
             for (var entry : root.required("tenants").asObject().properties()) {
+                if (TeamDevices.personal(entry.getKey())) throw new IllegalArgumentException();
                 configured.put(identifier(entry.getKey(), 64), readTenant(entry.getValue(), tokens));
             }
+            // A distinct service credential can only read personal identity and to-dos.
+            // It is never an organization, a membership, or a delivery principal.
+            var shared=new HashSet<String>();
+            if (root.has("personalWeTask")) {
+                var personal=root.required("personalWeTask");
+                checkFields(personal,Set.of("wetaskToken","people","wetaskTaskBaseUrl","sharedTenants"));
+                if (personal.has("sharedTenants")) {
+                    for (var row:personal.get("sharedTenants").asArray()) {
+                        String id=identifier(row.stringValue(),64);
+                        if (!shared.add(id) || !configured.containsKey(id) || !configured.get(id).digests.containsKey("wetask"))
+                            throw new IllegalArgumentException();
+                    }
+                    personal.asObject().remove("sharedTenants");
+                }
+                personal.asObject().put("wetaskWorkspace",true);
+                configured.put(TeamDevices.PERSONAL, readTenant(personal,tokens));
+            }
+            siteWeTaskTeams=Set.copyOf(shared);
             tenants = Map.copyOf(configured);
         } catch (Exception invalid) {
             // Jackson and filesystem diagnostics can contain credentials, addresses or secret paths.
             throw new IllegalStateException("TeamOps 企业连接配置无效，请检查文件权限、令牌和人员项目映射");
         }
     }
+
+    EnterprisePolicy(String path, ObjectMapper json) { this(path,json,null); }
 
     private static Tenant readTenant(JsonNode node, Set<String> tokens) {
         checkFields(node, Set.of("welinkToken", "wetaskToken", "outlookToken", "people", "projects",
@@ -207,6 +226,15 @@ public class EnterprisePolicy {
     }
 
     public void authorize(String tenant, String provider, String authorizationHeader) {
+        if (TeamDevices.personal(tenant)) throw denied();
+        authenticate(tenant,provider,authorizationHeader);
+    }
+
+    void authorizeWeTaskRead(String tenant,String authorizationHeader) {
+        authenticate(tenant,"wetask",authorizationHeader);
+    }
+
+    private void authenticate(String tenant,String provider,String authorizationHeader) {
         byte[] expected = expectedDigest(tenant, provider);
         String token = authorizationHeader != null && authorizationHeader.regionMatches(true, 0, "Bearer ", 0, 7)
                 ? authorizationHeader.substring(7) : "";
@@ -235,7 +263,34 @@ public class EnterprisePolicy {
 
     public String employeeId(String tenant, String username) {
         if (username==null || !employeeAllowed.test(username)) throw denied();
-        return lookup(requireTenant(tenant).employees, username);
+        var mapping=requireTenant(tenant);
+        if (TeamDevices.personal(tenant)) {
+            if ("default".equalsIgnoreCase(username)) throw denied();
+            String explicit=mapping.employees.get(username);
+            String assigned=directory==null?null:directory.assignedNumber(username);
+            String id=assigned==null?explicit:assigned;
+            if (id==null || explicit!=null && !explicit.equals(id)
+                    || !username.equals(mapping.usernames.getOrDefault(id,username))) throw denied();
+            var authoritative=directory==null?null:directory.employee(id);
+            if (authoritative!=null && !username.equals(authoritative.username())) throw denied();
+            return id;
+        }
+        return lookup(mapping.employees, username);
+    }
+
+    // Org membership, project access and action grants are always checked by
+    // the caller. Only approved WeTask connectors may inherit the site directory.
+    boolean sharesWeTask(String tenant) {
+        return siteWeTaskTeams.contains(tenant);
+    }
+
+    String weTaskEmployee(String tenant,String actor) {
+        if (!sharesWeTask(tenant)) return employeeId(tenant,actor);
+        var site=employeeId(TeamDevices.PERSONAL,actor);
+        var mapping=requireTenant(tenant);
+        if (!site.equals(mapping.employees.getOrDefault(actor,site))
+                || !actor.equals(mapping.usernames.getOrDefault(site,actor))) throw denied();
+        return site;
     }
 
     public String email(String tenant, String username) {

@@ -415,7 +415,7 @@ public class WeTaskResearch {
         if (lease==null) return Map.of();
         var fields=new LinkedHashMap<String,String>();
         fields.put("leaseId",lease.lease());
-        fields.put("employeeId",policy.employeeId(tenant,lease.owner()));
+        fields.put("employeeId",policy.weTaskEmployee(tenant,lease.owner()));
         fields.put("keyword",lease.keyword());
         if ("WETASK".equals(kind)) fields.put("projectKey",ticket(lease.job()).project());
         return fields;
@@ -424,7 +424,7 @@ public class WeTaskResearch {
     void receipt(String tenant,String kind,WeTaskEvidenceBridge.Receipt receipt) {
         var lease=lookup(tenant,kind,receipt.leaseId());
         if (!"FAILED".equals(receipt.state())) {
-            if (!policy.employeeId(tenant,lease.owner()).equals(receipt.verifiedEmployeeId()) ||
+            if (!policy.weTaskEmployee(tenant,lease.owner()).equals(receipt.verifiedEmployeeId()) ||
                     !Objects.equals("WETASK".equals(kind)?ticket(lease.job()).project():null,receipt.projectKey()))
                 throw denied();
         }

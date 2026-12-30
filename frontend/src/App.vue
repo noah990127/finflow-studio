@@ -8,6 +8,7 @@ import { useAssistantStore } from './stores/assistant'
 import { useProjectsStore } from './stores/projects'
 import { api, type AuthUser } from './api/client'
 
+import { provideDesktopUpdates } from './teamops/desktopUpdateTracker'
 import { desktopManagerKey, personalDesktop } from './teamops/desktopScopes'
 
 const WeLinkAssistant = defineAsyncComponent(() => import('./teamops/WeLinkAssistant.vue'))
@@ -27,6 +28,7 @@ const projects = useProjectsStore()
 const assistant = useAssistantStore()
 const user = ref<AuthUser | null>(null)
 const resolvingSession = ref(true)
+provideDesktopUpdates()
 provide(desktopManagerKey, (requested = '') => {
   if (!user.value || invitation.value) return
   welcome.value?.hide()

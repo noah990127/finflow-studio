@@ -223,7 +223,10 @@ async function send() {
         <span class="ux-caption">{{ item.externalId }}</span>
         <a v-if="href" :href="href" target="_blank" rel="noopener noreferrer" class="tf-link">查看原单<ExternalLink :size="14"/></a>
       </div>
-      <p v-if="!workVersion(item)" class="tf-alert" role="status">当前连接未提供工单版本，请联系管理员升级 WeTask 适配器以启用处理和委派。</p>
+      <p v-if="item.tenantId === 'personal'" class="ux-caption" role="status">
+        这条待办来自你的个人 WeTask 账号。{{ href ? '可点「查看原单」处理。' : '请在 WeTask 中按工单编号处理。' }}
+      </p>
+      <p v-else-if="!workVersion(item)" class="tf-alert" role="status">当前连接未提供工单版本，请联系管理员升级 WeTask 适配器以启用处理和委派。</p>
       <template v-else>
         <div v-if="feedback || statusError || checking || !actions.length" class="tf-row">
           <p v-if="statusError" class="tf-error" role="alert">{{ statusError }}</p>

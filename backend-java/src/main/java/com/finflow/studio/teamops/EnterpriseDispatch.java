@@ -146,9 +146,9 @@ final class EnterpriseDispatch {
         if (project.isEmpty()) return Plan.unavailable("请先在团队项目中绑定已授权的 WeTask 项目");
         String employee = "", identity = null, actorEmployee = null;
         try {
-            employee = policy.employeeId(tenant, task.owner);
+            employee = policy.weTaskEmployee(tenant, task.owner);
             if (automatic) {
-                actorEmployee = policy.employeeId(tenant,scope.actor());
+                actorEmployee = policy.weTaskEmployee(tenant,scope.actor());
                 identity = TeamDevices.hash(workspace.identity(tenant,scope.actor()) + "\n"
                         + workspace.identity(tenant,task.owner));
             }

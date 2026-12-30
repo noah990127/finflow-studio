@@ -46,7 +46,8 @@ public class EnterpriseController {
     @GetMapping(BRIDGE + "/ready")
     public Map<String,Object> ready(@PathVariable String tenant, @PathVariable String provider,
                                    @RequestHeader(value="Authorization",required=false) String auth) {
-        policy.authorize(tenant,provider,auth);
+        if ("wetask".equals(provider)) policy.authorizeWeTaskRead(tenant,auth);
+        else policy.authorize(tenant,provider,auth);
         return Map.of("ready",true,"provider",provider);
     }
 

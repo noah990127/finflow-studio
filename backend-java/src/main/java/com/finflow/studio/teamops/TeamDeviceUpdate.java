@@ -10,7 +10,9 @@ import static com.finflow.studio.teamops.TeamDevices.invalid;
  * Only the view goes to the owner. The pending installer digest stays on the server. */
 record TeamDeviceUpdate(View view, String pending) {
     record View(String phase, String version, String targetVersion, Integer progress,
-                Instant reportedAt, Instant checkedAt, Instant updatedAt, String updatedVersion) {}
+                Instant reportedAt, Instant checkedAt, Instant updatedAt, String updatedVersion,
+                Instant phaseStartedAt, Integer downloadedBytes, Integer totalBytes, Integer bytesPerSecond) {}
+    record Snapshot(View update, String control, boolean online) {}
 
     private static final Set<String> PHASES=Set.of("STARTED","CHECKING","CURRENT","UNPUBLISHED","DOWNLOADING",
             "VERIFYING","PREPARING","WAITING","INSTALLING","DEFERRED","INCOMPATIBLE","CHECK_FAILED",
@@ -26,7 +28,9 @@ record TeamDeviceUpdate(View view, String pending) {
         boolean standalone=phase.equals("MANUAL") || phase.equals("SETUP_REQUIRED");
         boolean downloading=phase.equals("DOWNLOADING");
         boolean staging=STAGING.contains(phase);
+        boolean detailed=downloading && body.containsKey("downloadedBytes");
         if (!body.keySet().equals(standalone ? Set.of("phase","version") :
+                detailed ? Set.of("phase","version","installed","progress","downloadedBytes","totalBytes","bytesPerSecond") :
                 downloading ? Set.of("phase","version","installed","progress") :
                 staging ? Set.of("phase","version","installed","target") : Set.of("phase","version","installed"))) throw invalid();
         if (!standalone && (!(body.get("installed") instanceof String digest) || !digest.matches("[a-f0-9]{64}"))) throw invalid();
@@ -36,6 +40,13 @@ record TeamDeviceUpdate(View view, String pending) {
         if (phase.equals("CURRENT") && !installed.equals(published) || phase.equals("UNPUBLISHED") && published!=null)
             throw invalid();
         if (downloading && (!(body.get("progress") instanceof Integer pct) || pct<0 || pct>100)) throw invalid();
+
+        // Only accept a bounded, self-consistent sample. No file paths, arbitrary
+        // strings, release digests or error messages are returned to the browser.
+        if (detailed && (!(body.get("totalBytes") instanceof Integer total) || total<=0 || total>512*1024*1024 ||
+                !(body.get("downloadedBytes") instanceof Integer done) || done<0 || done>total ||
+                !(body.get("bytesPerSecond") instanceof Integer speed) || speed<0 || speed>total ||
+                (Integer)body.get("progress")!=Math.min(99,done*100L/total))) throw invalid();
 
         var old=previous==null?null:previous.view();
         Instant checked=old==null?null:old.checkedAt();
@@ -60,7 +71,11 @@ record TeamDeviceUpdate(View view, String pending) {
                 phase="RETAINED";
             }
         }
+        Instant phaseStartedAt=downloading && old!=null && phase.equals(old.phase())
+                && old.progress()!=null && old.progress()<=(Integer)body.get("progress")
+                && old.phaseStartedAt()!=null ? old.phaseStartedAt() : now;
         return new TeamDeviceUpdate(new View(phase,version,targetVersion,(Integer)body.get("progress"),now,
-                checked,updated,updatedVersion),staging?(String)target:null);
+                checked,updated,updatedVersion,phaseStartedAt,(Integer)body.get("downloadedBytes"),
+                (Integer)body.get("totalBytes"),(Integer)body.get("bytesPerSecond")),staging?(String)target:null);
     }
 }

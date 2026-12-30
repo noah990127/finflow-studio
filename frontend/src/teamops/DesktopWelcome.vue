@@ -224,8 +224,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <DesktopUpdateNotice ref="updateNotice" v-if="tracked" :key="tracked.tenant + tracked.item.id" :tenant="tracked.tenant"
-    :matched="tracked.item" :visible="phase === 'hidden'" @refreshed="item => { if (phase === 'done') device = item }"/>
+  <DesktopUpdateNotice ref="updateNotice" :actor="actor" :matched="tracked?.item"
+    :visible="phase === 'hidden' || (phase === 'done' && quietAccounts)"
+    @refreshed="item => { if (phase === 'done' && device?.id === item.id) device = item }"/>
   <aside v-if="phase !== 'hidden'" v-show="phase !== 'done' || !quietAccounts" class="welcome ux-surface tf-form" aria-label="连接本机桌面助手">
     <header>
       <span class="badge"><Check v-if="phase === 'done'" :size="20"/><LoaderCircle v-else-if="pending" class="spin" :size="20"/><Laptop v-else :size="20"/></span>
@@ -238,7 +239,7 @@ onBeforeUnmount(() => {
       <p>已配对，未授予会议、发送或网页操作权限。需要时可单独开启桌面提醒。</p>
       <button type="button" @click="manual">管理权限和桌面提醒</button>
     </template>
-    <DesktopAccounts v-else-if="phase === 'done' && device" :key="device.id" :requested="requestedTeam" :actor="actor" :device="device"
+    <DesktopAccounts v-else-if="phase === 'done' && device" :key="device.id" :actor="actor" :device="device"
       :quiet="quietAccounts" @reveal="quietAccounts = false" @finish="hide"/>
     <template v-else>
       <p class="ux-caption">{{ actor }} · 这台电脑只需配对一次，个人工作台和本人加入的团队共用。</p>
@@ -255,7 +256,7 @@ onBeforeUnmount(() => {
           <details>
             <summary>更多方式</summary>
             <div class="actions">
-              <a v-if="phase === 'offline' && installer" :href="installer.href" download @click="waitForInstall">下载 {{ installer.label }}</a>
+              <a v-if="phase === 'offline' && !offer && installer" :href="installer.href" download @click="waitForInstall">下载 {{ installer.label }}</a>
               <button :disabled="busy" @click="detect(true, tenant, requestedTeam)">重新检测</button>
               <button type="button" @click="manual">手动连接</button>
             </div>

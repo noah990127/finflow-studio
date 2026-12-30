@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DesktopUpdateBadge from "./DesktopUpdateBadge.vue"
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Folders, Laptop, Mic2, Plus, RefreshCw, Search, SunMedium } from 'lucide-vue-next'
 import { actionsFor, canAssignTasks, canLead, type Destination } from './teamShortcuts'
@@ -345,7 +346,7 @@ function subtask(parent: Task) {
           <Search :size="16"/><span>快速查找</span>
         </button>
         <button class="team-icon" type="button" aria-label="桌面助手" title="桌面助手" aria-haspopup="dialog" @click="assistant = true">
-          <Laptop :size="17"/>
+          <DesktopUpdateBadge :actor="account"/>
         </button>
         <TeamNotices :actor="account" :tenant="tenant.id" :directory="directory" :revision="snapshot" @task="inspect"
           @meeting="meeting" @decision="decide" @org="navigate('org')" @brief="briefProject = $event"

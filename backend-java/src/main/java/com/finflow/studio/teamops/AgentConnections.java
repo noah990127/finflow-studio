@@ -175,8 +175,11 @@ public class AgentConnections {
     }
 
     private String connectorIdentity(String tenant,String actor,String identity,List<String> selected) {
-        if (selected.contains("wetask") || selected.contains("outlook"))
-            identity=hash(identity+"\n"+policy.employeeId(tenant,actor));
+        if (selected.contains("wetask")) {
+            String employee=policy.weTaskEmployee(tenant,actor);
+            if (selected.contains("outlook") && !employee.equals(policy.employeeId(tenant,actor))) throw TeamDirectory.denied();
+            identity=hash(identity+"\n"+employee);
+        } else if (selected.contains("outlook")) identity=hash(identity+"\n"+policy.employeeId(tenant,actor));
         return identity;
     }
 
@@ -520,7 +523,7 @@ public class AgentConnections {
         String state=switch (s.plan().ref().source()) {
             case "TODOS" -> db.queryForObject("""
                     select state from team_wetask_personal_action where id=? and actor=? and tenant_id=? and employee_id=?
-                    """,String.class,s.receipt(),actor,tenant,policy.employeeId(tenant,actor));
+                    """,String.class,s.receipt(),actor,tenant,policy.weTaskEmployee(tenant,actor));
             case "SEND_WELINK" -> db.queryForObject("""
                     select j.state from team_device_job j join team_device d on d.id=j.device_id
                     where j.id=? and d.username=? and j.work_scope=?

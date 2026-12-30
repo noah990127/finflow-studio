@@ -102,6 +102,14 @@ create table if not exists team_wetask_todo_read (
     visible_id varchar(36), synced_at timestamp with time zone, unique(tenant_id,username),
     foreign key(tenant_id,username) references team_member(tenant_id,username) on delete cascade
 );
+-- Site-wide reads do not imply team membership. Preserve the original team FK.
+-- Install the ownership constraint before allowing an unscoped row, even on restart.
+alter table team_wetask_todo_read add column if not exists personal_owner varchar(64)
+    references user_account(username) on delete cascade
+    check ((tenant_id is null and personal_owner is not null and personal_owner=username and member_version=0)
+        or (tenant_id is not null and personal_owner is null));
+alter table team_wetask_todo_read alter column tenant_id drop not null;
+create unique index if not exists idx_wetask_personal_reader on team_wetask_todo_read(personal_owner);
 create index if not exists team_wetask_todo_due on team_wetask_todo_read(tenant_id,state,requested_at);
 create index if not exists team_wetask_todo_expiry on team_wetask_todo_read(expires_at);
 create table if not exists team_wetask_todo_item (

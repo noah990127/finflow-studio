@@ -113,7 +113,7 @@ class OidcLoginTest extends TeamDatabaseTest {
     }
 
     @Test void trustedEmployeeNumbersCanJoinMultipleTeamsWithoutSharingPrivileges(
-            @Autowired TeamRosterController roster, @Autowired TeamDirectory directory) throws Exception {
+            @Autowired TeamRosterController roster, @Autowired TeamDirectory directory, @TempDir Path tmp) throws Exception {
         var identity=new OidcProvider.Identity("numbered-staff","staff-subject",false,"000712","李工");
         assertThatThrownBy(()->provider(identity,new OidcProvider.Identity("another","second",false,"000712","同事")))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -124,6 +124,16 @@ class OidcLoginTest extends TeamDatabaseTest {
             team=org.unit(first,new TeamOrgService.EditUnit("","平台组","","TEAM",0,UUID.randomUUID().toString(),true)).id();
             extra=org.unit(first,new TeamOrgService.EditUnit("","专项组","","TEAM",0,UUID.randomUUID().toString(),true)).id();
             managed.reconcile(provider(identity));
+            var file=tmp.resolve("work-account.json");
+            Files.writeString(file,JSON.writeValueAsString(Map.of("tenants",Map.of(),"personalWeTask",
+                    Map.of("wetaskToken",UUID.randomUUID().toString()))));
+            var verified=new EnterprisePolicy(file.toString(),JSON,managed);
+            assertThat(verified.employeeId("personal",identity.username())).isEqualTo("000712");
+            Files.writeString(file,JSON.writeValueAsString(Map.of("tenants",Map.of(),"personalWeTask",
+                    Map.of("wetaskToken",UUID.randomUUID().toString(),"people",
+                            Map.of(identity.username(),Map.of("employeeId","712"))))));
+            var conflict=new EnterprisePolicy(file.toString(),JSON,managed);
+            assertThatThrownBy(()->conflict.employeeId("personal",identity.username())).isInstanceOf(AccessDeniedException.class);
             var ids=List.of("000712");
             assertThatThrownBy(()->roster.previewEmployees(first,new EmployeeInput(List.of("712"),team,null,null,false)))
                     .isInstanceOf(IllegalArgumentException.class);

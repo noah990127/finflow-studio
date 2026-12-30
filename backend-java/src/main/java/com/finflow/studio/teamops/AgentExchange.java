@@ -93,7 +93,7 @@ public class AgentExchange {
         governance.requireEnabled(tenant,TeamGovernance.CHAT);
         governance.requireEnabled(tenant,AgentConnections.POLICY);
         if (!job.auth().equals(identity(tenant,job.actor(),provider))) throw denied();
-        return policy.employeeId(tenant,job.actor());
+        return "wetask".equals(provider)?policy.weTaskEmployee(tenant,job.actor()):policy.employeeId(tenant,job.actor());
     }
 
     @Transactional

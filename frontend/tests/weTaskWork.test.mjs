@@ -10,6 +10,14 @@ const progress = { version: 8, action: 'PROGRESS', progress: 0, note: ' 已核�
 const submit = { version: 8, action: 'SUBMIT', note: '' }
 const artifact = { sessionId: 'personal', runId: 'run', version: 2, name: 'result.docx' }
 
+test('the site-wide personal inbox never treats upstream versions or actions as team grants', () => {
+  const standalone = { ...item, tenantId: 'personal', automation: { state: 'REVIEW' } }
+  assert.deepEqual(allowedWork(standalone), [])
+  assert.equal(workCommand(standalone, progress), undefined)
+  assert.equal(takeOverCommand(standalone), undefined)
+  assert.notEqual(workKey(standalone), workKey(item))
+})
+
 test('taking over stops only the displayed automation before submission and sends no AI data', () => {
   for (const state of ['ROUTING', 'GATHERING', 'QUEUED', 'RUNNING', 'REVIEW']) {
     const automation = { state, memberName: '私人助手', runId: 'r' }

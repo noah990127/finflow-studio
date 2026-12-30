@@ -88,7 +88,7 @@ class TeamDeviceQueue {
                 select j.state,j.listing from team_device_job j join team_device d on j.device_id=d.id
                 where j.id=? and j.device_id=? and j.kind='LIST' and j.expires_at>?
                   and j.work_scope=? and d.username=? and j.member_version=? and d.session_version=?
-                  and d.state='ACTIVE' and d.expires_at>?
+                  and d.state='ACTIVE' and d.expires_at>? and (d.browser_hash is null or d.meeting_enabled=true)
                 """,(r,n)->{
             var state=r.getString("state");
             return new Listing(state,"SUCCEEDED".equals(state) ?
@@ -108,7 +108,8 @@ class TeamDeviceQueue {
         var jobs=db.query("""
                 select j.id,j.kind,j.device_id,j.state,j.created_at,j.expires_at,j.project_id,j.unit_id,j.meeting_id,
                   j.listing,j.send_target,j.receipt,j.payload,d.state as device_state,d.expires_at as device_expiry,
-                  p.status as project_status from team_device_job j
+                  (d.browser_hash is null or d.meeting_enabled=true) as list_allowed,p.status as project_status
+                  from team_device_job j
                 join team_device d on j.device_id=d.id
                 left join team_project p on p.tenant_id=j.work_scope and p.id=j.project_id
                 where j.work_scope=? and d.username=?
@@ -122,7 +123,7 @@ class TeamDeviceQueue {
             boolean managed=scope!=null && active && "ACTIVE".equals(r.getString("project_status")) && scope.manages(r.getString("unit_id"),project);
             var info="{}".equals(r.getString("payload")) ? new Info("",null,false,"",null) :
                     json.readValue(r.getString("payload"),Info.class);
-            var items=active && "LIST".equals(kind) && expires.isAfter(now)
+            var items=active && r.getBoolean("list_allowed") && "LIST".equals(kind) && expires.isAfter(now)
                     ? Arrays.stream(json.readValue(r.getString("listing"),Item[].class))
                         .map(item->index.describe(device,item)).toList() : List.<TeamDeviceBindings.Listed>of();
             return new Job(r.getString("id"),device,kind,r.getString("state"),

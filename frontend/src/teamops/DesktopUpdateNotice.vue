@@ -3,75 +3,118 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { X } from 'lucide-vue-next'
 import { get } from './api'
 import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
-import { desktopChoice, selectedDesktop, type DesktopDevice } from './welink'
+import { desktopChoice, desktopPreferenceKey, selectedDesktop, type DesktopDevice } from './welink'
+import { personalDesktop } from './desktopScopes'
+import { useDesktopUpdates } from './desktopUpdateTracker'
 import { updateView } from './desktopUpdate'
 
-// Only follow the exact desktop matched by the local connection check.
-// Keep the lightweight summary independent of account detection and the job queue.
-const props = defineProps<{ tenant: string; matched: DesktopDevice; visible: boolean }>()
+// Follow only the signed-in employee's server-verified, exact device choice.
+// This watcher does not connect to localhost, pair a computer or select a new one.
+const props = defineProps<{ actor: string; matched?: DesktopDevice; visible: boolean }>()
 const emit = defineEmits<{ refreshed: [device: DesktopDevice] }>()
-const tenant = props.tenant
-const choice = desktopChoice(props.matched)
-const device = shallowRef<DesktopDevice | undefined>(props.matched)
-const key = 'studio:desktop-update:' + props.matched.id
+const { observed, panel } = useDesktopUpdates()
+const device = shallowRef<DesktopDevice>()
 const dismissed = ref('')
+let choice = ''
+let preference = ''
 let generation = 0
+let closed = false
 let timer: ReturnType<typeof setTimeout>
 let hideTimer: ReturnType<typeof setTimeout>
+const key = computed(() => 'studio:desktop-update:' + device.value?.id)
 const event = computed(() => {
-  if (!device.value || !props.visible) return ''
+  if (!device.value || !props.visible || panel.value) return ''
   const kind = updateView(device.value).notice
   const update = device.value.update
   if (!kind || !update) return ''
-  if (kind === 'active') return 'active'
-  return kind + ':' + (kind === 'success' ? update.updatedAt : update.reportedAt)
+  return kind + ':' + device.value.id + ':' + (kind === 'active' ? '' :
+    kind === 'success' ? update.updatedAt : update.reportedAt)
 })
 function dismiss() {
   dismissed.value = event.value
-  if (event.value && event.value !== 'active') {
-    try { localStorage.setItem(key, event.value) } catch { /* Keep dismissal in this tab. */ }
+  if (event.value && !event.value.startsWith('active:')) {
+    try { localStorage.setItem(key.value, event.value) } catch { /* Keep dismissal in this tab. */ }
   }
 }
 watch(event, value => {
   clearTimeout(hideTimer)
-  if (value !== 'active' && dismissed.value === 'active') dismissed.value = ''
-  if (!value || value === 'active') return
-  try { dismissed.value = localStorage.getItem(key) ?? '' } catch { /* Optional. */ }
+  if (!value) { dismissed.value = ''; return }
+  if (value.startsWith('active:')) return
+  try { dismissed.value = localStorage.getItem(key.value) ?? '' } catch { /* Optional. */ }
   hideTimer = setTimeout(dismiss, value.startsWith('success:') ? 9000 : 18000)
-}, { immediate: true })
+})
 
+function setDevice(item?: DesktopDevice) {
+  device.value = item
+  observed.value = { actor: props.actor, device: item }
+}
 function schedule() {
-  if (document.hidden) return
-  const active = device.value && (updateView(device.value).updating || device.value.updateControl === 'COOLDOWN')
-  timer = setTimeout(refresh, active ? 3500 : 55000 + Math.random() * 15000)
+  clearTimeout(timer)
+  if (closed || document.hidden || panel.value || !choice) return
+  const item = device.value
+  const active = item && (updateView(item).updating || item.updateControl === 'COOLDOWN')
+  const idle = item?.online && (item.update || item.runtimeMode === 'LOGIN') ? 12000 + Math.random() * 4000 : 55000 + Math.random() * 15000
+  timer = setTimeout(refresh, active ? 2000 : idle)
 }
 async function refresh() {
   clearTimeout(timer)
   const current = ++generation
-  if (document.hidden) return
+  if (closed || document.hidden || panel.value || !choice) return
   try {
-    const items = await get<DesktopDevice[]>(tenant, '/devices/summary')
+    const items = await get<DesktopDevice[]>(personalDesktop, '/devices/summary')
     if (current !== generation) return
-    device.value = selectedDesktop(items, choice)
-    if (!device.value) return
-    emit('refreshed', device.value)
+    const item = selectedDesktop(items, choice)
+    setDevice(item)
+    if (!item) { choice = ''; return }
+    emit('refreshed', item)
   } catch (error) {
     if (current !== generation) return
-    device.value = undefined
-    if ([401, 403, 404].includes((error as {status?: number}).status ?? 0)) return
+    setDevice()
+    if ([401, 403, 404].includes((error as {status?: number}).status ?? 0)) { choice = ''; return }
   }
   schedule()
 }
-defineExpose({ refresh })
-onMounted(() => {
-  document.addEventListener('visibilitychange', refresh)
+function follow(item?: DesktopDevice) {
+  ++generation
+  choice = item?.state === 'ACTIVE' ? desktopChoice(item) : ''
+  setDevice(choice ? item : undefined)
   schedule()
+}
+// The open panel already polls authoritative inventory. Never double-poll or
+// replace a pending pairing with another computer from storage.
+watch(panel, current => {
+  if (current?.actor === props.actor) follow(current.device)
+  else if (!current) schedule()
+}, { immediate: true })
+watch(() => props.matched, item => { if (!panel.value && item) follow(item) })
+function restore() {
+  if (panel.value || !preference || closed) return
+  try {
+    const stored = localStorage.getItem(preference) ?? ''
+    if (stored === choice) return
+    follow()
+    choice = stored
+    void refresh()
+  } catch { /* An explicitly selected computer can still be tracked in this tab. */ }
+}
+function storage(event: StorageEvent) {
+  if (event.key === preference || event.key === null) restore()
+}
+defineExpose({ refresh })
+onMounted(async () => {
+  document.addEventListener('visibilitychange', refresh)
+  window.addEventListener('storage', storage)
+  preference = await desktopPreferenceKey(props.actor)
+  if (!choice) restore()
 })
 onBeforeUnmount(() => {
+  closed = true
   ++generation
   clearTimeout(timer)
   clearTimeout(hideTimer)
+  if (observed.value?.actor === props.actor) observed.value = undefined
   document.removeEventListener('visibilitychange', refresh)
+  window.removeEventListener('storage', storage)
 })
 </script>
 
@@ -80,7 +123,7 @@ onBeforeUnmount(() => {
     <header>桌面助手 · {{ device.name }}
       <button type="button" aria-label="关闭更新提示" @click="dismiss"><X :size="16"/></button>
     </header>
-    <DesktopUpdateStatus :tenant="tenant" :device="device" compact @refresh="refresh"/>
+    <DesktopUpdateStatus :key="device.id" :tenant="personalDesktop" :device="device" compact @refresh="refresh"/>
   </aside>
 </template>
 

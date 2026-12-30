@@ -20,7 +20,7 @@ class WeTaskQueue {
 
     String identity(String tenant,String actor) {
         if ("default".equalsIgnoreCase(actor)) throw TeamDirectory.denied();
-        String employee=policy.employeeId(tenant,actor);
+        String employee=policy.weTaskEmployee(tenant,actor);
         return db.query("""
                 select m.version,u.session_version from team_member m join user_account u on u.username=m.username
                 where m.tenant_id=? and m.username=? and m.enabled=true and u.enabled=true
@@ -49,7 +49,7 @@ class WeTaskQueue {
     Destination destination(TeamDirectory.Scope scope,TaskModels.Task task,long version) {
         String tenant=scope.tenant();
         if (!policy.teamFiles(tenant) || !task.owner.equals(scope.actor())) return null;
-        String employee=policy.employeeId(tenant,scope.actor());
+        String employee=policy.weTaskEmployee(tenant,scope.actor());
         long current=version(db,tenant,task.id);
         if (current<1) return null;
         return db.query("""
@@ -74,7 +74,7 @@ class WeTaskQueue {
                 || files.stream().anyMatch(f->f.mediaType()==null || f.size()<1 || f.size()>10485760))
             throw new IllegalStateException("本次成果不符合 WeTask 附件要求，请核对格式和内容。");
         String id=insert(scope,"PROGRESS",task.id,destination.projectKey(),task.version,
-                new Progress(destination.externalId(),policy.employeeId(tenant,task.owner),"SUBMIT",task.status,task.progress));
+                new Progress(destination.externalId(),policy.weTaskEmployee(tenant,task.owner),"SUBMIT",task.status,task.progress));
         db.update("update team_wetask_work set file_hashes=?,approved_revision=? where tenant_id=? and id=?",
                 String.join(",",hashes),destination.version(),tenant,id);
     }
@@ -104,7 +104,7 @@ class WeTaskQueue {
         // An adapter may be offline, or the manager may be correcting a failed assignment. Only the
         // latest attempt can own new progress. A retry must not duplicate it for every earlier failure.
         String employee;
-        try { employee = policy.employeeId(scope.tenant(),task.owner); }
+        try { employee = policy.weTaskEmployee(scope.tenant(),task.owner); }
         catch (AccessDeniedException unmapped) { return; }
         var waiting=db.query("""
                 select project_key from (

@@ -40,7 +40,7 @@ def certificate(work):
 
 
 @contextmanager
-def services(work, jar):
+def services(work, jar, startup_timeout=100, auth_timeout=15):
     cert, key = certificate(work)
     password = secrets.token_urlsafe(32)
     policy = work / "connectors.json"
@@ -62,7 +62,7 @@ def services(work, jar):
                         "FINFLOW_AUTH_JWT_SECRET": secrets.token_hex(32), "WORKER_BASE_URL": "http://127.0.0.1:1",
                         "DATABASE_URL": "jdbc:h2:file:./data/test;MODE=PostgreSQL"},
         "healthcheck": {"test": ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"],
-                        "interval": "1s", "timeout": "3s", "retries": 90},
+                        "interval": "1s", "timeout": "3s", "retries": startup_timeout - 10},
     }}}))
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")
            if k in os.environ}
@@ -77,23 +77,27 @@ def services(work, jar):
               "-f", str(ROOT / "docker-compose.teamops.yml"), "-f", str(ROOT / "docker-compose.bridge.yml")]
 
     def compose(*args):
-        return subprocess.check_output([*prefix, *args], cwd=work, env=env, timeout=150)
+        limit = startup_timeout + 50 if args[0] == "up" else 150
+        return subprocess.check_output([*prefix, *args], cwd=work, env=env, timeout=limit)
 
     try:
-        compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "100")
+        compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", str(startup_timeout))
         member_password = secrets.token_urlsafe(32)
-        tenant, project = FIXTURE["bootstrap"](api, password, member_password)
+        tenant, project = FIXTURE["bootstrap"](api, password, member_password, auth_timeout=auth_timeout)
         tokens = {p: secrets.token_hex(32) for p in FIXTURE["PROVIDERS"]}
         # Preserve the inode of the read-only bind mount when writing the fresh test policy.
         assert FIXTURE["write_policy"](work, tenant, project, tokens) == policy
         config = json.loads(policy.read_text())
         config["tenants"][tenant]["wetaskWorkspace"] = True
+        tokens["personal"] = secrets.token_hex(32)
+        config["personalWeTask"] = dict(wetaskToken=tokens["personal"], sharedTenants=[tenant],
+                                        people={"organizer": {"employeeId": "E1"}, "alice": {"employeeId": "E2"}})
         policy.write_text(json.dumps(config))
         compose("restart", "--no-deps", "java-api")
-        compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "100")
+        compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", str(startup_timeout))
         assert compose("port", GATEWAY, "9443").decode().strip() == f"{HOST}:{gateway}"
-        yield gateway, cert, tenant, project, tokens, FIXTURE["Client"](api).login("organizer", password), \
-            FIXTURE["Client"](api).login("alice", member_password)
+        yield gateway, cert, tenant, project, tokens, FIXTURE["Client"](api, auth_timeout=auth_timeout).login("organizer", password), \
+            FIXTURE["Client"](api, auth_timeout=auth_timeout).login("alice", member_password)
         logs = compose("logs", "--no-color", GATEWAY)
         assert b"/internal/" not in logs and all(token.encode() not in logs for token in tokens.values())
     finally:
@@ -132,7 +136,8 @@ class Gateway:
 
 
 def verify(gateway, cert, tenant, project, tokens, admin, member):
-    peers = {p: Gateway(gateway, cert, tenant, p, token) for p, token in tokens.items()}
+    peers = {p: Gateway(gateway, cert, tenant, p, tokens[p]) for p in FIXTURE["PROVIDERS"]}
+    site = Gateway(gateway, cert, "personal", "wetask", tokens["personal"])
     wetask, outlook, welink = (peers[p] for p in ("wetask", "outlook", "welink"))
     for peer in peers.values():
         deadline = time.monotonic() + 15
@@ -210,6 +215,20 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     welink.call("/chat-transfer", {}, expect=400)
     assert wetask.sdk(cert).links(size=1)["items"] == []
     assert outlook.sdk(cert).uncertain(size=1)["items"] == []
+    assert site.sdk(cert).ready()["ready"]
+    site.call("/ready", headers={"Authorization": "Bearer " + tokens["wetask"]}, expect=403)
+    wetask.call("/ready", headers={"Authorization": "Bearer " + tokens["personal"]}, expect=403)
+    for path in ("/workspace/claim", "/claim", "/agent/claim", "/projects/claim", "/todos/actions/claim",
+                 "/account/claim?x=1", "/todos/claim?x=1", "/progress"):
+        site.call(path, {}, expect=404)
+    site.call("/links", expect=404)
+    site.call("/internal/teamops/personal/outlook/ready", expect=404, absolute=True)
+    site.call("/account/claim", {}, headers={"Cookie": "bad=1"}, expect=403)
+    site.call("/todos/claim", {}, headers={"Origin": "https://example.invalid"}, expect=403)
+    identity = "/api/teamops/my-wetask-account"
+    assert member.call(identity, {})["state"] == "CHECKING"
+    assert site.sdk(cert).check_account_once(lambda _: "E2")
+    assert member.call(identity, {})["state"] == "CONNECTED"
     print("PASS TLS, isolated routes, no browser sessions, provider authorization, SDK pagination")
     base = "/api/teamops/" + tenant
     meeting = FIXTURE["meeting"](admin, member, base, project, outlook, welink)
@@ -238,6 +257,14 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     assert listing["total"] == 211 and len(listing["items"]) == 11
     assert not adapter.list_todos_once(lookup)
     print("PASS automatic dispatch via SDK, HTTPS private paginated inbox and duplicate exclusion")
+    def site_todos(employee):
+        assert employee == "E2"
+        return "E2", [dict(employeeId="E2", externalId="WT-1", projectKey="OPS-1", title="已关联", status="待处理"),
+                      dict(employeeId="E2", externalId="T-1", projectKey="other", title="同源副本", status="待核对"),
+                      dict(employeeId="E2", externalId="P-1", projectKey="P", title="仅本人", status="待核对")]
+    assert site.sdk(cert).list_todos_once(site_todos)
+    assert member.call(path, {})["total"] == 212
+    assert member.call(path, {"tenantId": tenant})["total"] == 211
     private = runpy.run_path(str(ROOT / "scripts/verify-personal-wetask.py"))
     target = dict(tenantId=tenant, projectKey="other", externalId="T-1")
     cmd = FIXTURE["approved"](**target, version=12, action="SUBMIT", note="已完成核对")
@@ -254,8 +281,18 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
     assert item["note"] == cmd["note"] and item["action"] == "SUBMIT" and item["expectedVersion"] == 12
     assert member.call(path+"/status", target)["state"] == "SENT"
     assert adapter.list_todos_once(lambda employee: (employee, []))
-    assert member.call(path, {})["total"] == 0
+    left, = member.call(path, {})["items"]
+    assert left["externalId"] == "P-1"
     print("PASS HTTPS employee submit, SDK file chunks, validated receipt and source refresh")
+    def private_todos(employee):
+        assert employee == "E2"
+        return "E2", [dict(employeeId="E2", projectKey="P", externalId="P-2", title="本人工作", status="待核对",
+                            version=4, actions=["PROGRESS"])]
+    assert site.sdk(cert).list_todos_once(private_todos)
+    item, = member.call(path, {})["items"]
+    assert item["tenantId"] == "personal" and item["externalId"] == "P-2" and not item["actions"]
+    assert not member.call(path, dict(tenantId=tenant))["items"]
+    print("PASS site identity and read-only personal inbox, team action and data isolation")
     assert wetask.sdk(cert).links(size=1)["items"][0]["taskId"] == task["id"]
     FIXTURE["progress"](admin, member, base, task, wetask)
     def execute(command):
@@ -273,11 +310,19 @@ def verify(gateway, cert, tenant, project, tokens, admin, member):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=FIXTURE["DEFAULT_JAR"])
+    parser.add_argument("--startup-timeout", type=int, default=100,
+                        help="Seconds to allow only for container startup on slow CI workers (100–900).")
+    parser.add_argument("--auth-timeout", type=int, default=15,
+                        help="Timeout only for initial test account password validation and setup (15–90 seconds).")
     args = parser.parse_args()
+    if not 15 <= args.auth_timeout <= 90:
+        parser.error("--auth-timeout must be between 15 and 90 seconds")
+    if not 100 <= args.startup_timeout <= 900:
+        parser.error("--startup-timeout must be between 100 and 900 seconds")
     if not __debug__ or not args.jar.is_file():
         parser.error("Use a packaged Java backend and run without -O.")
     with tempfile.TemporaryDirectory(prefix="studio-bridge-") as folder:
-        with services(Path(folder), args.jar.resolve()) as configuration:
+        with services(Path(folder), args.jar.resolve(), args.startup_timeout, args.auth_timeout) as configuration:
             verify(*configuration)
     print("PASS isolated Java and Nginx containers stopped, no adapter request data in gateway logs")
 

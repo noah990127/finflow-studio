@@ -16,6 +16,7 @@ import {
 } from './welink'
 import DesktopNotifications from './DesktopNotifications.vue'
 import DevicePermissions from './DevicePermissions.vue'
+import { useDesktopUpdates } from './desktopUpdateTracker'
 import DesktopUpdateStatus from './DesktopUpdateStatus.vue'
 import { updateView } from './desktopUpdate'
 import WeLinkInstaller from './WeLinkInstaller.vue'
@@ -46,7 +47,6 @@ const actions = computed(() => {
       current === actionKey.value ? bind(id, command) : Promise.resolve(false),
   }
 })
-const checkingTask = ref(false)
 function toggleTeam() {
   teamWork.value = !teamWork.value
   if (!teamWork.value) changeTeam()
@@ -70,6 +70,9 @@ let preferenceKey = ''
 const selected = ref('')
 const device = computed(() => selectedDesktop(active.value, selected.value))
 const update = computed(() => device.value && updateView(device.value))
+const updates = useDesktopUpdates()
+watch(device, item => { updates.panel.value = { actor: props.actor, device: item } }, { immediate: true })
+onBeforeUnmount(() => { if (updates.panel.value?.actor === props.actor) updates.panel.value = undefined })
 const source = ref<MeetingSourceMode>('CLI')
 const mode = computed(() => device.value && runtimeLabel(device.value))
 const owner = ref<HTMLElement>()
@@ -110,14 +113,13 @@ function storageChanged(event: StorageEvent) {
   if (!preferenceKey || (event.key !== null && event.key !== preferenceKey) || event.newValue === selected.value) return
   // Never move a pending message, import or permission draft to another computer.
   selected.value = removing.value = ''
-  checkingTask.value = false
 }
 function choose(event: Event) {
   const id = (event.target as HTMLSelectElement).value
   const item = active.value.find(d => d.id === id)
-  if (!item || busy.value) return
+  if (!item || busy.value || pairing.value) return
+  adding.value = false
   removing.value = ''
-  checkingTask.value = false
   remember(item)
 }
 
@@ -149,7 +151,7 @@ async function load() {
     teamIssue.value = team && !work ? '无法读取该组织的操作，请检查成员权限后刷新。' : ''
     if (teamIssue.value) {
       projects.value = undefined
-      managing.value = checkingTask.value = false
+      managing.value = false
     }
     state.value = result
     if (justApproved.value && device.value?.id === justApproved.value.id && device.value.online && device.value.grants
@@ -169,21 +171,26 @@ async function load() {
     readError.value = message(e)
     if ([401, 403, 404].includes((e as { status: number }).status)) {
       state.value = teamState.value = projects.value = pairing.value = checked.value = undefined
-      managing.value = checkingTask.value = false
+      managing.value = false
     }
   } finally {
     if (marker === generation) {
       loading.value = false
       const watching = update.value?.updating || device.value?.updateControl === 'COOLDOWN' || pairing.value || waiting.value.length || workState.value?.jobs.some(pending) || device.value?.online === false
-      if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, watching ? 3000 : 12000)
+      if (!closed && !document.hidden && !readError.value) timer = setTimeout(load, update.value?.updating ? 2000 : watching ? 3000 : 10000)
     }
   }
 }
 function visibility() {
   if (!busy.value) void load()
 }
+const installing = computed(() => !!state.value && ((!active.value.length && !waiting.value.length) || adding.value || !!pairing.value))
+watch(installing, needed => {
+  if (needed) void releases()
+  else releaseIssue.value = ''
+})
 async function releases() {
-  if (readingPackages.value || closed) return
+  if (!installing.value || readingPackages.value || closed) return
   readingPackages.value = true
   releaseIssue.value = ''
   try {
@@ -218,7 +225,7 @@ function changeTeam(team?: DesktopScope) {
   projectRequest++
   projects.value = teamState.value = undefined
   teamIssue.value = permissionNotice.value = projectIssue.value = ''
-  more.value = managing.value = checkingTask.value = false
+  more.value = managing.value = false
   business.value = team
   if (!busy.value) void load()
 }
@@ -231,7 +238,6 @@ onMounted(() => {
   document.addEventListener('visibilitychange', visibility)
   window.addEventListener('storage', storageChanged)
   void load()
-  void releases()
 })
 onBeforeUnmount(() => {
   closed = true
@@ -360,11 +366,12 @@ function permissionsChanged(remembered: boolean) {
       </p>
       <p v-else-if="!state" role="status">正在读取助手状态…</p>
       <p v-if="failure" class="tf-error" role="alert">{{ failure }} <button class="tf-link" @click="failure = ''; load()">刷新状态</button></p>
-      <p v-if="releaseIssue" role="alert" class="tf-error">{{ releaseIssue }}
+      <p v-if="installing && releaseIssue" role="alert" class="tf-error">{{ releaseIssue }}
         <button type="button" class="tf-link" @click="releases">重新获取安装包</button>
       </p>
       <div v-if="state" class="tf-stack" :inert="busy || !!readError">
-        <section v-if="(!active.length && !waiting.length) || adding || pairing" class="tf-stack">
+        <DesktopAccounts v-if="!device && !projectId && actor !== 'default'" :actor="actor" :quiet="false" embedded task-only/>
+        <section v-if="installing" class="tf-stack">
           <h3 class="ux-section-title">连接你的电脑</h3>
           <button v-if="supportedDesktop() && source === 'CLI'" class="tf-btn primary" @click="quickConnect">自动检测并连接本机</button>
           <p>安装一次，会议、消息和本机浏览器共用一次配对。核对指纹时只开启需要的权限。</p>
@@ -428,7 +435,7 @@ function permissionsChanged(remembered: boolean) {
           </label>
           <div v-if="!device && !adding && !pairing" class="tf-row">
             <p>选择你已配对的电脑，本浏览器会记住选择。操作只交给选定的电脑。</p>
-            <button class="tf-btn" @click="addDevice">配对另一台电脑</button>
+            <button class="tf-btn" @click="addDevice">连接本机</button>
           </div>
         </template>
         <template v-if="device">
@@ -436,12 +443,13 @@ function permissionsChanged(remembered: boolean) {
             <div class="tf-row" role="status">
               <strong class="device-name"><Laptop :size="18"/>{{ device.name }}</strong>
               <span class="tf-chip" :class="device.online ? 'done' : 'warn'">{{ update?.switching ? '重启中' : device.online ? '在线' : '离线' }}</span>
-              <button v-if="device.online && device.grants && device.meetingSource === 'CLI' && supportedDesktop()"
-                class="tf-link" @click="quickConnect">检测工作账号</button>
               <span v-if="mode" class="ux-caption">{{ mode }}</span>
               <span v-if="device.lastSeenAt" class="ux-caption">最近连接 {{ dateTime(device.lastSeenAt) }}</span>
             </div>
             <DesktopUpdateStatus v-if="device.grants" :key="device.id" :tenant="tenant" :device="device" @refresh="load"/>
+            <DesktopAccounts v-if="!projectId && actor !== 'default'" :key="'accounts-' + device.id + ':' + device.online + ':' + device.grants?.version"
+              :device="device" :actor="actor" :quiet="false" embedded
+              :task-only="!device.online || !device.grants?.meetings || device.meetingSource !== 'CLI' || !supportedDesktop()"/>
             <DesktopNotifications v-if="device.grants" :key="'notifications-' + device.id" :tenant="tenant" :device="device"/>
             <DevicePermissions v-if="device.grants" :key="device.id + device.grants.version" :device="device" :grants="device.grants"
               @save="savePermissions(device, $event)"/>
@@ -455,7 +463,6 @@ function permissionsChanged(remembered: boolean) {
               <summary>如何开启登录自启？</summary>
               <div class="tf-stack">
                 <p>在这台电脑上启动一次新版助手。若助手正在前台运行，请先退出。授权有效期内无需重新配对。</p>
-                <WeLinkInstaller :packages="packages"/>
                 <p>核对账号、设备指纹和权限后，在助手中输入 <strong>YES</strong>。设置完成后即可关闭窗口，以后登录电脑时助手会自动在后台运行。</p>
               </div>
             </details>
@@ -474,7 +481,6 @@ function permissionsChanged(remembered: boolean) {
                   </div>
                 </template>
                 <div v-else class="tf-row">
-                  <button v-if="!adding && !pairing" class="tf-btn" @click="addDevice">配对另一台电脑</button>
                   <button class="tf-link danger" @click="removing = device.id">撤销授权</button>
                 </div>
               </div>
@@ -492,12 +498,8 @@ function permissionsChanged(remembered: boolean) {
             <button type="button" class="tf-link" :aria-expanded="managing" @click="managing = !managing; permissionNotice = ''">
               {{ managing ? '收起授权' : '管理 Agent 授权' }}
             </button>
-            <button v-if="workDevice?.grants" type="button" class="tf-link" :aria-expanded="checkingTask"
-              @click="checkingTask = !checkingTask">{{ checkingTask ? '收起 WeTask' : '检测 WeTask 授权' }}</button>
             <span v-if="permissionNotice" role="status">{{ permissionNotice }}</span>
           </div>
-          <DesktopAccounts v-if="checkingTask && workDevice?.grants" :key="workTenant + ':' + workDevice.id"
-            :device="workDevice" :actor="actor" :quiet="false" :task-only="workScope"/>
           <AgentPermissions v-if="managing" :actor="actor" :key="workTenant" :tenant="workTenant"
             :organization="workScope.name" @changed="permissionsChanged"/>
         </div>

@@ -239,9 +239,14 @@ class TeamDeviceTransport {
         return Map.of("accepted",true);
     }
     @PostMapping("/update/status")
-    Map<String,Boolean> updateStatus(HttpServletRequest request) {
-        devices.reportUpdate(bearer(request),read(request,Map.class,512),packages.publishedDigest());
-        return Map.of("accepted",true);
+    Object updateStatus(HttpServletRequest request) {
+        var auth=bearer(request);
+        var body=read(request,Map.class,512);
+        if (Map.of("read",true).equals(body)) return devices.localUpdate(auth);
+        var view=devices.reportUpdate(auth,body,packages.publishedDigest());
+        // New clients negotiate detailed samples from this acknowledgement.
+        // Old helpers only inspect accepted and keep reporting whole percentages.
+        return Map.of("accepted",true,"details",true,"update",view);
     }
     @PostMapping("/update")
     org.springframework.http.ResponseEntity<?> update(HttpServletRequest request) throws IOException {

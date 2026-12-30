@@ -53,6 +53,14 @@ type bulletinWinMessage struct {
 }
 
 func bulletinProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
+	if msg == bulletinMessage && wp == 2 {
+		if lp == 0x0202 || lp == 0x0205 { // WM_LBUTTONUP, WM_RBUTTONUP
+			if cb, ok := bulletinHandlers.Load(hwnd); ok {
+				cb.(func())()
+			}
+		}
+		return 0
+	}
 	if msg == bulletinMessage && wp == 1 {
 		// Version 0 shell callback: wParam is uID and lParam is the event.
 		if lp == 0x400+5 || lp == 0x0202 { // NIN_BALLOONUSERCLICK or WM_LBUTTONUP
@@ -66,9 +74,7 @@ func bulletinProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 	return value
 }
 
-func nativeNotification(ctx context.Context, target, body string, ready chan<- bool) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+func openBulletinWindow(ctx context.Context) uintptr {
 	bulletinReady.Do(func() {
 		var module windows.Handle
 		if windows.GetModuleHandleEx(2, nil, &module) != nil {
@@ -81,11 +87,17 @@ func nativeNotification(ctx context.Context, target, body string, ready chan<- b
 		}
 	})
 	if bulletinInstance == 0 || ctx.Err() != nil {
-		ready <- false
-		return
+		return 0
 	}
 	handle, _, _ := bulletinUser.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(bulletinClass)), 0, 0, 0, 0, 0, 0,
 		^uintptr(2), 0, uintptr(bulletinInstance), 0) // HWND_MESSAGE
+	return handle
+}
+
+func nativeNotification(ctx context.Context, target, body string, ready chan<- bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	handle := openBulletinWindow(ctx)
 	if handle == 0 {
 		ready <- false
 		return

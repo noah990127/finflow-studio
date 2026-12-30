@@ -116,6 +116,26 @@ public class TeamMeetingLookup {
         return new Window(label,from,end,day,next);
     }
 
+    // Team and personal lookups share one visibility filter and time window.
+    boolean append(TeamDirectory.Scope scope, Window w, String project, String unit, String keyword, List<Entry> rows) {
+        String tenant=scope.tenant();
+        boolean linked=false;
+        if (policy.enabled(tenant,"outlook")) {
+            String employee=null;
+            try { employee=policy.employeeId(tenant,scope.actor()); }
+            catch (AccessDeniedException unavailable) { /* No personal mapping. Keep local records available. */ }
+            if (employee!=null) {
+                linked=true;
+                for (var event : calendar.inWindow(scope,EnterpriseAgenda.digest(employee),w.start(),w.end(),project,unit,keyword)) {
+                    if (!w.next() || !event.startsAt().isBefore(w.start()))
+                        rows.add(new Entry(event.title(),event.startsAt(),event.endsAt(),"","Outlook"));
+                }
+            }
+        }
+        rows.addAll(meetings.scheduled(scope,w.start(),w.end(),project,unit,keyword));
+        return linked;
+    }
+
     @Transactional(readOnly=true)
     public TaskModels.Brief read(String tenant,String input,String unitId,String projectId,String owner) {
         var scope=directory.scope(tenant);
@@ -136,20 +156,7 @@ public class TeamMeetingLookup {
         var keyword=topic(input);
         var w=window(input,now);
         var rows=new ArrayList<Entry>();
-        boolean linked=false;
-        if (policy.enabled(tenant,"outlook")) {
-            String employee=null;
-            try { employee=policy.employeeId(tenant,scope.actor()); }
-            catch (AccessDeniedException unavailable) { /* No personal mapping. Keep local records available. */ }
-            if (employee!=null) {
-                linked=true;
-                for (var event : calendar.inWindow(scope,EnterpriseAgenda.digest(employee),w.start(),w.end(),project,unit,keyword)) {
-                    if (!w.next() || !event.startsAt().isBefore(w.start()))
-                        rows.add(new Entry(event.title(),event.startsAt(),event.endsAt(),"","Outlook"));
-                }
-            }
-        }
-        rows.addAll(meetings.scheduled(scope,w.start(),w.end(),project,unit,keyword));
+        boolean linked=append(scope,w,project,unit,keyword,rows);
         rows.sort(Comparator.comparing(Entry::start));
         boolean scoped=!project.isEmpty() || !unit.isEmpty();
         var items=rows.stream().limit(w.next() ? 1 : 50).toList();

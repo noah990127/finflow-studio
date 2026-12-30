@@ -737,6 +737,29 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 4)
         self.assertEqual(self.calls[-1][2]["state"], "PAGE")
 
+    def test_site_identity_and_todo_reader_never_calls_team_routes(self):
+        os.environ["TEAMOPS_BRIDGE_TENANT"] = "personal"
+        adapter = Adapter(tenant="personal", provider="wetask")
+        self.replies.extend([(200, {"ready": True, "provider": "wetask"}),
+                             (200, TODO_CLAIM), (200, {"accepted": True}),
+                             (200, TODO_CLAIM), (200, {"accepted": True})])
+        self.assertTrue(adapter.ready()["ready"])
+        self.assertTrue(adapter.check_account_once(lambda _: "E001"))
+        self.assertTrue(adapter.list_todos_once(lambda _: ("E001", [TODO])))
+        self.assertEqual([call[1] for call in self.calls], ["/internal/teamops/personal/wetask/" + route
+                         for route in ("ready", "account/claim", "account/receipt", "todos/claim", "todos/receipt")])
+        for forbidden in (lambda: adapter.list_projects_once(lambda _: None),
+                          lambda: adapter.todo_action_once(lambda _: SENT, lambda _: None),
+                          lambda: adapter.workspace_once(lambda _: SENT, lambda _: None),
+                          lambda: adapter.agent_once(lambda _: "E001", lambda _: {})):
+            with self.assertRaises(BridgeError):
+                forbidden()
+        for provider in ("outlook", "welink"):
+            os.environ["TEAMOPS_BRIDGE_PROVIDER"] = provider
+            with self.assertRaises(BridgeError):
+                Adapter(tenant="personal", provider=provider)
+        self.assertEqual(len(self.calls), 5)
+
     def test_personal_account_checks_are_read_only_and_redacted(self):
         adapter = Adapter(tenant="local", provider="wetask")
         def fail(_):

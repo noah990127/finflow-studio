@@ -23,8 +23,9 @@ DEFAULT_JAR = Path(__file__).resolve().parents[1] / "backend-java/target/finbtp-
 
 
 class Client:
-    def __init__(self, port, prefix="", token=None):
+    def __init__(self, port, prefix="", token=None, *, auth_timeout=15):
         self.port = port
+        self.auth_timeout = auth_timeout
         self.prefix = prefix
         self.headers = {"Content-Type": "application/json"}
         if token:
@@ -32,7 +33,10 @@ class Client:
 
     def call(self, path, data=None, expect=200):
         method = "GET" if data is None else "POST"
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=15)
+        # Keep connector and business timeouts fixed. A CPU-constrained, cold JVM can
+        # spend longer validating the disposable account's password hash.
+        auth = not self.prefix and path in ("/api/auth/login", "/api/auth/accept-invite")
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=self.auth_timeout if auth else 15)
         try:
             conn.request(method, self.prefix + path, None if data is None else json.dumps(data), self.headers)
             response = conn.getresponse()
@@ -73,7 +77,8 @@ def backend(java, jar, work, password, policy=None, *, worker_port=1, execution_
     with log.open("wb") as stream:
         process = subprocess.Popen(command, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 90
+            # Allow slower disposable CI machines to start Java. Product and request timeouts are unchanged.
+            deadline = time.monotonic() + max(1, min(600, int(os.environ.get("STUDIO_TEST_JAVA_START_SECONDS", "90"))))
             while process.poll() is None and time.monotonic() < deadline:
                 text = log.read_text(encoding="utf-8", errors="replace")
                 match = re.search(r"Tomcat started on port (\d+)", text)
@@ -96,13 +101,13 @@ def approved(**fields):
     return dict(requestId=str(uuid4()), confirmed=True, **fields)
 
 
-def bootstrap(port, password, member_password):
-    admin = Client(port).login("organizer", password)
+def bootstrap(port, password, member_password, *, auth_timeout=15):
+    admin = Client(port, auth_timeout=auth_timeout).login("organizer", password)
     tenant = admin.call("/api/teamops/tenants", approved(name="企业接入验收"))["id"]
     base = "/api/teamops/" + tenant
     assert admin.call(base + "/connectors") == dict.fromkeys(PROVIDERS, False)
     invitation = admin.call("/api/auth/invitations", dict(username="alice", reset=False))
-    Client(port).call("/api/auth/accept-invite", dict(token=invitation["token"], password=member_password))
+    Client(port, auth_timeout=auth_timeout).call("/api/auth/accept-invite", dict(token=invitation["token"], password=member_password))
     admin.call(base + "/members", approved(username="alice", displayName="陈静", role="MEMBER",
                                           unitId="", enabled=True, version=0))
     project = admin.call(base + "/projects", approved(name="验收项目", owner="organizer", memberIds=["alice"]))

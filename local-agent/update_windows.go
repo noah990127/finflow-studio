@@ -46,7 +46,8 @@ func startUpdater(ctx context.Context, w *worker) updateQueue {
 // Jitter both login and periodic checks to spread downloads across a fleet.
 // A failed poll is independent of the normal queue and device heartbeat.
 func (a *API) pollUpdates(ctx context.Context, offers chan string, checks <-chan struct{}, dir, exe, installed string) {
-	r := updateReporter{a, installed}
+	r := updateReporter{api: a, installed: installed, events: make(chan updateSnapshot, 1)}
+	go updateTray(ctx, r.events)
 	r.status(ctx, "STARTED")
 	delay := time.Minute + rand.N(4*time.Minute)
 	ignored := ""
@@ -61,7 +62,7 @@ func (a *API) pollUpdates(ctx context.Context, offers chan string, checks <-chan
 		cleanupUpdates(dir)
 		delay = 4*time.Hour + rand.N(2*time.Hour)
 		var next updateInfo
-		r.status(ctx, "CHECKING")
+		r.details = r.send(ctx, "CHECKING", "", nil)
 		err := a.post(ctx, "/update", map[string]string{"target": updateTarget}, &next)
 		if phase := checkPhase(next, err, installed, ignored); phase != "" {
 			r.status(ctx, phase)
@@ -168,7 +169,7 @@ func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir
 	}
 	offers <- root
 	started := time.Now()
-	_ = cmd.Wait()
+	r.waitForInstaller(cmd, root)
 	if private(filepath.Join(root, "accepted"), false) {
 		outcome = "" // the independent installer now owns the handoff
 	} else if time.Since(started) >= 15*time.Minute {
@@ -176,4 +177,25 @@ func (r updateReporter) stageUpdate(ctx context.Context, offers chan string, dir
 	}
 	os.Remove(filepath.Join(root, "ready"))
 	return false
+}
+
+// The candidate owns the WAITING report on the server. Mirror its private
+// handoff marker on the tray without blocking the claim loop.
+func (r updateReporter) waitForInstaller(cmd *exec.Cmd, root string) {
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if private(filepath.Join(root, "ready"), false) {
+				r.publish(updateSnapshot{Online: true, Update: &updateDisplay{Phase: "WAITING", Version: version, ReportedAt: time.Now()}})
+				<-done
+				return
+			}
+		}
+	}
 }

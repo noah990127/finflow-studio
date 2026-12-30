@@ -7,7 +7,7 @@ import './forms.css'
 
 const props = defineProps<{ sources: WeTaskSource[]; loading: boolean }>()
 const emit = defineEmits<{ recheck: [] }>()
-const available = computed(() => props.sources.filter(s => typeof s.automatic === 'boolean'))
+const available = computed(() => props.sources.filter(s => s.tenantId !== 'personal' && typeof s.automatic === 'boolean'))
 const count = computed(() => available.value[0]?.memberCount || 0)
 const enabled = computed(() => available.value.filter(s => s.automatic).length)
 const manage = ref(false)

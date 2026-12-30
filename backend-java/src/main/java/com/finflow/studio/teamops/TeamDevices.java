@@ -349,8 +349,24 @@ public class TeamDevices {
         signal(d.id(),false);
     }
 
+    // Only a paired, approved standard helper can read its own public status.
+    // Neither this read nor a report counts as a heartbeat or consumes a request.
     @Transactional
-    public void reportUpdate(String auth,Map<?,?> body,String published) {
+    public TeamDeviceUpdate.Snapshot localUpdate(String auth) {
+        var device=authenticate(auth,true);
+        if (!device.active() || device.grants()==null) throw invalid();
+        return db.queryForObject("select update_status,runtime_mode,last_seen from team_device where id=?",(r,n)->{
+            var value=r.getString("update_status");
+            var view=value==null?null:json.readValue(value,TeamDeviceUpdate.class).view();
+            var seen=r.getTimestamp("last_seen");
+            var now=Instant.now();
+            boolean online="LOGIN".equals(r.getString("runtime_mode")) && seen!=null && seen.toInstant().plusSeconds(60).isAfter(now);
+            return new TeamDeviceUpdate.Snapshot(view,online?device.updateCheck().control(view,now):null,online);
+        },device.id());
+    }
+
+    @Transactional
+    public TeamDeviceUpdate.View reportUpdate(String auth,Map<?,?> body,String published) {
         var device=authenticate(auth,true);
         if (!device.active() || device.grants()==null) throw invalid();
         var next=db.queryForObject("select update_status,runtime_mode,last_seen from team_device where id=?",(r,n)->{
@@ -364,6 +380,7 @@ public class TeamDevices {
             db.update("update team_device set update_status=? where id=?",json.writeValueAsString(next),device.id());
         else db.update("update team_device set update_status=?,update_check_id=null where id=?",
                 json.writeValueAsString(next),device.id());
+        return next.view();
     }
 
     /** Checking a grant must never refresh a heartbeat or take work from the queue. */
@@ -446,6 +463,12 @@ public class TeamDevices {
                     "本人已有其他电脑获准操作网页，请先在原设备关闭网页操作");
         }
         if (old.meetings() && !next.meetings()) {
+            // A successful list is a short-lived capability. Turning meetings off
+            // also invalidates old choices, even if the employee later opts back in.
+            db.update("""
+                    update team_device_job set listing='[]',payload='{}',expires_at=current_timestamp
+                    where device_id=? and kind='LIST' and state='SUCCEEDED' and expires_at>current_timestamp
+                    """,d.id());
             db.update("""
                     update team_device_binding set auto_enabled=false,auto_version=auto_version+1,scan_id=null
                     where device_id=? and auto_enabled=true

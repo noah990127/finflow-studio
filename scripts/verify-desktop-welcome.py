@@ -71,6 +71,23 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
     personal.set_viewport_size(dict(width=360, height=740))
     personal.goto("/")
     personal_url = personal.url
+    if not args.legacy_organizations:
+        # No team or desktop exists yet. Verify the real TLS + lease protocol with a
+        # disposable corporate identity. Never touch an employee's login or CLI.
+        check = "/api/teamops/my-wetask-account"
+        feed = "/api/teamops/my-wetask-inbox"
+        assert devices["post"](personal.request, check, {})["state"] == "CHECKING"
+        assert adapter.check_account_once(lambda employee: "007" if employee == "007" else None)
+        assert devices["post"](personal.request, check, {})["state"] == "CONNECTED"
+        assert devices["post"](personal.request, feed, {})["enabled"]
+        assert adapter.list_todos_once(lambda employee: ("007", [
+            dict(employeeId="007", externalId="W-1", projectKey="private", title="核对个人工单", status="OPEN",
+                 version=1, actions=["SUBMIT"])
+        ]) if employee == "007" else None)
+        task, = devices["post"](personal.request, feed, {})["items"]
+        assert task["tenantId"] == "personal" and task["externalId"] == "W-1" and not task["actions"]
+        assert not devices["post"](page.request, feed, {})["items"]
+        print("PASS site delegation and private task feed before pairing or team membership, isolated by account",flush=True)
     welcome = personal.locator('[aria-label="连接本机桌面助手"]')
     target = PERSONAL + "/packages/windows-amd64"
     expect(welcome.get_by_role("link", name="下载并连接")).to_have_attribute("href", target)
@@ -180,6 +197,12 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
         attest("employee-a")
         expect(panel).to_contain_text("已登录，工号一致")
         expect(panel).to_contain_text("本人授权已验证")
+        expect(panel.get_by_label("工作组织")).to_have_count(0)
+        assert devices["post"](page.request, "/api/teamops/my-wetask-account", {})["state"] == "CONNECTED"
+        if not args.legacy_organizations:
+            for path_prefix in (PERSONAL, path):
+                assert devices["post"](page.request, path_prefix+"/"+item["id"]+"/wetask-account", {})["state"] == "CONNECTED"
+            assert not adapter.check_account_once(lambda _: None)
         print("PASS local QR and corporate portal actions, TLS bridge claim/receipt, recheck and layout",flush=True)
         denied = open_page("denied")
         denied.goto("/")
@@ -208,6 +231,7 @@ def verify(browser, args, origin, password, cert, work, tenant, adapter):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--legacy-organizations", action="store_true",help="Exercise the original organization-only bridge")
     p.add_argument("--java",default="java")
     p.add_argument("--chromium")
     p.add_argument("--jar",type=Path,default=web["helpers"]["DEFAULT_JAR"])
@@ -229,17 +253,24 @@ def main():
             tenant, _ = devices["setup"](req, pw.request.new_context(base_url=f"https://127.0.0.1:{port}"))
         token=secrets.token_hex(32)
         policy=work/"policy.json"
-        policy.write_text(json.dumps({"tenants":{tenant:dict(wetaskToken=token,
-                            people={"organizer":{"employeeId":"employee-a"}})}}))
+        if args.legacy_organizations:
+            connector=tenant
+            config={"tenants":{tenant:dict(wetaskToken=token,people={"organizer":{"employeeId":"employee-a"}})}}
+        else:
+            connector="personal"
+            config={"personalWeTask":dict(wetaskToken=token,sharedTenants=[tenant],
+                        people={"organizer":{"employeeId":"employee-a"},"newcomer":{"employeeId":"007"}}),
+                    "tenants":{tenant:dict(wetaskToken=secrets.token_hex(32))}}
+        policy.write_text(json.dumps(config))
         portals=work/"portals.json"
         portals.write_text(json.dumps(dict(version=1,links={"wetask":"https://auth.example.test/wetask"})))
         with (work/"application.properties").open("a") as f:
             f.write(f"FINFLOW_COMPANY_PORTALS_FILE={portals}\n")
         with web["backend"](args.java,args.jar.resolve(),work,password,policy) as port, sync_playwright() as pw:
             with patch.dict(os.environ, TEAMOPS_BRIDGE_TOKEN=token, TEAMOPS_BRIDGE_TOKEN_FILE="",
-                            TEAMOPS_BRIDGE_PROVIDER="wetask",TEAMOPS_BRIDGE_TENANT=tenant,
+                            TEAMOPS_BRIDGE_PROVIDER="wetask",TEAMOPS_BRIDGE_TENANT=connector,
                             TEAMOPS_BRIDGE_URL=f"https://127.0.0.1:{port}",TEAMOPS_BRIDGE_CA_FILE=str(cert)):
-                adapter = Adapter(tenant=tenant,provider="wetask")
+                adapter = Adapter(tenant=connector,provider="wetask")
             with pw.chromium.launch(executable_path=args.chromium,
                     args=["--ignore-certificate-errors-spki-list="+pin]) as browser:
                 verify(browser,args,"https://127.0.0.1:"+str(port),password,cert,work,tenant,adapter)

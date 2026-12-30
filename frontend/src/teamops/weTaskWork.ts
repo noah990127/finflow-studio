@@ -33,7 +33,8 @@ export function workKey(item: WeTaskItem) {
 }
 
 export function workVersion(item: WeTaskItem) {
-  return Number.isSafeInteger(item.version) && item.version > 0
+  // A version from the employee's site-wide index is for display only.
+  return item.tenantId !== 'personal' && Number.isSafeInteger(item.version) && item.version > 0
 }
 
 // Only offer actions explicitly authorized by this snapshot. Localized WeTask labels

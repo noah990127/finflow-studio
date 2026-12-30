@@ -67,10 +67,14 @@ class CrewSystemsTest extends TeamDatabaseTest {
     }
 
     private TeamDevices.Paired pair() {
+        return pair(true);
+    }
+
+    private TeamDevices.Paired pair(boolean browser) {
         var code=devices.pairing(ORG,"CLI");
         var paired=devices.pair(new TeamDevices.Enrol(code.code(),"本机",hash(uuid()).substring(0,43),
                 List.of("LIST","IMPORT"),List.of(),"CLI",true));
-        devices.approve(ORG,paired.deviceId(),paired.fingerprint(),new TeamDevices.Grants(false,false,true,0));
+        devices.approve(ORG,paired.deviceId(),paired.fingerprint(),new TeamDevices.Grants(false,false,browser,0));
         return paired;
     }
 
@@ -229,6 +233,96 @@ class CrewSystemsTest extends TeamDatabaseTest {
         assertThatThrownBy(()->api.list(ORG)).isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test void oneIdentityAcrossTeamsAndComputersNeverGrantsTeamPermission(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp)
+            throws Exception {
+        var file=tmp.resolve("policy.json");
+        String site=uuid(),north=uuid(),south=uuid();
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of(
+                "personalWeTask",Map.of("wetaskToken",site,"sharedTenants",List.of(ORG,"south"),
+                        "people",Map.of("host",Map.of("employeeId","007"))),
+                "tenants",Map.of(ORG,Map.of("wetaskToken",north),"south",Map.of("wetaskToken",south)))));
+        var accounts=new WeTaskAccounts(devices,new EnterprisePolicy(file.toString(),json),db);
+        var auth="Bearer "+site;
+        String personal=TeamDevices.PERSONAL;
+        assertThatThrownBy(()->accounts.myAccount(Map.of("force",true))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CHECKING");
+        var check=accounts.claim(personal,auth);
+        assertThat(check.employeeId()).isEqualTo("007");
+        assertThat(accounts.myAccount(Map.of("refresh",true)).state()).isEqualTo("CHECKING");
+        assertThat(accounts.claim(personal,auth).leaseId()).isNull();
+        var receipt=new WeTaskAccounts.Receipt(check.leaseId(),"CONNECTED","007");
+        assertThatThrownBy(()->accounts.receipt(ORG,"Bearer "+north,receipt)).isInstanceOf(AccessDeniedException.class);
+        accounts.receipt(personal,auth,receipt);
+        assertThatThrownBy(()->accounts.receipt(personal,auth,receipt)).isInstanceOf(AccessDeniedException.class);
+        // WeTask follows the employee even on a device with no local tool grants.
+        var second=pair(false);
+        for (String route:List.of(ORG,"south",personal)) {
+            for (var device:List.of(desktop,second))
+                assertThat(accounts.checkAccount(route,device.deviceId(),Map.of()).state()).isEqualTo("CONNECTED");
+        }
+        assertThat(accounts.claim(ORG,"Bearer "+north).leaseId()).isNull();
+        assertThat(accounts.claim("south","Bearer "+south).leaseId()).isNull();
+        db.update("update team_member set enabled=false where username='host'");
+        assertThatThrownBy(()->accounts.checkAccount(ORG,desktop.deviceId(),Map.of())).isInstanceOf(AccessDeniedException.class);
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CONNECTED");
+        devices.revoke(personal,desktop.deviceId());
+        devices.revoke(personal,second.deviceId());
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CONNECTED");
+        db.update("update user_account set session_version=session_version+1 where username='host'");
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CHECKING");
+        var mismatch=accounts.claim(personal,auth);
+        accounts.receipt(personal,auth,new WeTaskAccounts.Receipt(mismatch.leaseId(),"CONNECTED","other"));
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("MISMATCH");
+        db.update("delete from team_wetask_identity_check where username='host'");
+        accounts.myAccount(Map.of());
+        var obsolete=accounts.claim(personal,auth);
+        db.update("update user_account set enabled=false where username='host'");
+        assertThatThrownBy(()->accounts.receipt(personal,auth,new WeTaskAccounts.Receipt(obsolete.leaseId(),"CONNECTED","007")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->accounts.myAccount(Map.of())).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void independentUpstreamsNeverInheritSiteStatusEvenWithMatchingEmployeeId(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        var file=tmp.resolve("policy.json");
+        String site=uuid(),north=uuid();
+        var people=Map.of("host",Map.of("employeeId","007"));
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of(
+                "personalWeTask",Map.of("wetaskToken",site,"people",people),
+                "tenants",Map.of(ORG,Map.of("wetaskToken",north,"people",people)))));
+        var accounts=new WeTaskAccounts(devices,new EnterprisePolicy(file.toString(),json),db);
+        accounts.myAccount(Map.of());
+        var personal=accounts.claim("personal","Bearer "+site);
+        accounts.receipt("personal","Bearer "+site,new WeTaskAccounts.Receipt(personal.leaseId(),"CONNECTED","007"));
+        assertThat(accounts.checkAccount(ORG,desktop.deviceId(),Map.of()).state()).isEqualTo("CHECKING");
+        var local=accounts.claim(ORG,"Bearer "+north);
+        assertThat(local.employeeId()).isEqualTo("007");
+        accounts.receipt(ORG,"Bearer "+north,new WeTaskAccounts.Receipt(local.leaseId(),"LOGIN_REQUIRED",null));
+        assertThat(accounts.checkAccount(ORG,desktop.deviceId(),Map.of()).state()).isEqualTo("LOGIN_REQUIRED");
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CONNECTED");
+    }
+
+    @Test void existingConnectorVerifiesOnceWithoutAskingForAnOrganization(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp)
+            throws Exception {
+        var file=tmp.resolve("policy.json");
+        String north=uuid(),south=uuid();
+        var people=Map.of("host",Map.of("employeeId","007"));
+        java.nio.file.Files.writeString(file,json.writeValueAsString(Map.of("tenants",Map.of(
+                ORG,Map.of("wetaskToken",north,"people",people),"south",Map.of("wetaskToken",south,"people",people)))));
+        var accounts=new WeTaskAccounts(devices,new EnterprisePolicy(file.toString(),json),db);
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CHECKING");
+        var first=accounts.claim(ORG,"Bearer "+north);
+        assertThat(first.employeeId()).isEqualTo("007");
+        assertThat(accounts.claim("south","Bearer "+south).leaseId()).isNull();
+        db.update("update team_member set enabled=false where tenant_id=? and username='host'",ORG);
+        assertThatThrownBy(()->accounts.receipt(ORG,"Bearer "+north,new WeTaskAccounts.Receipt(first.leaseId(),"CONNECTED","007")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CHECKING");
+        var next=accounts.claim("south","Bearer "+south);
+        accounts.receipt("south","Bearer "+south,new WeTaskAccounts.Receipt(next.leaseId(),"CONNECTED","007"));
+        assertThat(accounts.myAccount(Map.of()).state()).isEqualTo("CONNECTED");
+    }
+
     @Test void sameComputerChecksEachWeTaskMappingIndependently(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp)
             throws Exception {
         var file=tmp.resolve("policy.json");
@@ -257,7 +351,7 @@ class CrewSystemsTest extends TeamDatabaseTest {
         accounts.receipt("south","Bearer "+south,new WeTaskAccounts.Receipt(again.leaseId(),"CONNECTED","north7"));
         assertThat(accounts.checkAccount("south",device,Map.of()).state()).isEqualTo("MISMATCH");
         assertThat(accounts.checkAccount(ORG,device,Map.of()).state()).isEqualTo("CONNECTED");
-        assertThat(accounts.checkAccount(TeamDevices.PERSONAL,device,Map.of()).state()).isEqualTo("DISABLED");
+        assertThat(accounts.checkAccount(TeamDevices.PERSONAL,device,Map.of()).state()).isEqualTo("MISMATCH");
     }
 
     @Test void noFallbackNoOtherTenantNoOtherEmployeeEvenForKnownIds() {

@@ -19,6 +19,8 @@ import TeamAutoDrafts from './TeamAutoDrafts.vue'
 import './team.css'
 import './forms.css'
 
+const PersonalAgenda = defineAsyncComponent(() => import('./PersonalAgenda.vue'))
+const calendar = ref(false)
 const CanvasReviews = defineAsyncComponent(() => import('../components/CanvasReviews.vue'))
 const InboxDecision = defineAsyncComponent(() => import('./InboxDecision.vue'))
 const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue'))
@@ -244,10 +246,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ show, inspect, close() { dismiss(); decision.value = undefined; open.value = false } })
+defineExpose({ show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>
+  <el-drawer v-model="calendar" title="我的会议" class="tf-drawer" append-to-body size="min(510px, 100vw)">
+    <PersonalAgenda v-if="calendar" :actor="account"/>
+  </el-drawer>
   <el-drawer v-model="open" class="tf-drawer" append-to-body :title="combined ? '我的待办' : '团队待办'" size="min(550px, 100vw)">
     <div class="inbox ux-surface">
       <section v-if="open && officeItems.length && !keyword" aria-label="协同编辑" class="office-inbox">

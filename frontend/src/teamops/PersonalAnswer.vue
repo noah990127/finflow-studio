@@ -10,7 +10,9 @@ import type { Brief, Tenant, Directory } from './types'
 import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
 import WeTaskInbox from './WeTaskInbox.vue'
-import { usePersonalWeTask } from './usePersonalWeTask'
+import { personalList } from './teamAgent'
+import PersonalAgenda from './PersonalAgenda.vue'
+import { showInboxKey, usePersonalWeTask } from './usePersonalWeTask'
 
 const props = defineProps<{ actor: string; turn: number; question: string; preferred: string; projectId?: string; goal?: boolean }>()
 const emit = defineEmits<{ close: []; locked: [value:boolean]; answered: [turn: number, filter?: string]; selected: [tenant: string]; updated: [] }>()
@@ -38,11 +40,15 @@ function closeForm(saved: boolean) {
   info.value = saved ? '已加入选定团队。' : '已取消添加。'
   if (saved) emit('answered',props.turn)
 }
+const showInbox = inject(showInboxKey)
+const privateList = props.goal ? '' : personalList(props.question)
+const schedule = privateList === 'meetings' || privateList === 'today'
+const myTasks = privateList === 'wetask' || privateList === 'today' || privateList === 'inbox'
 const teams = shallowRef<Tenant[]>([])
 const tenant = ref('')
 const answer = shallowRef<Brief>()
 const { data, page, reviewOnly, failed, loading, load } = usePersonalWeTask(() =>
-  answer.value?.filter === 'WETASK' && myWeTaskLookup(props.question) ? tenant.value : undefined)
+  myTasks && (privateList !== 'inbox' || !showInbox) ? null : answer.value?.filter === 'WETASK' && myWeTaskLookup(props.question) ? tenant.value : undefined)
 const issue = ref('')
 const busy = ref(true)
 let closed = false
@@ -85,6 +91,12 @@ async function ask() {
   }
 }
 onMounted(async () => {
+  if (privateList) {
+    busy.value = false
+    emit('answered', props.turn, schedule ? 'MEETINGS' : 'WETASK')
+    if (privateList === 'inbox') showInbox?.()
+    return
+  }
   try {
     teams.value = await get<Tenant[]>('', '/tenants')
     if (closed) return
@@ -122,7 +134,8 @@ function go(entry:string, id?:string) {
     <p v-if="info">{{ info }}</p>
     <p v-if="issue" role="alert">{{ issue }}</p>
     <p v-else-if="busy">正在查询…</p>
-    <p v-else-if="!teams.length">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
+    <p v-else-if="!teams.length && !privateList">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
+    <PersonalAgenda v-if="schedule" :actor="actor" :question="question"/>
     <AgentConversation :actor="actor" v-if="workspace" ref="agent" :key="workspace.tenant.id" :directory="workspace"
       :scope="scope" personal :can-create="false" @open="go('task',$event)" @device="go('device')"
       @busy="lock" @focus="emit('updated')" @changed="emit('updated')"/>
@@ -133,11 +146,12 @@ function go(entry:string, id?:string) {
       <p v-else>{{ answer.answer }}</p>
       <div class="ux-caption">{{ answer.method }}</div>
       <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>
-      <WeTaskInbox v-if="data?.enabled || failed || loading" :data="data" :loading="loading" :failed="failed"
-        :review-only="reviewOnly" @filter="load(1, false, $event)" @recheck="load()"
-        :project-id="projectId" :page="page" :compact="false" @reload="load(page, true)" @change="load($event)" @refresh="load(1, true)"/>
-      <p v-if="answer.filter === 'WETASK' && data?.enabled !== false" class="ux-caption">在个人工作台打开「我的待办」，可查看各组织的任务和其他 WeTask 待办。</p>
     </template>
+    <WeTaskInbox v-if="data?.enabled || failed || loading" :data="data" :loading="loading" :failed="failed"
+      :review-only="reviewOnly" @filter="load(1, false, $event)" @recheck="load()"
+      :project-id="projectId" :page="page" :compact="false" @reload="load(page, true)" @change="load($event)" @refresh="load(1, true)"/>
+    <p v-else-if="myTasks && data?.enabled === false" class="ux-caption">当前账号还没有可用的 WeTask 待办来源。</p>
+    <button v-if="showInbox && (myTasks || answer?.filter === 'WETASK')" type="button" @click="showInbox()">打开全部待办和待决策事项</button>
   </section>
 </template>
 
