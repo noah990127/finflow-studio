@@ -47,6 +47,8 @@ def verify(port, browser, args, passwords):
     page.keyboard.press("Enter")
     expect(details).to_contain_text(item["title"])
     expect(area.locator(".reply")).not_to_contain_text("未能完成综合分析")
+    expect(area.locator(".reply :is(a,img,iframe,form,button,script)")).to_have_count(0)
+    expect(button(area,"复制回答")).to_be_visible()
     for width in (1280, 360):
         page.set_viewport_size({"width": width, "height": 840})
         web["fits"](page)

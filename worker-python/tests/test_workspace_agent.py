@@ -19,6 +19,17 @@ def team(**overrides):
     return ContinuousAgentRequest(**{**data, **overrides})
 
 
+def test_team_report_prompt_requires_period_scope_and_evidence_without_granting_tools():
+    request = team(goal="本周汇报并建议谁能接手")
+    prompt = task_prompt(request)
+    assert "最近七天和本周一至今" in prompt
+    assert "已提交不能算验收完成" in prompt
+    assert "少量可见任务不能证明空闲" in prompt
+    assert "未查全" in prompt and "待确认" in prompt
+    assert request.goal in prompt and "private-token" not in prompt
+    assert [tool["id"] for tool in json.loads(gateway_payload(request))["capabilities"]] == ["task.search"]
+
+
 def test_scoped_mcp_has_no_personal_tools_or_prompt_credentials(tmp_path):
     request = team()
     payload = json.loads(gateway_payload(request))

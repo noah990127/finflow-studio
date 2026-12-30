@@ -139,7 +139,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp,
             @Autowired TeamDirectory directory, @Autowired TaskQuery query, @Autowired EnterpriseProjectBindings bindings,
             @Autowired WeTaskQueue workspace, @Autowired org.springframework.jdbc.core.JdbcTemplate db,
-            @Autowired TeamEvents events) throws Exception {
+            @Autowired TeamEvents events, @Autowired TeamNoticePolicy calendar) throws Exception {
         var file=Files.writeString(tmp.resolve("outlook.json"), """
                 {"tenants":{"delivery":{"outlookToken":"%s","outlookMinutesAttachment":true,"people":{
                   "host":{"employeeId":"001","email":"host@corp.example"},
@@ -147,7 +147,7 @@ class EnterpriseDeliveryTest extends TeamDatabaseTest {
                 }}}}
                 """.formatted(TOKEN));
         var dispatch=new EnterpriseDispatch(directory,meetings,query,new EnterprisePolicy(file.toString(),json),
-                bindings,json,workspace);
+                bindings,json,workspace,calendar);
         var outbound=new EnterpriseDelivery(db,dispatch,directory,events,workspace);
         String id=published("peer");
         var segment=meetings.detail(TENANT,id).segments.getFirst().id();

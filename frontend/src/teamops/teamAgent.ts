@@ -1,8 +1,9 @@
+import { reportIntent } from './workReport.ts'
 import { meetingLookup, myWeTaskLookup, workQuestion, teamInvite } from './assistantQuery.ts'
 import { checkedOperation, hideInvitation, protectInvitation, meetingOperationRequest, type MeetingOperation } from './meetingOperation.ts'
 
 export type Source = { kind: 'task'|'project'|'decision'|'standard'|'method'; id: string; title: string; owner: string }
-export type Evidence = { label: string; summary: string; sources: Source[] }
+export type Evidence = { label: string; summary: string; sources: Source[]; reportFilter?: string }
 const supported = ['CLAIM','PROGRESS','BLOCK','RESUME','SUBMIT','GUIDANCE','REMIND'] as const
 export type TaskProposal = {
   taskId: string; title: string; owner: string; status: string; version: number; currentProgress: number
@@ -113,7 +114,7 @@ export function personalRoute(text: string, active: boolean) {
 export function directQuestion(text: string) {
   if (knowledgeQuestion(text) || meetingOperationRequest(text) || needsConnections(text) || /会议纪要.*(?:查|搜|提取)|(?:查|搜|提取).*会议纪要/i.test(text)) return false
   const q = text.normalize('NFKC').trim().replace(/\s+/g,'')
-  return myWeTaskLookup(text) || /we[-_]?tasks?/i.test(q) && workQuestion(text) && !goal.test(q) || meetingLookup(q) && !goal.test(q) && !/建议|分析|起草|写|结合|比较|冲突|梳理|准备|整理|为什么|如何/.test(q)
+  return reportIntent(text) || myWeTaskLookup(text) || /we[-_]?tasks?/i.test(q) && workQuestion(text) && !goal.test(q) || meetingLookup(q) && !goal.test(q) && !/建议|分析|起草|写|结合|比较|冲突|梳理|准备|整理|为什么|如何/.test(q)
     || /^(?:我|团队|我们团队)?(?:有|的|参与的|负责的)?(?:哪些|什么|几个)?项目(?:有哪些)?[?。!呢]*$/.test(q)
     || /^(?:查看|生成|我的)?(?:日报|周报|今日重点|本周进展|工作进展|待办任务|风险任务|逾期任务|目标偏差)[?。!呢]*$/.test(q)
 }

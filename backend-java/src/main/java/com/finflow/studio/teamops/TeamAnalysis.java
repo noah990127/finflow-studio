@@ -285,21 +285,26 @@ public class TeamAnalysis {
         if (intent.filter.equals("DECISION")) {
             summary.append(" 此处统计待验收、待分派、逾期、阻塞、拒领或申请延期的任务。方案选择与复核请从「今日」查看决策记录。");
         }
+        TeamWorkReport report=null;
         if (!period.isEmpty()) {
             var end = page.asOf().atZone(policy.zone());
             var start = TaskQuery.reportStart(intent.filter,end);
             var changes = query.activity(scope,unit,project,user,mine,start.toInstant(),page.asOf());
+            var horizon=end.toLocalDate().plusDays(intent.filter.equals("DAILY")?2:8).atStartOfDay(policy.zone());
+            var sections=query.reportSections(scope,unit,project,user,intent.filter,mine,page.asOf(),start.toInstant(),horizon.toInstant(),data);
+            report=TeamWorkReport.create(data,intent.filter,unit,project,user,mine,start,end,horizon,page,changes,sections);
             summary.append("\n").append(start.toLocalDate()).append(" 至 ").append(end.toLocalDate())
                     .append(" 新增 ").append(changes.getOrDefault("CONFIRM",0L))
                     .append(" 项，更新进展 ").append(changes.getOrDefault("PROGRESS",0L))
                     .append(" 项，提交 ").append(changes.getOrDefault("SUBMIT",0L))
                     .append(" 项，验收通过 ").append(changes.getOrDefault("ACCEPT",0L))
                     .append(" 项，退回 ").append(changes.getOrDefault("RETURN",0L)).append(" 项。");
-            for (var task : page.items().stream().limit(4).toList()) {
-                var who = task.owner.isEmpty() ? "待分派" : labels.getOrDefault(task.owner,task.owner);
-                summary.append("\n• ").append(task.title).append(" · ").append(who);
-                if (!task.lastNote.isEmpty()) summary.append(" · ").append(task.lastNote,0,Math.min(task.lastNote.length(),120));
-                if (!task.risks.isEmpty()) summary.append("（需跟进）");
+            for (var section:sections) {
+                var row=section.items().getFirst();
+                summary.append("\n").append(section.title()).append(" ").append(section.total()).append(" 项 · ")
+                        .append(TeamWorkReport.excerpt(row.title(),60)).append(" · ").append(row.owner());
+                if (!row.reason().isEmpty()) summary.append(" · ").append(row.reason());
+                if (!row.note().isEmpty()) summary.append(" · ").append(TeamWorkReport.excerpt(row.note(),80));
             }
         } else if (!page.items().isEmpty()) {
             var top = page.items().getFirst();
@@ -323,7 +328,8 @@ public class TeamAnalysis {
         }
         var method = "按当前账号可见范围统计，正式任务排除草稿和取消，仅验收通过计完成。"
                 + (period.isEmpty() ? "完成日期按验收通过时间统计。" : "日报、周报按最后更新时间筛选正式任务，含今天。各类事件按任务去重。")
-                + "其余为当前快照。时区 " + policy.zone() + "。来源最多列出 8 项。";
-        return new Brief(summary.toString(),page.asOf(),intent.filter,page.items(),method,unit,project,user);
+                + "其余为当前快照。时区 " + policy.zone() + "。" + (report==null ? "来源最多列出 8 项。" :
+                "每项只展示一次，依次归入本期验收、当前待验收、需协调、近期交付及其他进展。每组最多列 6 项，另附最多 8 个本期更新引用。");
+        return new Brief(summary.toString(),page.asOf(),intent.filter,page.items(),method,unit,project,user,null,null,report);
     }
 }

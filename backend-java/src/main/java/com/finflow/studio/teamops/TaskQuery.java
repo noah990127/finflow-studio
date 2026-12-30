@@ -204,9 +204,20 @@ class TaskQuery {
         return time == null ? null : time.toInstant();
     }
 
+    // Before this release a RESUME without a note left the old BLOCK reason in last_note.
+    // Project the repair for existing tasks too. A later reminder is not an execution update.
+    private static final String CURRENT_NOTE = """
+            case when t.status='IN_PROGRESS' and t.last_note<>'' and t.last_note<>'%1$s' then
+              coalesce((select case when prev.action='RESUME' and prev.note='' and prev.reason='' then '%1$s' end
+                        from team_activity prev where prev.tenant_id=t.tenant_id and prev.task_id=t.id
+                          and prev.version<=t.version and prev.action not in ('REMIND','GUIDANCE')
+                        order by prev.version desc limit 1),t.last_note)
+              else t.last_note end as current_note
+            """.formatted(TaskRules.RESUMED);
+
     private List<Task> read(TeamDirectory.Scope scope, String where, Map<String,Object> args, Map<String,String> filters) {
         var risks = RISKS.stream().map(k -> ", (" + filters.get(k) + ") as risk_" + k).collect(Collectors.joining());
-        var tasks = db.query("select t.*, (" + filters.get("DEPUTY_REVIEW") + ") as proxy_review" + risks + " from team_task t" + where, args, (rs,n) -> {
+        var tasks = db.query("select t.*, " + CURRENT_NOTE + ", (" + filters.get("DEPUTY_REVIEW") + ") as proxy_review" + risks + " from team_task t" + where, args, (rs,n) -> {
             var t = new Task();
             t.id = rs.getString("id");
             t.transferPending = rs.getBoolean("transfer_pending");
@@ -234,7 +245,7 @@ class TaskQuery {
             t.status = rs.getString("status");
             t.version = rs.getLong("version");
             t.progress = rs.getInt("progress");
-            t.lastNote = rs.getString("last_note");
+            t.lastNote = rs.getString("current_note");
             for (var risk : RISKS) if (rs.getBoolean("risk_" + risk)) t.risks.add(risk);
             return t;
         });
@@ -305,6 +316,90 @@ class TaskQuery {
         }
         if (personal != null) where += " and " + personal;
         return where;
+    }
+
+    // Partition in SQL before taking examples. A stale blocker, or a task accepted
+    // yesterday, must not disappear when the first page fills up with new work.
+    List<TeamWorkReport.Section> reportSections(TeamDirectory.Scope scope, String unit,String project,String owner,
+                                               String filter,boolean mine,Instant asOf,Instant from,Instant until,
+                                               TeamDirectory.Directory data) {
+        var sel=authorized(scope);
+        var f=filters(sel,asOf);
+        String where=within(scope,sel,unit,project,owner,mine?f.get("MINE"):null);
+        var args=sel.args;
+        args.put("first",Timestamp.from(from));
+        args.put("horizon",Timestamp.from(until));
+        args.put("examples",TeamWorkReport.LIMIT);
+        // Reason priority is independent of RECENT activity. Keep missing or
+        // inaccessible prerequisite IDs, file paths and user profiles out.
+        String reason="case when "+f.get("BLOCKED")+" then '阻塞' when "+f.get("OVERDUE")+" then '已逾期' "+
+                "when "+f.get("EXTENSION_REQUESTED")+" then '申请延期' when "+f.get("REJECTED_CLAIM")+" then '拒绝认领' "+
+                "when "+f.get("UNASSIGNED")+" then '待分派' when "+f.get("TRANSFER")+" then '申请转派' "+
+                "when "+f.get("OWNER_INACTIVE")+" then '负责人已停用' when "+f.get("TEAM_INACTIVE")+" then '协作成员已停用' "+
+                "when "+f.get("DEPENDENCY")+" then '依赖未完成' when "+f.get("STALE")+" then '长期未更新' else '' end";
+        String accepted=ACCEPTED_DURING.formatted("a.created_at>=:first");
+        var members=data.members().stream().collect(Collectors.toMap(TeamDirectory.Member::username,TeamDirectory.Member::displayName));
+        var projects=data.projects().stream().collect(Collectors.toMap(TeamDirectory.Project::id,TeamDirectory.Project::name));
+        var fmt=java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(policy.zone());
+        var groups=new LinkedHashMap<String,TeamWorkReport.Section>();
+        // Select only small ranking fields from the whole scope. Fetch text for the chosen examples only.
+        db.query("select r.*, " + CURRENT_NOTE + """
+                       ,t.title,t.progress,t.owner,t.project_id,a.next_step,a.reason as activity_reason,
+                       (select d.note from team_activity d where d.tenant_id=t.tenant_id and d.task_id=t.id
+                         and d.action='SUBMIT' and d.version<=t.version order by d.version desc limit 1) as submission
+                from (
+                  select b.*,count(*) over(partition by bucket) as bucket_count,
+                         row_number() over(partition by bucket order by
+                           case when bucket in ('HELP','DUE','REVIEW') then priority end,
+                           case when bucket in ('HELP','DUE','REVIEW') then due_at end nulls last,
+                           updated_at desc,id) as pos
+                  from (
+                    select c.*,case when finished then 'DONE' when status='ACCEPTED' then ''
+                             when status='SUBMITTED' then 'REVIEW' when issue<>'' then 'HELP'
+                             when due_at>=:now and due_at<:horizon then 'DUE' when changed then 'ADVANCED'
+                             else '' end as bucket
+                    from (
+                      select t.id,t.priority,t.due_at,t.updated_at,t.status,
+                """+" ("+accepted+") as finished, ("+f.get(filter)+") as changed, "+reason+" as issue from team_task t"+
+                where+" and ("+OPEN+" or t.status='ACCEPTED')"+"""
+                    ) c
+                  ) b where bucket<>''
+                ) r join team_task t on t.tenant_id=:tenant and t.id=r.id
+                left join team_activity a on a.tenant_id=t.tenant_id and a.task_id=t.id and a.version=t.version
+                where r.pos<=:examples
+                order by case bucket when 'DONE' then 0 when 'HELP' then 1 when 'REVIEW' then 2 when 'DUE' then 3 else 4 end,r.pos
+                """,args,rs->{
+            String key=rs.getString("bucket");
+            var section=groups.get(key);
+            if (section==null) {
+                var title=switch (key) {
+                    case "DONE" -> "本期验收成果";
+                    case "HELP" -> "当前风险与协调";
+                    case "REVIEW" -> "当前待验收";
+                    case "DUE" -> "近期交付安排";
+                    default -> "其他本期进展";
+                };
+                section=new TeamWorkReport.Section(key,title,rs.getLong("bucket_count"),new ArrayList<>());
+                groups.put(key,section);
+            }
+            String who=rs.getString("owner"), pid=rs.getString("project_id");
+            String note=rs.getString("current_note");
+            if (key.equals("DONE") && !clean(rs.getString("submission")).isEmpty()) note=rs.getString("submission");
+            if (clean(note).isEmpty()) note=rs.getString("activity_reason");
+            Instant due=instant(rs,"due_at");
+            var flag=switch (key) {
+                case "HELP" -> rs.getString("issue");
+                case "REVIEW" -> due!=null && due.isBefore(asOf)?"已逾期待验收":"待验收";
+                case "DUE" -> "即将到期";
+                default -> "";
+            };
+            section.items().add(new TeamWorkReport.Item(rs.getString("id"),rs.getString("title"),
+                    who.isEmpty()?"待分派":members.getOrDefault(who,who),pid.isEmpty()?"":projects.getOrDefault(pid,"其他项目"),
+                    rs.getString("status"),rs.getString("priority"),rs.getInt("progress"),due==null?"":fmt.format(due),
+                    fmt.format(instant(rs,"updated_at")),TeamWorkReport.excerpt(note,180),
+                    TeamWorkReport.excerpt(rs.getString("next_step"),120),flag));
+        });
+        return List.copyOf(groups.values());
     }
 
     Map<String,Long> activity(TeamDirectory.Scope scope, String unitId, String projectId, String owner,
@@ -592,6 +687,29 @@ class TaskQuery {
             result.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2));
         });
         return result;
+    }
+
+    /** Shared selectors for the manager's roster and drill-down. A personal assignment
+     * outside the actor's management scope does not grant access to its team's load. */
+    record Managed(String where, Map<String,Object> args, Map<String,String> filters) {}
+
+    Managed managedWork(TeamDirectory.Scope scope, String unit, String project, String owner, Instant now) {
+        var sel = authorized(scope);
+        var f = filters(sel,now);
+        String where = within(scope,sel,unit,project,owner,sel.manage) + " and " + OPEN
+                + " and (t.project_id='' or exists(select 1 from team_project wp where wp.tenant_id=t.tenant_id"
+                + " and wp.id=t.project_id and coalesce(wp.unit_id,'')=t.unit_id))";
+        return new Managed(where,sel.args,f);
+    }
+
+    List<Task> workloadPage(TeamDirectory.Scope scope, Managed work, List<String> ids) {
+        if (ids.isEmpty()) return List.of();
+        work.args.put("workloadPage",ids);
+        var tasks = read(scope,work.where + " and t.id in (:workloadPage)",work.args,work.filters);
+        var order = new HashMap<String,Integer>();
+        for (int i=0;i<ids.size();i++) order.put(ids.get(i),i);
+        tasks.sort(Comparator.comparingInt(task -> order.get(task.id)));
+        return tasks;
     }
 
     Map<String,Long> loads(TeamDirectory.Scope scope) {

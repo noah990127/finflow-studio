@@ -5,6 +5,7 @@ import { CircleCheck, Link2, ListPlus, Mail, RefreshCw } from 'lucide-vue-next'
 import { useWeTaskProgress } from './useWeTaskWorkspace'
 import { get, write } from './api'
 import { actionLabels, message } from './formSupport'
+import { minuteMailParts } from './minutePresentation'
 import { dateTime } from './labels'
 import {
   canAssociate, canDeliver, deliveryCommand, linkCommand, validExternalId, weTaskOrigin,
@@ -156,7 +157,7 @@ function refresh() {
     <button v-if="linkable" class="tf-link" @click="open('link')"><Link2 :size="14" />关联已有任务</button>
   </template>
 
-  <el-dialog v-if="review" :model-value="true" :title="title" append-to-body width="min(560px, 94vw)" align-center
+  <el-dialog v-if="review" :model-value="true" :title="title" append-to-body :width="mail ? 'min(700px, 94vw)' : 'min(560px, 94vw)'" align-center
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" :before-close="() => review = undefined">
     <div class="ux-surface tf-form tf-stack connector-detail">
       <p v-if="failure" role="alert" class="tf-error">{{ failure }}</p>
@@ -183,7 +184,10 @@ function refresh() {
               <dd v-else>仅发送正文，未启用附件</dd>
             </template>
           </dl>
-          <p class="tf-section tf-pre">{{ review.preview.body }}</p>
+          <div v-if="mail" class="tf-section mail-preview" role="document" aria-label="待发送邮件正文"><span
+            v-for="(part, index) in minuteMailParts(review.preview.body)" :key="index"
+            :class="{ heading:part.heading }">{{ part.text }}</span></div>
+          <p v-else class="tf-section tf-pre">{{ review.preview.body }}</p>
         </template>
         <template v-else-if="review.mode === 'link' && task">
           <h3 class="ux-section-title">{{ task.title }}</h3>
@@ -227,6 +231,9 @@ function refresh() {
 <style scoped>
 .tf-form .sync-state.done { color: #13775e; }
 .connector-detail { max-height: 58dvh; overflow: auto; overscroll-behavior: contain; }
+.mail-preview { white-space:pre-wrap; overflow-wrap:anywhere; min-width:0; font-variant-numeric:tabular-nums; }
+.mail-preview .heading { font-weight:600; color:var(--text-strong); }
+.connector-detail h3 { overflow-wrap:anywhere; }
 .connector-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
 .connector-detail dt { color: #62748a; }
 .connector-detail dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }

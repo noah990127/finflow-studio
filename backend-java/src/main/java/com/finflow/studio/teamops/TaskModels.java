@@ -83,7 +83,12 @@ public final class TaskModels {
     public record Brief(String answer, Instant asOf, String filter, List<Task> sources, String method,
                         String unitId, String projectId, String owner,
                         @JsonInclude(JsonInclude.Include.NON_NULL) TeamMeetingLookup.Result meetings,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) TeamProjectLookup.Result projects) {
+                        @JsonInclude(JsonInclude.Include.NON_NULL) TeamProjectLookup.Result projects,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) TeamWorkReport report) {
+        Brief(String answer, Instant asOf, String filter, List<Task> sources, String method,
+              String unitId, String projectId, String owner, TeamMeetingLookup.Result meetings, TeamProjectLookup.Result projects) {
+            this(answer,asOf,filter,sources,method,unitId,projectId,owner,meetings,projects,null);
+        }
         Brief(String answer, Instant asOf, String filter, List<Task> sources, String method,
               String unitId, String projectId, String owner, TeamMeetingLookup.Result meetings) {
             this(answer,asOf,filter,sources,method,unitId,projectId,owner,meetings,null);

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import WorkReportCard from './WorkReportCard.vue'
+import TaskSnapshot from './TaskSnapshot.vue'
 import AgentConversation from './AgentConversation.vue'
 import { hideInvitation } from './meetingOperation'
 import { desktopManagerKey } from './desktopScopes'
@@ -140,12 +142,17 @@ function go(entry:string, id?:string) {
       :scope="scope" personal :can-create="false" @open="go('task',$event)" @device="go('device')"
       @busy="lock" @focus="emit('updated')" @changed="emit('updated')"/>
     <template v-else-if="answer">
-      <MeetingAnswer v-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
+      <WorkReportCard v-if="answer.report" :brief="answer" :tenant="tenant" @open="go('task',$event)"/>
+      <MeetingAnswer v-else-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
         :live="meetingLookup(question)" @meetings="go('meetings')" @device="go('device')"/>
       <ProjectAnswer v-else-if="answer.projects" :tenant="tenant" :result="answer.projects" :summary="answer.answer"/>
+      <TaskSnapshot v-else-if="answer.sources.length" :answer="answer" @open="go('task',$event)"/>
       <p v-else>{{ answer.answer }}</p>
-      <div class="ux-caption">{{ answer.method }}</div>
-      <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>
+      <div v-if="!answer.report" class="ux-caption">{{ answer.method }}</div>
+      <details v-if="answer.report && answer.sources.length">
+        <summary>查看本期引用（{{ answer.sources.length }}）</summary>
+        <button v-for="task in answer.sources" :key="task.id" type="button" @click="go('task',task.id)">{{ task.title }}</button>
+      </details>
     </template>
     <WeTaskInbox v-if="data?.enabled || failed || loading" :data="data" :loading="loading" :failed="failed"
       :review-only="reviewOnly" @filter="load(1, false, $event)" @recheck="load()"

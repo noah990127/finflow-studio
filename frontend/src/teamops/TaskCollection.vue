@@ -3,10 +3,11 @@ import { computed } from 'vue'
 import { CalendarClock, ChevronRight } from 'lucide-vue-next'
 import { board, timeline } from './explorer'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
+import type { TaskIntent } from './workload'
 import type { Directory, Task } from './types'
 
 const props = defineProps<{ directory: Directory; tasks: Task[]; layout: 'list' | 'board' | 'timeline'; mine: boolean }>()
-defineEmits<{ open: [id: string] }>()
+defineEmits<{ act: [intent:TaskIntent]; open: [id: string] }>()
 const names = computed(() => namesOf(props.directory))
 const sections = computed(() => {
   if (props.layout === 'board') return board(props.tasks)
@@ -38,7 +39,8 @@ function nextAction(task: Task) {
   <div :class="['collection', layout]">
     <section v-for="section in sections" :key="section.name">
       <h3 v-if="section.name">{{ section.name }}<span>{{ section.items.length }}</span></h3>
-      <button v-for="task in section.items" :key="task.id" type="button" class="task" @click="$emit('open', task.id)">
+      <div v-for="task in section.items" :key="task.id" class="task-row">
+      <button type="button" class="task" @click="$emit('open', task.id)">
         <span :class="['priority',task.priority]">{{ task.priority }}</span>
         <span class="copy">
           <strong :title="task.title">{{ task.title }}</strong>
@@ -68,11 +70,18 @@ function nextAction(task: Task) {
           class="next">{{ nextAction(task) }}</span>
         <ChevronRight :size="15" color="#8497af"/>
       </button>
+      <button v-if="mine && task.actions.includes('BLOCK')" type="button" class="team-link feedback"
+        :aria-label="'反馈困难 · ' + task.title" @click="$emit('act',{id:task.id,version:task.version,action:'BLOCK'})">反馈困难</button>
+      </div>
     </section>
   </div>
 </template>
 <style scoped>
 .collection { container-type: inline-size; }
+.task-row { display:flex; align-items:center; flex-wrap:wrap; }
+.task-row .task { flex:1 1 390px; min-width:0; }
+.task-row .feedback { margin:0 12px 6px 18px; min-height:36px; }
+.board .task-row { display:block; }
 .task {
   display: flex; align-items: center; gap: 15px; width: 100%; padding: 17px 20px; background: white;
   border: 0; border-top: 1px solid #ecf0f5; text-align: left; transition: background .12s;

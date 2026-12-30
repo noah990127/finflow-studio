@@ -11,6 +11,7 @@ import AssigneeField from './AssigneeField.vue'
 import type { WorkspaceResource } from '../api/client'
 import PersonalEvidenceField from './PersonalEvidenceField.vue'
 import { attachmentLabel, canAssist, evidenceFiles, personalTaskPath, type OutputChoice } from './personalEvidence'
+import { reminderText, type TaskIntent } from './workload'
 import TaskComposer from './TaskComposer.vue'
 import TaskDelegation from './TaskDelegation.vue'
 import HandoffPassages from './HandoffPassages.vue'
@@ -28,7 +29,7 @@ import { actionCue, colleagueAction, deliveryBlock, handoffAction, handoffDraft,
 import './forms.css'
 
 const props = defineProps<{
-  tenant: string; directory: Directory; actor: string; taskId: string; revision: number
+  tenant: string; directory: Directory; actor: string; taskId: string; revision: number; intent?: TaskIntent
   personalProjectId?: string; personalOutputs?: WorkspaceResource[]
 }>()
 const emit = defineEmits<{
@@ -51,6 +52,12 @@ const guidance = computed(() => {
   const latest = history.value.find(h => ['GUIDANCE', 'BLOCK', 'ASSIGN', 'APPROVE_TRANSFER'].includes(h.action))
   return latest?.action === 'GUIDANCE' ? latest : undefined
 })
+const lastReminder = computed(() => history.value.find(e => e.action === 'REMIND' && e.owner === task.value?.owner))
+const waitingReminder = computed(() => task.value?.owner === props.actor && lastReminder.value &&
+  history.value.every(e => e.version <= lastReminder.value!.version || ['GUIDANCE','REMIND'].includes(e.action))
+    ? lastReminder.value : undefined)
+const intentNotice = ref('')
+let prepared = false
 const transfer = computed(() => task.value?.transferPending && history.value.find(h => h.action === 'REQUEST_TRANSFER'))
 const pending = computed(() => task.value?.status === 'SUBMITTED' && history.value.find(h => h.action === 'SUBMIT'))
 const returned = computed(() => task.value?.status === 'RETURNED_FOR_REVISION' && history.value.find(h => h.action === 'RETURN'))
@@ -149,7 +156,7 @@ watch(() => props.personalProjectId, () => {
 const comment = ref('')
 const activityLimit = ref(20)
 const dateChange = computed(() => ['APPROVE_EXTENSION', 'DENY_EXTENSION'].includes(action.value))
-const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION', 'GUIDANCE'].includes(action.value))
+const showNote = computed(() => ['PROGRESS', 'SUBMIT', 'ACCEPT', 'APPROVE_EXTENSION', 'GUIDANCE', 'REMIND'].includes(action.value))
 const showEvidence = computed(() => ['SUBMIT', 'ACCEPT', 'RETURN'].includes(action.value))
 const label = (id: string) => id === 'CONFIRM' ? '编辑草稿' : id === 'ASSIGN' && task.value?.owner ? '改派负责人' : actionLabels[id] || id
 const negative = ['DENY_TRANSFER', 'DENY_EXTENSION', 'RETURN', 'CANCEL', 'REJECT']
@@ -178,6 +185,8 @@ const path = () => '/tasks/' + encodeURIComponent(props.taskId)
 
 watch([() => props.taskId, () => props.tenant, () => props.actor], () => {
   context++
+  prepared = false
+  intentNotice.value = ''
   delegating.value = false
   aiRunning.value = false
   busy.value = false
@@ -201,7 +210,19 @@ async function load() {
     const result = await get<TaskDetail>(props.tenant, path())
     if (marker !== epoch) return
     failure.value = ''
-    if (!action.value) detail.value = result
+    if (!action.value) {
+      detail.value = result
+      const intent = props.intent
+      // Shortcuts may open an editor. Never submit an action on navigation.
+      if (!prepared && intent && intent.id === result.task.id) {
+        prepared = true
+        if (intent.version !== result.task.version || !actions.value.includes(intent.action)) {
+          intentNotice.value = '任务或权限刚刚变化，请核对最新进展后选择操作。'
+        } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE'].includes(intent.action)) {
+          begin(intent.action)
+        }
+      }
+    }
     else if (result.task.version !== task.value?.version || !result.task.actions.includes(action.value)) latest.value = result
     else if (detail.value) {
       // A dependency or child can change without incrementing the parent's version.
@@ -270,7 +291,9 @@ function begin(id: string) {
     form.value.reviewer = reviewers.value.some(m => m.value === task.value?.reviewer) ? task.value.reviewer : ''
     form.value.collaborators = task.value.collaborators.filter(id => collaborators.value.some(m => m.value === id))
   }
-  if (['CLAIM', 'RESUME', 'REMIND'].includes(id)) void execute()
+  if (id === 'REMIND') form.value.note = reminderText(task.value)
+  intentNotice.value = ''
+  if (['CLAIM', 'RESUME'].includes(id)) void execute()
   else void nextTick(() => {
     if (action.value !== id || !editor.value) return
     const field = editor.value.querySelector<HTMLElement>('textarea, input:not([type="hidden"])')
@@ -468,6 +491,11 @@ function historyLabel(entry: Activity) {
         <p v-if="!action && receipt?.version === task.version" class="tf-row task-receipt" role="status">
           <CircleCheck :size="16" />{{ receipt.message }}
         </p>
+        <div v-if="waitingReminder && !action" class="tf-hint">
+          <strong>{{actorName(waitingReminder.actor)}} 请你反馈进展 · {{dateTime(waitingReminder.createdAt)}}</strong>
+          <p class="tf-pre">{{waitingReminder.note || '请更新任务进展。'}}</p>
+        </div>
+        <p v-if="intentNotice" class="tf-alert" role="status">{{intentNotice}}</p>
         <p v-if="!action && readiness" class="tf-alert">{{ readiness }}</p>
         <p v-else-if="!action && !aiRunning && cue" class="tf-meta">{{ cue }}</p>
         <div v-if="!action && actions.length" class="tf-row task-actions">
@@ -567,8 +595,13 @@ function historyLabel(entry: Activity) {
                 @click="inspect(v)">核对 v{{ v }}</button>
             </div>
           </section>
+          <div v-if="action === 'REMIND'" class="tf-hint">
+            <p>本次只通知 {{accountLabel(task.owner)}}，催办内容将记入任务活动记录。</p>
+            <p v-if="lastReminder">上次催办 · {{dateTime(lastReminder.createdAt)}} · {{actorName(lastReminder.actor)}}</p>
+          </div>
+          <p v-if="action === 'BLOCK'" class="tf-hint">确认后任务将标为阻塞，并通知相关管理者和任务参与人。请写明影响、需要的支持和最晚协调时间。</p>
           <label v-if="showNote" class="tf-field">
-            <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : action === 'GUIDANCE' ? '协调意见' : '处理意见（可选）' }}</span>
+            <span>{{ action === 'PROGRESS' ? '进展说明' : action === 'SUBMIT' ? '提交说明' : action === 'GUIDANCE' ? '协调意见' : action === 'REMIND' ? '催办说明' : '处理意见（可选）' }}</span>
             <textarea v-model="form.note" :placeholder="action === 'PROGRESS' ? '例如，已完成 65%，下一步：核对余额' : action === 'GUIDANCE' ? '写明决定、可用资源或下一步安排。负责人会收到通知。' : ''"
               rows="3" maxlength="2000" />
           </label>
@@ -628,7 +661,7 @@ function historyLabel(entry: Activity) {
           <div class="tf-buttons">
             <button class="tf-btn" :class="negative.includes(action) ? 'danger' : 'primary'"
               :disabled="busy || !!latest || (personalEvidence && !output?.consent) || (!!readiness && ['SUBMIT', 'ACCEPT'].includes(action))" @click="execute">
-              {{ busy ? '同步中…' : action === 'HANDOVER' ? '核对交接' : '确认' + label(action) }}
+              {{ busy ? '同步中…' : action === 'HANDOVER' ? '核对交接' : action === 'REMIND' ? '确认催办' : '确认' + label(action) }}
             </button>
           </div>
         </div>

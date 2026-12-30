@@ -44,10 +44,17 @@ public class TeamIntake {
             return new Suggestion(title, description, owner, criteria, dueAt, priority, segmentId, reason, taskId, duty);
         }
     }
-    public record Draft(String mode, String warning, List<Suggestion> items, Minutes minutes) { }
+    public record Draft(String mode, String warning, List<Suggestion> items, Minutes minutes,
+                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                        Map<String,List<String>> minuteSources) {
+        public Draft(String mode, String warning, List<Suggestion> items, Minutes minutes) {
+            this(mode,warning,items,minutes,null);
+        }
+    }
     record Run(Draft draft, String model, String hash, long elapsedMs) { }
     record Proposal(int segmentNo, String title, String criteria) { }
     record Extraction(Minutes minutes, List<Proposal> items) { }
+    record Review(Extraction result, Map<String,List<String>> sources) { }
 
     static final String PROMPT_VERSION = "team-intake-v1";
     private static final String PROMPT = """
@@ -86,6 +93,7 @@ public class TeamIntake {
         var segments = meeting ? source : parts.stream().map(TeamIntakeRules.DraftPart::source).toList();
         String model = "", hash = "", warning = "";
         Extraction output = null;
+        Map<String,List<String>> sources=null;
         if (allowModel && ("true".equals(modelEnabled) || "auto".equals(modelEnabled) && runtime.site().workspaceText())) {
             if (segments.stream().mapToInt(s -> s.text().length()).sum() > 32_000) {
                 warning = "原文超过模型处理范围，已按本地规则整理。";
@@ -104,10 +112,16 @@ public class TeamIntake {
                     hash = TeamIntakeRules.clip(Objects.toString(snapshot.get("hash"), ""), 128);
                     run.model(snapshot);
                     var result = worker.fixedWorkModel("execute", Map.of(
-                            "snapshot", snapshot, "prompt", PROMPT, "jsonOutput", true, "includeUsage", true,
+                            "snapshot", snapshot, "prompt", meeting ? MeetingMinutesSkill.prompt() : PROMPT,
+                            "jsonOutput", true, "includeUsage", true,
                             "inputs", Map.of("numberedSegments", json.writeValueAsString(excerpts))), Duration.ofSeconds(50));
                     run.receipt(result);
-                    output = validatedOutput(Objects.toString(result.get("content"), ""), excerpts);
+                    String content=Objects.toString(result.get("content"), "");
+                    if (meeting) {
+                        var reviewed=meetingOutput(content,excerpts,segments);
+                        output=reviewed.result();
+                        sources=reviewed.sources();
+                    } else output = validatedOutput(content, excerpts);
                     // The model cannot collapse two explicit deliverables into a single card.
                     var covered = new HashSet<Integer>();
                     output.items().forEach(item -> covered.add(item.segmentNo()));
@@ -126,12 +140,19 @@ public class TeamIntake {
             warning = "组织尚未启用模型，已按本地规则整理。";
         }
         var mode = output == null ? "RULES" : "MODEL";
-        if (output == null) output = TeamIntakeRules.extract(segments, meeting);
+        if (output == null) {
+            output = TeamIntakeRules.extract(segments, meeting);
+            if (meeting) sources = MeetingMinutesSkill.localSources(output.minutes(),segments);
+        }
+        if (meeting && segments.stream().anyMatch(s->MeetingMinutesSkill.revises(s.text())))
+            warning += "原文有撤回或更正，请核对最终决定和仍有效的安排。";
+        if (meeting && MeetingMinutesSkill.sections(output.minutes()).stream().anyMatch(lines->lines.size()>=100))
+            warning += "部分纪要已达每类 100 条上限，请对照原文核对。";
         var suggestions = output.items().stream().map(item -> meeting
                 ? TeamIntakeRules.suggest(segments.get(item.segmentNo() - 1), item, people, base)
                 : TeamIntakeRules.suggest(parts.get(item.segmentNo() - 1),item,people)).toList();
         if (suggestions.size() == 100) warning += "仅列出前 100 条建议，请核对原文。";
-        return new Run(new Draft(mode, warning, suggestions, output.minutes()), model, hash,
+        return new Run(new Draft(mode, warning, suggestions, output.minutes(), sources), model, hash,
                 Duration.ofNanos(System.nanoTime() - start).toMillis());
     }
 
@@ -154,6 +175,8 @@ public class TeamIntake {
             + "|(?:bearer|basic)\\s+\\S+|(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{10,}"
             + "|-----BEGIN [A-Z0-9 ]{0,24}PRIVATE KEY-----");
 
+    static boolean containsCredential(String text) { return CREDENTIAL.matcher(text).find(); }
+
     // Never send identity tables, speaker metadata, object paths, tenant or account ids to a model.
     static Map<String, String> minimize(List<Segment> segments, Map<String, String> people) {
         var names = Stream.concat(people.keySet().stream(), people.values().stream()).filter(s -> !s.isBlank())
@@ -170,6 +193,30 @@ public class TeamIntake {
             excerpts.put(Integer.toString(i + 1), text);
         }
         return excerpts;
+    }
+
+    Review meetingOutput(String text,Map<String,String> excerpts,List<Segment> segments) {
+        if (text.length()>300_000) throw invalid();
+        var root=json.readTree(text);
+        if (!root.isObject() || root.size()!=2 || !root.path("items").isArray() || root.path("items").size()>100) throw invalid();
+        var notes=MeetingMinutesSkill.review(root.path("minutes"),excerpts,segments);
+        var actions=new ArrayList<Proposal>();
+        var used=new HashSet<Integer>();
+        for (var row:root.path("items")) {
+            if (!row.isObject() || row.size()!=3 || !row.path("segmentNo").isInt()
+                    || !row.path("title").isString() || !row.path("criteria").isString()) throw invalid();
+            var item=json.treeToValue(row,Proposal.class);
+            var source=excerpts.get(Integer.toString(item.segmentNo()));
+            if (!used.add(item.segmentNo()) || source==null || item.segmentNo()<1 || item.segmentNo()>segments.size()
+                    || item.title().length()>160 || item.criteria().length()>1000
+                    || item.title().contains("\0") || containsCredential(item.title())
+                    || !MeetingMinutesSkill.supported(item.title(),source)
+                    || !source.contains(item.criteria())) throw invalid();
+            actions.add(item);
+        }
+        if (actions.isEmpty() && MeetingMinutesSkill.sections(notes.minutes()).stream().allMatch(List::isEmpty)
+                && TeamIntakeRules.hasUsefulNotes(segments)) throw invalid();
+        return new Review(new Extraction(notes.minutes(),actions),notes.sources());
     }
 
     Extraction validatedOutput(String text, Map<String,String> excerpts) {

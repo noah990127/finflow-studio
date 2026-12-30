@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AgentRichReply from './AgentRichReply.vue'
 import CrewHandoff from './CrewHandoff.vue'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AgentExternal from './AgentExternal.vue'
@@ -173,7 +174,12 @@ async function send() {
     resume.value = true
     history.value = [...history.value.slice(-9), { ...result, turnId:++sequence, question: hideInvitation(question) }]
     waiting.value = ''
-    reveal()
+    // Start at the newest answer's heading, not its last source or its approvals.
+    void nextTick(()=>{
+      const box=viewport.value
+      const newest=box?.querySelector(':scope > article:last-of-type')
+      if (box && newest) box.scrollTop+=newest.getBoundingClientRect().top-box.getBoundingClientRect().top
+    })
   } catch (e) {
     if (!ctl.signal.aborted) issue.value = e instanceof Error && e.name === 'Error' ? e.message : '连接中断，请重试或使用直接查询。'
   } finally {
@@ -198,7 +204,7 @@ defineExpose({ reset, submit, stop })
     <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
       <article v-for="(turn, i) in history" :key="turn.turnId">
         <p class="question">{{ turn.question }}</p>
-        <p class="reply">{{ turn.text }}</p>
+        <AgentRichReply :turn="turn" :tenant="directory.tenant.id" :scope="scope" @open="emit('open',$event)"/>
         <div v-if="turn.proposals?.length && i === history.length-1" v-show="!waiting && !meeting">
           <strong>请逐项核对，以任务回执为准</strong>
           <AgentTaskProposal v-for="card in turn.proposals" :key="card.taskId + ':' + card.version"
@@ -270,10 +276,11 @@ header, footer { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap;
 header button { margin-left:auto; }
 .team-link { color:#215fc8; background:none; border:0; cursor:pointer; padding:0; overflow-wrap:anywhere }
 .turns { max-height:min(54vh,620px); overflow:auto; scrollbar-gutter:stable; }
-article { padding:8px 0; }
+article { padding:12px 0; }
+article + article { border-top:1px solid #e4ebf5; }
 p { white-space:pre-wrap; margin:8px 0; }
 .question { margin-left:auto; width:fit-content; max-width:92%; background:#eef4ff; padding:8px 12px; border-radius:12px; }
-.reply { line-height:1.65; }
+
 summary { color:#485f7e; cursor:pointer; padding-block:6px; }
 .source { border-left:2px solid #dce5f4; padding-left:12px; margin-block:10px; }
 .team-link { min-height:36px; white-space:normal; text-align:left; overflow-wrap:anywhere; }

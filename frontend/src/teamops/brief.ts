@@ -1,3 +1,4 @@
+import { reportDocument } from './workReport.ts'
 import type { Brief, Directory, TaskScope } from './types'
 import { dateTime } from './labels.ts'
 
@@ -53,6 +54,7 @@ export function draftScope(directory: Directory, text: string, selected: TaskSco
 }
 
 export function briefText(brief: Brief, tenant: string, href: string) {
+  if (brief.report) return reportDocument(brief,tenant,href)
   const base = new URL(href)
   const lines = [brief.answer, '', brief.method, '统计时间 ' + dateTime(brief.asOf)]
   if (brief.sources.length) lines.push('', '引用任务')

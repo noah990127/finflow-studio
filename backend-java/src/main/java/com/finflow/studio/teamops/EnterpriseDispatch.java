@@ -37,9 +37,12 @@ final class EnterpriseDispatch {
     private final EnterpriseProjectBindings bindings;
     private final ObjectMapper json;
     private final WeTaskQueue workspace;
+    private final TeamNoticePolicy calendar;
 
     EnterpriseDispatch(TeamDirectory directory, TeamMeetings meetings, TaskQuery tasks,
-                       EnterprisePolicy policy, EnterpriseProjectBindings bindings, ObjectMapper json, WeTaskQueue workspace) {
+                       EnterprisePolicy policy, EnterpriseProjectBindings bindings, ObjectMapper json, WeTaskQueue workspace,
+                       TeamNoticePolicy calendar) {
+        this.calendar=calendar;
         this.workspace = workspace;
         this.directory = directory;
         this.meetings = meetings;
@@ -76,23 +79,16 @@ final class EnterpriseDispatch {
         if (recipients.isEmpty()) return Plan.unavailable("没有可接收纪要的参会人");
         if (!directory.eligibleMembers(tenant, meeting.unitId, meeting.projectId).containsAll(recipients))
             return Plan.unavailable("参会人权限已变化，请核对名单");
-        var minutes = meeting.minutes;
-        var body = new StringBuilder();
-        section(body, "议题", minutes.topics());
-        section(body, "事实", minutes.facts());
-        section(body, "观点", minutes.opinions());
-        section(body, "决策", minutes.decisions());
-        section(body, "风险", minutes.risks());
-        section(body, "待澄清", minutes.questions());
         var items = meetings.actionItems(tenant, meeting, true);
         if (items.size() > 100) return Plan.unavailable("共同行动项超过 100 条，请先整理再发送");
-        section(body, "行动项（收件人均参与）", items.stream().map(EnterpriseDispatch::actionLine).toList());
-        if (body.isEmpty()) return Plan.unavailable("纪要没有正文，请补充后再发送");
-        body.insert(0, "会议时间 " + meeting.heldAt + " · 纪要 v" + meeting.version + "\n\n");
-        String subject = "会议纪要 · " + meeting.title.replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ").strip();
+        if (items.isEmpty() && MeetingMinutesSkill.sections(meeting.minutes).stream().allMatch(List::isEmpty))
+            return Plan.unavailable("纪要没有正文，请补充后再发送");
+        var formatted=MeetingMinutesMail.format(meeting.title,meeting.heldAt,meeting.version,meeting.minutes,items,calendar.zone());
+        String subject=formatted.subject(), text=formatted.body();
+        if (TeamIntake.containsCredential(subject) || TeamIntake.containsCredential(text))
+            return Plan.unavailable("纪要、标题或共同行动项可能含凭据，请清理后再发送");
         try {
             var addresses = recipients.stream().map(p -> policy.email(tenant, p)).toList();
-            String text = body.toString().strip();
             var file = policy.minutesAttachment(tenant) ? new Attachment("minutes-v" + meeting.version + ".txt",
                     text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, TeamDevices.hash(text)) : null;
             var payload = new Mail(policy.email(tenant, meeting.host), addresses, subject, text, file);
@@ -101,31 +97,6 @@ final class EnterpriseDispatch {
         } catch (AccessDeniedException unmapped) {
             return Plan.unavailable("请管理员核对主持人和所有参会人的企业邮箱映射");
         }
-    }
-
-    private static String actionLine(TeamMeetings.ActionItem item) {
-        String status = switch (item.status()) {
-            case "UNASSIGNED" -> "待分派";
-            case "PENDING_CLAIM" -> "待领取";
-            case "REJECTED_CLAIM" -> "已拒领";
-            case "EXTENSION_REQUESTED" -> "申请延期";
-            case "IN_PROGRESS" -> "进行中";
-            case "BLOCKED" -> "受阻";
-            case "SUBMITTED" -> "待验收";
-            case "RETURNED_FOR_REVISION" -> "已退回";
-            case "ACCEPTED" -> "已验收";
-            default -> item.status();
-        };
-        return item.title() + " · " + (item.owner().isBlank() ? "待分派" : item.owner())
-                + " · " + status + " " + item.progress() + "% · 截止 "
-                + (item.dueAt() == null ? "待定" : item.dueAt()) + " · v" + item.version();
-    }
-
-    private static void section(StringBuilder body, String label, List<String> lines) {
-        if (lines.isEmpty()) return;
-        body.append(label).append("\n");
-        lines.forEach(line -> body.append("• ").append(line).append("\n"));
-        body.append("\n");
     }
 
     Plan assignment(TeamDirectory.Scope scope, TaskModels.Task task, boolean automatic) {

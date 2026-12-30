@@ -7,6 +7,7 @@ import { taskQuery } from './explorer'
 import { dateTime, filterLabels } from './labels'
 import { executionProgress, progressTotals, type Directory, type TaskPage, type TaskScope } from './types'
 import TaskBreakdown from './TaskBreakdown.vue'
+import type { TaskIntent } from './workload'
 import TaskCollection from './TaskCollection.vue'
 import TeamStart from './TeamStart.vue'
 import { canAssignTasks, type Destination } from './teamShortcuts'
@@ -14,7 +15,7 @@ import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
-const emit = defineEmits<{ shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: []; changed: [] }>()
+const emit = defineEmits<{ act: [intent:TaskIntent]; shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: []; changed: [] }>()
 const manager = computed(() => canAssignTasks(props.directory))
 const dashboard = props.mode === 'overview'
 const mine = props.mode === 'mine'
@@ -186,7 +187,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
         <p v-if="busy" role="status" class="team-empty">正在更新明细…</p>
         <template v-else-if="result.items.length">
           <p v-if="layout !== 'list'" class="team-muted layout-note">当前页 {{ result.items.length }} 项，按{{ layout === 'board' ? '任务阶段' : '截止时间' }}分组</p>
-          <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @open="emit('open', $event)"/>
+          <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @act="emit('act',$event)" @open="emit('open', $event)"/>
           <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
         </template>
         <TeamStart v-else-if="empty && dashboard && manager" :directory="directory" :admin="!!admin" @shortcut="emit('shortcut', $event)"/>

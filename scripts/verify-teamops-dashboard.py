@@ -100,6 +100,23 @@ def verify(browser, url):
     if manual.count():
         assert f"#/team?tenant={tenant}&task=" in manual.input_value()
         assert manual.evaluate("el => el.selectionEnd - el.selectionStart === el.value.length")
+    report = lead.locator(".response .work-report")
+    expect(report).to_contain_text("当前风险与协调")
+    expect(report).to_contain_text("验收通过")
+    for width in (1360, 360):
+        lead.set_viewport_size({"width":width,"height":860})
+        assert report.evaluate("e => e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right <= innerWidth")
+        assert report.locator("h3").evaluate("e=>parseFloat(getComputedStyle(e).fontSize)>=16")
+    with lead.expect_download() as exported:
+        save = button(report, "下载简报")
+        save.focus()
+        save.press("Enter")
+    assert exported.value.suggested_filename.endswith(".html")
+    content = exported.value.path().read_text(encoding="utf-8")
+    assert "当前风险与协调" in content and "Content-Security-Policy" in content
+    assert f"#/team?tenant={tenant}&amp;task=" in content and "<script" not in content
+    exported.value.delete()
+    lead.set_viewport_size({"width":1360,"height":860})
     button(lead, "关闭回答").click()
     button(lead, "看板").click()
     expect(lead.locator(".board button.task")).to_have_count(3)

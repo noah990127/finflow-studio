@@ -81,6 +81,11 @@ final class TeamIntakeRules {
         return parts;
     }
 
+    static boolean hasUsefulNotes(List<Segment> segments) {
+        var rules=extract(segments,true);
+        return !rules.items().isEmpty() || MeetingMinutesSkill.sections(rules.minutes()).stream().anyMatch(s->!s.isEmpty());
+    }
+
     static Extraction extract(List<Segment> segments, boolean meeting) {
         var topics = new ArrayList<String>();
         var facts = new ArrayList<String>();
@@ -89,17 +94,22 @@ final class TeamIntakeRules {
         var risks = new ArrayList<String>();
         var questions = new ArrayList<String>();
         var actions = new ArrayList<Proposal>();
+        int lastChange=-1;
+        if (meeting) for (int n=0;n<segments.size();n++)
+            if (MeetingMinutesSkill.revises(segments.get(n).text())) lastChange=n;
         for (int n = 0; n < segments.size(); n++) {
             var text = segments.get(n).text();
             List<String> bucket = null;
             if (text.matches("^(议题|主题|议程).*")) bucket = topics;
-            else if (text.matches("^(待澄清|待确认|问题|尚未决定).*") || text.endsWith("？") || text.endsWith("?")) bucket = questions;
-            else if (text.matches("^(观点|意见|建议|我认为|我觉得|可以考虑).*")) bucket = opinions;
-            else if (text.matches("^(决议|决定|决策|一致通过|会议决定).*")) bucket = decisions;
-            else if (text.matches("^(风险|阻塞|隐患|困难).*")) bucket = risks;
-            else if (text.matches("^(事实|已完成|现状|数据[：:]).*")) bucket = facts;
+            else if (text.matches("^(待澄清|待确认|待决|待拍板|待协调|问题|尚未决定|尚无结论|还没决定|未决定).*")
+                    || text.endsWith("？") || text.endsWith("?") || MeetingMinutesSkill.revises(text)) bucket = questions;
+            else if (text.matches("^(观点|意见|建议|我建议|我认为|我觉得|可以考虑|讨论意见|提议).*")) bucket = opinions;
+            else if (text.matches("^(决议|决定|决策|一致通过|正式通过|会议决定|本次会议决定|经讨论决定|最终决定|会议决议|我们决定|结论[：:]).*"))
+                bucket = n>lastChange && MeetingMinutesSkill.decided(text) ? decisions : questions;
+            else if (text.matches("^(风险|阻塞|阻碍|隐患|困难|卡点|依赖|当前风险|目前受阻|目前卡在).*")) bucket = risks;
+            else if (text.matches("^(事实|已完成|现状|最新进展|进展[：:]|数据[：:]|当前进度|截至目前|目前已|已经完成|本周已|上周已).*")) bucket = facts;
             if (meeting && bucket != null) {
-                if (bucket.size() < 100) bucket.add(text);
+                if (bucket.size() < 100 && !bucket.contains(text)) bucket.add(text);
             } else if ((!meeting || ACTION.matcher(text).find()) && actions.size() < 100) {
                 var title = TAG.matcher(text).replaceFirst("").strip();
                 title = ACCEPTANCE_CLAUSE.matcher(title).replaceFirst("").strip();

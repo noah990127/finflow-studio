@@ -1,9 +1,11 @@
+import type { LoadIntent } from './workload'
 import type { Directory, TaskScope, Tenant } from './types'
 
-export type Action = 'goal' | 'task' | 'decide' | 'review' | 'help' | 'claim' | 'mine' | 'risk'
+export type Action = 'workload' | 'goal' | 'task' | 'decide' | 'review' | 'help' | 'claim' | 'mine' | 'risk'
   | 'connect' | 'project' | 'capture' | 'meetings' | 'batch' | 'invite' | 'member' | 'device' | 'methods' | 'myWeek' | 'teamWeek'
 export type Destination =
   | { action: Action }
+  | { action: 'workloadView'; request: LoadIntent }
   | { action: 'employees'; seed: string }
   | { action: 'openProject' | 'connectProject'; id: string }
   | { action: 'tasks'; scope: TaskScope; query?: string }
@@ -33,6 +35,7 @@ export function actionsFor(directory: Directory, platformAdmin: boolean) {
   }
   if (manage) {
     offer('task', '安排任务', '描述交付内容，核对后再派发', '交办', '新建任务', '派单', '派任务', '下发任务')
+    offer('workload','团队分工','查看工作量、跟进逾期、回复求助或安排任务','成员负载','成员工作量','工作量','忙闲','谁有空','分工看板')
     offer('goal', '定目标', '从目标生成分工建议，跟踪执行', '制定目标', '分工', '拆分目标', '目标拆解')
     offer('connect', '项目连接', directory.managedProjects.length ? '绑定会议、WeLink 群和 WeTask，设置提醒' : '先创建项目，再绑定会议、WeLink 群或 WeTask',
         '绑定会议', '绑定周期会议', '周期会议', '绑定周期性会议', 'WeTask', '绑定例会', '关联会议', '绑定周会', '周期会', '绑定WeTask', '绑定群', '关联群',

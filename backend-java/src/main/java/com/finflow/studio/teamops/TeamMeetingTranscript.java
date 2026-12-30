@@ -24,7 +24,9 @@ record TeamMeetingTranscript(String raw, List<Segment> segments) {
     private static final Pattern SPEAKER = Pattern.compile("^([\\p{L}\\d._ -]{1,40})[：:]\\s*(.+)$");
     private static final Pattern VOICE = Pattern.compile("^<v\\s+([^>]{1,80})>(.+?)(?:</v>)?$");
     private static final Set<String> LABELS = Set.of("行动项", "待办", "任务", "决议", "决定", "决策", "风险", "观点",
-            "事实", "议题", "待澄清", "问题", "建议", "结论", "验收", "负责人", "截止", "todo", "action", "http", "https");
+            "事实", "议题", "待澄清", "问题", "建议", "结论", "主题", "议程", "待确认", "待决", "待拍板", "待协调", "观点与建议", "意见",
+            "提议", "会议决议", "最终决定", "会议决定", "讨论意见", "正式通过", "一致通过", "阻塞", "阻碍", "隐患", "困难", "卡点",
+            "依赖", "现状", "进展", "最新进展", "数据", "当前进度", "当前风险", "验收", "负责人", "截止", "todo", "action", "http", "https");
 
     TeamMeetingTranscript {
         if (raw.length() > TEXT_MAX || raw.indexOf('\0') >= 0) throw new IllegalArgumentException("转写文本需为不超过十万字的有效文本");

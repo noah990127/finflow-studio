@@ -18,7 +18,7 @@ import { useAutomaticWeTask } from './useWeTaskWorkspace'
 import './forms.css'
 
 const props = defineProps<{
-  tenant: string; directory: Directory; actor: string; unitId?: string; projectId?: string; seed?: string
+  tenant: string; directory: Directory; actor: string; unitId?: string; projectId?: string; seed?: string; owner?: string
   parent?: Task; draft?: Task; meeting?: MeetingLink; playbook?: PlaybookTask
 }>()
 const emit = defineEmits<{ close: []; saved: [id: string] }>()
@@ -62,6 +62,8 @@ if (props.draft || props.meeting) {
   const item = prepare(props.draft || props.meeting?.suggestion)
   if (!item.title && props.meeting) item.title = props.meeting.segment.text.slice(0, 240)
   cards.value = [item]
+} else if (props.owner && inScope(props.directory,unitId.value,projectId.value).some(m=>m.username === props.owner)) {
+  cards.value = [{ ...prepare(), owner:props.owner, reviewer:props.owner === props.actor ? '' : props.actor }]
 } else if (props.playbook) {
   const { title, description, criteria } = props.playbook
   cards.value = [{ ...prepare(), title, description, criteria }]

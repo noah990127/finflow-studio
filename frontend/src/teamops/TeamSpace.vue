@@ -15,6 +15,8 @@ import MeetingsPanel from './MeetingsPanel.vue'
 import MeetingPrep from './MeetingPrep.vue'
 import TaskComposer from './TaskComposer.vue'
 import TaskDetailPanel from './TaskDetailPanel.vue'
+import TeamWorkload from './TeamWorkload.vue'
+import type { TaskIntent } from './workload'
 import TodayPanel from './TodayPanel.vue'
 
 import ExecutionPlan from './ExecutionPlan.vue'
@@ -73,6 +75,13 @@ const decisionTaskId = ref(props.decisionTask)
 const captureId = ref(props.captureTask)
 const taskFilter = ref('')
 const taskId = ref(props.initialTask)
+const workload = ref<InstanceType<typeof TeamWorkload>>()
+const taskIntent = ref<TaskIntent>()
+function prepareAction(intent: TaskIntent) {
+  taskIntent.value = intent
+  taskId.value = intent.id
+}
+watch(taskId, id => { if (id !== taskIntent.value?.id) taskIntent.value = undefined })
 const meetingId = ref(props.initialMeeting)
 const assistant = ref(props.entry === 'device')
 const briefProject = ref('')
@@ -220,6 +229,12 @@ async function choose(target: Destination) {
   }
   finding.value = undefined
   switch (target.action) {
+    case 'workloadView': case 'workload':
+      if (!canAssign.value) return
+      if (tab.value !== 'overview') navigate('overview')
+      await nextTick()
+      workload.value?.reveal(target.action === 'workloadView' ? target.request : undefined)
+      return
     case 'employees':
       if (current.tenant.role !== 'ADMIN') return
       navigate('org')
@@ -391,9 +406,11 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
         <template #today>
+          <TeamWorkload v-if="tab === 'overview' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
+            @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="choose({action:'teamWeek'})"/>
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
             :revision="snapshot" @open="inspect" @decision="decide" @decisions="navigate('decisions')" @drill="navigate('tasks', {}, $event)"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
@@ -411,7 +428,7 @@ function subtask(parent: Task) {
     <TaskComposer :key="'compose-' + tenant.id" v-if="compose" :tenant="tenant.id" :directory="directory" :actor="account"
       v-bind="compose" @close="compose = null" @saved="saved"/>
     <TaskDetailPanel v-if="taskId" :key="taskId" :tenant="tenant.id" :directory="directory" :actor="account"
-      :task-id="taskId" :revision="snapshot" @close="taskId = ''" @create="subtask" @open="inspect" @decide="decide('', $event)" @capture="capture" @meeting="meeting" @saved="saved"/>
+      :task-id="taskId" :intent="taskIntent" :revision="snapshot" @close="taskId = ''" @create="subtask" @open="inspect" @decide="decide('', $event)" @capture="capture" @meeting="meeting" @saved="saved"/>
   </template>
 </template>
 

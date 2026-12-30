@@ -1,5 +1,6 @@
 import { request } from '../api/client'
 import { get, write } from './api'
+import type { MinuteSources } from './minutePresentation'
 import type { TaskInput } from './types'
 import { timeZone } from './formSupport'
 
@@ -23,6 +24,7 @@ export type MeetingMatch = {
 }
 export type AccessChange = 'TAKE_OVER' | 'PRUNE' | 'DEPUTY'
 export type Meeting = MeetingSummary & DraftResult & {
+  minuteSources?: MinuteSources
   segments: Segment[]; linkedTasks: Record<string, string>
   matches?: Record<string, MeetingMatch[]>; matchesLimited?: boolean; referenceIds?: Record<string, string>
   reviewReasons?: Record<string, string>
@@ -41,7 +43,7 @@ export const meetingApi = {
   },
   list: (tenant: string, page: number) => get<{ items: MeetingSummary[]; total: number }>(tenant, '/meetings', { page }),
   revision: (tenant: string, id: string, version: number) =>
-    get<{ version: number; minutes: Minutes; actor: string; createdAt: string }>(tenant, '/meetings/' + encodeURIComponent(id) + '/versions/' + version),
+    get<{ version: number; minutes: Minutes; minuteSources?: MinuteSources; actor: string; createdAt: string }>(tenant, '/meetings/' + encodeURIComponent(id) + '/versions/' + version),
   recording: (tenant: string, id: string) => base(tenant) + '/meetings/' + encodeURIComponent(id) + '/recording',
   detail: (tenant: string, id: string) => get<Meeting>(tenant, '/meetings/' + encodeURIComponent(id)),
   capture(tenant: string, data: Capture, file?: File) {

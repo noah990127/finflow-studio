@@ -6,6 +6,7 @@ import java.util.*;
 import static com.finflow.studio.teamops.TaskModels.*;
 
 final class TaskRules {
+    static final String RESUMED = "已解除阻塞，继续执行。";
     private static final Set<String> TERMINAL = Set.of("ACCEPTED", "CANCELLED");
     private static final Set<String> EXECUTING = Set.of("IN_PROGRESS", "RETURNED_FOR_REVISION");
     private static final Set<String> DIRECT = Set.of("CLAIM", "PROGRESS", "BLOCK", "RESUME", "REMIND");
@@ -171,6 +172,7 @@ final class TaskRules {
         if (!ownerMessage(action) && !action.endsWith("_TRANSFER")) {
             var message = clean(c.note()).isEmpty() ? clean(c.reason()) : clean(c.note());
             if (!message.isEmpty()) task.lastNote = message;
+            else if ("RESUME".equals(action)) task.lastNote = RESUMED;
         }
     }
 

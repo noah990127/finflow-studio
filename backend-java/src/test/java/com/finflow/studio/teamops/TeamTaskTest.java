@@ -288,6 +288,7 @@ class TeamTaskTest extends TeamDatabaseTest {
                     name.equals("MEETINGS")?Map.of("input","今天"):name.equals("SEARCH")?Map.of("input","报表"):Map.of()));
             turn.read(step);
             assertThat(turn.evidence()).hasSize(1);
+            assertThat(turn.evidence().getFirst().reportFilter()).isEqualTo(name.equals("WEEK")?"WEEK":null);
             assertThatThrownBy(()->turn.read(step)).isInstanceOf(AccessDeniedException.class);
         }
         assertThat(list("ALL").total()).isZero();
@@ -363,6 +364,48 @@ class TeamTaskTest extends TeamDatabaseTest {
         assertThat(tools.invoke(tenant,"meeting.list_mine",Map.of("q","明天"),"")).containsEntry("success",true);
         assertThatThrownBy(()->tools.invoke(tenant,"meeting.list_mine",Map.of("owner",other),""))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void structuredWorkReportsRankAllVisibleTasksAndKeepHistoricalRiskSeparate() {
+        var blocked=tasks.create(tenant,input(true,key())).task();
+        var near=tasks.create(tenant,input(true,key())).task();
+        var fresh=tasks.create(tenant,input(true,key())).task();
+        var draft=tasks.create(tenant,input(false,key())).task();
+        for (int i=0;i<9;i++) tasks.create(tenant,input(true,key()));
+        try (var ignored=ActorContext.bind(staff)) {
+            act(act(blocked,"CLAIM",Map.of()),"BLOCK",Map.of("reason","请协调授权"));
+            act(act(fresh,"CLAIM",Map.of()),"PROGRESS",Map.of("progress",42,"note","已核对源数据","nextStep","明日复核"));
+        }
+        var old=java.sql.Timestamp.from(Instant.now().minus(Duration.ofDays(12)));
+        db.update("update team_task set updated_at=?,due_at=? where id=?",old,old,blocked.id);
+        db.update("update team_activity set created_at=? where task_id=?",old,blocked.id);
+        db.update("update team_task set due_at=? where id=?",java.sql.Timestamp.from(Instant.now().plusSeconds(3600)),near.id);
+        var report=analytics.brief(tenant,"生成周报","",project,"",false).report();
+        assertThat(report.scope()).contains("数据迁移","我可见的团队任务");
+        assertThat(report.added()).isEqualTo(11);
+        assertThat(report.open()).isEqualTo(12);
+        assertThat(report.overdue()).isOne();
+        assertThat(report.updated()).isEqualTo(11);
+        assertThat(report.progressed()).isOne();
+        assertThat(report.highlight()).contains("协调","阻塞");
+        assertThat(report.sections()).extracting(TeamWorkReport.Section::kind).containsExactly("HELP","DUE","ADVANCED");
+        assertThat(report.sections().getFirst().items().getFirst().id()).isEqualTo(blocked.id);
+        assertThat(report.sections().get(1).items().getFirst().id()).isEqualTo(near.id);
+        var active=report.sections().getLast();
+        assertThat(active.total()).isEqualTo(10);
+        assertThat(active.items()).hasSize(TeamWorkReport.LIMIT);
+        assertThat(active.items()).anyMatch(r -> r.id().equals(fresh.id) && r.note().equals("已核对源数据")
+                && r.next().equals("明日复核") && r.progress()==42 && r.owner().equals("小林"));
+        assertThat(report.sections().stream().flatMap(s->s.items().stream()).map(TeamWorkReport.Item::id))
+                .doesNotHaveDuplicates().doesNotContain(draft.id);
+        try (var ignored=ActorContext.bind(other)) {
+            var denied=analytics.brief(tenant,"周报","","","",false);
+            assertThat(denied.report().sections()).isEmpty();
+            assertThat(denied.report().open()).isZero();
+            assertThat(denied.report().highlight()).contains("没有可见");
+            assertThat(denied.answer()).doesNotContain("报表迁移","小林","源数据");
+        }
+        assertThat(analytics.brief(tenant,"待办任务","","","",false).report()).isNull();
     }
 
     @Test void currentWeekUpdatesUseMondayForTasksAndEventsWhileRollingReportsKeepSevenDays(@Autowired TeamNoticePolicy policy) {
@@ -710,6 +753,14 @@ class TeamTaskTest extends TeamDatabaseTest {
         var brief = analytics.brief(tenant,"数据迁移项目周报","","","",false);
         assertThat(brief.sources()).hasSize(1);
         assertThat(brief.answer()).contains("验收通过 1 项","退回 1 项","提交 1 项");
+        var report=brief.report();
+        assertThat(report.accepted()).isOne();
+        assertThat(report.returned()).isOne();
+        assertThat(report.submitted()).isOne();
+        assertThat(report.sections()).singleElement().satisfies(section->{
+            assertThat(section.kind()).isEqualTo("DONE");
+            assertThat(section.items().getFirst().note()).isEqualTo("已当面说明");
+        });
     }
 
     @Test void scopesHideCancelledDraftsOtherDepartmentsAndOtherTenants() {

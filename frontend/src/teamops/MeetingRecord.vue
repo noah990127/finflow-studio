@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, FileText, History, PencilLine, PlayCircle, Send, Sparkles } from 'lucide-vue-next'
 import { meetingApi, minuteLabels, type Meeting, type MeetingMatch, type AccessChange, type MeetingLink, type Minutes, type Segment, type Suggestion } from './meetingApi'
+import { minuteSections } from './minutePresentation'
 import { dateTime, namesOf, statusLabels } from './labels'
 import { message, unitPath } from './formSupport'
 import type { Directory } from './types'
@@ -35,6 +36,8 @@ const earliest = computed(() => props.record.canEdit && (props.record.host === p
 const versions = computed(() => Array.from({ length: props.record.version - earliest.value + 1 }, (_, i) => props.record.version - i))
 const prior = computed(() => selected.value !== props.record.version)
 const visibleMinutes = computed(() => prior.value ? revision.value?.minutes : props.record.minutes)
+const sections = computed(() => minuteSections(visibleMinutes.value,
+  prior.value ? revision.value?.minuteSources : props.record.minuteSources, props.record.segments))
 const confirmed = computed(() => props.record.status === 'CONFIRMED')
 const segments = computed(() => new Map(props.record.segments.map(s => [s.id, s])))
 const proposals = computed(() => new Map(props.record.items.map(item => [item.segmentId, item])))
@@ -174,7 +177,9 @@ async function locate(segmentId: string) {
   const index = matching.value.findIndex(s => s.id === segmentId)
   limit.value = Math.max(limit.value, index + 1)
   await nextTick()
-  document.getElementById('meeting-segment-' + segmentId)?.scrollIntoView({ block: 'center' })
+  const anchor = document.getElementById('meeting-segment-' + segmentId)
+  anchor?.focus({ preventScroll:true })
+  anchor?.scrollIntoView({ block: 'center' })
 }
 
 async function seek(segment: Segment) {
@@ -251,13 +256,18 @@ function openLink(segmentId: string) {
         {{ record.mode === 'MODEL' ? 'AI 整理草稿' : '规则整理草稿' }}　{{ record.warning }}
       </div>
       <div v-if="visibleMinutes" class="tf-stack minute-list">
-        <template v-for="key in minuteKeys" :key="key">
-          <div v-if="visibleMinutes[key]?.length">
-            <strong>{{ minuteLabels[key] }}</strong>
-            <ul><li v-for="(line, index) in visibleMinutes[key]" :key="index">{{ line }}</li></ul>
-          </div>
-        </template>
-        <p v-if="!minuteKeys.some(k => visibleMinutes?.[k]?.length)" class="tf-meta">没有提取到明确纪要。可根据原文补充议题或待澄清事项。</p>
+        <section v-for="section in sections" :key="section.key" :data-kind="section.key">
+          <h4>{{ minuteLabels[section.key] }} <span class="ux-caption">{{ section.lines.length }} 项</span></h4>
+          <ol>
+            <li v-for="(row, index) in section.lines" :key="index">
+              <span class="tf-pre">{{ row.text }}</span>
+              <button v-if="row.citation" type="button" class="tf-link citation"
+                :aria-label="minuteLabels[section.key] + '第' + (index + 1) + '项，查看原文第' + row.citation.ordinal + '段'"
+                @click="locate(row.citation.id)"><FileText :size="13" />原文 {{ row.citation.at || '第' + row.citation.ordinal + '段' }}</button>
+            </li>
+          </ol>
+        </section>
+        <p v-if="!sections.length" class="tf-meta">没有提取到明确纪要。可根据原文补充议题或待澄清事项。</p>
       </div>
     </section>
     <section v-if="record.canEdit && !prior" class="tf-section tf-stack">
@@ -317,7 +327,7 @@ function openLink(segmentId: string) {
         <input v-model="filter" type="search" class="tf-input" placeholder="搜索原文、时间或发言人" aria-label="搜索原文" @input="limit = 30" />
         <p v-if="!matching.length" class="tf-meta">没有匹配的片段</p>
         <div v-for="segment in matching.slice(0, limit)" :id="'meeting-segment-' + segment.id" :key="segment.id"
-          class="segment" :class="{ highlight: highlighted === segment.id }">
+          class="segment" tabindex="-1" :class="{ highlight: highlighted === segment.id }">
           <div class="tf-row tf-between">
             <div class="tf-row tf-meta">
               <button v-if="record.recordingAvailable && segment.at" class="tf-link" @click="seek(segment)"><PlayCircle :size="14" />{{ segment.at }}</button>
@@ -337,6 +347,7 @@ function openLink(segmentId: string) {
     </details>
     <el-dialog v-model="edit" :title="confirmed ? '更正会议纪要' : '编辑会议纪要'" append-to-body width="min(670px, 95vw)"
       top="5vh" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
+      <p class="tf-meta">每行一条。修改内容或调整分类后，该条原文引用会移除，请在发布前核对。</p>
       <div class="tf-grid tf-form">
         <label v-for="key in minuteKeys" :key="key" class="tf-field">
           <span>{{ minuteLabels[key] }}</span><textarea v-model="fields[key]" :disabled="busy" rows="4" placeholder="每行一条" />
@@ -363,10 +374,19 @@ function openLink(segmentId: string) {
 <style scoped>
 header.tf-stack { gap: 10px; }
 select { padding: 4px 6px; color: #40576e; border: 0; background: #f4f7fb; border-radius: 6px; font-size: var(--font-control); }
-.minute-list { gap: 12px; }
-.minute-list > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 12px; }
-.minute-list ul { padding-left: 16px; }
-.minute-list li::marker { color: #8fa5c1; }
+.minute-list { gap: 16px; overflow-wrap:anywhere; }
+.minute-list section { min-width:0; }
+.minute-list h4 { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; margin:0 0 6px; color:var(--text-strong); font-weight:600; }
+.minute-list h4 span { font-weight:400; color:var(--text-muted); }
+.minute-list [data-kind="decisions"], .minute-list [data-kind="risks"] { padding:12px 16px; border-radius:8px; background:var(--surface-hover); }
+.minute-list [data-kind="risks"] { background:#fff8ee; }
+.minute-list [data-kind="risks"] h4 { color:#895010; }
+.minute-list ol { padding-left:21px; margin:0; list-style:decimal; }
+.minute-list li { padding-left:2px; overflow-wrap:anywhere; }
+.minute-list li + li { margin-top:6px; }
+.minute-list li::marker { color:var(--text-muted); font-variant-numeric:tabular-nums; }
+.minute-list .citation { margin-inline-start:8px; min-height:36px; max-width:100%; white-space:normal; vertical-align:middle; }
+.segment:focus-visible { box-shadow:var(--focus-ring); outline:none; }
 .meeting-action { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
 .meeting-action > div { min-width: 0; overflow-wrap: anywhere; }
 .meeting-action > button { flex-shrink: 0; }
@@ -379,7 +399,6 @@ audio { width: 100%; }
 .segment.highlight { background: #fff4da; }
 .segment p { margin-top: 4px; }
 @media (max-width: 580px) {
-  .minute-list > div { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .meeting-action { align-items: flex-start; flex-direction: column; }
 }
 </style>

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ArrowUpRight, ChevronRight, Copy, Sparkles, X } from 'lucide-vue-next'
 import { asksForMyDecisions, briefText, draftScope, isDraftRequest, reportRequest, type BriefMode } from './brief'
+import { loadIntent } from './workload'
 import { actionsFor, shortcutFor, type Destination } from './teamShortcuts'
 import ProjectAnswer from './ProjectAnswer.vue'
 import MeetingAnswer from './MeetingAnswer.vue'
@@ -9,6 +10,8 @@ import { followup, meetingLookup, teamInvite, workFollowup } from './assistantQu
 import TeamPublications from './TeamPublications.vue'
 import { get, post } from './api'
 import AgentReceipts from './AgentReceipts.vue'
+import WorkReportCard from './WorkReportCard.vue'
+import TaskSnapshot from './TaskSnapshot.vue'
 import AgentConversation from './AgentConversation.vue'
 import { offerPersonalDraft } from './agentHandoff'
 import { directQuestion, workGoal } from './teamAgent'
@@ -117,6 +120,17 @@ async function copyReport() {
 async function submit() {
   if (asking.value || running.value) return
   if (meetingAction.value) return converse(prompt.value.trim())
+  const request = ['auto','agent'].includes(mode.value) && loadIntent(prompt.value, props.directory, props.scope)
+  if (request) {
+    clear()
+    if (!props.canCreate) {
+      issue.value = '当前账号没有成员工作量的管理权限。可以查看自己的任务，或请团队负责人确认项目管理范围。'
+      return
+    }
+    prompt.value = ''
+    emit('shortcut',{action:'workloadView',request})
+    return
+  }
   if (mode.value === 'auto') {
     const seed = teamInvite(prompt.value)
     if (seed || prompt.value.trim() === '按工号添加') {
@@ -259,16 +273,18 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <h2 class="team-heading">{{ question }}</h2>
         <button class="team-icon" title="关闭回答" aria-label="关闭回答" @click="clear"><X :size="17"/></button>
       </header>
-      <strong v-if="isReport">{{ reportScope }}</strong>
-      <MeetingAnswer v-if="answer.meetings" :actor="actor" :tenant="directory.tenant.id" :result="answer.meetings" :live="desktopRequested"
+      <strong v-if="isReport && !answer.report">{{ reportScope }}</strong>
+      <WorkReportCard v-if="answer.report" :brief="answer" :tenant="directory.tenant.id" @open="emit('open',$event)"/>
+      <MeetingAnswer v-else-if="answer.meetings" :actor="actor" :tenant="directory.tenant.id" :result="answer.meetings" :live="desktopRequested"
         @device="emit('shortcut',{action:'device'})" @meetings="emit('shortcut',{action:'meetings'})"/>
       <ProjectAnswer v-else-if="answer.projects" :tenant="directory.tenant.id" :result="answer.projects" :summary="answer.answer"/>
+      <TaskSnapshot v-else-if="answer.sources.length" :answer="answer" :person="names.person" @open="emit('open',$event)"/>
       <p v-else>{{ answer.answer }}</p>
       <div v-if="available && mode === 'auto' && !answer.meetings && !answer.projects && !['PROJECT_GUIDE'].includes(answer.filter)">
         <button type="button" class="team-link" @click="converse(question)">交给 Agent 分析</button>
       </div>
       <p v-if="!available && ['GUIDE','ASK_AI'].includes(answer.filter)" class="ux-caption">当前可直接查询或管理会议。若需模型分析，请管理员检查工作台 Agent 的运行状态和团队对话权限。</p>
-      <span class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
+      <span v-if="!answer.report" class="team-muted">{{ answer.method }} · {{ dateTime(answer.asOf) }}</span>
       <footer>
         <details v-if="answer.sources.length">
           <summary>查看引用任务（{{ answer.sources.length }}）</summary>
@@ -276,7 +292,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
             {{ task.title }} · {{ names.person(task.owner) }}<ChevronRight :size="14"/>
           </button>
         </details>
-        <button v-if="isReport" type="button" class="team-link" @click="copyReport">
+        <button v-if="isReport && !answer.report" type="button" class="team-link" @click="copyReport">
           <Copy :size="15"/>复制简报
         </button>
         <button v-if="['GUIDE','ASK_AI','PROJECT_GUIDE'].includes(answer.filter)" type="button" class="team-link"
@@ -324,7 +340,7 @@ header, footer { justify-content: space-between; gap: 12px; }
 header h2 { min-width: 0; overflow-wrap:anywhere; }
 .response p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; }
 footer { margin-top: 12px; flex-wrap: wrap; align-items: flex-start; border-top: 1px solid #e7ecf4; padding-top: 12px; }
-details { flex: 1; min-width: 180px; }
+details { flex: 1; min-width: min(100%,180px); }
 summary { cursor: pointer; }
 details button { display: flex; max-width: 100%; overflow-wrap: anywhere; margin-top: 10px; text-align: left; }
 @media(max-width:650px) {

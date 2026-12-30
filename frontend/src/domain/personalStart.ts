@@ -5,7 +5,7 @@ export const firstProjectName = '个人空间'
 export const suggestions = [
   { label: '写周报', text: '请帮我写一份周报，按本周成果、风险和下周计划整理。先问我缺少的工作记录，不要虚构进度或数字。' },
   { label: '制定计划', text: '请先问清我的目标和截止时间，再拆成可执行的计划，标出先后顺序、验收标准和今天的第一步。先给我草稿，不分派任务。' },
-  { label: '整理会议', text: '请根据我提供的会议记录，整理结论、待跟进事项和待确认的问题。仅列出原文明确的负责人和期限，缺失项标为待确认。先给我草稿，不发送消息或派单。' },
+  { label: '整理会议', text: '请根据我提供的会议记录起草纪要。先列最终决议和待拍板事项，再整理行动表、风险和分歧。每项注明发言或资料位置，核对数字、否定、撤回和改派。仅列原文明确的负责人、期限和验收条件，缺失项标为待确认。先给我草稿，不发送消息或派单。' },
 ] as const
 
 export type PersonalStartRequest = { goal?: string; resource?: WorkspaceResource; files?: File[] }

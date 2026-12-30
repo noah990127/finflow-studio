@@ -40,7 +40,8 @@ public class TeamMeetings {
     private record Publish(String meetingId, Confirmation request) { }
     public record Page(List<Meeting> items, long total) { }
     public record Recording(Path path, String type) { }
-    public record Revision(int version, Minutes minutes, String actor, Instant createdAt) { }
+    public record Revision(int version, Minutes minutes, String actor, Instant createdAt,
+                           Map<String,List<String>> minuteSources) { }
     public static final class Meeting {
         public String id, title, unitId, projectId, agenda, host, status, mode, warning;
         public int version, accessVersion;
@@ -57,6 +58,7 @@ public class TeamMeetings {
         public List<Suggestion> items = List.of();
         public Map<String,String> linkedTasks = Map.of();
         public Minutes minutes;
+        public Map<String,List<String>> minuteSources = Map.of();
     }
 
     private final TeamDirectory directory;
@@ -186,6 +188,7 @@ public class TeamMeetings {
         var segments = meeting ? capture.transcript().splitDirectives(people, null).segments()
                 : capture.transcript().segments();
         var run = intake.generate(segments, meeting, request.allowModel(), people, base, tenant);
+        String prompt=meeting ? MeetingMinutesSkill.VERSION : PROMPT_VERSION;
         // Hold the tenant lock only while saving. Recheck authorization after external I/O.
         return tx.execute(status -> {
             var prior = events.begin(tenant, request.requestId(), command);
@@ -197,7 +200,7 @@ public class TeamMeetings {
                     insert into team_intake_run(id,tenant_id,actor,request_id,mode,model_name,model_hash,
                     prompt_version,input_hash,result_json,elapsed_ms,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)
                     """, id, tenant, actor, request.requestId(), run.draft().mode(), run.model(), run.hash(),
-                    PROMPT_VERSION, input.hash(), json.writeValueAsString(run.draft()), run.elapsedMs(), now);
+                    prompt, input.hash(), json.writeValueAsString(run.draft()), run.elapsedMs(), now);
             if (meeting) {
                 db.update("""
                         insert into team_meeting(id,tenant_id,host,title,agenda,unit_id,project_id,held_at,created_at,
@@ -210,7 +213,7 @@ public class TeamMeetings {
                 saveMinutes(tenant, id, 1, run.draft().minutes(), actor);
             }
             events.emit(tenant, request.requestId(), meeting ? "meeting" : "intake", id,
-                    meeting ? "DRAFT" : "SUGGEST", Map.of("mode", run.draft().mode(), "prompt", PROMPT_VERSION,
+                    meeting ? "DRAFT" : "SUGGEST", Map.of("mode", run.draft().mode(), "prompt", prompt,
                     "items", run.draft().items().size(), "elapsedMs", run.elapsedMs(), "consent", request.consent()), List.of());
             complete.run();
             return id;
@@ -530,6 +533,7 @@ public class TeamMeetings {
                 new Segment(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4))).list();
         var draft = loadDraft(tenant, id);
         meeting.mode = draft.mode();
+        meeting.minuteSources = MeetingMinutesSkill.publishedSources(draft,meeting.minutes);
         meeting.warning = meeting.canEdit ? draft.warning() : "";
         if (meeting.canEdit) {
             var links = new HashMap<String,String>();
@@ -559,12 +563,16 @@ public class TeamMeetings {
     public Revision revision(String tenant, String id, int version) {
         var meeting = authorized(tenant, id);
         if (((!meeting.canEdit || !meeting.host.equals(directory.actor())) && version == 1 && meeting.version > 1) || version < 1 || version > meeting.version) throw denied();
+        var draft=loadDraft(tenant,id);
         return jdbc.sql("""
                 select minutes_json,actor,created_at from team_meeting_minutes
                 where tenant_id=? and meeting_id=? and version=?
                 """).params(tenant, id, version)
-                .query((rs,n) -> new Revision(version, json.readValue(rs.getString(1), Minutes.class),
-                        rs.getString(2), rs.getTimestamp(3).toInstant())).single();
+                .query((rs,n) -> {
+                    var notes=json.readValue(rs.getString(1), Minutes.class);
+                    return new Revision(version, notes, rs.getString(2), rs.getTimestamp(3).toInstant(),
+                            MeetingMinutesSkill.publishedSources(draft,notes));
+                }).single();
     }
 
     public boolean visible(String tenant, String meetingId) {
