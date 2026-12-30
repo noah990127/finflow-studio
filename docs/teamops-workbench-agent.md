@@ -38,6 +38,11 @@ git merge-base --is-ancestor 2d441c8de3bd878b3a56f3ca3574c80699039516 "$SHA"
 git merge-base --is-ancestor ac36c61139708e018b17acf5225a8f1e774e235c "$SHA"
 git merge-base --is-ancestor 9ef89999245fd662fe17ea8281b7552fba6e95ca "$SHA"
 git merge-base --is-ancestor 389fcb135141c139f7b5faa8b9f69d17ab1386be "$SHA"
+git merge-base --is-ancestor 2549170bff07f952f4789d135d421b1ab35aca46 "$SHA"
+git cat-file -e "$SHA:frontend/src/teamops/PersonalDay.vue"
+git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/TeamCrewHandoff.java"
+git cat-file -e "$SHA:scripts/verify-teamops-day.py"
+git cat-file -e "$SHA:scripts/verify-teamops-ai-handoff.py"
 git cat-file -e "$SHA:backend-java/src/main/resources/skills/meeting-minutes/SKILL.md"
 git cat-file -e "$SHA:frontend/src/teamops/TeamWorkload.vue"
 git cat-file -e "$SHA:frontend/src/teamops/WorkReportCard.vue"
@@ -96,14 +101,29 @@ git status --porcelain
 
 ### 本轮复测重点
 
-本轮功能提交为 `389fcb135141`，应部署包含该提交的最新 `codex/teamops`。从 `220297e` 升级时，请保留已验证的 SSO、员工电脑 WeLink、WeTask MCP、模型、签名与仓外邮件适配。部署同一版本的 Java、Web 与 Python Worker。确认 JAR 内置 `skills/meeting-minutes/SKILL.md`。本轮不要求更新桌面安装包、重新配对、创建默认组织或额外配置纪要模型。
+从 `ce30b72` 升级到包含 `2549170bff07` 的最新 `codex/teamops`。先读[三种岗位的一天](teamops-day-review.md)，保留仓外 SSO、个人账号绑定、WeTask MCP、员工本机 WeLink、邮件、模型和签名配置。先升级所有 Java 副本，再部署同版本 Web 静态文件，确认网关能路由新的个人首页、草稿反查、私人副本和任务依据接口。避免新 Web 随机落到旧服务。本次没有新增数据库表、桌面安装包或独立模型配置。
+
+1. **员工第一天。** 使用没有个人项目的真实测试账号，主管从两个项目交办事项。核对「今天先做」、真实 WeTask 工单、已关联项去重、隐藏偏好和全部待办。编辑进展中途由主管发催办，旧版应阻止提交，确认新版后只保留文字，手动核对百分比再发送。在测试工单跟踪一次写回回执。员工登录另一标签页时，核对未发送输入的本地边界。
+2. **主管开会与复用。** 按[主管走查](teamops-manager-day.md)选项目生成周报，不得出现其他项目。构造 AI 帮忙但未提交、已提交、已验收三种状态，验收人和只读主管分别检查。员工从验收记录整理步骤，主管审核前其他人不能从正式库使用。发布后用同项目另一账号复用，撤回后重新核对权限。
+3. **私人材料与改稿。** 按[画布流程](teamops-edit-delivery.md)从真实个人、团队回答和周报进入副本。分别试短句、表格、跨行选段，检查接受和放弃 AI 修改后非选区文字不变。测试两个窗口版本冲突、历史回退。员工从原任务恢复上次工作，确认主管、其他人和退组账号不能反查。所有外发继续逐项确认。
+4. **AI 接手。** 按[单次依据授权](teamops-ai-handoff.md)准备已批方法、已决与未决问题、项目目标和两段进展。对照授权前后真正交给企业模型的材料，检查省略提示、引用编号和逐文件自检。预览后再更改目标或撤权，旧资料不得继续用于生成。不得把这次授权转到浏览器、邮件、自动提交或其他任务。
+5. 记录每组用例的用时、操作数、错误信息、原任务和团队回执对账结果。修正内网适配后按原步骤重跑。仅记录脱敏依据，不提交私有配置、员工资料或凭据。
+
+#### 三角色版本的本地证据
+
+- 生产 Web 和 Java 构建、应用类型检查、前端 493 项通过。Java 画布 11 项、分工 9 项、个人待办 9 项、AI 接手及交付检查 13 项通过。PostgreSQL 17.5 复测其中 18 项。个人待办中一次回复用例修正了不应附带交付物的测试输入，两个数据库均单独复跑通过。
+- 使用生产构建、隔离账号和本地 Chromium 完成 `scripts/verify-teamops-day.py`、`scripts/verify-teamops-workload.py` 和 `scripts/verify-teamops-ai-handoff.py`。覆盖桌面和 360 像素窄屏、无项目开工、催办并发冲突、恢复原会话、项目周报、三版私人副本、方法审核发布和 AI 授权撤销。真实模型输出质量、外部系统回执和员工是否持续使用仍须内网验证。
+
+### 继续复测团队分工与纪要邮件
+
+上一轮功能提交为 `389fcb135141`。从 `220297e` 升级时，请保留已验证的 SSO、员工电脑 WeLink、WeTask MCP、模型、签名与仓外邮件适配。部署同一版本的 Java、Web 与 Python Worker。确认 JAR 内置 `skills/meeting-minutes/SKILL.md`。本轮不要求更新桌面安装包、重新配对、创建默认组织或额外配置纪要模型。
 
 1. [团队分工与跟进](teamops-workload.md)用负责人、部门主管、项目主管和普通成员分别验收。核对零任务人员与不可用人员、双重隶属、同名、跨项目、离职改派、AI 公开委派及撤权。对照任务明细验证汇总。完整执行员工反馈、管理者协调、负责人确认恢复、手动催办和验收。同一请求重试不得重复通知。恢复后新生成的周报不应再将旧求助展示为当前困难。确认权限变化与旧页面提交被拦截。
 2. [对话和周报](teamops-agent-reports.md)核验直接问答与站点模型多步调用，包括工作量比较、个人周报和项目周报。用企业日历时区的跨周数据对账，复制到内部文档、下载和打印，验证引用链接仍要求当前权限。禁用 `team.get_workload` 后模型不可用此工具，不能改走未授权信息源。
 3. [专业纪要和邮件](teamops-minutes-skill.md)用批准的内部会议和测试邮箱验证绑定例会、手工导入、长记录、改口和否决、数字单位和分工冲突。核对预览、发布版本、收件人、正文及附件与 Outlook 收件结果。发送前若审批依据变化须重新确认。禁止在真实生产群、客户或无关人员上试发。
 4. 非内网可运行 `scripts/verify-teamops-workload.py` 与 `scripts/verify-teamops-minutes.py`。验收记录应分别列出本地功能、真实模型表现和企业系统回执，不把离线协议成功计为签收。
 
-#### 本轮本地验收记录
+#### 上一轮本地验收记录
 
 - 完成 Web 生产构建与应用类型检查。前端 478 项、Worker 专项 17 项通过。Java 任务和分工 32 项通过，包含单独启用 `STUDIO_TEST_PYTHON` 复跑的真实 stdio 网关用例。PostgreSQL 17.5 另复测其中 13 项。千人名册覆盖工作量统计与分页，不能据此推算并发容量。
 - 会议纪要技能、纪要审核、会议处理、自动调度与投递共 44 项通过。WeLink 本机执行边界检查通过。
