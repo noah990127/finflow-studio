@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { ArrowUpRight, ClipboardCopy, Download, FileText } from 'lucide-vue-next'
 import type { Brief } from './types'
 import { dateTime, statusLabels } from './labels'
 import { downloadReport, metrics, previewTotal, reportDocument, sectionTitle, snapshot } from './workReport'
 
-const props=defineProps<{ brief:Brief; tenant:string }>()
+const CanvasAction=defineAsyncComponent(()=>import('../components/CanvasAction.vue'))
+const props=defineProps<{ brief:Brief; tenant:string; actor:string; projectId?:string }>()
+function compose(){ return reportDocument(props.brief,props.tenant,location.href,'canvas') }
 const emit=defineEmits<{ open:[id:string] }>()
 const report=computed(()=>props.brief.report)
 const note=ref('')
@@ -56,6 +58,7 @@ function toggle(key:string) {
         <div class="ux-caption">{{ report.period }} · {{ report.zone }}</div>
       </div>
       <div class="commands">
+        <CanvasAction :copy="{actor,tenant,projectId,kind:'REPORT_COPY',compose}"/>
         <button type="button" class="copy" @click="copy"><ClipboardCopy :size="15" aria-hidden="true"/>复制简报</button>
         <button type="button" title="下载可打印的 HTML 报告" @click="download"><Download :size="15" aria-hidden="true"/>下载简报</button>
       </div>
@@ -119,7 +122,14 @@ button:hover { text-decoration:underline; }
 button svg, .mast h3 svg { flex:none; }
 .commands { gap:8px; }
 .commands button { border:1px solid #cbd8ed; padding:5px 10px; border-radius:8px; }
-.commands .copy { background:#225fb6; border-color:#225fb6; color:#fff; }
+.commands :deep(.open-canvas) { background:#225fb6; border:1px solid #225fb6; border-radius:8px; padding:5px 10px; color:#fff; }
+.commands :deep(.open-canvas:hover) { background:#174b91; }
+.commands :deep(.canvas-issue) { flex-basis:100%; }
+@container(max-width:390px) {
+  .commands { gap:5px; }
+  .commands button,.commands :deep(.open-canvas) { padding-inline:8px; }
+  .commands button svg,.commands :deep(.open-canvas svg) { display:none; }
+}
 p { margin:6px 0; line-height:1.65; }
 textarea { box-sizing:border-box; width:100%; border:1px solid #bfcee4; padding:8px; border-radius:8px; }
 .highlight { margin-top:14px; padding:12px 14px; background:var(--surface-hover); border-left:3px solid #407fc6;

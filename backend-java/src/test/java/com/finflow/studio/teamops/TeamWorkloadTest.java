@@ -226,6 +226,40 @@ class TeamWorkloadTest extends TeamDatabaseTest {
         assertThat(list("","AI").total()).isZero();
     }
 
+    @Test void aiReviewIsAnIntersectionWithVisibleSubmissionsAndKeepsTheHumanReviewer() {
+        var first = assigned();
+        var second = assigned();
+        var open = assigned();
+        var human = assigned();
+        try (var acting = ActorContext.bind(member)) {
+            for (var task : List.of(first,second,open)) {
+                crew.claim(new TeamCrewTasks.Target(tenant,task.id,task.version,"REVIEW"),id(),"核对员");
+                if (task != open) act(tasks.detail(tenant,task.id).task(),"SUBMIT",Map.of("note","本人核对","noEvidenceReason","现场验收"));
+            }
+            act(act(human,"CLAIM",Map.of()),"SUBMIT",Map.of("note","本人整理","noEvidenceReason","现场验收"));
+            assertThatThrownBy(() -> list("","AI_REVIEW")).isInstanceOf(AccessDeniedException.class);
+        }
+        var summary = view.board(tenant,"",project).summary();
+        assertThat(summary.submitted).isEqualTo(3);
+        assertThat(summary.ai).isEqualTo(3);
+        assertThat(summary.aiReview).isEqualTo(2);
+        var one = view.tasks(tenant,"",project,"","","AI_REVIEW",1,1);
+        var two = view.tasks(tenant,"",project,"","","AI_REVIEW",2,1);
+        var row = one.items().getFirst();
+        assertThat(one.total()).isEqualTo(2);
+        assertThat(row.actions).contains("ACCEPT");
+        assertThat(one.participants()).isEqualTo(Map.of(row.id,"核对员"));
+        assertThat(List.of(row.id,two.items().getFirst().id)).containsExactlyInAnyOrder(first.id,second.id);
+        assertThat(list("","SUBMITTED").participants()).isEqualTo(Map.of(first.id,"核对员",second.id,"核对员"));
+        assertThat(list(peer,"AI_REVIEW").items()).isEmpty();
+        try (var acting = ActorContext.bind(owner)) {
+            assertThat(list("","AI_REVIEW").items()).allSatisfy(t -> assertThat(t.actions).doesNotContain("ACCEPT"));
+        }
+        act(row,"ACCEPT",Map.of());
+        assertThat(list("","AI_REVIEW").total()).isOne();
+        assertThat(view.board(tenant,"",project).summary().aiReview).isOne();
+    }
+
     @Test void inactiveOwnerStaysVisibleForRecoveryAndDrilldownsAreBounded() {
         assigned();
         assigned();

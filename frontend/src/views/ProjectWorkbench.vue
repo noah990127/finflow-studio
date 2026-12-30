@@ -2,6 +2,7 @@
 import DesktopUpdateBadge from "../teamops/DesktopUpdateBadge.vue"
 import AccountSettings from '../components/AccountSettings.vue'
 import { takePersonalDraft } from '../teamops/agentHandoff'
+import PersonalDay from '../teamops/PersonalDay.vue'
 import PersonalInbox from '../teamops/PersonalInbox.vue'
 import { showInboxKey } from '../teamops/usePersonalWeTask'
 import { provideOfficeRooms } from '../stores/officeRooms'
@@ -268,13 +269,66 @@ const { related, save: saveTaskReturn, returnToTask } = useTaskReturn(() => {
   warn: text => ElMessage.warning(text),
 })
 const handoff = ref<{ target: TaskRef; version: number; prompt: string; projectId: string
+  previous?: PersonalWork; looking?:boolean
   plan?: StagePlan; method?: Playbook; includePlan?: boolean; includeMethod?: boolean; issue?: string }>()
 const handoffError = ref('')
 let disposed = false
+type PersonalWork = {projectId:string;sessionId:string}
+function lastWork(target:TaskRef) {
+  return teamGet<PersonalWork|undefined>('', '/inbox/draft-link/latest', {tenantId:target.tenantId,id:target.id})
+}
+async function continueWork() {
+  const draft=handoff.value
+  if (!draft?.previous || startingAgentWork.value || assistant.canInterrupt) return
+  startingAgentWork.value=true
+  handoffError.value=''
+  const intended=draft.previous
+  const current=()=>!disposed && handoff.value===draft && !sharedActive.value && !assistant.canInterrupt
+  try {
+    const previous=await lastWork(draft.target)
+    if (!current()) return
+    if (!previous || previous.projectId!==intended.projectId || previous.sessionId!==intended.sessionId) {
+      draft.previous=previous
+      throw new Error('任务关联已有变化，请核对后重新选择。')
+    }
+    const {projectId,sessionId}=previous
+    const project=projectStore.projects.find(p=>p.id===projectId)
+    if (!project) throw new Error('个人项目不可用，请刷新后再试。')
+    if (props.project?.id!==projectId) selectProject(project)
+    await nextTick()
+    if (!current() || props.project?.id!==projectId) return
+    await assistant.ensureSession(projectId)
+    if (!current() || props.project?.id!==projectId) return
+    if (!assistant.sessions.some(s=>s.id===sessionId)) {
+      const sessions=(await api.listAssistantSessions()).filter(s=>s.projectId===projectId)
+      if (!current() || props.project?.id!==projectId) return
+      assistant.sessions=sessions
+    }
+    await assistant.switchSession(sessionId)
+    if (!current() || props.project?.id!==projectId) return
+    if (assistant.sessionId!==sessionId || assistant.sessionProjectId!==projectId)
+      throw new Error('原对话暂时不可用，请刷新后再试。')
+    selectedWorkId.value=sessionId
+    activeTabId.value='home'
+    assistant.setWorkbenchContext('project-home',project.name)
+    assistant.open=true
+    focusMode.value=projectManagerOpen.value=navigationOpen.value=false
+    handoff.value=undefined
+    inbox.value?.close()
+    await nextTick()
+    window.dispatchEvent(new Event('finflow:focus-agent-input'))
+  } catch (error) {
+    if (handoff.value===draft) handoffError.value=(error as Error).message
+  } finally { startingAgentWork.value=false }
+}
 function suggestWork(target: TaskRef, task: Task) {
   handoffError.value = ''
   handoff.value = { target, version: task.version, prompt: personalPrompt(task), projectId: props.project?.id || '' }
   const draft = handoff.value
+  draft.looking=true
+  void lastWork(target).then(previous=>{draft.previous=previous})
+    .catch(()=>{draft.issue='未能确认上次工作。可以重试或另建个人草稿。'})
+    .finally(()=>{draft.looking=false})
   const unavailable = () => { draft.issue = '部分项目参考资料不可用。仍可使用任务和验收标准。' }
   void teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages').then(plan => {
     if (plan.taskVersion === draft.version && plan.stages.length) draft.plan = plan
@@ -352,8 +406,8 @@ const firstGoal = ref(''), firstProject = ref('')
 const fromTeam = ref(takePersonalDraft(props.account))
 const draftReview = ref(!!fromTeam.value)
 async function openPersonalDraft() {
-  if (hasPersonalDraft.value || !fromTeam.value.trim()) return
-  await preparePersonal({goal:fromTeam.value.trim()})
+  if (!fromTeam.value.trim()) return
+  await preparePersonal({goal:fromTeam.value.trim()},true)
   if (assistant.input === fromTeam.value.trim() && !personalIssue.value) draftReview.value = false
 }
 const openingDraft = ref(false), personalIssue = ref('')
@@ -373,7 +427,7 @@ async function dailyProject() {
 const hasPersonalDraft = computed(() => assistant.sessionProjectId === props.project?.id && !!assistant.input.trim())
 const starterMaterials = computed(() => availableMaterials(props.project?.id ?? '', workspace.value?.resources ?? [], internalFiles.value, true))
 
-async function preparePersonal({ goal, resource, files }: PersonalStartRequest) {
+async function preparePersonal({ goal, resource, files }: PersonalStartRequest, independent=false) {
   if (openingDraft.value || sharedActive.value || sharedRouteLoading.value || props.loading || props.error) return
   if (assistant.canInterrupt || startingAgentWork.value) {
     personalIssue.value = '请等当前工作完成，再开始下一项。'
@@ -415,7 +469,7 @@ async function preparePersonal({ goal, resource, files }: PersonalStartRequest) 
     await assistant.ensureSession(project.id)
     const ready = () => !left() && !assistant.canInterrupt && assistant.sessionProjectId === project.id && !!assistant.sessionId
     if (!ready() || (!first && session && session !== assistant.sessionId)) throw new Error('对话已切换，请重新核对后再试。')
-    if (text && !assistant.input && (assistant.history.length || assistant.currentRequest || related.value)) {
+    if (text && ((independent && assistant.input) || (!assistant.input && (assistant.history.length || assistant.currentRequest || related.value)))) {
       const id = await assistant.createNewSession(project.id)
       if (!id || id !== assistant.sessionId || !ready()) throw new Error('新对话未能打开，请重试。')
     }
@@ -1050,6 +1104,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 <template>
   <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
+    :home="activeTabId==='home' && (!projectManagerOpen || !project || firstProject===project.id)"
     :outputs="personalOutputs" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
     width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
@@ -1057,15 +1112,20 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div class="personal-draft ux-surface">
       <p>仅带入你输入的问题。{{ project ? '在「' + project.name + '」准备草稿' : '将创建个人空间' }}，手动发送后才会执行。可在个人助手中选择 AI 成员或添加资料。</p>
       <textarea v-model="fromTeam" aria-label="来自团队工作台的问题" rows="5" class="team-input" maxlength="12000" :disabled="openingDraft"/>
-      <p v-if="hasPersonalDraft && !openingDraft" role="alert">个人助手已有草稿，请先复制问题，再回到草稿中追加。</p>
+      <p v-if="hasPersonalDraft && !openingDraft">将保留原对话的草稿，为这个问题单独打开新对话。</p>
       <p v-if="personalIssue || error" role="alert">{{ personalIssue || error }}</p>
-      <button class="team-btn primary" type="button" :disabled="loading || openingDraft || hasPersonalDraft || !fromTeam.trim() || !!error"
+      <button class="team-btn primary" type="button" :disabled="loading || openingDraft || !fromTeam.trim() || !!error"
         @click="openPersonalDraft">准备个人草稿</button>
     </div>
   </el-dialog>
   <el-dialog v-if="handoff" :model-value="true" title="交给个人 Agent" width="min(500px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!startingAgentWork" :show-close="!startingAgentWork" @close="handoff = undefined">
-    <div class="personal-draft">
+    <div class="personal-draft ux-surface">
+      <div v-if="handoff.previous" class="resume-work">
+        <p>你在「{{projectStore.projects.find(p=>p.id===handoff?.previous?.projectId)?.name || '个人项目'}}」已有这项任务的对话。继续时保留上次内容，请核对最新要求。</p>
+        <button type="button" class="team-btn primary" :disabled="startingAgentWork || assistant.canInterrupt || loading" @click="continueWork">继续上次工作</button>
+      </div>
+      <p v-else-if="handoff.looking" class="ux-caption" role="status">正在查找你上次的工作…</p>
       <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}会保存返回原任务的关联。仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
       <div v-if="handoff.plan || handoff.method" class="draft-sources">
         <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork || handoff.includePlan" @click="addReference('plan')">
@@ -1083,7 +1143,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <template #footer>
       <button type="button" class="team-btn" :disabled="startingAgentWork" @click="handoff = undefined">取消</button>
       <button type="button" class="team-btn primary" :disabled="!handoff.prompt.trim() || startingAgentWork || assistant.canInterrupt || loading"
-        @click="prepareWork">创建个人草稿</button>
+        @click="prepareWork">{{handoff.previous ? '另建个人草稿' : '创建个人草稿'}}</button>
     </template>
   </el-dialog>
   <AccountSettings v-if="accountSettingsOpen" :username="account" :admin="admin" @close="accountSettingsOpen = false"/>
@@ -1165,6 +1225,10 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <button class="primary-button" type="button" @click="openProjectManager">打开我的项目</button>
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
+          <template #today="{compact}">
+            <PersonalDay v-if="inbox && !projectManagerOpen" :compact="compact" :day="inbox.day"
+              @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
+          </template>
           <template #start>
             <PersonalStart v-if="!projectManagerOpen" :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
               :has-draft="hasPersonalDraft" :materials="starterMaterials" @start="preparePersonal" @refresh="loadWorkspace()"/>
@@ -1232,7 +1296,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
     <div v-if="projectManagerOpen" class="project-manager-backdrop" @click.self="!openingDraft && (projectManagerOpen = false)">
       <section class="project-manager-panel">
         <header>
-          <div><LayoutGrid :size="20"/><div><strong>我的项目</strong><small>个人项目与共享给我的项目</small></div></div>
+          <div><LayoutGrid :size="20"/><div><strong>{{project || sharedActive ? '我的项目' : '今天的工作'}}</strong><small>{{project || sharedActive ? '个人项目与共享给我的项目' : '直接处理待办，或从下方开始一项工作'}}</small></div></div>
           <button v-if="!sharedActive && !sharedRouteLoading" class="desktop-entry" type="button"
             aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
             <DesktopUpdateBadge :actor="account"/>桌面助手
@@ -1240,7 +1304,7 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <button class="icon-button" type="button" title="关闭" aria-label="关闭我的项目" :disabled="openingDraft" @click="projectManagerOpen = false"><X :size="18"/></button>
         </header>
         <div class="project-manager-toolbar">
-          <span>{{ projectStore.projects.length + receivedProjects.length }} 个项目</span>
+          <span v-if="projectStore.projects.length + receivedProjects.length">{{ projectStore.projects.length + receivedProjects.length }} 个项目</span>
           <button type="button" v-if="calendarAvailable" class="team-entry agenda-entry" aria-label="我的会议"
             title="查看我的会议" aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/>我的会议</button>
           <button v-if="inboxVisible && !sharedActive" class="team-entry inbox-entry" :aria-label="inboxLabel"
@@ -1252,6 +1316,8 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
           <button class="primary-button" type="button" @click="newProject"><Plus :size="15"/>新建项目</button>
         </div>
         <div class="project-groups">
+         <PersonalDay v-if="inbox && (!project || firstProject===project.id)" :day="inbox.day"
+              @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
          <section aria-label="个人项目"><h3><UserRound :size="14"/>个人项目<span>{{projectStore.projects.length}}</span></h3>
          <p v-if="error" role="alert">{{ error }} <button type="button" class="text-button" @click="projectStore.initialize(account)">重试</button></p>
          <PersonalStart v-else-if="!sharedActive && !sharedRouteLoading && (!projectStore.projects.length || firstProject === project?.id)"
@@ -1341,6 +1407,8 @@ watch(() => [props.loading, props.project?.id] as const, ([loading, projectId]) 
 }
 .project-manager-backdrop{z-index:1100;padding:12px}
 .project-manager-panel { min-width: 0; max-width: 100%; max-height: min(720px, 94dvh); }
+.resume-work{padding:12px;border-radius:8px;background:#f2f7ff;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.resume-work p{flex:1 1 180px;margin:0}
 .project-manager-panel:has(.personal-start) > header small { font-size: var(--font-caption); }
 .project-manager-panel:has(.personal-start) .project-groups h3 { display: none; }
 .project-manager-panel:has(.personal-start) .project-groups section + section h3 { display: flex; }

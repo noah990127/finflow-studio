@@ -1,6 +1,8 @@
 package com.finflow.studio.assistant;
 
 import com.finflow.studio.assistant.AssistantCanvasController.Open;
+import com.finflow.studio.assistant.AssistantCanvasController.PersonalCopy;
+import com.finflow.studio.teamops.TeamOrgService;
 import com.finflow.studio.assistant.AssistantCanvasController.Export;
 import com.finflow.studio.assistant.AssistantCanvasController.Suggest;
 import com.finflow.studio.auth.AccessDeniedException;
@@ -119,6 +121,59 @@ class AssistantCanvasTest extends TeamDatabaseTest {
         }
         assertThat(db.queryForObject("select value_json from agent_memory where id=?",String.class,id)).isEqualTo("{}");
         assertThat(writing.chat(session,List.of())).isEmpty();
+    }
+
+    @Test void copiesAreExplicitVersionedPrivateAndNeverReplaceEditsOrCallTheModel() throws Exception {
+        var tenant=org.create(new TeamOrgService.CreateTenant("交付团队",key(),true)).id();
+        var text="# 周报草稿\n\n阶段交付 17 项。";
+        var request=new PersonalCopy("owner",tenant,project,"REPORT_COPY",text,true);
+        var result=canvas.personalCopy(request);
+        assertThat(result.projectId()).isEqualTo(project);
+        assertThat(result.origin()).isEqualTo("REPORT_COPY");
+        assertThat(result.name()).contains("个人副本","周报草稿");
+        var id=result.resourceId();
+        assertThat(docs.read("deliverables",id).content()).isEqualTo(text);
+        assertThat(canvas.evidence(id).sources()).isEmpty();
+        docs.save("deliverables",id,new NativeDocumentController.Save("我的修改",1));
+        assertThat(canvas.personalCopy(request).resourceId()).isEqualTo(id);
+        assertThat(docs.read("deliverables",id).content()).isEqualTo("我的修改");
+        assertThat(docs.readVersion("deliverables",id,1).content()).isEqualTo(text);
+        var fresh=canvas.personalCopy(new PersonalCopy("owner",tenant,project,"REPORT_COPY",text+"更新",true));
+        assertThat(fresh.resourceId()).isNotEqualTo(id);
+        assertThat(db.queryForObject("select count(*) from assistant_canvas_review where resource_id=?",Integer.class,id)).isZero();
+        verify(worker,never()).fixedWorkModel(eq("execute"),any(),any());
+        assertThat(request.toString()).doesNotContain(text);
+        assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy("owner",tenant,project,"CREW",text,true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy("owner",tenant,project,"ANSWER_COPY"," ",true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy("owner",tenant,project,"ANSWER_COPY",text,"true")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy("other",tenant,project,"ANSWER_COPY",text,true)))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy("owner",key(),project,"ANSWER_COPY",text,true)))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test void firstTeamDraftCreatesOnePrivateSpaceAndRejectsStaleLoginsAndRevokedMemberships() {
+        var user=accounts.accept(accounts.invite("u"+key(),false).token(),key());
+        var tenant=org.create(new TeamOrgService.CreateTenant("协作",key(),true)).id();
+        org.member(tenant,new TeamOrgService.EditMember(user,"成员","MEMBER","","",List.of(),"",
+                true,List.of(),0,key(),true));
+        var copy=new PersonalCopy(user,tenant,"","ANSWER_COPY","# 回答\n\n逐条核对",true);
+        String id;
+        try(var ignored=ActorContext.bind(user)) {
+            assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy(user,tenant,project,"ANSWER_COPY","正文",true)))
+                    .isInstanceOf(AccessDeniedException.class);
+            var result=canvas.personalCopy(copy);
+            id=result.resourceId();
+            assertThat(canvas.personalCopy(copy).resourceId()).isEqualTo(id);
+            assertThat(projects.list()).extracting(com.finflow.studio.project.Project::id).containsExactly(result.projectId());
+            db.update("update team_member set enabled=false where tenant_id=? and username=?",tenant,user);
+            assertThatThrownBy(()->canvas.personalCopy(copy)).isInstanceOf(AccessDeniedException.class);
+        }
+        assertThatThrownBy(()->canvas.evidence(id)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(()->canvas.personalCopy(copy)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test void exportUsesOnlyTheSavedVersionWithoutPublishingOrInvokingAModel() throws Exception {

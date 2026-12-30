@@ -4,6 +4,10 @@ import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.deliverable.DeliverableService;
 import com.finflow.studio.worker.WorkerClient;
+import com.finflow.studio.project.ProjectCreationService;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.ResponseEntity;
@@ -30,11 +34,16 @@ public class AssistantCanvasController {
     private final ExecutionCapacity capacity;
     private final JsonMapper json;
     private final String endpoint;
+    private final ProjectCreationService projects;
+    private final AssistantService sessions;
 
     public AssistantCanvasController(JdbcTemplate db, AgentCrewRuns runs, CrewArtifacts materials,
             DeliverableService outputs, WorkspaceAgentRuntime runtime, WorkerClient worker,
+            ProjectCreationService projects, AssistantService sessions,
             ExecutionCapacity capacity, JsonMapper json, @Value("${finflow.crew.model-base-url:}") String pin) {
         this.db=db;
+        this.projects=projects;
+        this.sessions=sessions;
         this.runs=runs;
         this.materials=materials;
         this.outputs=outputs;
@@ -84,23 +93,91 @@ public class AssistantCanvasController {
                 for update
                 """,(r,n)->r.getString(1),command.sessionId(),actor)
                 .stream().findFirst().orElseThrow(AssistantCanvasController::denied);
-        var original=original(command);
+        return store(project,actor,command.sessionId(),original(command));
+    }
+
+    public record PersonalCopy(String actor,String tenant,String projectId,String kind,String content,Object confirmed) {
+        @Override public String toString() { return "PersonalCopy[redacted]"; }
+    }
+
+    /**
+     * Import only the displayed text explicitly selected by the user. This is
+     * user-authored content, never trusted evidence or an agent run. No team
+     * data is fetched by id, no discussion, execution plan or grant is copied.
+     */
+    @Transactional
+    @PostMapping(value="/personal-copy",consumes="application/json")
+    public Canvas personalCopy(@RequestBody PersonalCopy input) {
+        var actor=ActorContext.current();
+        if (!ActorContext.isBound() || !actor.equals(input.actor()) || !Boolean.TRUE.equals(input.confirmed())
+                || input.tenant()==null || input.tenant().isBlank() || input.tenant().length()>64
+                || input.projectId()==null || input.projectId().length()>64) throw denied();
+        if (!"REPORT_COPY".equals(input.kind()) && !"ANSWER_COPY".equals(input.kind()))
+            throw new IllegalArgumentException("请从报告或对话正文创建个人副本");
+        String text=input.content();
+        if (text==null || text.isBlank() || text.indexOf(0)>=0 || text.getBytes(StandardCharsets.UTF_8).length>2*1024*1024)
+            throw new IllegalArgumentException("个人副本需要 2 MiB 以内的有效文字");
+        // Serialize first-use creation across tabs. Match the current login and
+        // team again on the server instead of trusting the active browser tab.
+        if (db.query("""
+                select username from user_account where username=? and enabled=true for update
+                """,(r,n)->r.getString(1),actor).isEmpty() ||
+                db.query("""
+                select username from team_member where username=? and tenant_id=? and enabled=true for update
+                """,(r,n)->r.getString(1),actor,input.tenant()).isEmpty()) throw denied();
+        String project=privateProject(actor,input.projectId());
+        String session=db.query("""
+                select s.id from assistant_session s
+                where s.project_id=? and s.default_user_id=? and s.status='ACTIVE'
+                  and not exists(select 1 from assistant_crew_task_session b where b.session_id=s.id)
+                  and not exists(select 1 from assistant_crew_wetask_session w where w.session_id=s.id)
+                order by s.created_at,s.id limit 1
+                """,(r,n)->r.getString(1),project,actor).stream().findFirst()
+                .orElseGet(()->sessions.createSession(project,"个人草稿").id());
+        String fingerprint;
+        try {
+            var digest=MessageDigest.getInstance("SHA-256");
+            fingerprint=HexFormat.of().formatHex(digest.digest((input.tenant()+"\0"+text).getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return store(project,actor,session,new Origin(input.kind(),fingerprint,text,List.of()));
+    }
+
+    private String privateProject(String actor,String target) {
+        if (!target.isEmpty()) {
+            return db.query("""
+                    select id from project where owner_id=? and id=? and status='ACTIVE' and deleted=false for update
+                    """,(r,n)->r.getString(1),actor,target).stream().findFirst().orElseThrow(AssistantCanvasController::denied);
+        }
+        // The UI requests an implicit target only for an empty personal workspace.
+        // A second tab may already have created that initial space.
+        var active=db.query("""
+                select id,name from project where owner_id=? and status='ACTIVE' and deleted=false limit 2 for update
+                """,(r,n)->List.of(r.getString(1),r.getString(2)),actor);
+        if (active.isEmpty()) return projects.create("个人空间","").id();
+        if (active.size()==1 && "个人空间".equals(active.getFirst().getLast())) return active.getFirst().getFirst();
+        throw new IllegalStateException("个人项目已变化，请重新打开副本");
+    }
+
+    private Canvas store(String project,String actor,String session,Origin original) {
         var existing=db.query("""
                 select d.id,d.name from assistant_canvas c join deliverable_resource d on d.id=c.resource_id
                 where c.project_id=? and c.owner_id=? and c.session_id=? and c.origin_kind=? and c.origin_id=?
                   and d.project_id=c.project_id
                 """,(r,n)->new Canvas(r.getString(1),project,r.getString(2),original.kind()),
-                project,actor,command.sessionId(),original.kind(),original.id());
+                project,actor,session,original.kind(),original.id());
         if (!existing.isEmpty()) return existing.getFirst();
         String title=original.text().strip().lines().findFirst().orElse("")
                 .replaceAll("[^\\p{L}\\p{N} ，、。·-]","").strip();
         if (!original.text().stripLeading().startsWith("#") || title.isBlank() || title.length()>48)
             title="成果画布 "+original.id().substring(0,Math.min(8,original.id().length()));
+        if (original.kind().endsWith("_COPY")) title="个人副本 · "+title;
         var result=outputs.createCanvas(project,title+".md",original.text());
         db.update("""
                 insert into assistant_canvas(resource_id,project_id,session_id,owner_id,origin_kind,origin_id,sources_json,created_at)
                 values(?,?,?,?,?,?,?,current_timestamp)
-                """,result.id(),project,command.sessionId(),actor,original.kind(),original.id(),
+                """,result.id(),project,session,actor,original.kind(),original.id(),
                 json.writeValueAsString(original.sources()));
         return new Canvas(result.id(),project,result.name(),original.kind());
     }

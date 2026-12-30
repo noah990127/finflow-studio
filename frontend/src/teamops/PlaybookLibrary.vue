@@ -5,20 +5,22 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, write } from './api'
 import { message } from './formSupport'
 import { dateTime, namesOf } from './labels'
-import { canDocument, cycleTime, firstPassRate, playbookStates, playbookSeed, reuseText, type MethodOutcomes, type Playbook, type PlaybookAction, type PlaybookTask } from './playbooks'
+import { canDocument, cycleTime, firstPassRate, sourceScope, type MethodEntry, playbookStates, playbookSeed, reuseText, type MethodOutcomes, type Playbook, type PlaybookAction, type PlaybookTask } from './playbooks'
 import PlaybookEditor from './PlaybookEditor.vue'
 import PromptLibrary from './PromptLibrary.vue'
 import type { Directory, Task, TaskPage } from './types'
 import './forms.css'
 
-const props = defineProps<{ directory: Directory; actor: string; revision: number; taskId?: string }>()
+const props = defineProps<{ directory: Directory; actor: string; revision: number; taskId?: string; initialEntry?: MethodEntry }>()
 const emit = defineEmits<{
   open: [id: string]; changed: []; create: [value: { seed: string; projectId: string; unitId: string; playbook: PlaybookTask }]
 }>()
 const tenant = computed(() => props.directory.tenant.id)
 const names = computed(() => namesOf(props.directory))
 const views = { LIBRARY: '已发布', REVIEW: '待审核', HISTORY: '版本记录', SOURCES: '从任务整理' }
-const view = ref<keyof typeof views>('LIBRARY')
+const recent = ref(props.initialEntry === 'WEEK')
+const view = ref<keyof typeof views>(recent.value ? 'SOURCES'
+  : props.initialEntry === 'REVIEW' && props.directory.managedProjects.length ? 'REVIEW' : 'LIBRARY')
 const projectId = ref('')
 const q = ref('')
 const search = ref('')
@@ -47,10 +49,15 @@ let timer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(() => { generation++; clearTimeout(timer) })
 watch([tenant, () => props.actor], () => {
   view.value = 'LIBRARY'
+  recent.value = false
   search.value = q.value = projectId.value = editing.value = copyId.value = ''
   page.value = 1
 })
-watch([projectId, view, q], () => { page.value = 1; copyId.value = '' })
+watch(() => props.directory, directory => {
+  if (view.value === 'REVIEW' && !directory.managedProjects.length) view.value = 'LIBRARY'
+  if (projectId.value && !directory.projects.some(p => p.id === projectId.value)) projectId.value = ''
+})
+watch([projectId, view, q, recent], () => { page.value = 1; copyId.value = '' })
 watch([page, active], () => { copyId.value = '' })
 watch(view, () => { search.value = q.value = '' })
 // Another teammate's edit must not silently cancel an open review confirmation.
@@ -58,7 +65,7 @@ watch(() => props.revision, () => {
   if (busy.value) refreshPending = true
   else retry.value++
 })
-watch([tenant, () => props.actor, active, projectId, view, page, q, retry], async () => {
+watch([tenant, () => props.actor, active, projectId, view, page, q, retry, recent], async () => {
   const ticket = ++generation
   clearTimeout(timer)
   error.value = ''
@@ -71,7 +78,7 @@ watch([tenant, () => props.actor, active, projectId, view, page, q, retry], asyn
   const params = { projectId: projectId.value, page: page.value, q: q.value }
   try {
     if (view.value === 'SOURCES') {
-      const response = await get<TaskPage>(tenant.value, '/tasks', { ...params, filter: 'ACCEPTED', size: 20 })
+      const response = await get<TaskPage>(tenant.value, '/tasks', { ...params, ...sourceScope(recent.value,props.directory.managedProjects,props.actor) })
       if (ticket !== generation) return
       sources.value = response.items.filter(t => canDocument(t, props.directory, props.actor))
       more.value = response.total > page.value * 20
@@ -157,7 +164,13 @@ async function act(item: Playbook, action: PlaybookAction) {
         <button v-else class="tf-link" @click="view = 'LIBRARY'"><ArrowLeft :size="16"/> 返回方法库</button>
       </header>
       <form class="tf-row controls" @submit.prevent="q = search.trim(); retry++">
-        <label v-if="view !== 'SOURCES'" class="tf-field">范围
+        <label v-if="view === 'SOURCES'" class="tf-field">验收时间
+          <select v-model="recent">
+            <option :value="true">本周验收</option>
+            <option :value="false">全部时间</option>
+          </select>
+        </label>
+        <label v-else class="tf-field">范围
           <select v-model="view">
             <option value="LIBRARY">已发布</option>
             <option v-if="directory.managedProjects.length" value="REVIEW">待审核</option>
@@ -180,7 +193,8 @@ async function act(item: Playbook, action: PlaybookAction) {
       </label>
       <p v-if="loading" role="status">正在读取{{ views[view] }}…</p>
       <template v-else-if="view === 'SOURCES'">
-        <p v-if="!sources.length && !error" class="tf-meta">本页没有可整理的项目任务。仅限已验收任务的负责人或项目管理者。</p>
+        <p v-if="!sources.length && !error" class="tf-meta">本页没有可整理的项目任务。仅限已验收任务的负责人或项目管理者。
+          <button v-if="recent" class="tf-link" @click="recent=false">查看全部时间</button></p>
         <article v-for="task in sources" :key="task.id" class="tf-card tf-row tf-between">
           <div><h3 class="ux-section-title">{{ task.title }}</h3><span class="ux-caption">{{ names.project(task.projectId) }}</span></div>
           <button class="tf-btn" @click="editing = task.id">整理经验</button>

@@ -274,7 +274,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         <button class="team-icon" title="关闭回答" aria-label="关闭回答" @click="clear"><X :size="17"/></button>
       </header>
       <strong v-if="isReport && !answer.report">{{ reportScope }}</strong>
-      <WorkReportCard v-if="answer.report" :brief="answer" :tenant="directory.tenant.id" @open="emit('open',$event)"/>
+      <WorkReportCard v-if="answer.report" :actor="actor" :brief="answer" :tenant="directory.tenant.id" @open="emit('open',$event)"/>
       <MeetingAnswer v-else-if="answer.meetings" :actor="actor" :tenant="directory.tenant.id" :result="answer.meetings" :live="desktopRequested"
         @device="emit('shortcut',{action:'device'})" @meetings="emit('shortcut',{action:'meetings'})"/>
       <ProjectAnswer v-else-if="answer.projects" :tenant="directory.tenant.id" :result="answer.projects" :summary="answer.answer"/>

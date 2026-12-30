@@ -28,6 +28,14 @@ public class TeamInboxController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data.get());
     }
 
+    @GetMapping("/focus")
+    ResponseEntity<TeamInbox.Page> focus(@RequestParam(defaultValue="false") boolean watch,
+                                         @RequestParam(defaultValue="") String since) {
+        return inbox.focus(watch,since)
+                .map(data -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(data))
+                .orElseGet(() -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
+    }
+
     @GetMapping("/revision")
     ResponseEntity<Map<String,String>> revision() {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("revision", inbox.revision()));

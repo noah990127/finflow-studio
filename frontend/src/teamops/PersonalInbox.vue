@@ -3,6 +3,10 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallo
 import { UsersRound, ChevronRight, CircleAlert, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
 import { useOfficeRooms } from '../stores/officeRooms'
 import type { WorkspaceResource } from '../api/client'
+import { currentChoice, dayRows, teamKey, type DayChoice } from './dayFocus'
+import { workKey } from './weTaskWork'
+import { canAssist } from './personalEvidence'
+import type { TaskDetail } from './types'
 import { get, post, clearWrites } from './api'
 import { pollDelay } from './polling'
 import { decisionLabel } from './decisions'
@@ -23,9 +27,10 @@ const PersonalAgenda = defineAsyncComponent(() => import('./PersonalAgenda.vue')
 const calendar = ref(false)
 const CanvasReviews = defineAsyncComponent(() => import('../components/CanvasReviews.vue'))
 const InboxDecision = defineAsyncComponent(() => import('./InboxDecision.vue'))
+const WeTaskDetail = defineAsyncComponent(() => import('./WeTaskDetail.vue'))
 const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue'))
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
-const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[] }>()
+const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean }>()
 const emit = defineEmits<{
   count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
   assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
@@ -38,6 +43,17 @@ const loadedFilter = ref<Filter>('ALL')
 const open = ref(false), issue = ref(''), loading = ref(false)
 const searchText = ref(''), keyword = ref('')
 const target = shallowRef<TaskRef>(), directory = shallowRef<Directory>(), parent = shallowRef<Task>()
+const directIntent = ref<{id:string; version:number; action:'PROGRESS'|'BLOCK'}>()
+const privacyKey = 'finflow.home.hideDetails.' + props.account
+function hiddenByPreference() {
+  try { return localStorage.getItem(privacyKey)==='yes' } catch { return false }
+}
+const hidden = ref(hiddenByPreference())
+const preview = computed(()=>!!props.home && !open.value && !hidden.value)
+const loadedPreview = ref(false)
+const choicePending = ref(false)
+const dayIssue = ref('')
+const ticket = ref('')
 const detailIssue = ref(''), revision = ref(0)
 let timer: ReturnType<typeof setTimeout>
 let generation = 0, selection = 0, failures = 0
@@ -55,7 +71,7 @@ function joinRoom(id: string) {
   office.open(id)
 }
 const { data: weTask, failed: weTaskFailed, page: weTaskPage, reviewOnly, loading: weTaskLoading,
-  load: loadWeTask, open: openWeTask } = usePersonalWeTask(undefined, () => open.value)
+  load: loadWeTask, open: openWeTask } = usePersonalWeTask(undefined, () => open.value || Boolean(ticket.value))
 const combined = ref(false)
 watch([result, issue, weTask, weTaskFailed, office.invitations], () => {
   if (weTask.value || weTaskFailed.value) combined.value = !!weTask.value?.enabled || weTaskFailed.value
@@ -66,6 +82,70 @@ watch([result, issue, weTask, weTaskFailed, office.invitations], () => {
   emit('count', invitations ? (badge.count ?? 0) + invitations : badge.count,
     invitations ? '协同编辑 ' + invitations + ' 项' : badge.hint, badge.enabled, !!result.value?.hasTeams)
 })
+const currentTicket = computed(()=>weTask.value?.items.find(t=>'wetask:'+workKey(t)===ticket.value &&
+  weTask.value?.sources.some(s=>s.tenantId===t.tenantId && s.state==='READY')))
+const ticketSource = computed(()=>weTask.value?.sources.find(s=>s.tenantId===currentTicket.value?.tenantId))
+watch(currentTicket,(current,previous)=>{
+  if (!current && previous && ticket.value) {
+    ticket.value=''
+    dayIssue.value='工单状态或访问范围已变化，请从全部待办重新核对。'
+  }
+})
+const day = computed(()=>{
+  const remote = weTaskPage.value===1 && !reviewOnly.value && !keyword.value && !weTaskFailed.value ? weTask.value : undefined
+  const page = loadedPreview.value && !issue.value ? result.value : undefined
+  const problem = issue.value ? '团队待办未能更新，请打开全部待办重试。' :
+    weTaskFailed.value || remote?.sources.some(s=>!['CHECKING','READY'].includes(s.state)) ?
+      '部分 WeTask 待办暂不可用，请在全部待办核对连接。' : ''
+  return {
+    rows:preview.value ? dayRows(page,remote,Date.now()) : [], hidden:hidden.value,
+    pending:choicePending.value,issue:dayIssue.value || problem,
+    count:pending.value + (weTask.value?.allTotal ?? weTask.value?.total ?? 0)
+  }
+})
+function toggleDay() {
+  hidden.value=!hidden.value
+  try { localStorage.setItem(privacyKey,hidden.value?'yes':'no') } catch { /* In this tab only. */ }
+}
+async function choose(row:DayChoice) {
+  if (choicePending.value || !preview.value || !currentChoice(day.value.rows,row)) return
+  dayIssue.value=''
+  if (row.key.startsWith('wetask:')) {
+    ticket.value=row.key
+    return
+  }
+  const request=result.value?.decisions?.items.find(d=>'decision:'+inboxKey(d)===row.key)
+  if (request) {
+    decision.value={tenantId:request.tenantId,id:request.id}
+    return
+  }
+  const item=result.value?.items.find(t=>teamKey(t)===row.key)
+  if (!item) return
+  if (row.action==='assist') {
+    const round=++selection
+    choicePending.value=true
+    try {
+      const {task}=await get<TaskDetail>(item.tenantId,'/tasks/'+encodeURIComponent(item.id))
+      if (disposed || round!==selection || !preview.value) return
+      if (task.version!==item.version || !canAssist(task,props.account) || !currentChoice(day.value.rows,row)) {
+        dayIssue.value='任务或委派已变化，请按最新要求重新选择。'
+        void refresh(true)
+        return
+      }
+      emit('assist',{id:item.id,tenantId:item.tenantId},task)
+    } catch {
+      if (round===selection && !disposed) {
+        dayIssue.value='暂时无法核对这项工作，请打开全部待办重新确认。'
+        void refresh(true)
+      }
+    } finally { choicePending.value=false }
+    return
+  }
+  inspect(item)
+  if (row.version && (row.action==='progress' || row.action==='block')) {
+    directIntent.value={id:item.id,version:row.version,action:row.action==='progress'?'PROGRESS':'BLOCK'}
+  }
+}
 const expanded = ref(false)
 const options = computed(() => result.value && inboxFilters(result.value.counts, filter.value, expanded.value))
 // Drawer-local only. Never auto-open or perform an action on the next task.
@@ -87,16 +167,18 @@ async function refresh(force = false) {
     const previous = result.value?.revision
     // Read and compare inside one server snapshot. Task and decision details have wider
     // dependencies than the list. A change to the selected view always fetches its own page.
+    const focus=preview.value
     const selected = open.value ? filter.value : 'ALL'
     const since = force || issue.value || detailIssue.value || waitingForSave.value ? '' : previous ?? ''
     const view = { page: page.value, size, filter: selected, decisionPage: decisionPage.value }
     const data = open.value && keyword.value
       ? await post<InboxPage | undefined>('', '/inbox/search', { ...view, keyword:keyword.value, since })
-      : await get<InboxPage | undefined>('', '/inbox', {
-        ...(open.value ? view : { countsOnly: 'true' }),
+      : await get<InboxPage | undefined>('', focus ? '/inbox/focus' : '/inbox', {
+        ...(open.value ? view : focus ? {} : { countsOnly: 'true' }),
         watch: target.value || decision.value ? 'false' : 'true', since,
       })
     if (round !== generation || !data) return
+    loadedPreview.value = focus
     result.value = data
     loadedFilter.value = selected
     waitingForSave.value = false
@@ -157,13 +239,18 @@ function search(value: string) {
   changePage(1)
   void loadWeTask(1, false, false, keyword.value)
 }
+watch(preview,()=>{
+  loadedPreview.value=false
+  if (!open.value) void refresh(true)
+})
 watch(open, visible => {
+  dayIssue.value=''
   if (visible) return
   searchText.value = ''
-  if (!keyword.value) return
+  const restore=keyword.value || reviewOnly.value || weTaskPage.value!==1
   keyword.value = ''
-  void refresh(true)
-  void loadWeTask(1, false, false, '')
+  if (!preview.value) void refresh(true)
+  if (restore) void loadWeTask(1, false, false, '')
 })
 function show() {
   void office.refresh()
@@ -178,6 +265,7 @@ function show() {
 }
 function dismiss() {
   ++selection
+  directIntent.value=undefined
   parent.value = directory.value = target.value = undefined
   detailIssue.value = ''
 }
@@ -246,10 +334,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
+defineExpose({ day, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>
+  <WeTaskDetail v-if="ticket && currentTicket" :key="ticket" :item="currentTicket" :source="ticketSource"
+    :project-id="projectId" :loading="weTaskLoading" :refreshed-at="ticketSource?.asOf"
+    @close="ticket=''" @refresh="loadWeTask(1,true)" @recheck="loadWeTask()"/>
   <el-drawer v-model="calendar" title="我的会议" class="tf-drawer" append-to-body size="min(510px, 100vw)">
     <PersonalAgenda v-if="calendar" :actor="account"/>
   </el-drawer>
@@ -358,7 +449,7 @@ defineExpose({ show, inspect, agenda() { calendar.value = true }, close() { cale
     <TaskComposer v-else-if="parent" :tenant="target.tenantId" :actor="account" :directory="directory"
       :parent="parent" @close="parent = undefined" @saved="saved"/>
     <TaskDetailPanel v-else :key="target.tenantId + '/' + target.id" :tenant="target.tenantId" :task-id="target.id"
-      :actor="account" :directory="directory" :revision="revision" :personal-project-id="projectId" :personal-outputs="outputs"
+      :actor="account" :directory="directory" :revision="revision" :intent="directIntent" :personal-project-id="projectId" :personal-outputs="outputs"
       @close="dismiss" @saved="saved" @meeting="meeting" @decide="teamRoute('decisionTask', $event)" @capture="teamRoute('capture', $event)" @open="inspect({ tenantId: target.tenantId, id: $event })"
       @create="parent = $event" @assist="emit('assist', target, $event)" @delegation-changed="refresh(true)">
       <template #next-item>

@@ -8,13 +8,14 @@ import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory } from './types'
-import { hostedDrafts, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
+import { pendingMethodLabel, type ReviewHead, type MethodEntry } from './playbooks'
+import { hostedDrafts, mailPriority, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 import ImpactPanel from './ImpactPanel.vue'
 
-const props = defineProps<{ directory: Directory; actor: string; revision: number }>()
+const props = defineProps<{ directory: Directory; actor: string; revision: number; counts?: Record<string,number> }>()
 const emit = defineEmits<{ open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
-  decisions: []; meetings: []; meeting: [id: string]; brief: [id: string] }>()
+  methods: [entry: MethodEntry]; decisions: []; meetings: []; meeting: [id: string]; brief: [id: string] }>()
 const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
 const agenda = shallowRef<Agenda>()
@@ -53,7 +54,26 @@ const agendaIssue = ref('')
 const retry = ref(0)
 const names = computed(() => namesOf(props.directory))
 const drafts = computed(() => hostedDrafts(agenda.value))
-const mail = computed(() => agenda.value?.mailChecks ?? [])
+const mail = computed(() => mailPriority(agenda.value?.mailChecks))
+const immediate = computed(() => canLead(props.directory) ? primaryQueue(props.counts) : undefined)
+const canCapture = computed(() => !!props.counts?.ACCEPTED_THIS_WEEK && !!props.directory.projects.length)
+const pendingMethods = ref('')
+const methodsIssue = ref(false)
+const methodsRetry = ref(0)
+// Read the first authorized page only; discard the content once the label is computed.
+// The actual review opens the library and rechecks both status and project permissions.
+watch([() => props.directory, () => props.revision, methodsRetry], async ([dir],[prior],cancel) => {
+  let stale = false
+  cancel(() => { stale = true })
+  if (dir !== prior) { pendingMethods.value = ''; methodsIssue.value = false }
+  if (!dir.managedProjects.length) return
+  try {
+    const page = await get<ReviewHead>(dir.tenant.id,'/playbooks',{view:'REVIEW',page:1})
+    if (!stale) { pendingMethods.value = pendingMethodLabel(page); methodsIssue.value = false }
+  } catch {
+    if (!stale) { pendingMethods.value = ''; methodsIssue.value = true }
+  }
+}, { immediate:true })
 const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
@@ -160,8 +180,9 @@ async function mark() {
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
         <span v-if="!agenda && !agendaIssue" class="quiet" role="status">正在读取日程…</span>
-        <span v-else-if="expanded && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
+        <span v-else-if="expanded && !pendingMethods && !methodsIssue && !immediate && !agendaIssue && !digest.signalCount && !digest.queue.total && !digest.decisionCount && !mail.length && !drafts.length" class="quiet"><CircleCheck :size="16"/>当前没有优先事项</span>
       </template>
+      <button v-if="immediate" class="team-link priority" :title="immediate.detail" @click="emit('drill',immediate.filter)">{{ immediate.label }}</button>
       <button v-if="digest.decisionCount" class="team-link" @click="emit('decision','')">待处理决策 {{ digest.decisionCount }}</button>
       <button v-else class="team-link" @click="emit('decisions')">决策记录</button>
       <button v-if="expanded || (digest.lastReview && digest.changes.total)" class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
@@ -175,7 +196,7 @@ async function mark() {
         <ArrowUpRight :size="16" aria-hidden="true"/>
       </button>
     </div>
-    <div class="facts" v-if="agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
+    <div class="facts" v-if="pendingMethods || methodsIssue || canCapture || agendaIssue || (!expanded && (digest.signalCount || digest.signalsTruncated)) || digest.queue.risks || drafts.length || mail.length || (expanded && (digest.queue.assigned || digest.objectives.activeCount))">
       <button v-if="agendaIssue" type="button" class="warn" @click="retry++">日程未同步，重试</button>
       <button v-if="!expanded && (digest.signalCount || digest.signalsTruncated)" class="warn" @click="selectQueue('SIGNALS')">需协调 {{ digest.signalCount }}{{ digest.signalsTruncated ? '（部分）' : '' }}</button>
       <button v-if="expanded && digest.queue.assigned" @click="emit('drill','DELEGATED')">我交办的未结任务 {{ digest.queue.assigned }}</button>
@@ -185,7 +206,10 @@ async function mark() {
         <template v-if="digest.objectives.behindCount || digest.objectives.overdueCount"> · 滞后或逾期 {{ digest.objectives.behindCount + digest.objectives.overdueCount }}</template>
       </span>
       <button v-if="drafts.length" @click="emit('meeting',drafts[0].meetingId)">待确认纪要 {{ drafts.length }}</button>
-      <button v-if="mail.length" :class="{ warn: mail[0].state==='UNCERTAIN' }" @click="emit('meeting',mail[0].meetingId)">{{ mailLabel[mail[0].state] }} · {{mail.length}}</button>
+      <button v-if="mail.length" :class="{ warn: ['UNCERTAIN','FAILED'].includes(mail[0].state) }" @click="emit('meeting',mail[0].meetingId)">{{ mailLabel[mail[0].state] }}<template v-if="mail.length>1"> · 共 {{mail.length}} 封待核对</template></button>
+      <button v-if="methodsIssue" type="button" class="warn" @click="methodsRetry++">方法审核未同步，重试</button>
+      <button v-else-if="pendingMethods" type="button" class="priority" @click="emit('methods','REVIEW')">{{pendingMethods}}</button>
+      <button v-if="canCapture" type="button" @click="emit('methods','WEEK')">从本周验收整理经验</button>
     </div>
     <div v-if="expanded" class="briefing">
       <div>
@@ -265,7 +289,10 @@ async function mark() {
 </template>
 
 <style scoped>
-.today { padding: 10px 16px; }
+.today { padding: 10px 16px; container-type:inline-size; }
+.today .headline .priority,.today .facts .priority { color:#164f9c; font-weight:600; }
+.today .headline .priority { background:#eef5ff; border-radius:8px; padding:4px 10px; }
+.today :is(button,.headline,.facts,.briefing,.priorities) { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .headline, h2, h3, .facts, .quiet { display: flex; align-items: center; gap: 8px; }
 h2, h3 { margin: 0; }
 h2 svg { color: #c47717; }
@@ -282,7 +309,8 @@ h2 svg { color: #c47717; }
 .priorities .lead { flex-grow: 1.2; background: #eef5ff; }
 .priorities .action { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
 .priorities .action b { font-weight: 600; flex: none; }
-.priorities .action span, .priorities small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.priorities .action span, .priorities small { display:-webkit-box; overflow:hidden; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.priorities .action span { min-width:0; }
 .priorities svg { grid-column: 2; grid-row: 1 / 3; color: #63758e; }
 .priorities .lead :is(svg, b), .priorities button:hover, .facts button:hover, .row:hover { color: #215fc8; }
 .priorities button:hover { background: #e6f0ff; }
@@ -301,7 +329,7 @@ h2 svg { color: #c47717; }
 .row { display: grid; width: 100%; padding-block: 9px; border-bottom: 1px solid var(--line); gap: 3px; }
 .row > * { min-width: 0; }
 .review .primary { margin-top: 16px; }
-@media(max-width: 790px) {
+@container(max-width: 790px) {
   .headline { flex-wrap: wrap; gap: 4px 12px; }
   .quiet { flex-basis: 100%; order: 2; }
   .priorities { flex-direction: column; gap: 0; }
@@ -309,7 +337,6 @@ h2 svg { color: #c47717; }
   .priorities button:not(.lead) { padding: 6px 12px; background: transparent; }
   .priorities button:not(.lead) small { display: none; }
   .briefing { grid-template-columns: minmax(0, 1fr); }
-  .today { padding-inline: 12px; }
   .facts { gap: 0 12px; }
 }
 </style>

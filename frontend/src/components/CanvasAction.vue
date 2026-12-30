@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { PanelsTopLeft, X } from 'lucide-vue-next'
-import { request } from '../api/client'
+import { api, request } from '../api/client'
+import { startingProject } from '../domain/personalStart'
+import type { TeamCopy } from '../teamops/teamCanvas'
 import NativeDocument from './NativeDocument.vue'
 
-const props = defineProps<{sessionId:string; messageId?:string; answerRunId?:string; runId?:string}>()
+const props = defineProps<{sessionId?:string; messageId?:string; answerRunId?:string; runId?:string; copy?:TeamCopy}>()
 type Canvas={resourceId:string;projectId:string;name:string;origin:string}
 const canvas=ref<Canvas>(), panel=ref<HTMLDialogElement>()
 const busy=ref(false), issue=ref(''), dirty=ref(false)
 let seq=0
-watch(()=>[props.sessionId,props.messageId,props.answerRunId,props.runId],()=>{
+const destination=ref('')
+onBeforeUnmount(()=>{seq++})
+watch([()=>props.sessionId,()=>props.messageId,()=>props.answerRunId,()=>props.runId,
+  ()=>props.copy?.tenant,()=>props.copy?.actor,()=>props.copy?.projectId,()=>props.copy?.kind],()=>{
   seq++
   panel.value?.close()
   canvas.value=undefined
@@ -22,7 +27,22 @@ async function open(){
   issue.value=''
   busy.value=true
   try{
-    const result=await request<Canvas>('/api/assistant/canvases',{method:'POST',body:JSON.stringify(props)})
+    let result:Canvas
+    if(props.copy){
+      const {actor,tenant,projectId,kind,compose}=props.copy
+      // Snapshot at click time. A refresh of the underlying board must not
+      // change the text, destination or an open editor.
+      const content=compose()
+      const projects=(await api.listProjects()).filter(p=>p.status==='ACTIVE')
+      if (mine!==seq) return
+      const target=projectId?projects.find(p=>p.id===projectId):startingProject(actor,projects)
+      if (projectId && !target) throw new Error('个人项目已变化，请刷新后重试。')
+      destination.value=target?.name || '个人空间'
+      result=await request<Canvas>('/api/assistant/canvases/personal-copy',{method:'POST',
+        body:JSON.stringify({actor,tenant,kind,projectId:target?.id || '',content,confirmed:true})})
+    } else {
+      result=await request<Canvas>('/api/assistant/canvases',{method:'POST',body:JSON.stringify(props)})
+    }
     if (mine!==seq) return
     canvas.value=result
     dirty.value=false
@@ -46,8 +66,8 @@ function close(){
 </script>
 
 <template>
-  <button type="button" title="在当前个人项目创建或打开可编辑的成果副本" class="open-canvas"
-          :disabled="busy || !sessionId" @click="open"><PanelsTopLeft :size="16"/>{{ busy?'正在打开…':'在画布中编辑' }}</button>
+  <button type="button" :title="copy?'在个人工作台保存可编辑副本，不发给团队':'在当前个人项目创建或打开可编辑的成果副本'" class="open-canvas"
+          :disabled="busy || (!copy && !sessionId)" @click="open"><PanelsTopLeft :size="16" aria-hidden="true"/>{{ busy?'正在打开…':copy?'编辑副本':'在画布中编辑' }}</button>
   <p v-if="issue" class="canvas-issue" role="alert">{{ issue }}</p>
   <Teleport to="body">
     <dialog ref="panel" class="canvas-dialog ux-surface" aria-label="成果画布" @keydown.esc.stop @cancel.prevent="close" @close="closed">
@@ -55,7 +75,8 @@ function close(){
         <header>
           <div>
             <h2 class="ux-section-title">{{ canvas.name }}</h2>
-            <p class="ux-caption">来自{{ canvas.origin==='CREW'?'AI 成员最终正文':'个人对话' }} · 私人副本 · 原回答和已交付文件保持不变</p>
+            <p v-if="copy" class="ux-caption">私人副本 · 保存在「{{ destination }}」的输出件中。原回答、任务和团队数据保持不变。</p>
+            <p v-else class="ux-caption">来自{{ canvas.origin==='CREW'?'AI 成员最终正文':'个人对话' }} · 私人副本 · 原回答和已交付文件保持不变</p>
           </div>
           <button type="button" class="close-canvas" aria-label="关闭画布" @click="close"><X :size="18"/></button>
         </header>

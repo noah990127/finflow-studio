@@ -3,17 +3,17 @@ import { indexUnits } from './directory.ts'
 
 export interface Counts {
   open: number; overdue: number; blocked: number; due: number; submitted: number
-  stale: number; unassigned: number; ai: number; risk: number; feedback: number
+  stale: number; unassigned: number; ai: number; aiReview: number; risk: number; feedback: number
 }
 export interface MemberLoad extends Counts {
   username: string; displayName: string; unavailable: boolean; inactive: boolean; lastProgressAt?: string
 }
 export interface AgentLoad extends Counts { username: string; name: string; lastProgressAt?: string }
 export interface Workload { asOf: string; dueDays: number; summary: Counts; members: MemberLoad[]; agents: AgentLoad[] }
-export interface LoadTasks { items: Task[]; total: number; asOf: string }
+export interface LoadTasks { items: Task[]; total: number; asOf: string; participants?: Record<string,string> }
 export const categories = {
   OPEN: '在手任务', RISK: '有风险', OVERDUE: '已逾期', BLOCKED: '已阻塞', NEEDS_HELP: '等我协调',
-  DUE: '即将到期', STALE: '长期未更新', SUBMITTED: '待验收', UNASSIGNED: '待分派', AI: 'AI 参与',
+  DUE: '即将到期', STALE: '长期未更新', SUBMITTED: '待验收', UNASSIGNED: '待分派', AI: 'AI 参与', AI_REVIEW: 'AI 参与待验收',
 }
 export type Filter = keyof typeof categories
 export const ordering = { focus: '需关注优先', most: '在手从多到少', less: '可接手参考', ai: 'AI 参与' }
@@ -80,6 +80,13 @@ export function followActions(task: Task, actor: string): TaskIntent['action'][]
   return result
 }
 
+// Delegation identifies a contribution, never the submitter or who may sign off.
+export function reviewLabel(task: Pick<Task,'status'|'actions'|'reviewer'|'delegatedReview'>, person:(id:string)=>string) {
+  if (task.status !== 'SUBMITTED') return ''
+  if (task.actions.includes('ACCEPT')) return task.delegatedReview ? '可由我代验收' : '待我验收'
+  return task.reviewer ? '待 ' + person(task.reviewer) + ' 验收' : '待确认验收人'
+}
+
 export function reminderText(task: Task) {
   if (task.status === 'PENDING_CLAIM') return '请确认是否可以按期承接，如需调整请说明原因。'
   if (task.status === 'BLOCKED') return '请补充当前卡点、已经尝试的办法和需要协调的资源。'
@@ -91,7 +98,10 @@ export function reminderText(task: Task) {
 export function loadIntent(raw: string, directory: Directory, scope: Record<string,string> = {}): LoadIntent | undefined {
   const q = raw.replace(/\s/g, '')
   if (!q || q.length > 110 || /不要|不用|别再|并且|然后|顺便|再帮|周报|日报|邮件|纪要|发给|催办|指派|分配给|交给|创建|新建|改派|派给|请提醒|通知/.test(q)) return
-  if (!/工作量|工作负荷|任务负[荷载]|人力分布|成员负载|团队分工|每个?人.{0,8}(?:多少|几个|有几|在做|忙什么|手头)|谁.{0,6}(?:忙|闲|有空|余力|有时间|接手|接活|任务多|任务少|任务最多|任务最少|需要支援|需要协调)|忙闲|AI成员.{0,6}(?:工作|任务|在做)/i.test(q)) return
+  // A request to sign off is never consumed by this read-only shortcut.
+  const aiReview = /AI/i.test(q) && /待验收|还没验收|需要验收/.test(q)
+  if (/AI/i.test(q) && /待我|需要我|归我|未提交|草稿|私有|个人|方法|模板|通过|退回|帮我验收|一键|批量|代我|批准|拒绝|驳回|确认提交/.test(q)) return
+  if (!aiReview && !/工作量|工作负荷|任务负[荷载]|人力分布|成员负载|团队分工|每个?人.{0,8}(?:多少|几个|有几|在做|忙什么|手头)|谁.{0,6}(?:忙|闲|有空|余力|有时间|接手|接活|任务多|任务少|任务最多|任务最少|需要支援|需要协调)|忙闲|AI成员.{0,6}(?:工作|任务|在做)/i.test(q)) return
   if (scope.owner === '~' || scope.unitId === '~' || scope.projectId === '~') return
   const namedProjects = directory.projects.filter(p => p.name && q.includes(p.name))
   const namedUnits = directory.units.filter(u => u.name && q.includes(u.name))
@@ -101,10 +111,12 @@ export function loadIntent(raw: string, directory: Directory, scope: Record<stri
   if (projectId && !directory.managedProjects.includes(projectId) || unitId && !directory.managedUnits.includes(unitId)) return
   if (!projectId && !unitId && /项目|部门/.test(q) && !/所有项目|全部项目|各项目|各部门|所有部门/.test(q)) return
   const matches = directory.members.filter(m => m.displayName?.length >= 2 && q.includes(m.displayName))
-  const order = /AI成员|AI参与/i.test(q) ? 'ai' : /闲|有空|余力|有时间|接手|接活|少/.test(q) ? 'less'
+  const order = aiReview || /AI成员|AI参与/i.test(q) ? 'ai' : /闲|有空|余力|有时间|接手|接活|少/.test(q) ? 'less'
     : /忙|多少|几|多/.test(q) ? 'most' : 'focus'
-  const filter = /求助|协调|支援/.test(q) ? 'NEEDS_HELP' : /阻塞|卡住/.test(q) ? 'BLOCKED'
-    : /逾期/.test(q) ? 'OVERDUE' : /风险/.test(q) ? 'RISK' : undefined
+  const filter = aiReview ? 'AI_REVIEW' : /求助|协调|支援/.test(q) ? 'NEEDS_HELP' : /阻塞|卡住/.test(q) ? 'BLOCKED'
+    : /逾期/.test(q) ? 'OVERDUE' : /风险/.test(q) ? 'RISK' : order === 'ai' ? 'AI' : undefined
+  // The manager's AI queue is an aggregate. Never return the entire queue for a request scoped to one owner.
+  if (order === 'ai' && (scope.owner || matches.length || (filter !== 'AI' && filter !== 'AI_REVIEW'))) return
   return { order, filter, projectId, unitId, owner: matches.length === 1 ? matches[0]!.username : scope.owner,
     search: matches.length > 1 && matches.every(m => m.displayName === matches[0]!.displayName) ? matches[0]!.displayName : '' }
 }

@@ -4,7 +4,7 @@ import { Check, Copy, History, Play, Plus, Square, Trash2, X } from 'lucide-vue-
 import { request } from '../api/client'
 import WeTaskFilesConsent from '../teamops/WeTaskFilesConsent.vue'
 const fileGrant = ref<InstanceType<typeof WeTaskFilesConsent>>()
-import { requestId } from '../teamops/api'
+import { get as teamGet, requestId } from '../teamops/api'
 import type { Crew } from '../domain/agentCrew'
 import { appendIssue, crewInputLimit, suggestCrewBrief, finalOutput, compareFigures, figureSummary, pendingCrewWrite, prepareCrewRun, runStatus, stageStatus,
   canSubmitArtifact, crewArtifacts, crewSubmission, requestsCrewFile, sameTaskVersion, type CrewGrant, type WorkSource, type WorkTarget, type TeamReport, type CrewRun, type RunSummary } from '../domain/agentCrewRun'
@@ -69,6 +69,31 @@ const suggestBrowser = computed(() => requestsBrowser(task.value) || requestsBro
 ].join('\n')))
 const readOnly = computed(() => (!!props.target || !!props.wetask) && props.disabled)
 const stale = computed(() => !sameTaskVersion(props.target, draftTarget.value))
+type Handoff = { revision: string; entries: { label: string; text: string }[]; omitted: boolean }
+const withHandoff = ref(false)
+const handoff = shallowRef<Handoff>()
+const handoffError = ref('')
+const refreshHandoff = ref(0)
+watch([stale, readOnly], () => { withHandoff.value = false })
+watch([withHandoff, draftTarget, refreshHandoff], async ([enabled, target], _, cleanup) => {
+  let staleResponse = false
+  cleanup(() => { staleResponse = true })
+  handoff.value = undefined
+  handoffError.value = ''
+  if (!enabled || !target || stale.value || readOnly.value) return
+  autoSubmit.value = false
+  checkingSystems.value = false
+  try {
+    const data = await teamGet<Handoff>(target.tenantId,
+      '/tasks/' + encodeURIComponent(target.taskId) + '/crew-handoff', { version: target.version })
+    if (staleResponse) return
+    if (!/^[a-f0-9]{64}$/.test(data.revision)) throw new Error('依据版本无效，请重新读取。')
+    if (data.entries.length) handoff.value = data
+    else handoffError.value = '没有可用依据。取消勾选可直接按任务要求起草。'
+  } catch (err) {
+    if (!staleResponse) handoffError.value = (err as Error).message || '无法读取依据，请重试或取消勾选。'
+  }
+}, { flush: 'sync' })
 const current = computed(() => props.wetask
   ? props.wetask.version === run.value?.work?.wetaskVersion
   : sameTaskVersion(props.target, run.value?.work?.target))
@@ -77,6 +102,7 @@ const mayRetry = computed(() => !props.disabled && run.value?.status === 'FAILED
   && (!props.deliveryBlock || run.value.work?.target?.mode !== 'SUBMIT'))
 
 function resetWork() {
+  withHandoff.value = false
   sources.value = []
   report.value = undefined
   browser.value = connections.value = undefined
@@ -120,8 +146,9 @@ function insertTaskPassages(next:string) {
 const workTenant = computed(() => props.target?.tenantId ?? props.wetask?.tenantId ?? report.value?.tenantId ?? props.initialTenant)
 const prepared = computed(() => {
   if (working.value && browser.value && browser.value.tenantId !== (workTenant.value ?? personalDesktop)) return
-  if (stale.value || reviewQuotes.value || autoSubmit.value && props.deliveryBlock) return
+  if (stale.value || reviewQuotes.value || autoSubmit.value && props.deliveryBlock || withHandoff.value && !handoff.value) return
   return prepareCrewRun(members.value, task.value, working.value ? {
+    handoff: withHandoff.value ? handoff.value?.revision : undefined,
     connections: connections.value, wetaskVersion: props.wetask?.version, wetaskTenantId: props.wetask?.tenantId, browser: browser.value, report: report.value, sources: sources.value, target: draftTarget.value, autoSubmit: autoSubmit.value,
   } : undefined)
 })
@@ -453,12 +480,29 @@ function append() {
           <p v-if="working && needsReview">已设置成员验收标准，请在成果生成后逐项核对。</p>
           <p v-if="working">可按任务生成 Word、Excel、PPT、PDF。要多份成果，可写「交付 Excel 明细表和 PPT 汇报」。</p>
           <p v-if="hasAttachment" class="notice">对话附件不会自动带入。{{ working ? '如需分析，请在下方授权。' : '可勾选「用工具完成」并选择授权资料。' }}</p>
-          <CrewGoalSources v-if="working" v-model="connections" :members="members" :goal="task" :disabled="posting || readOnly || stale"
+          <template v-if="target && !readOnly && !stale && connections === undefined && browser === undefined && !report">
+            <label class="tools">
+              <input v-model="withHandoff" type="checkbox" aria-label="带上项目依据" :disabled="posting"/>
+              带上项目依据
+              <span>仅本次 · 进展、相关决策、项目目标与已审核方法</span>
+            </label>
+            <div v-if="withHandoff" class="handoff">
+              <p v-if="handoffError" role="alert" class="danger">{{ handoffError }}</p>
+              <details v-else-if="handoff">
+                <summary>核对 {{ handoff.entries.length }} 条脱敏依据 · 开始后交给模型</summary>
+                <p v-for="entry in handoff.entries" :key="entry.label"><strong>{{ entry.label }}</strong> {{ entry.text }}</p>
+                <p v-if="handoff.omitted">仅列部分可用内容。敏感或过长的记录已略去。</p>
+              </details>
+              <p v-else role="status">正在核对当前权限与资料版本…</p>
+              <button v-if="handoffError || handoff" type="button" class="flat" :disabled="posting" @click="refreshHandoff++">重新读取依据</button>
+            </div>
+          </template>
+          <CrewGoalSources v-if="working && !withHandoff" v-model="connections" :members="members" :goal="task" :disabled="posting || readOnly || stale"
             :tenant-id="workTenant"/>
-          <CrewBrowserPermission v-if="connections === undefined && (working || !toolsPicked)" v-model="browser" @busy="checkingSystems = $event"
+          <CrewBrowserPermission v-if="!withHandoff && connections === undefined && (working || !toolsPicked)" v-model="browser" @busy="checkingSystems = $event"
             :tenant-id="workTenant" :disabled="posting || readOnly || stale"
             :suggested="suggestBrowser" :suggested-page="suggestedBrowserPage(task)"/>
-          <CrewWorkOptions v-if="working" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
+          <CrewWorkOptions v-if="working" :with-handoff="withHandoff" :has-browser="browser !== undefined || connections !== undefined || needsReview" v-model:report="report"
             v-model:sources="sources" v-model:auto-submit="autoSubmit"
             :team="!!target" :independent="!!wetask" :project-name="projectName" :root="root" :disabled="posting || readOnly || stale" :delivery-block="deliveryBlock"/>
           <p v-if="browser !== undefined && task.trim().length > browserInputLimit" role="alert" class="danger">使用本机浏览器时，请将任务描述精简至 {{ browserInputLimit }} 字以内。</p>
@@ -633,6 +677,9 @@ function append() {
 .work-log { margin-bottom: 0; padding-left: 21px; max-height: 18dvh; overflow-y: auto; }
 .work-log li + li { margin-top: 4px; }
 .complete { color: #07684b; }
+.handoff { display:grid; gap:8px; padding:12px; border-radius:8px; background:#f4f7fc; overflow-wrap:anywhere; }
+.handoff summary { min-height:36px; cursor:pointer; }
+.handoff button { justify-self:start; }
 .tools { display: flex; align-items: center; min-height: 36px; gap: 8px; cursor: pointer; }
 .brief { align-self: flex-start; color: #1857aa; min-height: 36px; }
 .tools { flex-wrap: wrap; }

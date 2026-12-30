@@ -36,6 +36,46 @@ def fit(page, panel, shots, label):
         panel.screenshot(path=shots / (label + ".png"), animations="disabled")
 
 
+def capture_method(admin, member, lead, staff, api, project, shots):
+    task = admin.call(api + "/tasks", approved(title="结算数据核对流程", projectId=project, owner="alice",
+        reviewer="organizer", dueAt=(datetime.now(UTC) + timedelta(days=4)).isoformat(), criteria="按地区核对合计"))["task"]
+    path = api + "/tasks/" + task["id"] + "/actions"
+    task = member.call(path, approved(action="CLAIM", version=task["version"]))["task"]
+    task = member.call(path, approved(action="SUBMIT", note="分地区汇总；检查异常清单；请勿公开 https://secret.invalid",
+        noEvidenceReason="现场核验", version=task["version"]))["task"]
+    queue = lead.locator("section.today")
+    expect(button(queue,"等我验收 1")).to_be_visible()
+    expect(lead.locator("section.workload [data-kind=AI_REVIEW]")).to_have_count(0)
+    admin.call(path, approved(action="ACCEPT", version=task["version"]))
+    button(staff.locator("section.today"),"从本周验收整理经验").click()
+    library = staff.get_by_role("region",name="项目方法库")
+    expect(library.get_by_label("验收时间")).to_have_value("true")
+    button(library,"整理经验").click()
+    button(library,"提取到空白步骤").click()
+    expect(library.get_by_label("操作步骤",exact=True)).to_have_value("分地区汇总\n检查异常清单")
+    expect(button(library,"申请发布")).to_be_disabled()
+    library.get_by_role("checkbox",name="我已移除敏感信息").check()
+    with staff.expect_response(lambda r: r.request.method=="POST" and r.url.endswith("/playbooks")) as requested:
+        button(library,"申请发布").click()
+    proposal = requested.value.json()
+    assert proposal["state"] == "PENDING" and "secret.invalid" not in str(proposal)
+    assert not member.call(api + "/playbooks")["items"]
+    button(queue,"方法待审核 1").click()
+    review = lead.get_by_role("region",name="项目方法库")
+    expect(review.locator("article.method")).to_contain_text("检查异常清单")
+    fit(lead,review,shots,"method-review")
+    button(review,"审核发布").click()
+    assert not member.call(api + "/playbooks")["items"]
+    with lead.expect_response(lambda r: r.request.method=="POST" and r.url.endswith("/playbooks/"+proposal["id"]+"/actions")) as published:
+        button(lead,"确认发布").click()
+    assert published.value.json()["state"] == "PUBLISHED"
+    assert member.call(api + "/playbooks")["items"][0]["id"] == proposal["id"]
+    button(lead.get_by_role("navigation",name="团队工作台"),"今日").click()
+    expect(queue).to_be_visible()
+    expect(button(queue,"方法待审核 1")).to_have_count(0)
+    print("PASS approved source, employee extraction, pending visibility, explicit review and publication",flush=True)
+
+
 def verify(browser, port, passwords, args):
     tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=120)
     admin = helper["Client"](port, auth_timeout=120).login("organizer", passwords[0])
@@ -69,6 +109,12 @@ def verify(browser, port, passwords, args):
     expect(button(panel,"团队周报")).to_be_focused()
     fit(lead,panel,args.screenshots,"manager")
     scope.select_option("p:"+project)
+    with lead.expect_request(lambda r: r.url.endswith("/brief") and r.method=="POST") as scoped:
+        button(panel,"项目周报").click()
+    assert scoped.value.post_data_json["projectId"] == project
+    expect(lead.locator(".work-report .scope")).to_contain_text("验收项目")
+    button(lead,"关闭回答").click()
+    button(lead.locator(".listing"),"重置").click()
     person = panel.locator("button.person").filter(has_text="陈静")
     person.click()
     expect(person).to_have_attribute("aria-pressed","true")
@@ -112,6 +158,15 @@ def verify(browser, port, passwords, args):
     expect(editor).to_contain_text("已阻塞 · 已保存")
     close(staff,editor)
     expect(panel).to_contain_text("华南分区缺少财务复核人")
+    today = lead.locator("section.today")
+    button(today,"等我协调 1").click()
+    expect(lead.get_by_label("按任务状态筛选")).to_have_value("PRIORITY")
+    expect(lead.locator("button.task")).to_contain_text(title)
+    expect(lead.get_by_label("按任务状态筛选")).to_be_focused()
+    expect(person).to_have_attribute("aria-pressed","true")
+    lead.set_viewport_size({"width":360,"height":840})
+    fit(lead,today,args.screenshots,"today-mobile")
+    lead.set_viewport_size({"width":1340,"height":930})
     button(panel,"回复求助").click()
     detail.get_by_label("协调意见",exact=True).fill("已协调财务同事，下午三点共同核对原表。")
     button(detail,"确认协调意见").click()
@@ -126,6 +181,7 @@ def verify(browser, port, passwords, args):
     expect(panel).to_contain_text("已解除阻塞，继续执行。")
     expect(panel).not_to_contain_text("华南分区缺少财务复核人")
     print("PASS manual reminder confirmation, staff issue, live update, guidance and owner-only recovery",flush=True)
+    capture_method(admin,member,lead,staff,api,project,args.screenshots)
     prompt.fill("生成周报")
     prompt.press("Enter")
     report = lead.locator(".work-report")
@@ -141,6 +197,66 @@ def verify(browser, port, passwords, args):
     html = download.value.path().read_text(encoding="utf-8")
     assert title in html and created["id"] in html and "<script" not in html.lower()
     assert "华南分区缺少财务复核人" not in html and "已解除阻塞，继续执行。" in html
+    # Work on the real persisted personal copy, never on the source team task.
+    baseline = admin.call(path)["task"]["version"]
+    copy_route = "/api/assistant/canvases/personal-copy"
+    with lead.expect_response(lambda r: r.request.method=="POST" and r.url.endswith(copy_route)) as made:
+        button(report,"编辑副本").click()
+    assert made.value.ok, made.value.status
+    resource = made.value.json()["resourceId"]
+    payload = made.value.request.post_data_json
+    assert payload["kind"] == "REPORT_COPY" and payload["tenant"] == tenant
+    assert title in payload["content"] and created["id"] in payload["content"]
+    document_route = "/api/native-documents/deliverables/" + resource
+    assert staff.request.get(document_route).status in {400,403,404}
+    canvas = lead.get_by_role("dialog",name="成果画布",exact=True)
+    expect(canvas).to_contain_text("私人副本")
+    source = canvas.get_by_label("Markdown 原文",exact=True)
+    original = payload["content"]
+    expect(source).to_have_value(original)
+    expect(button(canvas,"保存文档")).to_be_disabled()
+    source.focus()
+    source.evaluate("""el => {
+        const i=el.value.indexOf('已解除阻塞');
+        if (i<0) throw Error('Missing updated task note');
+        el.setSelectionRange(i,i+'已解除阻塞'.length);
+    }""")
+    for action in ("改专业点","扩写","核对数据"):
+        expect(button(canvas,action)).to_be_enabled()
+    expect(canvas).to_contain_text("将选中 5 字发给工作台模型")
+    expect(source).to_have_value(original)
+    fit(lead,canvas,args.screenshots,"weekly-edit-mobile")
+    button(canvas,"取消选区").click()
+    lead.set_viewport_size({"width":1340,"height":930})
+    heading = canvas.locator(".native-rendered h1").first
+    old_heading = heading.inner_text()
+    heading.dblclick()
+    expect(heading).to_have_attribute("contenteditable","plaintext-only")
+    heading.fill("交付周报 · 待负责人核对")
+    heading.press("Enter")
+    revised = original.replace(old_heading,"交付周报 · 待负责人核对",1)
+    expect(source).to_have_value(revised)
+    button(canvas,"保存文档").click()
+    expect(canvas).to_contain_text("第 2 版 · 已保存")
+    repeated = lead.request.post(copy_route,data=payload)
+    assert repeated.ok and repeated.json()["resourceId"] == resource
+    assert lead.request.get(document_route).json()["content"] == revised
+    button(canvas,"原文与版本").click()
+    expect(canvas.get_by_label("查看版本",exact=True)).to_have_value("1")
+    expect(button(canvas,"恢复到草稿")).to_be_enabled()
+    fit(lead,canvas,args.screenshots,"weekly-history")
+    button(canvas,"恢复到草稿").click()
+    expect(source).to_have_value(original)
+    assert lead.request.get(document_route).json()["version"] == 2
+    button(canvas,"保存文档").click()
+    expect(canvas).to_contain_text("第 3 版 · 已保存")
+    assert lead.request.get(document_route+"?requestedVersion=2").json()["content"] == revised
+    button(canvas,"关闭画布").click()
+    expect(canvas).not_to_be_visible()
+    assert admin.call(path)["task"]["version"] == baseline
+    expect(report).not_to_contain_text("交付周报 · 待负责人核对")
+    lead.set_viewport_size({"width":360,"height":840})
+    print("PASS private report canvas, mobile selection, direct edits, idempotent save, recovery and task isolation",flush=True)
     report.get_by_title("核对原任务 · "+title,exact=True).first.click()
     expect(detail).to_contain_text(title)
     web["fits"](lead)

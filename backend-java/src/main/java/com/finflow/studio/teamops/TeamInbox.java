@@ -24,7 +24,7 @@ import static com.finflow.studio.teamops.TaskQuery.instant;
 public class TeamInbox {
     public record Item(String tenantId, String tenantName, String id, String title, String status, String priority,
                        Instant dueAt, Instant updatedAt, int progress, String unitId, String unitName,
-                       String projectId, String projectName, String owner, String role, String delegation) {}
+                       String projectId, String projectName, String owner, String role, String delegation, long version, String signal) {}
     public record Page(List<Item> items, long total, Map<String,Long> counts, Instant asOf, String revision,
                        TeamDecisions.PersonalPage decisions, Map<String,Long> allCounts, int canvasReviews, boolean hasTeams) {}
     private record Membership(String tenant, String role, String unit, int version, long revision, boolean hasDelegations,
@@ -221,6 +221,30 @@ public class TeamInbox {
                 t.priority,t.due_at nulls last,t.updated_at desc,t.id limit :size offset :offset
             """;
 
+    // On the home page bubble up the work that needs a person now. A running private AI
+    // assignment should not crowd out a decision, returned draft, or request for help.
+    // Sort before LIMIT and never transmit the manager's message in the preview.
+    private static final String FOCUS_JOIN = """
+            left join team_activity latest on i.relation='OWNER' and latest.tenant_id=t.tenant_id
+              and latest.task_id=t.id and latest.version=t.version and latest.action in ('REMIND','GUIDANCE')
+            """;
+    private static final String FOCUS_ORDER = """
+            order by case
+                when i.relation in ('REVIEWER','DEPUTY') then 1
+                when i.relation='CREATOR' then 7
+                when t.status in ('SUBMITTED','EXTENSION_REQUESTED','REJECTED_CLAIM','UNASSIGNED')
+                  or (i.relation='COLLABORATOR' and t.status not in ('IN_PROGRESS','RETURNED_FOR_REVISION')) then 9
+                when d.delegation in ('REVIEW','SUBMIT_FAILED','FAILED','STALE') then 0
+                when latest.action is not null then 0
+                when d.delegation='RUNNING' then 8
+                when t.due_at<:now or t.status='RETURNED_FOR_REVISION' then 2
+                when t.status='BLOCKED' then 3
+                when t.due_at<:startTomorrow then 4
+                when t.status='PENDING_CLAIM' then 5
+                else 6 end,
+                t.priority,t.due_at nulls last,t.updated_at desc,t.tenant_id,t.id limit :size offset :offset
+            """;
+
     // Load every relevant unit tree in one query. Scope keys are pairs: unit IDs never grant
     // access outside their tenant. A secondary membership never grants management rights.
     private String scope(List<Membership> memberships, Map<String,Object> args) {
@@ -267,9 +291,14 @@ public class TeamInbox {
 
     private String responsibilities(List<Membership> memberships, Map<String,Object> args,
                                     boolean extra, boolean deputy, boolean runs) {
+        return responsibilities(memberships,args,extra,deputy,runs,false);
+    }
+
+    private String responsibilities(List<Membership> memberships, Map<String,Object> args,
+                                    boolean extra, boolean deputy, boolean runs, boolean focus) {
         boolean ownerOnly = !extra && !deputy;
         var roles = ownerOnly ? OWNER_ONLY : OWNER + (extra ? OTHER_ROLES : "") + (deputy ? DEPUTY : "") + ROLES_JOIN;
-        return roles + FROM.formatted(runs ? WITH_RUNS : NO_RUNS)
+        return roles + FROM.formatted((runs ? WITH_RUNS : NO_RUNS) + (focus ? " " + FOCUS_JOIN : ""))
                 + (ownerOnly ? " and t.tenant_id in (:tenants) and t.owner=:actor " : "") + scope(memberships,args);
     }
 
@@ -333,14 +362,15 @@ public class TeamInbox {
 
     private static final String FIELDS = """
             select t.tenant_id,o.name,t.id,t.title,t.status,t.priority,t.due_at,t.updated_at,t.progress,
-                   t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation,d.delegation
+                   t.unit_id,u.name,t.project_id,p.name,t.owner,i.relation,d.delegation,t.version
             """;
 
     private static Item item(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Item(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
                 rs.getString(5), rs.getString(6), instant(rs,"due_at"), instant(rs,"updated_at"),
                 rs.getInt(9), rs.getString(10), blank(rs.getString(11)), rs.getString(12),
-                blank(rs.getString(13)), rs.getString(14), rs.getString(15), blank(rs.getString(16)));
+                blank(rs.getString(13)), rs.getString(14), rs.getString(15), blank(rs.getString(16)),
+                rs.getLong(17),blank(rs.getString(18)));
     }
 
     private static String totals(String window) {
@@ -349,11 +379,17 @@ public class TeamInbox {
     }
 
     private static final String TOTALS = totals("");
-    private static final String FIRST_PAGE = FIELDS + ", " + totals(" over ()") + " ";
+    private static final String ROW = FIELDS + ", '' as owner_signal ";
+    private static final String FIRST_PAGE = ROW + ", " + totals(" over ()") + " ";
+    private static final String FOCUS_PAGE = FIELDS + ", latest.action as owner_signal, " + totals(" over ()") + " ";
+
+    public Optional<Page> focus(boolean watch,String since) {
+        return read("ALL",1,8,1,false,watch,since,"",true);
+    }
 
     public Optional<Page> read(String filter, int page, int size, int decisionPage, boolean countsOnly,
                                boolean watch, String since) {
-        return read(filter,page,size,decisionPage,countsOnly,watch,since,"");
+        return read(filter,page,size,decisionPage,countsOnly,watch,since,"",false);
     }
 
     static String keyword(Object value) {
@@ -364,11 +400,11 @@ public class TeamInbox {
     }
 
     public Optional<Page> search(String filter,int page,int size,int decisionPage,String since,String keyword) {
-        return read(filter,page,size,decisionPage,false,false,since,keyword(keyword));
+        return read(filter,page,size,decisionPage,false,false,since,keyword(keyword),false);
     }
 
     private Optional<Page> read(String filter, int page, int size, int decisionPage, boolean countsOnly,
-                                boolean watch, String since, String keyword) {
+                                boolean watch, String since, String keyword, boolean focus) {
         if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("每页应为 1 至 100 条，页码从 1 开始");
         Filter selected;
         try { selected = Filter.valueOf(blank(filter)); }
@@ -387,6 +423,7 @@ public class TeamInbox {
                 ? personalRevision(actor,memberships,now,tenants) : revision(actor,memberships,now);
         var reviews=reviewKeys(memberships,actor);
         revision=withReviews(revision,reviews);
+        if (focus) revision = digest(new StringBuilder("focus/").append(revision));
         if (!keyword.isEmpty())
             revision = digest(new StringBuilder(revision).append('/').append(selected).append('/').append(page)
                     .append('/').append(size).append('/').append(decisionPage).append('/').append(keyword));
@@ -406,7 +443,7 @@ public class TeamInbox {
         args.put("startTomorrow", Timestamp.from(today.plusDays(1).atStartOfDay(policy.zone()).toInstant()));
         var limit = today.plusDays(1L + policy.dueDays()).atStartOfDay(policy.zone());
         args.put("dueLimit", Timestamp.from(limit.toInstant()));
-        var where = responsibilities(memberships,args,extra,deputy,runs);
+        var where = responsibilities(memberships,args,extra,deputy,runs,focus);
         // Resolve the whole authorized queue before matching, including linked WeTask
         // ids hidden from the separate WeTask feed. The outer badge stays unfiltered.
         var allCounts = keyword.isEmpty() ? null : new LinkedHashMap<String,Long>();
@@ -425,9 +462,10 @@ public class TeamInbox {
         // One indexed pass returns the most common page and every badge. The window sees
         // all authorized rows before LIMIT. A genuinely empty inbox keeps zero counts.
         if (!countsOnly && page == 1 && selected == Filter.ALL) {
-            var rows = db.query(FIRST_PAGE + where + ORDER, args, (rs,i) -> {
+            var sql = focus ? FOCUS_PAGE + where + FOCUS_ORDER : FIRST_PAGE + where + ORDER;
+            var rows = db.query(sql, args, (rs,i) -> {
                 if (i == 0) {
-                    int column = 17;
+                    int column = 19;
                     for (var f : Filter.values()) counts.put(f.name(),rs.getLong(column++));
                 }
                 return item(rs);
@@ -437,7 +475,7 @@ public class TeamInbox {
         totals(where,args,counts);
         long total = counts.get(selected.name());
         List<Item> rows = countsOnly || (page - 1L) * size >= total ? List.of() :
-                db.query(FIELDS + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
+                db.query(ROW + where + " and (" + selected.condition + ") " + ORDER, args, (rs,i) -> item(rs));
         return Optional.of(new Page(rows,total,counts,now,revision,pending,allCounts,reviews.size(),true));
     }
 

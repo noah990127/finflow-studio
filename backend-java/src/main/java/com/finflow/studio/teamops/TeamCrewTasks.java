@@ -1,5 +1,6 @@
 package com.finflow.studio.teamops;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.finflow.studio.assistant.WebObjective;
 import com.finflow.studio.teamops.TaskModels.Command;
 import com.finflow.studio.teamops.TaskModels.OutputSelection;
@@ -20,15 +21,21 @@ import static com.finflow.studio.teamops.TaskRules.required;
  */
 @Service
 public class TeamCrewTasks {
-    public record Target(String tenantId, String taskId, long version, String mode) {
+    public record Target(String tenantId, String taskId, long version, String mode,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String handoff) {
+        public Target(String tenantId,String taskId,long version,String mode) {
+            this(tenantId,taskId,version,mode,null);
+        }
         public Target {
             tenantId = required(tenantId, 64, "组织");
             taskId = required(taskId, 64, "任务");
+            if (handoff!=null && (!"REVIEW".equals(mode) || !handoff.matches("[a-f0-9]{64}")))
+                throw new IllegalArgumentException("请核对项目依据。本次成果需本人审核");
             if (version < 1 || !("REVIEW".equals(mode) || "SUBMIT".equals(mode)))
                 throw new IllegalArgumentException("请核对任务版本与交付方式");
         }
 
-        private Target at(long latest) { return new Target(tenantId, taskId, latest, mode); }
+        private Target at(long latest) { return new Target(tenantId, taskId, latest, mode, handoff); }
     }
 
     private final TaskService tasks;
@@ -36,9 +43,11 @@ public class TeamCrewTasks {
     private final TeamDirectory directory;
     private final TeamGovernance governance;
     private final JdbcTemplate db;
+    private final TeamCrewHandoff briefs;
 
     public TeamCrewTasks(TaskService tasks, TaskQuery query, TeamDirectory directory, TeamGovernance governance,
-                         JdbcTemplate db) {
+                         JdbcTemplate db, TeamCrewHandoff briefs) {
+        this.briefs=briefs;
         this.tasks = tasks;
         this.query = query;
         this.directory = directory;
@@ -85,13 +94,21 @@ public class TeamCrewTasks {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public void check(Target target) {
-        current(target, true);
+        var task=current(target, true);
+        if (target.handoff()!=null) briefs.load(target,task,false);
+    }
+
+    /** Preview sends no data to the model. A role can consume only an explicitly pinned preview. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public TeamCrewHandoff.Bundle handoff(Target target) {
+        return briefs.load(target,current(target,true),target.handoff()!=null);
     }
 
     /** A model step is private execution state, not a report of progress toward acceptance. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public void checkExecution(Target target) {
-        current(target, false);
+        var task=current(target,false);
+        if (target.handoff()!=null) briefs.load(target,task,false);
     }
 
     /** Never pass meeting sources, identity mappings, comment history, links or older submissions. */
@@ -217,6 +234,7 @@ public class TeamCrewTasks {
         var request = request(runId, "claim");
         if (!replay(target, task, request)) {
             executionAllowed(task, true);
+            if (target.handoff()!=null) briefs.load(target,task,false);
             if (!task.actions.contains("CLAIM")) return target;
         }
         return write(target, request, "CLAIM", label(names) + "已代为认领任务。", "按验收标准准备成果", null);
@@ -228,7 +246,10 @@ public class TeamCrewTasks {
             throw TeamDirectory.denied();
         var task=owned(target);
         var key=request(runId,"submit");
-        if (!replay(target,task,key)) executionAllowed(task,false);
+        if (!replay(target,task,key)) {
+            executionAllowed(task,false);
+            if (target.handoff()!=null) briefs.load(target,task,false);
+        }
         var note=label(names)+"经负责人确认后提交 "+files.size()+" 份成果，请按验收标准核对。";
         var command=new Command("SUBMIT",target.version(),key,true,"",null,note,"",null,
                 "","",null,"",null,null,null,files.getFirst());
@@ -248,7 +269,10 @@ public class TeamCrewTasks {
                          String checksum,String destination) {
         var task = owned(target);
         var request = request(runId, "submit");
-        if (!replay(target, task, request)) executionAllowed(task, false);
+        if (!replay(target,task,request)) {
+            executionAllowed(task,false);
+            if (target.handoff()!=null) briefs.load(target,task,false);
+        }
         var selected = new OutputSelection(projectId, resourceId, version, checksum, true,destination);
         String note = label(names) + ("REVIEW".equals(target.mode()) ? "经负责人确认后" : "按预先授权")
                 + "提交本次成果，请按验收标准核对。";

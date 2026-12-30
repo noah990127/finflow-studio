@@ -53,17 +53,40 @@ final class CrewDeliveryReview {
         return values;
     }
 
+    private static final Pattern CITATION=Pattern.compile("\\[依据([0-9]++)]");
+    private static final Pattern OPEN_ITEM=Pattern.compile("待补充|待填写|待核实|待确认|待核对|尚待拍板|未提供依据|未能核实|需要确认|(?i:\\bTODO\\b|\\bTBD\\b)");
+
+    /** Facts and acceptance are adjudicated by the owner. These checks only identify review priorities. */
+    static String draft(String input,String context,String material,String answer,int entries) {
+        var checks=new java.util.ArrayList<String>();
+        String issue=warning(input,context,material,answer);
+        if (!issue.isEmpty()) checks.add(issue.replace("自动提交已暂停。",""));
+        var citation=CITATION.matcher(answer);
+        boolean found=false;
+        while (citation.find()) {
+            found=true;
+            var index=citation.group(1);
+            if (index.length()>2 || index.startsWith("0") || Integer.parseInt(index)>entries) {
+                checks.add("正文有找不到对应记录的依据编号，请核对原文。");
+                break;
+            }
+        }
+        if (!found && entries>0) checks.add("正文未标明依据编号，请核实是否采用项目资料。");
+        if (checks.isEmpty()) return "未发现明显的金额、比例、工具请求或编号异常。仍需核对事实和验收标准。";
+        return String.join(" ",checks);
+    }
+
     static String warning(String input, String context, String material, String answer) {
         if (answer != null && (TOOL_KEY.matcher(answer).find()
                 || (OP_KEY.matcher(answer).find() && VALUES_KEY.matcher(answer).find())))
             return "自动提交已暂停。正文可能包含未执行的工具请求，请核对工具回执和最终成果。";
         var extra = figures(answer);
-        if (extra.isEmpty()) return "";
         // Upstream model output and model-selected calculator operands are not independent evidence.
         extra.removeAll(figures(input));
         extra.removeAll(figures(context));
         extra.removeAll(figures(material));
-        if (extra.isEmpty()) return "";
+        if (extra.isEmpty()) return answer!=null && OPEN_ITEM.matcher(answer).find()
+                ? "自动提交已暂停。正文仍有待核实或待补充的内容，请先核对。":"";
         var examples = extra.stream().limit(3).map(n -> n.length()>32 ? n.substring(0,30)+"…" : n).toList();
         return "自动提交已暂停。请核对" + String.join("、",examples)
                 + (extra.size()>3 ? "等 " + extra.size() + " 项" : "")

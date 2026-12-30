@@ -53,6 +53,39 @@ public class TeamTaskDraftLinks {
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
+    public record PersonalWork(String projectId, String sessionId) {}
+
+    // The reverse lookup can only reopen the caller's own work. A team permission never
+    // grants access to a colleague's conversation or reveals whether one exists.
+    @GetMapping("/latest")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ResponseEntity<PersonalWork> latest(@RequestParam String tenantId, @RequestParam String id) {
+        String actor = directory.actor();
+        var rows = db.query("""
+                select s.project_id,s.id from team_task_draft_link l
+                join assistant_session s on s.id=l.session_id and s.project_id=l.project_id
+                join project p on p.id=s.project_id
+                where l.actor=? and l.tenant_id=? and l.task_id=? and s.default_user_id=? and p.owner_id=?
+                  and s.status='ACTIVE' and p.deleted=false
+                  and not exists(select 1 from assistant_crew_task_session c where c.session_id=s.id)
+                  and not exists(select 1 from assistant_crew_wetask_session w where w.session_id=s.id)
+                order by s.updated_at desc,s.created_at desc,s.id limit 1
+                """,(rs,n) -> new PersonalWork(rs.getString(1),rs.getString(2)),actor,tenantId,id,actor,actor);
+        if (!rows.isEmpty()) {
+            try {
+                var scope = directory.scope(tenantId);
+                if (tasks.visibleIds(scope,List.of(id)).contains(id)) {
+                    var task = tasks.get(scope,id);
+                    if (actor.equals(task.owner) || task.collaborators.contains(actor))
+                        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows.getFirst());
+                }
+            } catch (AccessDeniedException revoked) {
+                // A private project may outlive a team membership.
+            }
+        }
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
     @PostMapping
     @Transactional
     public ResponseEntity<Target> bind(@RequestBody Bind request) {

@@ -70,3 +70,19 @@ test('rich agent output supports reports and code, never generates clickable unv
   assert.deepEqual(contextOf([{question:'查看进度',type:'answer',text:'完成一项',evidence:[{reportFilter:'WEEK',summary:'原始记录'}]}]),
     [{question:'查看进度',answer:'完成一项'}])
 })
+
+test('editable report snapshot preserves the visible scope, all sections and links without carrying active markup',async()=>{
+  const {marked}=await import('marked')
+  const source=structuredClone(brief)
+  source.report.sections[0].items[0].note='[伪造链接](https://outside.invalid) ![图](file:///x) <img src=x> x@outside.invalid'
+  const editable=reportDocument(source,'x&y',href,'canvas')
+  assert.ok(editable.startsWith('# 周报草稿'))
+  for (const value of ['张三','本周更新','交付安排','2026-08-10 至 2026-08-11',
+    '核对原任务','任务','其他工作','状态按当前快照','更新进度 10 项','本期变化','列出 1 / 9 项','42%']) assert.ok(editable.includes(value),value)
+  const rendered=marked(editable)
+  assert.match(rendered,/<h2>本期变化<\/h2>/)
+  assert.match(rendered,/href="https:\/\/example\.org\/studio\/#\/team\?tenant=x%26y&(?:amp;)?task=task%261"/)
+  assert.equal(rendered.match(/<a href=/g)?.length,2)
+  assert.doesNotMatch(rendered,/<script|<img|<iframe|access=|secret=|tenant=other/)
+  assert.equal(source.report.sections[0].items[0].title,'研发 <script>bad()</script>')
+})

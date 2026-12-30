@@ -48,6 +48,20 @@ export interface MethodDraft {
   latest?: Playbook | null
   canPublish: boolean
 }
+export type MethodEntry = 'LIBRARY' | 'REVIEW' | 'WEEK'
+export type ReviewHead = { items: Pick<Playbook, 'state'>[]; more: boolean }
+
+// The project review endpoint is paginated. Never report one page as the entire backlog.
+export function pendingMethodLabel(page: ReviewHead) {
+  const pending = page.items.filter(i => i.state === 'PENDING').length
+  return pending ? '方法待审核 ' + pending + (page.more ? '+' : '') : ''
+}
+
+export function sourceScope(recent:boolean, projects:string[], actor:string) {
+  // Non-managers can only document their own submissions. Managers may also own work outside managed projects.
+  return { filter: recent ? 'ACCEPTED_THIS_WEEK' : 'ACCEPTED', size:20, ...(!projects.length ? { owner:actor } : {}) }
+}
+
 export type PlaybookAction = 'TASK' | 'AGENT' | 'APPROVE' | 'RETURN' | 'WITHDRAW'
 type MethodText = Pick<Task, 'title' | 'description' | 'criteria'>
 export type PlaybookTask = MethodText & { prefillId: string; projectId: string; version: number }

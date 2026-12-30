@@ -19,6 +19,23 @@ export type Digest = {
 type Imported = { title: string; status: string; meetingId: string; heldAt: string; assignedCount?: number }
 export type MailCheck = { title:string; meetingId:string; version:number; heldAt:string;
   state:'REVIEW'|'UPDATED'|'FAILED'|'UNCERTAIN' }
+// A failed or uncertain send needs verification before the next routine draft.
+export function mailPriority(checks: MailCheck[] = []) {
+  const rank = { UNCERTAIN: 0, FAILED: 1, UPDATED: 2, REVIEW: 3 }
+  return [...checks].sort((a,b) => rank[a.state] - rank[b.state])
+}
+
+export function primaryQueue(counts?: Record<string,number>) {
+  if (!counts || !counts.PRIORITY) return
+  const n = counts.PRIORITY
+  // A task can need several interventions. Use the server's distinct total.
+  const types = ['NEEDS_HELP','MY_APPROVAL','MY_REVIEW','STAGE_REVIEW','REASSIGN']
+    .filter(k => counts[k] > 0)
+  const label = types.length === 1 && counts[types[0]] === n ? filterLabels[types[0]] : '需要我处理'
+  const detail = types.map(k => filterLabels[k] + ' ' + counts[k]).join('、')
+  return { label: label + ' ' + n, detail, filter:'PRIORITY' }
+}
+
 export type Agenda = {
   upcoming: CalendarEvent[]
   imports: Imported[]

@@ -4,6 +4,15 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CrewDeliveryReviewTest {
+    @Test void checkPrivateDraftEvidenceNumbersGapsAndUnknownReferences() {
+        assertThat(CrewDeliveryReview.draft("","", "退款 21 元","退款 21 元[依据1]",1)).contains("仍需核对");
+        assertThat(CrewDeliveryReview.draft("","", "退款 21 元","退款 22 元[依据2]",1))
+                .contains("22元","依据编号").doesNotContain("自动提交");
+        assertThat(CrewDeliveryReview.draft("","","","无引用",2)).contains("未标明");
+        assertThat(CrewDeliveryReview.draft("","","","待确认",0)).contains("待核实");
+        assertThat(CrewDeliveryReview.warning("","","","具体数据待填写")).contains("自动提交已暂停");
+    }
+
     @Test void requireLocalToolValueBeforePassingTheAnswerToTheNextMember() {
         assertThat(CrewDeliveryReview.reportsToolResult("51","合计 51.00 元")).isTrue();
         assertThat(CrewDeliveryReview.reportsToolResult("1500.55","合计 1,500.55 元")).isTrue();

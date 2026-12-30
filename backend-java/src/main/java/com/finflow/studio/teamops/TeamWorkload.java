@@ -48,7 +48,7 @@ public class TeamWorkload {
     }
 
     public static class Counts {
-        public long open, overdue, blocked, due, submitted, stale, unassigned, ai, feedback, risk;
+        public long open, overdue, blocked, due, submitted, stale, unassigned, ai, aiReview, feedback, risk;
 
         void add(Facts facts, boolean delegated) {
             open++;
@@ -59,6 +59,7 @@ public class TeamWorkload {
             if (facts.stale) stale++;
             if (facts.unassigned) unassigned++;
             if (delegated) ai++;
+            if (delegated && facts.submitted) aiReview++;
             if (facts.feedback) feedback++;
             if (facts.risk) risk++;
         }
@@ -84,7 +85,8 @@ public class TeamWorkload {
     }
 
     public record Board(Instant asOf, int dueDays, Counts summary, List<MemberLoad> members, List<AgentLoad> agents) {}
-    public record Page(Instant asOf, long total, List<TaskModels.Task> items) {}
+    // Only the current page receives public delegation labels, never other task IDs or private crew state.
+    public record Page(Instant asOf, long total, List<TaskModels.Task> items, Map<String,String> participants) {}
 
     private record Range(TeamDirectory.Scope scope, String unit, String project, Instant now) {}
     private record Agent(String username, String name) {}
@@ -263,7 +265,7 @@ public class TeamWorkload {
     }
 
     private static final Set<String> FILTERS = Set.of("OPEN","OVERDUE","BLOCKED","DUE","SUBMITTED",
-            "STALE","UNASSIGNED","NEEDS_HELP","RISK","AI");
+            "STALE","UNASSIGNED","NEEDS_HELP","RISK","AI","AI_REVIEW");
 
     @GetMapping("/tasks")
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
@@ -278,12 +280,17 @@ public class TeamWorkload {
                 || !label.isEmpty() && person.isEmpty()) throw new IllegalArgumentException("请核对任务筛选范围与页码");
         var work = tasks.managedWork(range.scope,range.unit,range.project,person,range.now);
         var f = work.filters();
-        var where = work.where() + (filter.equals("AI") || filter.equals("OPEN") ? "" : " and (" + f.get(filter) + ")");
-        if (!label.isEmpty() || filter.equals("AI")) {
-            var selected = publicAgents(work).entrySet().stream()
+        boolean byAgent = !label.isEmpty() || filter.equals("AI") || filter.equals("AI_REVIEW");
+        String status = filter.equals("AI_REVIEW") ? "SUBMITTED" : filter;
+        var where = work.where() + (status.equals("AI") || status.equals("OPEN") ? "" : " and (" + f.get(status) + ")");
+        Map<String,Attribution> crew = Map.of();
+        if (byAgent) {
+            // Intersect before ranking and pagination. An AI-assisted task may still be submitted by its owner.
+            crew = publicAgents(new TaskQuery.Managed(where,work.args(),f));
+            var selected = crew.entrySet().stream()
                     .filter(item -> label.isEmpty() || item.getValue().agent.name.equals(label))
                     .map(Map.Entry::getKey).toArray();
-            if (selected.length == 0) return new Page(range.now,0,List.of());
+            if (selected.length == 0) return new Page(range.now,0,List.of(),Map.of());
             // One array parameter even if an organization has tens of thousands of open tasks.
             work.args().put("delegatedIds",new SqlArrayValue("varchar",selected));
             where += " and t.id=any(:delegatedIds)";
@@ -300,6 +307,16 @@ public class TeamWorkload {
         });
         if (ids.isEmpty() && page > 1)
             count[0] = db.queryForObject("select count(*) from team_task t" + where,work.args(),Long.class);
-        return new Page(range.now,count[0],tasks.workloadPage(range.scope,work,ids));
+        if (!byAgent && !ids.isEmpty()) {
+            var args = new HashMap<>(work.args());
+            args.put("shownIds",ids);
+            crew = publicAgents(new TaskQuery.Managed(work.where() + " and t.id in (:shownIds)",args,f));
+        }
+        var participants = new LinkedHashMap<String,String>();
+        for (String id : ids) {
+            var evidence = crew.get(id);
+            if (evidence != null) participants.put(id,evidence.agent.name);
+        }
+        return new Page(range.now,count[0],tasks.workloadPage(range.scope,work,ids),participants);
     }
 }

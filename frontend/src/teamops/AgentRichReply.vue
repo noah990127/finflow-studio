@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, shallowRef } from 'vue'
 import { ClipboardCopy, FileText, Sparkles } from 'lucide-vue-next'
 import DOMPurify from 'dompurify'
 import { agentMarkdown } from './agentText'
+import { answerDraft, editableAnswer } from './teamCanvas'
 import type { Turn } from './teamAgent'
 import type { Brief } from './types'
 import { post } from './api'
 import WorkReportCard from './WorkReportCard.vue'
 
-const props=defineProps<{ turn:Turn; tenant:string; scope:Record<string,string> }>()
+const CanvasAction=defineAsyncComponent(()=>import('../components/CanvasAction.vue'))
+const props=defineProps<{ turn:Turn; actor:string; tenant:string; projectId?:string; scope:Record<string,string> }>()
+function compose(){ return answerDraft(props.turn) }
 const emit=defineEmits<{ open:[id:string] }>()
 const report=shallowRef<Brief>()
 const reading=ref(false)
@@ -56,6 +59,7 @@ async function weekly() {
     <div class="intro">
       <strong><Sparkles :size="16" aria-hidden="true"/>{{ headings[turn.type] }}</strong>
       <span v-if="turn.evidence.length" class="ux-caption">依据 {{ turn.evidence.length }} 组</span>
+      <CanvasAction v-if="editableAnswer(turn)" :copy="{actor,tenant,projectId,kind:'ANSWER_COPY',compose}"/>
       <button type="button" @click="copy" title="复制回答正文"><ClipboardCopy :size="15" aria-hidden="true"/>复制回答</button>
     </div>
     <p v-if="message" class="ux-caption" role="status">{{ message }}</p>
@@ -66,7 +70,7 @@ async function weekly() {
         <FileText :size="16" aria-hidden="true"/>{{ reading ? '核对当前权限与进展…' : report ? '收起报告' : '查看最新七日周报' }}
       </button>
       <p v-if="error" role="alert">{{ error }}</p>
-      <WorkReportCard v-if="report" :brief="report" :tenant="tenant" @open="emit('open',$event)"/>
+      <WorkReportCard v-if="report" :actor="actor" :project-id="projectId" :brief="report" :tenant="tenant" @open="emit('open',$event)"/>
     </template>
   </div>
 </template>
@@ -78,7 +82,7 @@ async function weekly() {
 .result[data-kind=partial] .intro strong,.result[data-kind=ask] .intro strong { color:#935119; }
 .result button { min-height:36px; padding:0; cursor:pointer; text-align:left; background:transparent; color:#235eb3; border:0; }
 .result button:disabled { cursor:wait; }
-.intro button { margin-left:auto; }
+.intro :deep(button:first-of-type) { margin-left:auto; }
 textarea { width:100%; box-sizing:border-box; }
 .reply { font-size:var(--font-body); line-height:1.7; overflow-wrap:anywhere; }
 .reply :deep(:is(h1,h2,h3,h4,h5,h6)) { font-size:var(--font-section); color:var(--text-strong); line-height:1.4; font-weight:600; margin:16px 0 6px; }

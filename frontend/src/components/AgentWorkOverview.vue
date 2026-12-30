@@ -171,6 +171,7 @@ function readable(text: string) {
 
 <template>
   <section class="agent-work-overview">
+    <slot v-if="!shared" name="today" :compact="!!work || awaitingActiveWork"/>
     <WorkShareDialog v-if="sharing && work" :project-id="project.id" :session-id="work.sessionId" @close="sharing = false" @saved="emit('resourcesChanged')"/>
     <p v-if="error" role="alert" class="work-error">{{ error }}</p>
     <div v-if="loading" class="resource-state">正在读取工作记录</div>

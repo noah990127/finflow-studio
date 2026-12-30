@@ -67,13 +67,16 @@ async function save() {
         <fieldset class="tf-stack" :disabled="saving">
           <label class="tf-field">方法名称<input v-model="draft.content.title" maxlength="160" required /></label>
           <label class="tf-field">适用场景<textarea v-model="draft.content.scenario" rows="2" maxlength="500" required /></label>
-          <details v-if="draft.submitted">
-            <summary>参考我的提交说明</summary>
-            <blockquote>{{ draft.submitted }}</blockquote>
-            <p class="tf-meta">原文仅供本人预览。提取会跳过含常见联系方式、链接或凭据的行，请逐项检查。</p>
+          <div v-if="draft.submitted" class="tf-row">
+            <details>
+              <summary>参考我的提交说明</summary>
+              <blockquote>{{ draft.submitted }}</blockquote>
+              <p class="tf-meta">原文仅供本人预览。提取会跳过含常见联系方式、链接或凭据的行，请逐项检查。</p>
+            </details>
             <button type="button" class="tf-link" :disabled="!extracted || !!draft.content.steps.trim()"
               @click="draft.content.steps = extracted">提取到空白步骤</button>
-          </details>
+            <span v-if="!extracted" class="tf-meta">未找到适合分享的内容，请手写步骤。</span>
+          </div>
           <label class="tf-field">操作步骤<textarea v-model="draft.content.steps" rows="5" required maxlength="4000"
             placeholder="按顺序写明需要的输入、怎么操作、产出什么结果" /></label>
           <label class="tf-field">验收标准<textarea v-model="draft.content.checks" rows="2" required maxlength="2000" /></label>

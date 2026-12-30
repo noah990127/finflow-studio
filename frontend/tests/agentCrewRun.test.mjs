@@ -246,3 +246,15 @@ test('multi-source work pins order and versions, drops private labels and requir
     { sources: [files[0], { id: '', version: 3 }] }, { sources: [files[0], { id: 'b', version: 0 }] },
   ]) assert.equal(prepare(options), undefined)
 })
+
+test('handoff is an explicit, revision-bound task read and never enables automatic delivery', () => {
+  const target = { tenantId: 'tenant', taskId: 'task', version: 8, title: '核验' }
+  const handoff = 'f'.repeat(64)
+  const prepare = options => prepareCrewRun([first], '核验', options)
+  assert.deepEqual(prepare({ target, handoff }).work.target,
+    { tenantId: 'tenant', taskId: 'task', version: 8, mode: 'REVIEW', handoff })
+  assert.equal('handoff' in prepare({ target: { ...target, handoff } }).work.target, false)
+  for (const option of [{ handoff }, { target, handoff: true }, { target, handoff: 'bad' },
+    { target, handoff, autoSubmit: true }, { target, handoff, browser: null },
+    { target, handoff, connections: null }, { target, handoff, report: {} }]) assert.equal(prepare(option), undefined)
+})

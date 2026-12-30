@@ -46,6 +46,8 @@ public class CrewJobs {
         public Request(Source source, Target target) { this(source,target,null,null); }
         public Request(Source source, Target target, Grant report) { this(source,target,report,null); }
         public Request {
+            if (target!=null && target.handoff()!=null && (browser!=null || connections!=null || report!=null || wetaskVersion!=null))
+                throw new IllegalArgumentException("项目依据仅用于当前任务。查询其他系统或统计请单独委派");
             if (connections!=null && (browser!=null || target!=null && (!"REVIEW".equals(target.mode())
                     || !connections.tenantId().equals(target.tenantId()))
                     || report!=null && !connections.tenantId().equals(report.tenantId())))

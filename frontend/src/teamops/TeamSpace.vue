@@ -6,7 +6,7 @@ import { actionsFor, canAssignTasks, canLead, type Destination } from './teamSho
 import { get } from './api'
 import { pollDelay } from './polling'
 import type { Directory, Group, Task, TaskPage, TaskScope, Tenant } from './types'
-import type { PlaybookTask } from './playbooks'
+import type { MethodEntry, PlaybookTask } from './playbooks'
 import TaskExplorer from './TaskExplorer.vue'
 import TeamNotices from './TeamNotices.vue'
 import TeamOrganization from './TeamOrganization.vue'
@@ -73,6 +73,7 @@ const pendingOnly = ref(false)
 const decisionId = ref(props.initialDecision)
 const decisionTaskId = ref(props.decisionTask)
 const captureId = ref(props.captureTask)
+const methodEntry = ref<MethodEntry>('LIBRARY')
 const taskFilter = ref('')
 const taskId = ref(props.initialTask)
 const workload = ref<InstanceType<typeof TeamWorkload>>()
@@ -205,6 +206,7 @@ watch([tab, snapshot], async ([view], _, invalidate) => {
 const addingMember = ref(false)
 function navigate(next: Tab, filter: TaskScope = {}, status = '') {
   addingMember.value = false
+  methodEntry.value = 'LIBRARY'
   objectiveProject.value = ''
   pendingOnly.value = false
   taskFilter.value = status
@@ -308,6 +310,10 @@ function decide(id = '', fromTask = '') {
   decisionId.value = id
   decisionTaskId.value = fromTask
 }
+function methods(entry: MethodEntry) {
+  navigate('library')
+  methodEntry.value = entry
+}
 function capture(id: string) {
   taskId.value = ''
   captureId.value = id
@@ -404,16 +410,17 @@ function subtask(parent: Task) {
       <DecisionCenter v-else-if="tab === 'decisions'" :key="decisionId + '/' + decisionTaskId + '/' + pendingOnly" :pending-only="pendingOnly"
         :initial-id="decisionId" :task-id="decisionTaskId" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()"/>
-      <PlaybookLibrary v-else-if="tab === 'library'" :directory="directory" :actor="account" :revision="snapshot"
+      <PlaybookLibrary v-else-if="tab === 'library'" :initial-entry="methodEntry" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
       <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
-        <template #today>
-          <TeamWorkload v-if="tab === 'overview' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
-            @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="choose({action:'teamWeek'})"/>
+        <template #today="{ counts, openQueue }">
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
-            :revision="snapshot" @open="inspect" @decision="decide" @decisions="navigate('decisions')" @drill="navigate('tasks', {}, $event)"
+            :revision="snapshot" :counts="counts" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
+            @drill="tab === 'overview' ? openQueue($event) : navigate('tasks', {}, $event)"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
+          <TeamWorkload v-if="tab === 'overview' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
+            @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="explorer?.weekly($event)"/>
         </template>
       </TaskExplorer>
     </main>

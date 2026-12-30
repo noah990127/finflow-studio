@@ -32,7 +32,7 @@ export type CrewGrant = { tenantId: string; revision: string; selected: string[]
 export type WorkOptions = {
   connections?: CrewGrant | null
   wetaskVersion?: number; wetaskTenantId?: string; source?: WorkSource; sources?: WorkSource[]
-  target?: WorkTarget; autoSubmit?: boolean; report?: TeamReport; browser?: BrowserGrant | null
+  target?: WorkTarget; handoff?: string; autoSubmit?: boolean; report?: TeamReport; browser?: BrowserGrant | null
 }
 type WorkRequest = {
   connections?: CrewGrant
@@ -41,7 +41,7 @@ type WorkRequest = {
   source?: SourceRef
   sources?: SourceRef[]
   report?: TeamReport
-  target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT' }
+  target?: Omit<WorkTarget, 'title'> & { mode: 'REVIEW' | 'SUBMIT'; handoff?: string }
 }
 export type CrewOutput = { format?: string; name: string; resourceId: string; projectId: string; version: number; checksum: string }
 export type CrewFile = Omit<CrewOutput, 'format'> & { format: string; label: string }
@@ -177,6 +177,8 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
   if (!options) return command
   const { source, sources, target, autoSubmit, report } = options
   const work: WorkRequest = {}
+  if (options.handoff !== undefined && (!target || autoSubmit || report || options.connections !== undefined ||
+    options.browser !== undefined || typeof options.handoff !== 'string' || !/^[a-f0-9]{64}$/.test(options.handoff))) return
   if (options.wetaskVersion !== undefined) {
     if (!validVersion(options.wetaskVersion) || target || report || autoSubmit) return
     work.wetaskVersion = options.wetaskVersion
@@ -217,7 +219,7 @@ export function prepareCrewRun(members: Crew[], text: string, options?: WorkOpti
   if (target) {
     if (!target.tenantId || !target.taskId || !validVersion(target.version)) return
     work.target = { tenantId: target.tenantId, taskId: target.taskId, version: target.version,
-      mode: autoSubmit === true ? 'SUBMIT' : 'REVIEW' }
+      mode: autoSubmit === true ? 'SUBMIT' : 'REVIEW', ...(options.handoff ? { handoff: options.handoff } : {}) }
   } else if (autoSubmit) return
   return { ...command, work }
 }

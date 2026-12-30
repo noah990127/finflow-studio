@@ -1,4 +1,5 @@
 import { statusLabels } from './labels.ts'
+import { plainField } from './teamCanvas.ts'
 import type { Brief } from './types'
 
 export type ReportRow = {
@@ -47,19 +48,31 @@ function escape(value:string) {
   return value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
 }
 
-// One projection for copy and print. The task content is always plain text.
+// One projection for copy, private editing and print. The task content is always plain text.
 // Only the current Studio origin and its permission-checked task routes become hyperlinks.
-export function reportDocument(brief:Brief, tenant:string, href:string, html=false) {
+export function reportDocument(brief:Brief, tenant:string, href:string, html:boolean|'canvas'=false) {
   const report=brief.report
   if (!report) throw new Error('请重新生成简报。')
   const text:string[]=[]
   const body:string[]=[]
   function line(tag:'h1'|'h2'|'h3'|'p'|'small'|'strong',value:string) {
+    if(html==='canvas'){
+      const field=plainField(clean(value))
+      const heading={ h1:'# ', h2:'## ', h3:'### ', p:'', small:'', strong:'' }[tag]
+      if(tag==='h1') text.unshift(heading+field)
+      else text.push(heading+field)
+      return
+    }
     text.push((tag === 'h2' ? '\n' : '')+clean(value))
     body.push('<'+tag+'>'+escape(clean(value))+'</'+tag+'>')
   }
   function source(id:string,title:string) {
     const url=taskLink(href,tenant,id)
+    if(html==='canvas'){
+      const encoded=url.replaceAll('(','%28').replaceAll(')','%29')
+      text.push('['+plainField(clean(title))+']('+encoded+')')
+      return
+    }
     text.push(clean(title)+' · '+url)
     body.push('<a href="'+escape(url)+'" rel="noopener noreferrer">'+escape(clean(title))+'</a>')
   }
@@ -92,6 +105,7 @@ export function reportDocument(brief:Brief, tenant:string, href:string, html=fal
   line('h2','统计说明')
   line('p',brief.method)
   line('small','统计时间 '+brief.asOf+' · 仅供授权范围内核对')
+  if (html==='canvas') return text.join('\n\n')+'\n'
   if (!html) return text.join('\n')
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'

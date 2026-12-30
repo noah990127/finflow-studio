@@ -4,13 +4,13 @@ import { ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Search,
 import { get } from './api'
 import { indexUnits } from './directory'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
-import { assignmentFor, categories, followActions, keyOf, ordering, peopleFor, type Filter,
+import { assignmentFor, categories, followActions, keyOf, ordering, peopleFor, reviewLabel, type Filter,
   type LoadIntent, type LoadTasks, type Order, type Person, type TaskIntent, type Workload } from './workload'
 import type { Directory, Task, TaskScope } from './types'
 import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{ actor:string; directory:Directory; revision:number }>()
-const emit = defineEmits<{ open:[id:string]; act:[intent:TaskIntent]; create:[scope:TaskScope]; weekly:[] }>()
+const emit = defineEmits<{ open:[id:string]; act:[intent:TaskIntent]; create:[scope:TaskScope]; weekly:[scope:TaskScope] }>()
 const root = ref<HTMLElement>()
 const queue = ref<HTMLElement>()
 const data = shallowRef<Workload>()
@@ -51,6 +51,7 @@ const scopeValue = computed({
     project.value = id.startsWith('p:') ? id.slice(2) : ''
     unit.value = id.startsWith('u:') ? id.slice(2) : ''
     clearSearch()
+    order.value = 'focus'
   },
 })
 const members = computed(() => data.value ? peopleFor(data.value, order.value, search.value, props.directory) : [])
@@ -88,7 +89,7 @@ function byMetric(id:Filter) {
   clearSearch()
   collapsed.value = false
   filter.value = id
-  order.value = id === 'AI' ? 'ai' : 'focus'
+  order.value = id === 'AI' || id === 'AI_REVIEW' ? 'ai' : 'focus'
   if (id !== 'AI') scrollTasks()
 }
 function scrollTasks() {
@@ -99,7 +100,7 @@ function scrollTasks() {
 }
 function choose(p:Person) {
   personKey.value = keyOf(p) === personKey.value ? '' : keyOf(p)
-  filter.value = undefined
+  if (filter.value !== 'AI_REVIEW') filter.value = order.value === 'ai' ? 'AI' : undefined
   hint.value = pendingOwner.value = ''
   detailPage.value = 1
   scrollTasks()
@@ -193,7 +194,7 @@ function act(task:Task, action:TaskIntent['action']) {
   emit('act',{id:task.id, version:task.version, action})
 }
 function onSearch() {
-  filter.value = undefined
+  if (filter.value !== 'AI_REVIEW') filter.value = order.value === 'ai' ? 'AI' : undefined
   page.value = detailPage.value = 1
   personKey.value = pendingOwner.value = hint.value = ''
 }
@@ -208,7 +209,11 @@ function changeOrder() {
     <header class="tools">
       <div class="inline">
         <h2 class="ux-section-title"><UsersRound :size="17" aria-hidden="true"/>团队分工</h2>
-        <span v-if="data" class="ux-caption">{{ data.members.length }} 人 · {{ data.agents.length }} 组 AI 参与记录</span>
+        <span v-if="data" class="ux-caption">{{ data.members.length }} 人</span>
+        <button v-if="summary?.aiReview" class="team-link review" data-kind="AI_REVIEW" type="button"
+          :aria-pressed="!selected && !collapsed && selectedFilter==='AI_REVIEW'" @click="byMetric('AI_REVIEW')">
+          <Bot :size="16" aria-hidden="true"/> AI 参与待验收 {{ summary.aiReview }}
+        </button>
       </div>
       <div class="inline actions">
         <select v-model="scopeValue" aria-label="分工统计范围">
@@ -220,7 +225,9 @@ function changeOrder() {
             <option v-for="p in options.projects" :key="p.id" :value="'p:'+p.id">{{ p.name }}</option>
           </optgroup>
         </select>
-        <button class="team-link" title="按整个可见团队范围生成周报" @click="emit('weekly')">团队周报</button>
+        <button class="team-link" :disabled="!!issue || !data" type="button"
+          :title="scopeValue ? '按所选管理范围生成周报，同步切换任务明细范围' : '按全部可见团队任务生成周报'"
+          @click="emit('weekly',scope)">{{project ? '项目周报' : unit ? '部门周报' : '团队周报'}}</button>
         <button class="team-icon" :aria-label="collapsed ? '展开团队分工' : '收起团队分工'" :aria-expanded="!collapsed" @click="collapsed=!collapsed">
           <ChevronDown v-if="collapsed" :size="17"/><X v-else :size="16"/>
         </button>
@@ -302,6 +309,10 @@ function changeOrder() {
               <button class="task-info" type="button" @click="emit('open',task.id)">
                 <strong>{{task.title}}</strong>
                 <span class="ux-caption">{{names.person(task.owner)}} · {{task.projectId ? names.project(task.projectId) : names.unit(task.unitId)}} · {{statusLabels[task.status]}} {{task.status==='SUBMITTED' ? 100 : task.progress}}%</span>
+                <span class="inline handoff" v-if="details.participants?.[task.id] || task.status==='SUBMITTED'">
+                  <span v-if="details.participants?.[task.id]">AI 参与 · {{ details.participants[task.id] }}</span>
+                  <b v-if="task.status==='SUBMITTED'">{{reviewLabel(task,names.person)}}</b>
+                </span>
                 <span v-if="task.lastNote" class="note">{{task.lastNote}}</span>
                 <span class="inline ux-caption">
                   <b v-if="task.risks.length" class="warn">{{task.risks.map(r=>riskLabels[r] || r).join(' · ')}}</b>
@@ -320,7 +331,7 @@ function changeOrder() {
       <details v-if="!collapsed">
         <summary class="ux-caption"><CircleAlert :size="13"/> 工作量说明 · {{dateTime(data.asOf)}} 统计</summary>
         <p>只统计所选管理范围内未验收的正式任务，含待验收。条形长度表示相对在手数量，橙色表示有风险的任务，同一项风险不重复计数。临期指今天至未来 {{data.dueDays}} 天内到期且未逾期。更新时间只看执行反馈。</p>
-        <p>任务数量不代表工时、空闲或绩效。AI 参与的任务仍计在负责人名下，团队总量只算一次。私人待办、未同步到团队的其他系统工作不在统计内。</p>
+        <p>任务数量不代表工时、空闲或绩效。「AI 参与待验收」只含有公开委派记录且已提交的任务。它们仍计在负责人名下，团队总量只算一次。私人待办、未同步到团队的其他系统工作不在统计内。</p>
       </details>
     </template>
   </section>
@@ -365,6 +376,9 @@ function changeOrder() {
 .state { text-align:right }
 .queue article { display:flex; gap:8px; justify-content:space-between; align-items:center; border-top:1px solid #e8edf3; padding-top:6px; }
 .task-info { padding:4px; display:grid; gap:2px; text-align:left; background:transparent; border:none; color:var(--text-strong); border-radius:6px; flex:1 }
+.workload .review,.workload .handoff { color:#175cab; min-width:0; gap:4px 8px }
+.workload .review { min-height:36px; border-radius:8px; padding:4px 8px; background:#eff6ff }
+.workload .review[aria-pressed=true] { box-shadow:0 0 0 1px #9dbde6 inset }
 .task-info strong,.note { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
 .note { color:var(--text-body); -webkit-line-clamp:1 }
 .inline.follow { justify-content:flex-end; max-width:142px }

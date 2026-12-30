@@ -139,10 +139,10 @@ function go(entry:string, id?:string) {
     <p v-else-if="!teams.length && !privateList">还没有可用的团队数据。<a href="#/team">打开团队工作台</a></p>
     <PersonalAgenda v-if="schedule" :actor="actor" :question="question"/>
     <AgentConversation :actor="actor" v-if="workspace" ref="agent" :key="workspace.tenant.id" :directory="workspace"
-      :scope="scope" personal :can-create="false" @open="go('task',$event)" @device="go('device')"
+      :scope="scope" personal :personal-project-id="projectId" :can-create="false" @open="go('task',$event)" @device="go('device')"
       @busy="lock" @focus="emit('updated')" @changed="emit('updated')"/>
     <template v-else-if="answer">
-      <WorkReportCard v-if="answer.report" :brief="answer" :tenant="tenant" @open="go('task',$event)"/>
+      <WorkReportCard v-if="answer.report" :brief="answer" :tenant="tenant" :actor="actor" :project-id="projectId" @open="go('task',$event)"/>
       <MeetingAnswer v-else-if="answer.meetings" :result="answer.meetings" :actor="actor" :tenant="tenant"
         :live="meetingLookup(question)" @meetings="go('meetings')" @device="go('device')"/>
       <ProjectAnswer v-else-if="answer.projects" :tenant="tenant" :result="answer.projects" :summary="answer.answer"/>

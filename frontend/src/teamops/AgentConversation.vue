@@ -14,7 +14,7 @@ import { hideInvitation, meetingOperationRequest, type MeetingOperation as Opera
 import { namesOf, statusLabels, riskLabels } from './labels'
 import type { Directory } from './types'
 
-const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean }>()
+const props = defineProps<{ actor: string; directory: Directory; scope: Record<string,string>; canCreate: boolean; personal?: boolean; personalProjectId?:string }>()
 const emit = defineEmits<{ personal: [question: string]; open: [id: string]; draft: [seed: string]; direct: [text: string]; busy: [value: boolean]; focus: [quiet?: boolean]; device: []; changed: [] }>()
 const standards = ref<InstanceType<typeof PromptLibrary>>()
 const names = computed(() => namesOf(props.directory))
@@ -204,7 +204,7 @@ defineExpose({ reset, submit, stop })
     <div ref="viewport" class="turns" role="log" tabindex="0" aria-label="对话记录">
       <article v-for="(turn, i) in history" :key="turn.turnId">
         <p class="question">{{ turn.question }}</p>
-        <AgentRichReply :turn="turn" :tenant="directory.tenant.id" :scope="scope" @open="emit('open',$event)"/>
+        <AgentRichReply :turn="turn" :actor="actor" :project-id="personalProjectId" :tenant="directory.tenant.id" :scope="scope" @open="emit('open',$event)"/>
         <div v-if="turn.proposals?.length && i === history.length-1" v-show="!waiting && !meeting">
           <strong>请逐项核对，以任务回执为准</strong>
           <AgentTaskProposal v-for="card in turn.proposals" :key="card.taskId + ':' + card.version"

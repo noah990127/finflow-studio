@@ -1,0 +1,143 @@
+"""Exercise the personal morning queue against a packaged server and production web build.
+
+Use local disposable accounts only. No model, meeting client, outside ticket or mail delivery.
+The script requires Playwright Chromium and Java 21.
+"""
+import argparse
+from datetime import datetime, UTC, timedelta
+from pathlib import Path
+import runpy
+import secrets
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+suite = runpy.run_path(str(HERE / "verify-teamops-workload.py"))
+quick = runpy.run_path(str(HERE / "verify-workbench-quickstart.py"))
+web, helper, approved = suite["web"], suite["helper"], suite["approved"]
+fit, button, close = suite["fit"], suite["button"], suite["close"]
+
+
+def verify(browser, port, passwords, args):
+    tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=120)
+    admin = helper["Client"](port, auth_timeout=120).login("organizer", passwords[0])
+    member = helper["Client"](port, auth_timeout=120).login("alice", passwords[1])
+    api = "/api/teamops/" + tenant
+    title = "在月度评审前核对各区已交付清单和需要负责人审核的异常"
+    task = admin.call(api + "/tasks", approved(title=title, unitId="", projectId=project,
+        owner="alice", reviewer="organizer", description="仅在团队任务内阅读的沟通记录",
+        dueAt=(datetime.now(UTC) + timedelta(days=2)).isoformat(), criteria="逐区确认数据来源"))["task"]
+    path = api + "/tasks/" + task["id"]
+    actions = path + "/actions"
+    claimed = member.call(actions, approved(action="CLAIM",version=task["version"]))["task"]
+    assert member.call("/api/teamops/inbox/focus")["items"][0]["version"] == claimed["version"]
+    errors = []
+    staff = web["workbench"](browser,f"http://127.0.0.1:{port}",args.dist.resolve(),"alice",passwords[1],360,errors)
+    staff.set_default_timeout(50000)
+    staff.set_default_navigation_timeout(120000)
+    staff.goto("/#/")
+    day = staff.get_by_role("region", name="今天先做")
+    expect(day).to_contain_text(title)
+    expect(day).to_contain_text("验收项目")
+    expect(day).not_to_contain_text("仅在团队任务内")
+    assert not quick["get"](staff,"projects")
+    hide = button(day,"隐藏详情")
+    hide.focus()
+    expect(hide).to_be_focused()
+    fit(staff,day,args.screenshots,"home-mobile")
+    hide.click()
+    expect(day).not_to_contain_text(title)
+    staff.reload()
+    expect(button(day,"显示详情")).to_be_visible()
+    expect(day).not_to_contain_text(title)
+    button(day,"显示详情").click()
+    expect(day).to_contain_text(title)
+    print("PASS no-project start, mobile layout, keyboard, hidden titles across reload",flush=True)
+
+    detail = staff.get_by_role("dialog",name="任务详情",exact=True)
+    button(day,"反馈困难").click()
+    expect(detail).to_contain_text("确认后任务将标为阻塞")
+    close(staff,detail)
+    assert admin.call(path)["task"]["version"] == claimed["version"]
+    button(day,"更新进展").click()
+    note = detail.get_by_label("进展说明",exact=True)
+    draft = "对账依据已齐，等待区域复核。"
+    note.fill(draft)
+    changed = admin.call(actions,approved(action="REMIND",version=claimed["version"],note="请补充完成比例"))["task"]
+    expect(detail).to_contain_text("编辑期间任务有更新")
+    submit = button(detail,"确认更新进展")
+    expect(submit).to_be_disabled()
+    button(detail,"保留文字并核对新版").click()
+    expect(note).to_have_value(draft)
+    assert admin.call(path)["task"]["version"] == changed["version"]
+    button(detail,"75%").click()
+    submit.click()
+    expect(detail).to_contain_text("进度已同步到团队工作台")
+    close(staff,detail)
+    expect(day).to_contain_text("75%")
+    expect(day).not_to_contain_text("收到催办")
+    saved = admin.call(path)["task"]
+    assert saved["progress"] == 75 and saved["lastNote"] == draft
+    assert admin.call(api+"/workload/tasks")["items"][0]["progress"] == 75
+    print("PASS explicit edits, concurrent reminder invalidates version, retained note, one authorized update",flush=True)
+
+    staff.set_viewport_size({"width":1360,"height":920})
+    fit(staff,day,args.screenshots,"home-desktop")
+    button(day,"AI 帮我准备").click()
+    draft_input = staff.get_by_label("个人草稿内容", exact=True)
+    expect(draft_input).to_be_visible()
+    source = draft_input.input_value()
+    assert title in source and "逐区确认数据来源" in source and "仅在团队任务内" not in source
+    private = source + "\n我自己尚未核实的假设"
+    draft_input.fill(private)
+    button(staff,"创建个人草稿").click()
+    compose = staff.get_by_label("向 Agent 发送消息",exact=True)
+    expect(compose).to_have_value(private)
+    personal, = quick["get"](staff,"projects")
+    session = quick["unsent"](staff,personal["id"])
+    back = button(staff,"回到团队任务")
+    expect(back).to_be_visible()
+    link = "/api/teamops/inbox/draft-link/latest?tenantId=" + tenant + "&id=" + task["id"]
+    assert member.call(link) == {"projectId":personal["id"], "sessionId":session}
+    admin.call(link, expect=204)
+    back.click()
+    expect(detail).to_contain_text(title)
+    close(staff,detail)
+    # A real navigation across workspaces destroys the personal page.
+    staff.goto("/#/team?tenant="+tenant)
+    expect(staff.get_by_role("navigation",name="团队工作台")).to_be_visible()
+    staff.goto("/#/")
+    expect(day).to_contain_text(title)
+    button(day,"AI 帮我准备").click()
+    button(staff,"继续上次工作").click()
+    expect(compose).to_have_value(private)
+    assert quick["unsent"](staff,personal["id"]) == session
+    assert "尚未核实" not in str(admin.call(path))
+    assert admin.call(path)["task"]["version"] == saved["version"]
+    assert not errors, errors
+    print("PASS private working draft, original task link, private resume after switching, no automatic submission", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
+    parser.add_argument("--java", default="java")
+    parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend/dist")
+    parser.add_argument("--chromium")
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
+        parser.error("Build the backend and web client and run without -O")
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True,exist_ok=True)
+    passwords = [secrets.token_urlsafe(32) for _ in range(2)]
+    expect.set_options(timeout=50000)
+    with tempfile.TemporaryDirectory(prefix="teamops-day-") as root:
+        with helper["backend"](args.java,args.jar.resolve(),Path(root),passwords[0]) as port,sync_playwright() as pw:
+            with pw.chromium.launch(executable_path=args.chromium) as browser:
+                verify(browser,port,passwords,args)
+
+
+if __name__ == "__main__":
+    main()

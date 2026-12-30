@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ChartNoAxesCombined, ClipboardCheck, Info, LayoutDashboard, List, RotateCcw, Search, SlidersHorizontal, Workflow } from 'lucide-vue-next'
 import { get } from './api'
 import { indexUnits, memberOptions } from './directory'
@@ -40,12 +40,15 @@ const people = computed(() => [
 ])
 const filtered = computed(() => !!(search.value || scope.value.unitId || scope.value.owner || scope.value.projectId))
 const assistant = ref<InstanceType<typeof TeamBrief>>()
+const listFilter = ref<HTMLSelectElement>()
 const empty = computed(() => !!result.value && !result.value.counts.ALL && !filtered.value)
 const firstMember = computed(() => props.directory.tenant.role === 'ADMIN' &&
   props.directory.members.filter(m => m.enabled && m.accountEnabled !== false).length < 2)
 const filterPanel = ref(false)
 const breakdown = ref(false)
 const counts = computed(() => result.value?.counts ?? {})
+// The daily queue is unfiltered. Never present partial counts from a text, member or project search as totals.
+const dailyCounts = computed(() => busy.value || filtered.value || query.value ? undefined : result.value?.counts)
 const totals = computed(() => progressTotals(result.value?.groups ?? []))
 const progress = computed(() => executionProgress(totals.value))
 const attention = computed(() => {
@@ -84,6 +87,14 @@ function show(status: string) {
   filter.value = status
   page.value = 1
 }
+async function openQueue(status: string) {
+  // Replacing even an empty scope clears the Agent's active conversation.
+  if (filtered.value || query.value) reset()
+  show(status)
+  await nextTick()
+  listFilter.value?.focus({ preventScroll: true })
+  listFilter.value?.scrollIntoView({ block:'center' })
+}
 function drill(change: TaskScope, status: string) {
   breakdown.value = false
   scope.value = { ...scope.value, ...change }
@@ -104,14 +115,21 @@ function create(seed = '', inferred: TaskScope = {}) {
   const projectId = scope.value.projectId === '~' ? '' : scope.value.projectId || inferred.projectId
   emit('create', {unitId, projectId, seed})
 }
-defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (seed: string) => assistant.value?.dispatched(seed) })
+async function weekly(selected?: TaskScope) {
+  if (selected) {
+    fromBrief('OPEN',selected)
+    await nextTick()
+  }
+  return assistant.value?.weekly()
+}
+defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.dispatched(seed) })
 </script>
 
 <template>
   <div class="explorer ux-surface">
     <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL || filtered" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')" @changed="emit('changed')"/>
-    <slot name="today"/>
+    <slot name="today" :counts="dailyCounts" :openQueue="openQueue"/>
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
     <template v-if="result">
@@ -132,7 +150,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
         </div>
         <header v-if="!empty">
           <div class="list-title">
-            <select aria-label="按任务状态筛选" :value="filter" @change="show(($event.target as HTMLSelectElement).value)">
+            <select ref="listFilter" aria-label="按任务状态筛选" :value="filter" @change="show(($event.target as HTMLSelectElement).value)">
               <option v-for="key in filters" :key="key" :value="key">{{ filterLabels[key] }} · {{ counts[key] }}</option>
             </select>
             <el-popover trigger="click" placement="bottom-start" :width="280">
@@ -176,7 +194,7 @@ defineExpose({ create, weekly: () => assistant.value?.weekly(), dispatched: (see
           </label>
           <button v-if="filtered" type="button" class="team-link" @click="reset"><RotateCcw :size="14"/>重置</button>
         </div>
-        <p v-if="dashboard && !busy && (attention.length || counts.PRIORITY)" class="attention">
+        <p v-if="dashboard && !busy && (filtered || !counts.PRIORITY) && (attention.length || counts.PRIORITY)" class="attention">
           <button v-if="counts.PRIORITY" class="team-link first-action" @click="show('PRIORITY')">{{ counts.PRIORITY }} 项需要我处理</button>
           <strong v-else>接下来关注</strong>
           <template v-for="(status, index) in attention" :key="status">

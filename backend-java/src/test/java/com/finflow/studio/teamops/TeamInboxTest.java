@@ -66,6 +66,50 @@ class TeamInboxTest extends TeamDatabaseTest {
     }
     TeamInbox.Page all() { return inbox.list("ALL",1,100); }
 
+    @Test void morningFocusSurfacesAManagersReplyBeforeLimitingTheQueueAndForgetsItAfterResume() {
+        try (var lead = ActorContext.bind("default")) {
+            var user = account();
+            var team = tenant("现场支持");
+            member(team,user,"","MEMBER",List.of(),0,true);
+            var task = create(team,"","",user,"default",List.of(),later,true);
+            for (int i=0;i<10;i++) create(team,"","",user,"default",List.of(),soon,true);
+            String revision;
+            try (var staff = ActorContext.bind(user)) {
+                task=act(team,act(team,task,"CLAIM",""),"BLOCK","");
+                var page=inbox.focus(true,all().revision()).orElseThrow();
+                assertThat(page.total()).isEqualTo(11);
+                assertThat(page.items()).hasSize(8);
+                assertThat(page.counts()).isEqualTo(all().counts());
+                revision=page.revision();
+                assertThat(inbox.focus(true,revision)).isEmpty();
+            }
+            task=tasks.act(team,task.id,new Command("GUIDANCE",task.version,key(),true,"",null,
+                    "请按已确认的口径继续","",null,"","",null,"",null,null,null)).task();
+            try (var staff = ActorContext.bind(user)) {
+                var page=inbox.focus(true,revision).orElseThrow();
+                var first=page.items().getFirst();
+                assertThat(first.id()).isEqualTo(task.id);
+                assertThat(first.signal()).isEqualTo("GUIDANCE");
+                assertThat(first.version()).isEqualTo(task.version);
+                assertThat(inbox.focus(true,page.revision())).isEmpty();
+                task=act(team,task,"RESUME","");
+                assertThat(inbox.focus(true,page.revision()).orElseThrow().items())
+                        .allMatch(item -> item.signal().isEmpty());
+            }
+            task=tasks.act(team,task.id,new Command("REMIND",task.version,key(),true,"",null,
+                    "请更新进展","",null,"","",null,"",null,null,null)).task();
+            try (var staff = ActorContext.bind(user)) {
+                var first=inbox.focus(true,"").orElseThrow().items().getFirst();
+                assertThat(first.signal()).isEqualTo("REMIND");
+                assertThat(first.version()).isEqualTo(task.version);
+            }
+            member(team,user,"","MEMBER",List.of(),1,false);
+            try (var staff = ActorContext.bind(user)) {
+                assertThat(inbox.focus(true,"").orElseThrow().items()).isEmpty();
+            }
+        }
+    }
+
     @Test void membershipChangeIsVisibleToTheBadgeWithoutAnyTask() {
         try (var ignored = ActorContext.bind("default")) {
             var user = account();
@@ -125,19 +169,25 @@ class TeamInboxTest extends TeamDatabaseTest {
                         .isInstanceOf(IllegalArgumentException.class);
                 assertThat(links.read(replacement,session).getBody()).isNull();
                 assertThat(links.read(personal,session).getBody()).isEqualTo(target);
+                assertThat(links.latest(tenant,first.id).getBody())
+                        .isEqualTo(new TeamTaskDraftLinks.PersonalWork(personal,session));
+                assertThat(links.latest(tenant,second.id).getBody()).isNull();
                 assertThat(assistant.listMessages(session)).isEmpty();
                 var disposable = assistant.createSession(replacement,"临时草稿").id();
                 links.bind(new TeamTaskDraftLinks.Bind(replacement,disposable,tenant,first.id,active.version));
                 projects.delete(replacement);
                 assertThat(links.read(replacement,disposable).getBody()).isNull();
+                assertThat(links.latest(tenant,first.id).getBody()).isEqualTo(new TeamTaskDraftLinks.PersonalWork(personal,session));
             }
             // A team administrator can see the task, but never someone else's private session link.
             assertThat(links.read(personal,session).getBody()).isNull();
+            assertThat(links.latest(tenant,first.id).getBody()).isNull();
             assertThatThrownBy(() -> links.bind(link)).isInstanceOf(AccessDeniedException.class);
             member(tenant,user,"","MEMBER",List.of(),1,false);
             try (var staff = ActorContext.bind(user)) {
                 assertThat(links.read(personal,session).getBody()).isNull();
                 assertThatThrownBy(() -> links.bind(link)).isInstanceOf(AccessDeniedException.class);
+                assertThat(links.latest(tenant,first.id).getBody()).isNull();
                 assertThat(assistant.getSession(session).projectId()).isEqualTo(personal);
             }
         }

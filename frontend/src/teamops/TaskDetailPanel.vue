@@ -29,7 +29,7 @@ import { actionCue, colleagueAction, deliveryBlock, handoffAction, handoffDraft,
 import './forms.css'
 
 const props = defineProps<{
-  tenant: string; directory: Directory; actor: string; taskId: string; revision: number; intent?: TaskIntent
+  tenant: string; directory: Directory; actor: string; taskId: string; revision: number; intent?: TaskIntent | {id:string; version:number; action:'PROGRESS'|'BLOCK'}
   personalProjectId?: string; personalOutputs?: WorkspaceResource[]
 }>()
 const emit = defineEmits<{
@@ -218,7 +218,7 @@ async function load() {
         prepared = true
         if (intent.version !== result.task.version || !actions.value.includes(intent.action)) {
           intentNotice.value = '任务或权限刚刚变化，请核对最新进展后选择操作。'
-        } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE'].includes(intent.action)) {
+        } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE','PROGRESS'].includes(intent.action)) {
           begin(intent.action)
         }
       }

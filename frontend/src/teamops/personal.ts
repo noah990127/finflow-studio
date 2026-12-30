@@ -13,6 +13,8 @@ export type Filter = keyof typeof filters
 // Only the task owner sees these states. No run title, instructions or artifact crosses into the list.
 export type InboxDelegation = 'RUNNING' | 'REVIEW' | 'SUBMIT_FAILED' | 'FAILED' | 'STALE'
 export interface InboxItem extends TaskRef {
+  version?: number
+  signal?: 'GUIDANCE' | 'REMIND' | ''
   tenantName: string
   title: string
   role: 'OWNER' | 'COLLABORATOR' | 'REVIEWER' | 'DEPUTY' | 'CREATOR'
