@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { get, write } from './api'
 import { message } from './formSupport'
 import { namesOf } from './labels'
+import { takePreparedMethod } from './acceptedMethod'
 import { methodCommand, outline, playbookStates, type MethodDraft, type Playbook } from './playbooks'
 import type { Directory } from './types'
 
@@ -27,7 +28,8 @@ watch([tenant, () => props.actor, () => props.taskId, retry], async () => {
   try {
     const data = await get<MethodDraft>(tenant.value, '/playbooks/draft/' + encodeURIComponent(props.taskId))
     if (ticket !== generation) return
-    draft.value = data
+    const prepared = takePreparedMethod(data,tenant.value,props.actor)
+    draft.value = prepared ? { ...data, content:prepared } : data
     days.value = data.latest?.validDays ?? 90
   } catch (e) { if (ticket === generation) error.value = message(e) }
 }, { immediate: true })

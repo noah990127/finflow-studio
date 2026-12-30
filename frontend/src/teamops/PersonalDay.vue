@@ -1,25 +1,41 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, ChevronDown, Sparkles } from 'lucide-vue-next'
+import { groups, groupOf, type Group } from './morning'
 import { dateTime } from './labels'
 import type { DayAction, DayChoice, DayRow } from './dayFocus'
 
 const props = defineProps<{
-  day:{rows:DayRow[]; hidden:boolean; pending:boolean; closing:boolean; issue:string; count:number}
+  day:{rows:DayRow[]; hidden:boolean; pending:boolean; closing:boolean; issue:string; count:number; more:boolean; hasDrafts:boolean; canClose:boolean; hasTeams:boolean}
   compact?:boolean
 }>()
-const emit = defineEmits<{ choose:[item:DayChoice]; toggle:[]; all:[]; closing:[] }>()
+const emit = defineEmits<{ choose:[item:DayChoice]; toggle:[]; all:[]; closing:[]; retry:[]; team:[] }>()
 const expanded=ref(false)
 const collapsible=computed(()=>props.compact && !props.day.hidden && props.day.rows.length>1)
 watch(collapsible, value=>{if(!value) expanded.value=false})
-const visible = computed(()=>props.day.rows.slice(0,collapsible.value && !expanded.value ? 1 : 3))
+const selected=ref<Group>()
+const limit=ref(3)
+const buckets=computed(()=>(Object.keys(groups) as Group[]).filter(key=>props.day.rows.some(row=>groupOf(row)===key)))
+const filtered=computed(()=>selected.value ? props.day.rows.filter(row=>groupOf(row)===selected.value) : props.day.rows)
+const folded=computed(()=>collapsible.value && !expanded.value)
+const visible=computed(()=>filtered.value.slice(0,folded.value?1:limit.value))
+watch([folded,buckets],()=>{
+  if(folded.value || buckets.value.length<2 || selected.value && !buckets.value.includes(selected.value)){
+    selected.value=undefined
+    limit.value=3
+  }
+})
+function pick(group:Group){
+  selected.value=selected.value===group?undefined:group
+  limit.value=3
+}
 function choose(row:DayRow,action:DayAction='open') {
   emit('choose',{key:row.key,version:row.version,action})
 }
 </script>
 
 <template>
-  <section v-if="day.hidden ? day.count || day.issue : day.rows.length || day.issue"
+  <section v-if="day.hidden ? day.hasDrafts || day.hasTeams || day.count || day.issue : day.rows.length || day.issue || day.count"
       class="personal-day ux-surface" :class="{compact}" aria-label="今天先做" :aria-busy="day.pending">
     <div class="day-head">
       <h2 class="ux-section-title">
@@ -29,15 +45,19 @@ function choose(row:DayRow,action:DayAction='open') {
         </button>
         <template v-else>今天先做</template>
       </h2>
-      <button v-if="!day.hidden && visible.length" type="button" class="link finish" :disabled="day.pending"
-        title="核对个人各团队待办与可用工单，整理到私人草稿，确认前不发送" @click="emit('closing')">
+      <button v-if="!day.hidden && day.canClose" type="button" class="link finish" :disabled="day.pending"
+        title="核对团队待办、可用工单、纪要和协调事项，仅整理到个人草稿" @click="emit('closing')">
         <Sparkles :size="15" aria-hidden="true"/>{{day.closing?'核对中…':'AI 帮我收尾'}}
       </button>
       <button type="button" class="quiet" :aria-expanded="!day.hidden" @click="emit('toggle')">{{day.hidden?'显示详情':'隐藏详情'}}</button>
-      <button v-if="day.issue || day.rows.length>visible.length || day.count>visible.length" type="button" class="link all" @click="emit('all')">全部待办<ArrowUpRight :size="15" aria-hidden="true"/></button>
+      <button v-if="day.issue || day.count>visible.length" type="button" class="link all" @click="emit('all')">全部待办<ArrowUpRight :size="15" aria-hidden="true"/></button>
     </div>
-    <p v-if="day.issue" role="status">{{day.issue}}</p>
     <template v-if="!day.hidden">
+      <p v-if="day.issue" role="status">{{day.issue}} <button type="button" class="link" @click="emit('retry')">重试</button></p>
+      <div v-if="!folded && buckets.length>1" role="group" aria-label="筛选今天的重点，再点一次看全部" class="buckets">
+        <button v-for="group in buckets" :key="group" type="button" :aria-pressed="group===selected"
+          @click="pick(group)">{{groups[group]}}<span>{{day.rows.filter(row=>groupOf(row)===group).length}}</span></button>
+      </div>
       <article v-for="(row,index) in visible" :key="row.key">
         <button type="button" class="subject" :disabled="day.pending" @click="choose(row)">
           <strong>{{row.title}}</strong>
@@ -61,6 +81,12 @@ function choose(row:DayRow,action:DayAction='open') {
           </template>
         </div>
       </article>
+      <div v-if="!folded && (filtered.length>3 || day.more)" class="more">
+        <button v-if="filtered.length>limit" class="link" type="button" @click="limit+=6">再看 {{ Math.min(6,filtered.length-limit) }} 项</button>
+        <button v-if="limit>3" class="quiet" type="button" @click="limit=3">收起</button>
+        <span v-if="day.more" class="ux-caption">仅列优先项</span>
+        <button v-if="day.more && day.hasTeams" class="link" type="button" @click="emit('team')">团队全览</button>
+      </div>
     </template>
   </section>
 </template>
@@ -68,6 +94,12 @@ function choose(row:DayRow,action:DayAction='open') {
 <style scoped>
 .personal-day{container-type:inline-size;min-width:0;max-width:100%;margin:0 0 16px;background:var(--el-bg-color,#fff);border:1px solid var(--el-border-color-light,#dfe6ee);border-radius:12px;padding:8px 16px;box-sizing:border-box;color:var(--el-text-color-primary,#1e3149);text-align:left}
 .day-head,.meta,.day-actions,button{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.buckets,.more,.personal-day p{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
+.more{justify-content:flex-end}
+.buckets{gap:2px;padding-bottom:4px}
+.buckets button{gap:4px;padding-inline:6px;color:var(--el-text-color-regular,#4a6078)}
+.buckets button[aria-pressed=true]{color:var(--el-color-primary,#215cad);background:var(--el-color-primary-light-9,#eef5ff);font-weight:600}
+.buckets span{font-variant-numeric:tabular-nums}
 .day-head h2{margin:0 auto 0 0}
 .day-head .fold{font:inherit;padding:0}
 .fold[aria-expanded=true] svg{transform:rotate(180deg)}
@@ -100,6 +132,8 @@ button.primary:not(:disabled):hover{background:#164787}
   .day-head h2{flex:1 0 auto}
 }
 @container (max-width:360px){
+  .buckets{justify-content:space-between}
+  .buckets button{gap:3px;padding-inline:2px}
   .day-head:has(.all) h2{flex-basis:100%}
   .day-head{justify-content:space-between}
   .day-head button{padding-inline:1px}

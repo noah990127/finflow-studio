@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import type { WorkspaceResource } from '../api/client'
+import { api, type WorkspaceResource } from '../api/client'
+import OfficeEditor from '../components/OfficeEditor.vue'
 import { get } from './api'
 import { message } from './formSupport'
 import { attachmentLabel, eligibleOutputs, type OutputChoice, type PersonalOutput } from './personalEvidence'
@@ -10,7 +11,10 @@ const props = defineProps<{
 }>()
 const choice = defineModel<OutputChoice | undefined>()
 const outputs = shallowRef<PersonalOutput[]>([])
-const eligible = computed(() => eligibleOutputs(props.projectId, props.resources, outputs.value))
+const refreshed = shallowRef<WorkspaceResource[]>()
+const editing = ref<PersonalOutput>()
+const refreshNeeded = ref(false)
+const eligible = computed(() => eligibleOutputs(props.projectId, refreshed.value ?? props.resources, outputs.value))
 const options = computed(() => eligible.value.map(item => ({
   value: item.resourceId, label: attachmentLabel(item) + ' · ' + item.resourceId.slice(-8),
 })))
@@ -22,6 +26,7 @@ const hasMore = ref(false)
 const query = ref('')
 let page = 0, generation = 0
 onBeforeUnmount(() => { ++generation })
+watch(() => props.resources, () => { refreshed.value = undefined })
 watch(selected, value => {
   if (choice.value && !value) {
     choice.value = undefined
@@ -29,6 +34,29 @@ watch(selected, value => {
   }
 })
 
+function edit() {
+  const current = selected.value
+  if (props.disabled || !current || !['docx','pptx','xlsx'].includes(current.format.toLowerCase())) return
+  // Open only the exact personal resource the signer selected in the authorized
+  // picker. Never infer an editable resource ID from a shared snapshot.
+  editing.value = current
+  choice.value = undefined
+  refreshNeeded.value = true
+}
+async function refreshVersions() {
+  const marker = ++generation
+  loading.value = true
+  error.value = ''
+  outputs.value = []
+  try {
+    const result = await api.getProjectWorkspace(props.projectId)
+    if (marker !== generation) return
+    refreshed.value = result.resources
+    await load(query.value)
+  } catch(e) {
+    if (marker === generation) { loading.value = false; error.value = message(e) }
+  }
+}
 async function load(search = '', number = 1) {
   const marker = ++generation
   loading.value = true
@@ -74,8 +102,20 @@ onMounted(() => { void load() })
     <div v-if="error" class="tf-error tf-row" role="alert">{{ error }}
       <button class="tf-link" :disabled="loading || disabled" @click="load()">刷新</button>
     </div>
+    <el-dialog v-if="editing" :model-value="true" append-to-body destroy-on-close width="min(1180px, 96vw)"
+      :title="'编辑个人原件 · '+editing.name" :close-on-click-modal="false" :close-on-press-escape="false"
+      @close="editing=undefined; refreshVersions()">
+      <p>请在编辑器内保存后关闭。再次选定成果并确认共享前，团队看不到本次修改。</p>
+      <div style="height:65vh"><OfficeEditor :resource-id="editing.resourceId" kind="deliverables" mode="edit"/></div>
+    </el-dialog>
+    <p v-if="refreshNeeded && !editing" class="tf-meta" role="status">
+      已清除旧版授权。保存可能需要片刻，请确认版本号后再共享。
+      <button type="button" class="tf-link" :disabled="disabled || loading" @click="refreshVersions">刷新版本</button>
+    </p>
     <template v-if="choice && selected">
       <p class="tf-hint">{{ selected.projectName }} · {{ attachmentLabel(selected) }}</p>
+      <button v-if="['docx','xlsx','pptx'].includes(selected.format.toLowerCase())" type="button"
+        class="tf-link" :disabled="disabled || loading" @click="edit">编辑我的原件</button>
       <label class="tf-check">
         <input v-model="choice.consent" type="checkbox" aria-label="确认共享此版本" :disabled="disabled" />
         确认共享此版本。有权查看任务的人可下载副本，个人项目中的修改或删除不会影响副本。

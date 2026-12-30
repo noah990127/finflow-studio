@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import secrets
 import tempfile
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -144,6 +145,14 @@ def verify(browser, port, passwords, args):
         expect(preview).not_to_contain_text("仅在团队任务内")
         staff.keyboard.press("Escape")
         expect(daily).not_to_be_visible()
+    # New material after a private roll-up must stay separate unless explicitly merged.
+    staff.locator(".personal-start").get_by_role("button",name="写周报",exact=True).click()
+    expect(daily).to_contain_text("当前还有未完成的草稿")
+    expect(button(daily,"开始起草")).to_be_disabled()
+    button(daily,"仅保留原草稿").click()
+    expect(preview).to_have_count(1)
+    staff.keyboard.press("Escape")
+    expect(daily).not_to_be_visible()
     assert not quick["get"](staff,"projects")
     assert admin.call(path)["task"]["version"] == saved["version"]
     print("PASS fresh closeout read, one private source on repeat, no project, sends or task changes",flush=True)
@@ -178,7 +187,51 @@ def verify(browser, port, passwords, args):
     assert quick["unsent"](staff,personal["id"]) == session
     assert "尚未核实" not in str(admin.call(path))
     assert admin.call(path)["task"]["version"] == saved["version"]
-    verify_lead(browser, port, passwords, args, tenant, title, errors)
+    lead=verify_lead(browser, port, passwords, args, tenant, title, errors)
+    blocked=member.call(actions,approved(action="BLOCK",version=saved["version"],reason="需要区域经理提供复核人"))["task"]
+    minutes=admin.call(api + "/meetings",dict(title="华南评审",requestId=str(uuid4()),timeZone="Asia/Shanghai",
+        participants=["alice"],projectId=project,unitId="",allowModel=False,text="决策：本周由各区独立复核。",
+        heldAt=(datetime.now(UTC)-timedelta(hours=1)).isoformat()))
+    personal_panel="/api/teamops/inbox/morning"
+    assert not member.call(personal_panel)["items"]
+    overview=admin.call(personal_panel)["items"]
+    assert {x["id"] for x in overview}=={minutes["id"],task["id"]}
+    assert "独立复核" not in str(overview)
+    lead.set_viewport_size({"width":1366,"height":900})
+    lead.goto("/#/")
+    morning=lead.get_by_role("region",name="今天先做")
+    expect(morning).to_contain_text("纪要草稿待确认")
+    expect(morning).to_contain_text("同事遇到阻塞")
+    for width in (1366,360):
+        lead.set_viewport_size({"width":width,"height":900})
+        fit(lead,morning,args.screenshots,"lead-focus-"+str(width))
+    morning.get_by_role("button",name="优先推进").click()
+    expect(morning).not_to_contain_text("华南评审")
+    button(morning,"帮忙协调").click()
+    panel=lead.get_by_role("dialog",name="任务详情",exact=True)
+    expect(panel).to_contain_text("需要区域经理提供复核人")
+    editor=panel.get_by_label("协调意见",exact=True)
+    editor.fill("已协调各区负责人，下午三点一起复核")
+    assert admin.call(path)["task"]["version"]==blocked["version"]
+    button(panel,"确认协调意见").click()
+    expect(panel).to_contain_text("协调意见已写入负责人工作台")
+    close(lead,panel)
+    expect(day).to_contain_text("收到协调回复",timeout=40000)
+    button(day,"查看回复").click()
+    expect(detail).to_contain_text("下午三点一起复核")
+    close(staff,detail)
+    latest=member.call(path)["task"]
+    assert latest["status"]=="BLOCKED"
+    member.call(actions,approved(action="RESUME",version=latest["version"]))
+    expect(day).not_to_contain_text("收到协调回复",timeout=40000)
+    expect(morning).not_to_contain_text("同事遇到阻塞",timeout=40000)
+    if morning.get_by_role("button",name="待我确认",pressed=False).count():
+        morning.get_by_role("button",name="待我确认").click()
+    button(morning,"核对纪要").click()
+    expect(lead.locator(".meeting-content")).to_contain_text("华南评审")
+    assert admin.call(api+"/meetings/"+minutes["id"])["status"]=="DRAFT"
+    assert not member.call(api+"/meetings")["items"]
+    print("PASS manager filtered scoped draft and blocker, replied once, member saw guidance and resumed, minutes stayed private", flush=True)
     assert not errors, errors
     print("PASS private working draft, original task link, private resume after switching, no automatic submission", flush=True)
 
@@ -200,6 +253,7 @@ def verify_lead(browser, port, passwords, args, tenant, title, errors):
         assert lead.evaluate("""()=>[...document.querySelectorAll(".mast,.nav-bar,.brief,.workload,.listing")]
             .every(e=>e.scrollWidth<=e.clientWidth+1)""")
     print("PASS team workload, member-only report without model, responsive widths",flush=True)
+    return lead
 
 
 def main():

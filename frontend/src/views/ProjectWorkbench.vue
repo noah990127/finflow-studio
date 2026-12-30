@@ -325,13 +325,18 @@ function suggestWork(target: TaskRef, task: Task) {
   handoffError.value = ''
   handoff.value = { target, version: task.version, prompt: personalPrompt(task), projectId: props.project?.id || '' }
   const draft = handoff.value
+  const original=draft.prompt
   draft.looking=true
   void lastWork(target).then(previous=>{draft.previous=previous})
     .catch(()=>{draft.issue='未能确认上次工作。可以重试或另建个人草稿。'})
     .finally(()=>{draft.looking=false})
   const unavailable = () => { draft.issue = '部分项目参考资料不可用。仍可使用任务和验收标准。' }
   void teamGet<StagePlan>(target.tenantId, '/tasks/' + encodeURIComponent(target.id) + '/stages').then(plan => {
-    if (plan.taskVersion === draft.version && plan.stages.length) draft.plan = plan
+    if (plan.taskVersion !== draft.version || !plan.stages.length || handoff.value!==draft) return
+    draft.plan = plan
+    // Do not append anything after the author starts editing or preparing a session.
+    if (!startingAgentWork.value && draft.prompt===original && original.length+1+withStages(plan).length<=12000)
+      addReference('plan')
   }).catch(unavailable)
   if (task.projectId) void teamGet<{ items: Playbook[] }>(target.tenantId, '/playbooks',
     { projectId: task.projectId, view: 'LIBRARY', page: 1 }).then(result => {
@@ -343,6 +348,14 @@ function addReference(kind: 'plan' | 'method') {
   if (!draft || startingAgentWork.value) return
   try {
     const extra = kind === 'plan' ? withStages(draft.plan!) : withMethod(draft.method!)
+    if (kind==='plan' && draft.includePlan) {
+      const section='\n'+extra
+      if (!draft.prompt.includes(section)) throw new Error('阶段内容已经编辑过，请直接在草稿中修改，以免覆盖你的文字。')
+      draft.prompt = draft.prompt.replace(section,'')
+      draft.includePlan=false
+      handoffError.value=''
+      return
+    }
     const next = draft.prompt + '\n' + extra
     if (next.length > 12000) throw new Error('加入后超过 12000 字，请精简草稿。')
     draft.prompt = next
@@ -1107,7 +1120,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
   <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
     :home="activeTabId==='home' && !projectManagerOpen"
-    :outputs="personalOutputs" @closing="daily?.captureToday($event)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
+    :outputs="personalOutputs" @result="daily?.openResult($event)" @closing="daily?.captureToday($event)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
     width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
     :close-on-press-escape="!openingDraft" @close="draftReview = false; fromTeam = ''">
@@ -1130,8 +1143,8 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
       <p v-else-if="handoff.looking" class="ux-caption" role="status">正在查找你上次的工作…</p>
       <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}会保存返回原任务的关联。仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
       <div v-if="handoff.plan || handoff.method" class="draft-sources">
-        <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork || handoff.includePlan" @click="addReference('plan')">
-          {{ handoff.includePlan ? '已添加' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
+        <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork" @click="addReference('plan')">
+          {{ handoff.includePlan ? '移除' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
         </button>
         <button v-if="handoff.method" class="team-link" :disabled="startingAgentWork || handoff.includeMethod" @click="addReference('method')">
           {{ handoff.includeMethod ? '已添加方法' : '加入相似项目方法' }} · {{ handoff.method.content.title }}
@@ -1240,14 +1253,14 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
         </div>
         <div v-else-if="!project" class="day-home">
           <PersonalDay v-if="inbox" :day="inbox.day" @closing="inbox?.closeDay()"
-            @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
+            @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           <PersonalStart v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)"
             :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
           <template #today="{compact}">
             <PersonalDay v-if="inbox && !projectManagerOpen" :compact="compact" :day="inbox.day" @closing="inbox?.closeDay()"
-              @choose="inbox?.choose($event)" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
+              @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           </template>
           <template #start>
             <PersonalStart v-model="firstGoal" :first="(!assistant.open || !!firstGoal) && !hasPersonalDraft" project-created :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"

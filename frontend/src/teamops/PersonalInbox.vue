@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallo
 import { UsersRound, ChevronRight, CircleAlert, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
 import { useOfficeRooms } from '../stores/officeRooms'
 import type { WorkspaceResource } from '../api/client'
+import { useDailyResults, type DraftResult } from '../stores/dailyResults'
+import { draftKey, morningRows, panelKey, type Morning } from './morning'
 import { currentChoice, dayRows, teamKey, type DayChoice } from './dayFocus'
 import { workKey } from './weTaskWork'
 import { canAssist } from './personalEvidence'
@@ -34,7 +36,7 @@ const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean }>()
 const emit = defineEmits<{
   count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
-  closing:[text:string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  result:[row:DraftResult]; closing:[text:string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -44,7 +46,7 @@ const loadedFilter = ref<Filter>('ALL')
 const open = ref(false), issue = ref(''), loading = ref(false)
 const searchText = ref(''), keyword = ref('')
 const target = shallowRef<TaskRef>(), directory = shallowRef<Directory>(), parent = shallowRef<Task>()
-const directIntent = ref<{id:string; version:number; action:'PROGRESS'|'BLOCK'}>()
+const directIntent = ref<{id:string; version:number; action:'PROGRESS'|'BLOCK'|'GUIDANCE'}>()
 const privacyKey = 'finflow.home.hideDetails.' + props.account
 function hiddenByPreference() {
   try { return localStorage.getItem(privacyKey)==='yes' } catch { return false }
@@ -95,16 +97,58 @@ watch(currentTicket,(current,previous)=>{
     dayIssue.value='工单状态或访问范围已变化，请从全部待办重新核对。'
   }
 })
+const drafts=useDailyResults()
+const panel=shallowRef<Morning>()
+const panelIssue=ref('')
+let morningSeq=0, nextRead=0
+function clearPanel(){
+  ++morningSeq
+  panel.value=undefined
+  panelIssue.value=''
+  nextRead=0
+}
+watch(preview, clearPanel, {flush:'sync'})
+async function readPanel(){
+  if (disposed || document.hidden || !preview.value || !result.value?.hasTeams || issue.value) return
+  const seq=++morningSeq
+  nextRead=Date.now()+90000+Math.random()*30000
+  try{
+    const data=await get<Morning>('', '/inbox/morning')
+    if (seq!==morningSeq || disposed || document.hidden) return
+    if (data.actor!==props.account) { clearPanel(); return }
+    panel.value=data
+    panelIssue.value=''
+  }catch{
+    if (seq!==morningSeq || disposed) return
+    panel.value=undefined
+    panelIssue.value='纪要和协调事项暂未同步。'
+    nextRead=Date.now()+30000
+  }
+}
+function retryDay(){
+  dayIssue.value=''
+  void refresh(true)
+  if (drafts.issue) void drafts.sync()
+  if (weTaskFailed.value) void loadWeTask()
+}
 const day = computed(()=>{
   const remote = weTaskPage.value===1 && !reviewOnly.value && !keyword.value && !weTaskFailed.value ? weTask.value : undefined
   const page = loadedPreview.value && !issue.value ? result.value : undefined
   const problem = issue.value ? '团队待办未能更新，请打开全部待办重试。' :
     weTaskFailed.value || remote?.sources.some(s=>!['CHECKING','READY'].includes(s.state)) ?
       '部分 WeTask 待办暂不可用，请在全部待办核对连接。' : ''
+  const now=Date.now()
+  const mine=drafts.actor===props.account ? drafts : undefined
+  const rows=preview.value ? morningRows({actor:props.account,now,page,remote,panel:panel.value,
+    drafts:mine,rooms:office.invitations.value}) : []
   return {
-    rows:preview.value ? dayRows(page,remote,Date.now()) : [], hidden:hidden.value,
-    closing:closing.value,pending:choicePending.value || closing.value,issue:dayIssue.value || problem,
-    count:pending.value + (weTask.value?.allTotal ?? weTask.value?.total ?? 0)
+    rows, hidden:hidden.value, more:!!panel.value?.more,
+    canClose:!!dayRows(page,remote,now).length || !!panel.value?.items.length,
+    closing:closing.value,pending:choicePending.value || closing.value,
+    issue:dayIssue.value || problem || panelIssue.value || mine?.issue || '',
+    count:pending.value + (weTask.value?.allTotal ?? weTask.value?.total ?? 0) + (result.value?.canvasReviews??0),
+    hasDrafts:!!(mine?.rows.length || mine?.active.length),
+    hasTeams:!!result.value?.hasTeams
   }
 })
 function toggleDay() {
@@ -120,13 +164,14 @@ async function closeDay() {
   dayIssue.value=''
   closing.value=true
   try {
-    const [remote, page]=await Promise.all([
+    const [remote, page, extra]=await Promise.all([
       post<WeTaskInboxPage>('', '/my-wetask-inbox', {page:1,size:weTaskPageSize,refresh:false})
         .catch((error)=>{ if ([401,403].includes(error?.status)) throw error }),
-      get<InboxPage>('', '/inbox/focus', {watch:'false'})
+      get<InboxPage>('', '/inbox/focus', {watch:'false'}),
+      panel.value?.items.length ? get<Morning>('', '/inbox/morning') : undefined
     ])
     if (!active()) return
-    const text=closingSnapshot(page,remote || undefined,Date.now())
+    const text=closingSnapshot(page,remote || undefined,Date.now(),props.account,extra)
     if (text) emit('closing',text)
     else {
       dayIssue.value='当前没有可核实的待办。可打开全部待办核对，或直接用自己的资料起草。'
@@ -139,6 +184,27 @@ async function closeDay() {
 async function choose(row:DayChoice) {
   if (day.value.pending || !preview.value || !currentChoice(day.value.rows,row)) return
   dayIssue.value=''
+  if (row.key.startsWith('draft:')) {
+    const item=[...drafts.rows,...drafts.active].find(r=>draftKey(r)===row.key)
+    if (item && drafts.actor===props.account) emit('result',item)
+    return
+  }
+  if (row.key==='canvas') { show(); return }
+  if (row.key.startsWith('office:')) {
+    const room=office.invitations.value.find(r=>'office:'+r.id===row.key && r.version===row.version)
+    if(room) joinRoom(room.id)
+    return
+  }
+  const extra=panel.value?.items.find(r=>panelKey(r)===row.key && r.version===row.version)
+  if (extra && row.action==='open' && panel.value?.actor===props.account) {
+    if(extra.kind==='MINUTES') emit('meeting','/team?'+new URLSearchParams({tenant:extra.tenantId,meeting:extra.id}))
+    else {
+      inspect(extra)
+      if (extra.reason==='NEEDS_HELP')
+        directIntent.value={id:extra.id,version:extra.version,action:'GUIDANCE'}
+    }
+    return
+  }
   if (row.key.startsWith('wetask:')) {
     ticket.value=row.key
     return
@@ -206,13 +272,22 @@ async function refresh(force = false) {
         ...(open.value ? view : focus ? {} : { countsOnly: 'true' }),
         watch: target.value || decision.value ? 'false' : 'true', since,
       })
-    if (round !== generation || !data) return
+    if (round !== generation) return
+    if (!data) {
+      if (focus && Date.now()>=nextRead) void readPanel()
+      return
+    }
     loadedPreview.value = focus
     result.value = data
     loadedFilter.value = selected
     waitingForSave.value = false
     failures = 0
     issue.value = ''
+    if (!focus || !data.hasTeams) clearPanel()
+    else if (force || previous!==data.revision || Date.now()>=nextRead) {
+      if (previous!==data.revision) clearPanel()
+      void readPanel()
+    }
     if (open.value && decisionPage.value > 1 && !data.decisions?.items.length) {
       changeDecisions(Math.max(1, Math.ceil(decisionTotal.value / 5)))
       return
@@ -227,6 +302,7 @@ async function refresh(force = false) {
     }
   } catch (e) {
     if (round !== generation) return
+    clearPanel()
     failures++
     issue.value = (e as Error).message
     if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
@@ -339,7 +415,7 @@ function meeting(id: string) {
   if (target.value) emit('meeting', '/team?' + new URLSearchParams({ tenant: target.value.tenantId, meeting: id }))
 }
 function visibility() {
-  if (document.hidden) clearTimeout(timer)
+  if (document.hidden) { clearTimeout(timer); clearPanel() }
   else void refresh()
 }
 function route() {
@@ -357,13 +433,14 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  clearPanel()
   ++generation
   clearTimeout(timer)
   clearWrites()
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ day, closeDay, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
+defineExpose({ day, retryDay, closeDay, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>

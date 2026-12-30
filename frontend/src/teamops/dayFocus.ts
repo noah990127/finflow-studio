@@ -7,6 +7,7 @@ export type DayAction = 'open' | 'progress' | 'assist' | 'block'
 export type DayKey = { key:string; version?:number }
 export type DayRow = DayKey & {
   title:string; source:string; due?:string | null; why:string; overdue:boolean; rank:number
+  group?:'review'|'work'|'active'
   action:string; shortcuts?:boolean; progress?:number
 }
 export type DayChoice = DayKey & { action:DayAction }
@@ -50,7 +51,9 @@ export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | und
     const working=item.role==='OWNER' && !item.delegation && !!item.version &&
       ['IN_PROGRESS','RETURNED_FOR_REVISION'].includes(item.status)
     rows.push({key:teamKey(item),version:item.version,title:item.title,source:[item.tenantName,item.projectName || item.unitName].filter(Boolean).join(' · '),
-      why,rank,overdue,action,shortcuts:working,due:item.dueAt,progress:item.progress})
+      why,rank,overdue,action,
+      group:rank===8?'active':(item.role==='DEPUTY' || item.role==='REVIEWER' || !!item.delegation || item.role==='CREATOR')?'review':'work',
+      shortcuts:working,due:item.dueAt,progress:item.progress})
   }
   if (remote?.enabled) for (const item of remote.items) {
     if (!remote.sources.some(s=>s.tenantId===item.tenantId && s.state==='READY')) continue
@@ -63,9 +66,14 @@ export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | und
       source:['WeTask',item.tenantName,item.projectName || item.projectKey,item.externalId].filter(Boolean).join(' · '),
       due:item.dueAt,overdue,progress:item.progress ?? undefined,
       rank:review ? 0 : running ? 8 : overdue || stopped ? 2 : 5,
+      group:running?'active':review?'review':'work',
       why:review ? 'AI 成果待你确认' : stopped ? '需要手动跟进' : running ? 'AI 正在处理' : item.status,
       action:review ? '审核成果' : running ? '查看进度' : '处理工单'})
   }
+  return rankDay(rows,now)
+}
+
+export function rankDay(rows:DayRow[], now:number) {
   const deadline=(x:DayRow)=>x.due && Number.isFinite(Date.parse(x.due)) ? Date.parse(x.due) : Infinity
   // Keep decisions, active alerts and reviews first. A deadline before local
   // midnight beats a later claim, but never turns a reminder into a write.

@@ -1,6 +1,7 @@
 import type { WorkSource } from './agentCrewRun'
-import { captureFile } from './dailyCapture.ts'
-import { scenes, type DailyInput } from './dailyWork.ts'
+import type { DraftResult } from '../stores/dailyResults'
+import { captureFile, transferInput } from './dailyCapture.ts'
+import { classify, scenes, slash, type DailyInput } from './dailyWork.ts'
 
 // Recognize only locally generated snapshots, never a marker in an arbitrary
 // pasted message or a user-controlled filename.
@@ -24,7 +25,7 @@ export function todayIntake(snapshot:string):DailyInput {
 export function combineNotes(current:string, incoming='') {
   const extra=incoming.trim()
   const body=current.trim()
-  if (!extra || body===extra || body.endsWith('\n'+extra)) return current
+  if (!extra || ('\n'+body+'\n').includes('\n'+extra+'\n')) return current
   const next=body ? current+'\n'+extra : extra
   if (next.length>11000) throw new Error('两段要求合计超过 11000 字。原稿已保留，请精简或将长记录收为资料后重试。')
   return next
@@ -52,4 +53,63 @@ export function correctionSources(refs:Pick<WorkSource,'id'|'version'>[], availa
     if (!row || row.version!==ref.version) throw new Error('原资料的版本或权限已变化。请重新选择资料后起草。')
     return row
   })
+}
+
+export function localPhoto(file:File) {
+  return file.size>0 && file.size<=20*1024*1024 && /^image\/(png|jpeg|webp)$/i.test(file.type)
+}
+
+export const intakeFormats='.txt,.md,.doc,.docx,.ppt,.pptx,.pdf,.csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.png,.jpg,.jpeg,.webp,.mp3,.wav,.mp4,.m4a,.mkv,.mov,.srt,.vtt'
+
+// Bound local inspection even for pasted transcripts. Detect complete rows, not
+// decimal commas, URLs, a person's name alone or a slash command in a quote.
+function textKind(text:string) {
+  const sample=text.slice(0,12000).trim()
+  const lines=sample.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0,20)
+  if(lines.length>1 && ['\t',',','|'].some(c=>{
+    const columns=lines[0].split(c).length
+    return columns>1 && lines.slice(1,4).every(s=>s.split(c).length===columns) &&
+      (c==='\t' || lines.length>=3 || /\d/.test(lines[1]))
+  })) return '表格'
+  if(/(?:甲方|乙方).{0,80}[:：]|第[一二三四五六七八九十百0-9]+条.{0,24}(?:付款|违约|合同|义务)/u.test(sample)) return '合同条款'
+  if(/(?:会议纪要|会议主题|参会人|会议时间|会议记录|会议转写|会议决议|主持人|发言人)[\s：:]|^\d\d:\d\d:\d\d[,\.]\d+ -->/mu.test(sample)) return '会议记录'
+  if(/(?:本周工作|本周完成|本周成果|下周计划|周报)[：:\n]/u.test(sample)) return '周报记录'
+  if(/(?:活动主题|活动流程|活动预算)[：:]/u.test(sample)) return '活动信息'
+  if(lines.some(s=>/^(?:\[?\d\d?:\d\d(?::\d\d)?\]?\s+|[^\s:：]{1,24}\s+\d\d?:\d\d\b|[\p{L}\d_·-]{1,18}[：:]\s*[^/])/u.test(s))) return '消息记录'
+  if(lines.length>=3 || sample.length>=350) return '长记录'
+  return ''
+}
+
+// A normal paste into a goal stays editable. Structured quotes are sources by
+// default. The user can take them back for editing in the local draft.
+export function intakeTransfer(data:Parameters<typeof transferInput>[0],room?:number) {
+  const material=transferInput(data)
+  if(!material?.clip || room===undefined || material.clip.length>room) return material
+  const text=material.clip.trim()
+  if(slash(text) || !textKind(text)) return
+  // A colon in a one-line request is weak evidence of a speaker label.
+  if(!/[\r\n]/u.test(text) && /^(?:请问|请帮|麻烦|帮我|查询|总结|看看|能否|能不能|如何|怎么|问题|要求|目标|需求|任务|请[：:])/u.test(text)) return
+  return material
+}
+
+export function suggestScene(goal:string,names:string[]=[],text=''){
+  const explicit=slash(goal)
+  if(explicit) return {scene:explicit.scene,reason:'已指定场景'}
+  const intent=goal.trim().slice(0,200)
+  const goalIndex=[/周报|周总结/,/会议纪要|整理会议|会议总结/,/审核?合同|审查协议|合同风险/,/分析数据|数据分析|分析表格/,/活动策划|活动方案/].findIndex(r=>r.test(intent))
+  if(goalIndex>=0) return {scene:goalIndex,reason:'按当前目标推荐'}
+  const kind=textKind(text)
+  const scene=classify(names)
+  if(scene!==5) return {scene,reason:'按文件名和类型推荐'}
+  if(kind) return {scene:kind==='周报记录'?0:kind==='会议记录'?1:kind==='合同条款'?2:kind==='表格'?3:kind==='活动信息'?4:5,reason:'识别到'+kind}
+  if(names.some(name=>/\.(png|webp|jpe?g)$/i.test(name))) return {scene:5,reason:'图片 · 起草时再识别内容'}
+  return {scene:5,reason:'按资料类型推荐'}
+}
+
+// Reject an old index row after sign-out, account switch, project removal or
+// feed refresh. Use the server-provided listing's title and scope, not the click.
+export function indexedResult(actor:string,feedActor:string,rows:DraftResult[],item:DraftResult){
+  if(!actor || actor!==feedActor || !item?.id || !item.sessionId || !item.projectId) return
+  return rows.find(row=>row.id===item.id && row.projectId===item.projectId && row.sessionId===item.sessionId
+    && ['FAILED','SUCCEEDED','WAITING','RUNNING'].includes(row.status))
 }

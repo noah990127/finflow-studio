@@ -131,6 +131,27 @@ class TeamEvidenceTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void previewIsScopedToOneSharedVersionAndEscapesUntrustedCellText() throws Exception {
+        long version;
+        try (var ignored = ActorContext.bind(employee)) {
+            var source = csv("报告", "地区,合计\n<华东>,42\n".getBytes(StandardCharsets.UTF_8), "{}");
+            version = tasks.act(tenant, task.id, command("SUBMIT", select(source))).task().version;
+            deliverables.delete(source.id());
+        }
+        var route = "/api/teamops/"+tenant+"/tasks/"+task.id+"/evidence/"+version+"/rendered-preview";
+        var reviewer = new Cookie(AuthController.COOKIE_NAME,tokens.issue("default"));
+        mvc.perform(get(route)).andExpect(status().isUnauthorized());
+        mvc.perform(get(route).cookie(new Cookie(AuthController.COOKIE_NAME,tokens.issue(colleague))))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(route).param("index","1").cookie(reviewer)).andExpect(status().isForbidden());
+        var html = mvc.perform(get(route).cookie(reviewer)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","private, no-store"))
+                .andExpect(header().string("X-Frame-Options","SAMEORIGIN"))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(html).contains("&lt;华东&gt;", "<td>42</td>").doesNotContain("<华东>", project);
+        assertThat(db.queryForObject("select count(*) from team_evidence_access where tenant_id=?",Long.class,tenant)).isEqualTo(1);
+    }
+
     @Test void reassigningRevokesReadAccessAndProgressCanIncludeBothLinkAndOutput() {
         try (var ignored = ActorContext.bind(employee)) {
             var progress = new Command("PROGRESS",task.version,key(),true,"",70,"已复核","",null,

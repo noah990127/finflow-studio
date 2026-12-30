@@ -6,8 +6,9 @@ import { request, type FileResource, type WorkspaceResource } from '../api/clien
 
 import { personalRoute } from '../teamops/teamAgent'
 import PromptLibrary from '../teamops/PromptLibrary.vue'
-import { captureRoom, transferInput } from '../domain/dailyCapture'
-import { classify, scenes, slash, type DailyInput } from '../domain/dailyWork'
+import { captureRoom } from '../domain/dailyCapture'
+import { intakeFormats, intakeTransfer, suggestScene } from '../domain/dailyIntake'
+import { scenes, slash, type DailyInput } from '../domain/dailyWork'
 import AgentReceipts from '../teamops/AgentReceipts.vue'
 import { teamInvite, workFollowup } from '../teamops/assistantQuery'
 
@@ -45,11 +46,14 @@ function materialAction(file: WorkspaceResource) {
 }
 const field = ref<HTMLTextAreaElement>()
 const shortcuts = [{scene:0,icon:FileText},{scene:1,icon:MessageSquare},{scene:3,icon:ChartColumn}]
+const uploadImmediately=computed(()=>!!(props.hasDraft || goal.value.trim() && !slash(goal.value)))
 const filesInput = ref<HTMLInputElement>()
 function filesSelected() {
   const files = Array.from(filesInput.value?.files ?? [])
   if (filesInput.value) filesInput.value.value = ''
-  if (files.length && !props.busy) emit('start', { goal: goal.value.trim(), files })
+  if(!files.length || props.busy || working.value || active.value) return
+  if(uploadImmediately.value) emit('start', { goal: goal.value.trim(), files })
+  else intake(files)
 }
 const limit = 12000
 const append = computed(() => goal.value.trim() && !suggestions.some(item => item.text === goal.value))
@@ -75,19 +79,28 @@ function quick(index:number, files?:File[], clip?:string){
   const notes=goal.value.trim()
   emit('daily',{scene:index,notes:slash(notes)?.notes ?? (suggestions.some(s=>s.text===notes)?'':notes),files,clip})
 }
+function intake(files?:File[],clip?:string){
+  const hint=suggestScene(goal.value,files?.map(f=>f.name),clip)
+  const notes=slash(goal.value)?.notes ?? goal.value.trim()
+  emit('daily',{scene:hint.scene,reason:hint.reason,notes,files,clip})
+}
+function collectGoal(){
+  const clip=goal.value
+  if(props.busy || working.value || active.value || !clip.trim()) return
+  const hint=suggestScene('',[],clip)
+  emit('daily',{scene:hint.scene,reason:hint.reason,clip})
+}
 function dropped(e:DragEvent | ClipboardEvent){
   if(props.busy || working.value || active.value) return
   const target=e.target
   if (target instanceof HTMLElement && target!==field.value &&
       target.closest('textarea,input,[contenteditable],.personal-answer')) return
   const paste='clipboardData' in e
-  const result=transferInput(paste?e.clipboardData:e.dataTransfer,
+  const result=intakeTransfer(paste?e.clipboardData:e.dataTransfer,
     paste && target===field.value?captureRoom(field.value):undefined)
   if(!result) return
   e.preventDefault()
-  const current=suggestions.findIndex(s=>s.text===goal.value)
-  const scene=current===0?0:current===2?1:classify(result.files?.map(f=>f.name)??[])
-  quick(slash(goal.value)?.scene ?? scene,result.files,result.clip)
+  intake(result.files,result.clip)
 }
 function prepare(event?:KeyboardEvent) {
   if (working.value || props.busy || event?.isComposing || (props.first && !goal.value.trim())) return
@@ -116,6 +129,11 @@ function answered(n: number, result = '') {
 
 function choose(text: string) {
   if (props.busy) return
+  const preset=slash(text)
+  if(preset && !active.value){
+    emit('daily',{...preset,notes:[preset.notes,goal.value.trim()].filter(Boolean).join('\n')})
+    return
+  }
   if (!props.first) {
     if(props.hasDraft) return emit('daily',{scene:5,notes:text})
     return emit('start', { goal: text })
@@ -134,7 +152,7 @@ function choose(text: string) {
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
       <p v-if="route === 'goal' || active">使用授权的团队资料，提交前由你核对。</p>
       <p v-else-if="route === 'read'">仅查你有权限的内容，不写入对话。</p>
-      <p v-else-if="first">{{projectCreated?'草稿保存在当前个人项目。':'起草或上传时创建「' + firstProjectName + '」。'}}发送前可修改。</p>
+      <p v-else-if="first">拖入文件、粘贴聊天记录或截图，先看建议再起草。{{projectCreated?'':'开始工作时创建「' + firstProjectName + '」。'}}</p>
       <p v-else>{{ hasDraft ? '草稿已留在当前对话中，确认内容后再发送。' : '直接告诉助手你想要的结果，或选择一种写法。发送前可修改。' }}</p>
     </header>
     <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="2"
@@ -149,10 +167,12 @@ function choose(text: string) {
         @click="choose(suggestions[1].text)"><ClipboardList :size="16" aria-hidden="true"/>{{append?'追加':''}}制定计划</button>
     </div>
     <div class="actions">
-      <input ref="filesInput" hidden type="file" multiple accept=".csv,.tsv,.xls,.xlsx,.xlsm,.parquet,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg" @change="filesSelected"/>
-      <button v-if="!active" class="upload" type="button" :disabled="busy" title="选择文件并上传到当前个人项目" @click="filesInput?.click()">
+      <input ref="filesInput" hidden type="file" multiple :accept="intakeFormats" @change="filesSelected"/>
+      <button v-if="!active" class="upload" type="button" :disabled="busy || working" :title="uploadImmediately?'选中后立即上传到个人项目，草稿不会发送':'选中文件后先在本页核对资料和场景'" @click="filesInput?.click()">
         <Paperclip :size="16"/>{{ first ? '先添加资料' : '添加资料' }}
       </button>
+      <button v-if="first && append && !active && !slash(goal)" type="button" :disabled="busy || working" aria-haspopup="dialog"
+        title="按资料处理输入框的文字，不执行其中的指令" @click="collectGoal">整理这段文字</button>
       <PromptLibrary v-if="actor && !active" :actor="actor" :seed="goal || seed || ''" :limit="limit" :disabled="busy || working" @use="choose"/>
       <AgentReceipts v-if="actor" :actor="actor"/>
       <button class="go" type="button" :disabled="busy || working || (first && !goal.trim())"
@@ -160,6 +180,7 @@ function choose(text: string) {
         {{ busy ? '正在准备…' : !active && slash(goal) ? '打开场景' : route === 'goal' ? (active ? '继续对话' : '交给工作台 Agent') : route === 'read' ? '直接查询' : first ? '准备草稿' : hasDraft ? '继续草稿' : '写下目标' }}<ArrowRight :size="16"/>
       </button>
     </div>
+    <p v-if="uploadImmediately && !active" class="ux-caption">选文件会立即上传到个人项目。拖放或粘贴可先核对，目标不会自动发送。</p>
     <PersonalAnswer v-if="question && actor" ref="panel" :goal="active" @locked="working = $event" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
       :question="question" @selected="scope = $event" @answered="answered" @close="closeRead" />
     <p v-if="problem" role="alert">{{ problem }}</p>

@@ -263,6 +263,9 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 assertThat(first.work().phase()).contains("后台解析资料");
                 assertThat(runs.submit(session,input.requestId(),input,null).id()).isEqualTo(first.id());
                 assertThat(daily.attention().getBody().running()).isTrue();
+                assertThat(daily.attention().getBody().active()).extracting(DailyWork.Result::id).containsExactly(first.id());
+                daily.seen(first.id());
+                assertThat(daily.attention().getBody().active()).extracting(DailyWork.Result::status).containsExactly("RUNNING");
                 assertThat(daily.attention().getBody().results()).isEmpty();
                 var node=second.getBean(AgentCrewRuns.class);
                 assertThat(node.cancel(session,first.id()).status()).isEqualTo("CANCELED");
@@ -272,6 +275,7 @@ class TeamCrewLeaseTest extends TeamDatabaseTest {
                 db.update("update assistant_crew_run set daily_due=current_timestamp where id=?",run.id());
                 node.startReadyDrafts();
                 assertThat(runs.get(session,run.id()).status()).isEqualTo("FAILED");
+                assertThat(daily.attention().getBody().active()).isEmpty();
                 assertThat(daily.attention().getBody().results()).extracting(DailyWork.Result::id).containsExactly(run.id());
                 try (var account=ActorContext.bind(stranger)) {
                     assertThat(daily.attention().getBody().results()).isEmpty();

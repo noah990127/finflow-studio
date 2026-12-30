@@ -37,6 +37,8 @@ class TeamInboxTest extends TeamDatabaseTest {
     @Autowired FixedAccountService accounts;
     @Autowired SessionTokenService tokens;
     @Autowired TeamInbox inbox;
+    @Autowired TeamMorning morning;
+    @Autowired TeamMeetings meetings;
     @Autowired TeamTaskDraftLinks links;
     @Autowired ProjectService projects;
     @Autowired AssistantService assistant;
@@ -65,6 +67,37 @@ class TeamInboxTest extends TeamDatabaseTest {
                 null,"现场验收","",null,"","现场核实",null,owner,null,null,null)).task();
     }
     TeamInbox.Page all() { return inbox.list("ALL",1,100); }
+
+    @Test void morningRequiresCurrentScopeAndSeparatesManagerAndHostFromInvitees() {
+        try (var lead=ActorContext.bind("default")) {
+            var user=account();
+            var manager=account();
+            var team=tenant("研发协作");
+            var unit=unit(team,"","交付");
+            member(team,user,unit,"MEMBER",List.of(),0,true);
+            member(team,manager,unit,"MANAGER",List.of(),0,true);
+            var task=create(team,unit,"",user,"default",List.of(),later,true);
+            var draft=meetings.create(team,new TeamMeetings.Request(key(),unit,"","决策：按周汇报。",false,
+                    "Asia/Shanghai","启动会","",List.of(user,manager),false,late),null);
+            try (var staff=ActorContext.bind(user)) {
+                task=act(team,act(team,task,"CLAIM",""),"BLOCK","");
+                assertThat(morning.read().getBody().items()).isEmpty();
+            }
+            var response=morning.read();
+            assertThat(response.getHeaders().getCacheControl()).contains("no-store");
+            assertThat(response.getBody().items()).filteredOn(i->team.equals(i.tenantId()))
+                    .extracting(TeamMorning.Item::id).containsExactlyInAnyOrder(task.id,draft.id);
+            try (var admin=ActorContext.bind(manager)) {
+                var panel=morning.read().getBody();
+                assertThat(panel.actor()).isEqualTo(manager);
+                assertThat(panel.items()).extracting(TeamMorning.Item::reason).containsExactly("NEEDS_HELP");
+            }
+            member(team,manager,unit,"MEMBER",List.of(),1,true);
+            try (var admin=ActorContext.bind(manager)) {
+                assertThat(morning.read().getBody().items()).isEmpty();
+            }
+        }
+    }
 
     @Test void morningFocusSurfacesAManagersReplyBeforeLimitingTheQueueAndForgetsItAfterResume() {
         try (var lead = ActorContext.bind("default")) {

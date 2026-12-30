@@ -1,6 +1,8 @@
 # 个人与团队工作台 · 验收记录与内网交接
 
-本次页面改版按[逐页走查和签收路径](workbench-daily-redesign.md)验收，另附[逐项控件清单](workbench-control-inventory.md)。本次变动集中在 Web 客户端，不需要迁移数据库或重装桌面助手。沿用已部署的公司鉴权和本机适配。内网重点核对不同组织切换、成员报告范围、撤权、真实资料引用、提交后原任务只回写一次以及未确认不外发。
+本轮先看[从个人首页到团队验收及内网 Agent 复验指令](workbench-morning-handoff.md)。请一起更新 Java 服务和 Web 构建，复测首页权限、日常起草、个人草稿隔离、原任务交接、交付版本与方法审核。下文为历次验收记录。
+
+前一轮页面改版按[逐页走查和签收路径](workbench-daily-redesign.md)验收，另附[逐项控件清单](workbench-control-inventory.md)。前一轮变动集中在 Web 客户端，不需要迁移数据库或重装桌面助手。沿用已部署的公司鉴权和本机适配。内网重点核对不同组织切换、成员报告范围、撤权、真实资料引用、提交后原任务只回写一次以及未确认不外发。
 
 > 以下为功能基线的历史验收记录。当前分支的范围、未完成项及升级注意事项请先看[逐项复核](teamops-workbench-readiness.md)、[第四轮共编和桌面提醒](teamops-workbench-round4.md)、[第三轮功能与升级](teamops-workbench-round3.md)及[第二轮专项验收](teamops-workbench-round2.md)。此前评分不等同于全场景验收通过。
 

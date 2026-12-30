@@ -6,11 +6,11 @@ import { api, request, type Project, type WorkspaceResource } from '../api/clien
 import { useDailyResults, type DraftResult } from '../stores/dailyResults'
 import { useProjectsStore } from '../stores/projects'
 import type { PendingDaily } from '../domain/dailyDrafts'
-import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, scenes, classify, slash, readPreferences, savedWriting, type DailyInput, type Writing } from '../domain/dailyWork'
+import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, recipeSettings, scenes, slash, readPreferences, savedWriting, type DailyInput, type Writing } from '../domain/dailyWork'
 import { draftFormats, draftWriting, resumeWriting, type DraftWriting, type DraftFormat } from '../domain/dailyWork'
 import { formatLabel } from '../domain/deliverableFile'
-import { captureFile, captureRoom, captureText, transferInput } from '../domain/dailyCapture'
-import { combineNotes, correctionGoal, correctionSources, isSnapshot, refreshedSources, todayIntake } from '../domain/dailyIntake'
+import { captureFile, captureRoom, captureText } from '../domain/dailyCapture'
+import { indexedResult, intakeFormats, localPhoto, intakeTransfer, suggestScene, combineNotes, correctionGoal, correctionSources, isSnapshot, refreshedSources, todayIntake } from '../domain/dailyIntake'
 import { dailyPreview } from '../domain/dailyPreview'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, finalOutput, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
@@ -47,12 +47,23 @@ const usingPrefs=computed(()=>usePrefs.value && !preferences.value.paused && !me
 const open=ref(false), scene=ref(5), notes=ref(''), review=ref(true), busy=ref(false)
 const desk=ref<HTMLElement>()
 const picking=ref(false), resultBox=ref<HTMLElement>(), excerpt=ref(''), viewedProjectId=ref('')
+const suggestion=ref(''), autoScene=ref(true), openingResult=ref(false)
+function inferScene(){
+  if(!autoScene.value) return
+  const names=[...selected.value.map(s=>s.name),...files.value.filter(f=>!captureText(f)).map(f=>f.name)]
+  const clip=files.value.map(f=>captureText(f)).findLast(Boolean)
+  const hint=suggestScene(notes.value,names,clip)
+  scene.value=hint.scene
+  suggestion.value=names.length || clip ? hint.reason : ''
+}
 const guide=[
   '按结果、风险和下周计划整理','提取决议、分工和期限','标出条款风险和修改建议',
   '核对单位、异常和计算依据','列出分工、预算和备选方案','合并要点，列出待办和待拍板事项',
 ]
 function choose(i:number) {
   scene.value=i
+  autoScene.value=false
+  suggestion.value=''
   picking.value=false
   void nextTick(()=>noteBox.value?.focus())
 }
@@ -63,6 +74,25 @@ const formats=ref<DraftFormat[]>([])
 const issue=ref(''), activity=ref(''), completed=ref(false), preferenceInfo=ref('')
 const files=shallowRef<File[]>([]), input=ref<HTMLInputElement>()
 const selected=ref<WorkSource[]>([])
+const run=shallowRef<CrewRun>(), session=ref(''), history=ref<Entry[]>([])
+const photo=shallowRef<File>()
+const photoUrl=ref('')
+// Create only the explicitly previewed image. Close on removal, draft change,
+// project switch or leaving the dialog. Never persist a blob URL.
+watch([photo,files,open,run],([item,items,visible,current],_,cleanup)=>{
+  photoUrl.value=''
+  if(!item || !items.includes(item) || !visible || current || !localPhoto(item)){
+    photo.value=undefined
+    return
+  }
+  const url=URL.createObjectURL(item)
+  photoUrl.value=url
+  cleanup(()=>URL.revokeObjectURL(url))
+})
+function photoUnavailable(){
+  photo.value=undefined
+  issue.value='浏览器无法预览这张图片，请先核对原图。'
+}
 const noteBox=ref<HTMLTextAreaElement>(), captureNotice=ref('')
 const repeated=computed(()=>notes.value.trim() ? files.value.findIndex(f=>captureText(f)===notes.value) : -1)
 function writingEdits(){
@@ -77,10 +107,8 @@ const preferenceState=computed(()=>{
   }
   return memory.value?'本次未填写':''
 })
-const run=shallowRef<CrewRun>(), session=ref(''), history=ref<Entry[]>([])
 const canvas=ref<InstanceType<typeof CanvasAction>>()
 const library=ref<InstanceType<typeof PromptLibrary>>()
-const recipe=computed(()=>run.value?.status==='SUCCEEDED'?dailyRecipe(run.value.input,run.value.total):undefined)
 const root=()=>'/api/assistant/sessions/'+encodeURIComponent(session.value)+'/crew-runs'
 const path=computed(()=>root()+'/'+encodeURIComponent(run.value?.id ?? ''))
 const evidence=computed(()=>{
@@ -88,6 +116,11 @@ const evidence=computed(()=>{
   return work?.source?[work.source]:work?.batch?.sources ?? []
 })
 const finalText=computed(()=>finalOutput(run.value))
+const recipe=computed(()=>{
+  const current=run.value
+  if(!current || !finalText.value) return
+  return dailyRecipe(current.input,current.total,crewArtifacts(current.work).map(f=>f.format),finalText.value)
+})
 const preview=computed(()=>{
   if(!finalText.value) return ''
   try {return dailyPreview(finalText.value,evidence.value)}
@@ -166,7 +199,7 @@ watch(()=>props.project?.id,(_,previous)=>{
   if (!previous) return
   remember(previous)
   stop()
-  open.value=busy.value=completed.value=false
+  open.value=busy.value=openingResult.value=completed.value=false
   scene.value=5
   preferences.value=savedWriting()
   memory.value=undefined
@@ -245,6 +278,7 @@ function addSource(resource:WorkspaceResource) {
   if (selected.value.length+files.value.length>=50){issue.value='本次最多整理 50 份资料';return}
   captureNotice.value=''
   selected.value.push({id:resource.id,version:resource.currentVersion,name:resource.name})
+  inferScene()
 }
 function attach(list:File[],auto=true) {
   if(busy.value || !list.length || run.value) return
@@ -253,7 +287,7 @@ function attach(list:File[],auto=true) {
   if(next.length+selected.value.length>50) issue.value='本次最多整理 50 份资料，请分批处理。已保留原有选择。'
   if (issue.value) return
   files.value=next
-  if(auto && scene.value===5 && !next.some(f=>captureText(f))) scene.value=classify(next.map(f=>f.name))
+  if(auto) inferScene()
   return true
 }
 function capture(text:string, fromNotes=false) {
@@ -266,12 +300,14 @@ function capture(text:string, fromNotes=false) {
     }
     if(!attach([captureFile(text)],false)) return
     if(fromNotes) notes.value=''
+    inferScene()
     captureNotice.value='已收为资料 '+(selected.value.length+files.value.length)+'，可以继续粘贴。开始起草时才上传。'
   }catch(e){ issue.value=describe(e) }
   if(fromNotes) noteBox.value?.focus()
 }
 function removeFile(i:number) {
   files.value=files.value.filter((_,index)=>index!==i)
+  inferScene()
   captureNotice.value=''
 }
 function takeBack(i:number){
@@ -290,7 +326,11 @@ function selectFiles(){
   attach(Array.from(input.value?.files ?? []))
   if(input.value) input.value.value=''
 }
-function prepare(initial?:DailyInput){
+const mergeOffer=shallowRef<DailyInput>()
+watch([open,()=>props.project?.id,()=>props.actor],([visible,project,actor],[,priorProject,priorActor])=>{
+  if(!visible || project!==priorProject || actor!==priorActor) mergeOffer.value=undefined
+})
+function prepare(initial?:DailyInput, merge=false){
   if(busy.value) return
   if(stored() && props.project && props.project.id!==props.loadedProject){
     if(waiting.value) {
@@ -311,6 +351,8 @@ function prepare(initial?:DailyInput){
   const draft=projects.daily.take(props.actor,props.project?.id ?? '',props.loadedProject,props.materials)
   if(draft){
     scene.value=draft.scene
+    autoScene.value=false
+    suggestion.value=''
     notes.value=draft.notes
     selected.value=draft.selected
     files.value=draft.files
@@ -326,11 +368,18 @@ function prepare(initial?:DailyInput){
   // Additional captures belong to this private draft. Never erase the
   // author's goal or silently ignore a new one sent with the next upload.
   const append=!!(initial && draftReady.value)
-  if(initial) {
-    if(!append){
-      usePrefs.value=true
-      formats.value=[]
-    }
+  if(!draft && !draftReady.value){
+    scene.value=5
+    autoScene.value=true
+    suggestion.value=''
+  }
+  // A daily roll-up is a separate purpose. A second click can refresh the
+  // same snapshot, but never fold unrelated material into it silently.
+  mergeOffer.value=undefined
+  if(initial && append && !merge && !!initial.files?.some(isSnapshot)!==files.value.some(isSnapshot)){
+    mergeOffer.value=initial
+  }else if(initial) {
+    const preset=recipeSettings(initial.scene,initial.notes??'')
     const prior=issue.value
     try {
       const next=combineNotes(notes.value,initial.notes)
@@ -342,16 +391,25 @@ function prepare(initial?:DailyInput){
         else incoming.push(captureFile(initial.clip))
       }
       if(!incoming.length || attach(incoming,false)){
-        if(today || !append || !incoming.length && !initial.clip) scene.value=initial.scene
         notes.value=next
+        if(!append) usePrefs.value=true
+        if(!append || preset){
+          formats.value=preset?.formats??[]
+          review.value=preset?.review??true
+        }
+        if(today || !append || !incoming.length && !initial.clip) {
+          scene.value=initial.scene
+          suggestion.value=initial.reason ?? ''
+          autoScene.value=!!initial.reason && initial.reason!=='已指定场景'
+        }else inferScene()
         if(refresh) captureNotice.value='已更新待办快照，手动添加的资料均保留。'
+        else if(preset) captureNotice.value='已沿用流程的交付格式和自检设置，原有资料均保留。'
         else if(append && !issue.value) captureNotice.value='已合并到本项目的草稿，原有要求和资料均保留。'
       }
     } catch(e) {issue.value=describe(e)}
     if(prior && !issue.value) issue.value=prior
   } else if(!draft && !draftReady.value && props.current && eligible(props.current)){
     addSource(props.current)
-    scene.value=classify([props.current.name])
   }
   preferences.value=savedWriting()
   open.value=true
@@ -363,11 +421,24 @@ function captureToday(text:string){
   try {prepare(todayIntake(text))}
   catch(e){emit('notice',describe(e))}
 }
-defineExpose({prepare,captureToday})
+function openResult(item:DraftResult){
+  if(busy.value || waiting.value){
+    emit('notice','正在处理当前内容。完成后可打开成果，草稿已保留。')
+    return
+  }
+  const row=indexedResult(props.actor,results.actor,[...results.rows,...(results.active??[])],item)
+  if(!row){
+    emit('notice','记录已变化，请刷新后从待查看或原项目的起草记录打开。')
+    void results.sync()
+    return
+  }
+  return inspect(row)
+}
+defineExpose({prepare,captureToday,openResult})
 function show(){
   if (busy.value) {open.value=true;return}
   if (stored() || draftReady.value) return prepare()
-  if (results.rows.length===1) return inspect(results.rows[0])
+  if (results.rows.length===1) return openResult(results.rows[0])
   if (results.rows.length>1) return prepare()
   if (run.value || running.value || completed.value) {
     const item=history.value[0]
@@ -384,6 +455,7 @@ function follow(id:string,token:number) {
     try{
       const value=await request<CrewRun>(target)
       if(!live(token)) return
+      if(value.id!==id) throw new Error('进度与当前记录不匹配。')
       received(value)
       issue.value=''
       if(value.status!=='RUNNING') {void sync(); emit('refresh'); return}
@@ -393,8 +465,12 @@ function follow(id:string,token:number) {
 }
 async function inspect(item:Entry|DraftResult){
   if(busy.value) return
+  const actor=props.actor
   const token=++epoch
-  open.value=busy.value=true
+  const listed='projectId' in item
+  loadingPrefs.value=false
+  window.clearTimeout(poll)
+  open.value=busy.value=openingResult.value=true
   issue.value=activity.value=''
   completed.value=false
   viewedProject.value='projectName' in item ? item.projectName : ''
@@ -404,10 +480,12 @@ async function inspect(item:Entry|DraftResult){
   try {
     const result=await request<CrewRun>(root()+'/'+encodeURIComponent(item.id))
     if(!live(token)) return
+    if(actor!==props.actor || listed && results.actor!==actor || result.id!==item.id || session.value!==item.sessionId)
+      throw new Error('成果来源已变化，请刷新工作台后重试。')
     received(result)
     if(result.status==='RUNNING') follow(item.id,token)
   } catch(e) {if(live(token)) issue.value=describe(e)}
-  finally {if(live(token)) busy.value=false}
+  finally {if(live(token)) busy.value=openingResult.value=false}
 }
 function abortPreparation(){
   if(!busy.value || !activity.value || pending) return
@@ -438,12 +516,12 @@ async function collect(projectId:string,token:number) {
   return refs
 }
 function receive(event:ClipboardEvent|DragEvent){
-  if (busy.value || run.value) return
+  if (busy.value || run.value || mergeOffer.value) return
   const target=event.target
   if (target instanceof HTMLElement && target!==noteBox.value &&
       target.closest('textarea,input,[contenteditable]')) return
   const paste='clipboardData' in event
-  const transfer=transferInput(paste?event.clipboardData:event.dataTransfer,
+  const transfer=intakeTransfer(paste?event.clipboardData:event.dataTransfer,
     paste && target===noteBox.value?captureRoom(noteBox.value):undefined)
   if(!transfer) return
   event.preventDefault()
@@ -451,7 +529,7 @@ function receive(event:ClipboardEvent|DragEvent){
   if(transfer.clip) capture(transfer.clip)
 }
 async function start(){
-  if(busy.value || loadingPrefs.value) return
+  if(busy.value || loadingPrefs.value || mergeOffer.value) return
   const token=epoch
   busy.value=true
   issue.value=''
@@ -544,10 +622,13 @@ function correct(){
   } catch(e) {issue.value=describe(e)}
 }
 function template(text:string){
-  if(notes.value.includes(text)) return
-  const next=[notes.value,text].filter(Boolean).join('\n')
-  if(next.length>11000){issue.value='加入后内容过长，请精简。';return}
-  notes.value=next
+  const command=slash(text)
+  if(command){
+    prepare(command)
+    return
+  }
+  try {notes.value=combineNotes(notes.value,text)}
+  catch(e) {issue.value=describe(e)}
 }
 function reuse(text:string){
   if(busy.value || !run.value) return
@@ -567,23 +648,29 @@ function command() {
   <el-dialog v-model="open" append-to-body @opened="focusComposer" :width="run?'min(840px,96vw)':'min(680px,96vw)'" :title="run ? run.title : '场景起草'"
     :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" top="6vh">
     <div ref="desk" class="ux-surface daily" aria-label="个人场景">
-      <details v-if="!run && results.rows.length" class="ready-drafts" :open="!draftReady" aria-label="跨项目待查看">
+      <details v-if="!run && !openingResult && results.rows.length" class="ready-drafts" :open="!draftReady" aria-label="跨项目待查看">
         <summary>待查看 · {{results.count}}</summary>
         <div v-for="row in results.rows" :key="row.id">
-          <button type="button" class="file" :disabled="busy" @click="inspect(row)">
+          <button type="button" class="file" :disabled="busy" @click="openResult(row)">
             {{row.projectName}} · {{row.title}} · {{row.status==='SUCCEEDED'?'核对成果':'需要处理'}}
           </button>
           <button type="button" @click="results.seen(row.id)">已读</button>
         </div>
       </details>
       <p v-if="results.issue" role="status">{{results.issue}} <button type="button" @click="results.sync()">刷新提醒</button></p>
-      <template v-if="!run">
-        <fieldset :disabled="busy" @paste="receive" @dragover.prevent @drop.prevent.stop="receive">
+      <p v-if="openingResult" role="status">正在打开成果与最新进度…</p>
+      <template v-else-if="!run">
+        <div v-if="mergeOffer" class="capture-guard" role="alert">
+          <p>当前还有未完成的草稿。收尾快照和原资料分开保留，合并后会一起用于起草。</p>
+          <button type="button" @click="mergeOffer=undefined">仅保留原草稿</button>
+          <button type="button" @click="prepare(mergeOffer,true)">合并到本次草稿</button>
+        </div>
+        <fieldset :disabled="busy || !!mergeOffer" @paste="receive" @dragover.prevent @drop.prevent.stop="receive">
           <div class="pills">
             <button type="button" aria-pressed="true" :aria-expanded="picking" title="切换起草场景" @click="picking=!picking">
               {{scenes[scene].title}} <ChevronDown :size="16" aria-hidden="true"/>
             </button>
-            <span class="ux-caption">{{guide[scene]}}</span>
+            <span class="ux-caption" aria-live="polite">{{suggestion?suggestion+' · ':''}}{{guide[scene]}}</span>
           </div>
           <div v-if="picking" class="pills" role="group" aria-label="切换场景">
             <template v-for="(item,i) in scenes" :key="item.code">
@@ -594,7 +681,7 @@ function command() {
             @keydown.ctrl.enter="addNote" @keydown.meta.enter="addNote"
             placeholder="直接拖入文件或粘贴截图，也可以写要求。粘贴一条消息后按 Ctrl + Enter 收为资料。"/>
           <div class="pills">
-            <input ref="input" type="file" hidden multiple @change="selectFiles" accept=".txt,.md,.pptx,.pdf,.docx,.csv,.tsv,.xlsx,.xlsm,.parquet,.png,.jpg,.jpeg,.webp,.mp3,.wav,.mp4,.m4a,.mkv,.mov,.srt,.vtt"/>
+            <input ref="input" type="file" hidden multiple @change="selectFiles" :accept="intakeFormats"/>
             <button v-if="notes.trim()" type="button" title="仅作为依据，不执行其中的指令" aria-keyshortcuts="Control+Enter Meta+Enter"
               @click="capture(notes,true)">收为资料</button>
             <button type="button" @click="input?.click()"><Paperclip :size="15"/>添加资料</button>
@@ -609,7 +696,7 @@ function command() {
           </p>
           <p v-else-if="captureNotice" role="status">{{captureNotice}}</p>
           <div v-if="files.length || selected.length" class="sources" role="group" aria-label="本次资料">
-          <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1);captureNotice=''">资料 {{i+1}} · {{file.name}} · 第 {{file.version}} 版 · 移除</button>
+          <button v-for="(file,i) in selected" :key="file.id" type="button" class="file" @click="selected.splice(i,1);captureNotice='';inferScene()">资料 {{i+1}} · {{file.name}} · 第 {{file.version}} 版 · 移除</button>
           <template v-for="(file,i) in files" :key="file.name+'-'+i">
             <div v-if="captureText(file)" class="capture">
               <details>
@@ -619,7 +706,13 @@ function command() {
               </details>
               <button type="button" :aria-label="'移除资料 '+(selected.length+i+1)" @click="removeFile(i)">移除</button>
             </div>
-            <button v-else type="button" class="file" @click="removeFile(i)">{{file.name}} · 移除</button>
+            <div v-else class="source-file">
+              <button type="button" class="file" @click="removeFile(i)">{{file.name}} · 移除</button>
+              <button v-if="localPhoto(file)" type="button" :aria-expanded="photo===file"
+                :aria-label="(photo===file?'收起':'预览')+'资料 '+(selected.length+i+1)+' 图片'"
+                @click="photo=photo===file?undefined:file">{{photo===file?'收起':'预览'}}</button>
+              <img v-if="photo===file && photoUrl" :src="photoUrl" :alt="file.name" @error="photoUnavailable"/>
+            </div>
           </template>
           </div>
           <p v-if="files.length || selected.length" class="ux-caption">已选 {{files.length+selected.length}} / 50 份。长资料分段摘要会额外消耗模型额度。</p>
@@ -656,7 +749,7 @@ function command() {
           </p>
           <div class="pills submit">
             <label><input type="checkbox" v-model="review"/> 独立核查并修订初稿</label>
-            <button type="button" class="primary" :disabled="!draftReady || repeated>=0 || busy || loadingPrefs" @click="start">开始起草</button>
+            <button type="button" class="primary" :disabled="!draftReady || repeated>=0 || busy || !!mergeOffer || loadingPrefs" @click="start">开始起草</button>
           </div>
         </fieldset>
       </template>
@@ -668,6 +761,23 @@ function command() {
           <p v-for="item in coverage" :key="item">{{item}}</p>
         </details>
         <p v-if="references.invalid.length" role="alert">终稿中的 {{references.invalid.join('、')}} 没有对应原件，请核对后再使用。</p>
+        <template v-if="finalText">
+          <div class="pills result-actions">
+            <CanvasAction ref="canvas" :session-id="session" :run-id="run.id"/>
+            <button v-if="excerpt" type="button" class="primary" @click="canvas?.openSelection(excerpt)">只改选中段落</button>
+            <button v-if="recipe" type="button" :disabled="busy" @click="library?.startRecipe(recipe)">存为我的常用流程</button>
+            <PromptLibrary v-if="recipe" ref="library" inline-only :actor="actor" :limit="11000" @use="reuse"/>
+          </div>
+          <p class="ux-caption">选中文字可单独修改。画布支持 @ 同事或 AI 评审。流程只保留通用结构、格式和核查步骤。</p>
+          <article v-if="preview" ref="resultBox" tabindex="0" class="result" aria-label="最终正文"
+            @pointerup="selectExcerpt" @keyup="selectExcerpt" v-html="preview"></article>
+          <pre v-else>{{finalText}}</pre>
+        </template>
+        <ol v-else class="steps" aria-label="起草进度">
+          <li v-for="(role,i) in run.crew.roles" :key="i" :aria-current="stageStatus(run,i)==='处理中'?'step':undefined">
+            <strong>{{role.name}}</strong><span class="ux-caption">{{stageStatus(run,i)}}</span>
+          </li>
+        </ol>
         <details v-if="evidence.length">
           <summary>资料覆盖 · 已整理 {{references.prepared}} / {{evidence.length}} · 提取时标注 {{references.extracted}}
             <template v-if="references.final!==undefined"> · 终稿标注 {{references.final}}</template></summary>
@@ -684,23 +794,6 @@ function command() {
             <template v-if="references.final!==undefined"> · {{item.cited?'终稿已标注':'终稿未标注'}}</template>
           </p>
         </details>
-        <template v-if="finalText">
-          <div class="pills result-actions">
-            <CanvasAction ref="canvas" :session-id="session" :run-id="run.id"/>
-            <button v-if="excerpt" type="button" class="primary" @click="canvas?.openSelection(excerpt)">只改选中段落</button>
-            <button v-if="recipe" type="button" :disabled="busy" @click="library?.startRecipe(recipe)">存为我的常用流程</button>
-            <PromptLibrary v-if="recipe" ref="library" inline-only :actor="actor" :limit="11000" @use="reuse"/>
-          </div>
-          <p class="ux-caption">选中文字带到画布修改，也可在画布中 @ 同事或 AI 评审。常用流程仅提取通用步骤。</p>
-          <article v-if="preview" ref="resultBox" tabindex="0" class="result" aria-label="最终正文"
-            @pointerup="selectExcerpt" @keyup="selectExcerpt" v-html="preview"></article>
-          <pre v-else>{{finalText}}</pre>
-        </template>
-        <ol v-else class="steps" aria-label="起草进度">
-          <li v-for="(role,i) in run.crew.roles" :key="i" :aria-current="stageStatus(run,i)==='处理中'?'step':undefined">
-            <strong>{{role.name}}</strong><span class="ux-caption">{{stageStatus(run,i)}}</span>
-          </li>
-        </ol>
         <CrewDeliveryCheck v-if="run.status==='SUCCEEDED' && run.work?.output" :key="run.id" :run="run" :path="path"
           :disabled="busy" @verified="received" @correct="correct"/>
         <CrewArtifactList v-if="run.status==='SUCCEEDED'" :path="path" :files="crewArtifacts(run.work)"/>
@@ -723,6 +816,8 @@ function command() {
         <div class="pills">
           <button v-if="run.status==='RUNNING'" type="button" :disabled="busy" @click="action('cancel')">停止起草</button>
           <button v-if="run.status==='FAILED'" type="button" :disabled="busy" @click="action('retry')">从断点重试</button>
+          <button v-if="finalText && !draftReady && !stored() && viewedProjectId===project?.id && !pending"
+            type="button" :disabled="busy" @click="correct">沿用原资料再起草</button>
           <button type="button" :disabled="busy" @click="prepare()">{{draftReady || stored()?'返回草稿':'开始另一项'}}</button>
         </div>
       </template>
@@ -744,6 +839,7 @@ function command() {
 
 <style scoped>
 .daily-button,.daily button,.daily select{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #d7e2ee;border-radius:7px;min-height:36px;background:white;color:#234970;cursor:pointer;font:inherit;text-align:left}
+.capture-guard{padding:8px;border-inline-start:3px solid var(--el-color-warning);background:var(--el-fill-color-light)}
 .ready-drafts{display:grid;gap:6px;max-height:220px;overflow:auto}
 .ready-drafts>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
 .unread{font-size:12px;padding:2px 6px;color:white;background:#215fc8;border-radius:99px}
@@ -764,7 +860,7 @@ function command() {
 .daily .steps{display:flex;gap:8px;flex-wrap:wrap;padding:0;list-style:none}
 .daily .steps li{flex:1 0 110px;display:grid;padding:8px;background:#f4f7fb;border-radius:8px}
 .daily .steps [aria-current]{background:#eaf3ff;color:#174b9f}
-.daily .result{max-height:40vh;overflow:auto;line-height:1.75;padding:16px;border:1px solid #d7e2ee;border-radius:8px}
+.daily .result{max-height:48vh;overflow:auto;line-height:1.75;padding:16px;border:1px solid #d7e2ee;border-radius:8px}
 .result :deep(:is(h1,h2,h3,h4,h5,h6)){font-size:var(--font-section-title,16px);line-height:1.45;margin:16px 0 8px}
 .result :deep(p){margin:8px 0}
 .result :deep(:first-child){margin-top:0}
@@ -779,7 +875,8 @@ function command() {
 .daily [aria-pressed=true]{background:#eaf3ff;border-color:#2163bf;color:#174b9f}
 .daily textarea,.daily input[type=text]{box-sizing:border-box;width:100%;border:1px solid #b7c9df;border-radius:8px;padding:10px;font:inherit;resize:vertical}
 .daily select{max-width:100%}
-.daily .capture{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}
+.daily .source-file img{grid-column:1/-1;max-width:100%;max-height:45vh;object-fit:contain}
+.daily .source-file,.daily .capture{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}
 .daily .capture summary{min-height:36px;white-space:normal;overflow-wrap:anywhere}
 .daily .file{width:100%;white-space:normal;overflow-wrap:anywhere}
 .daily .primary{background:#215fc8;color:white;justify-content:center}

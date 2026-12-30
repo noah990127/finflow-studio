@@ -9,8 +9,8 @@ import { offerPersonalDraft } from './agentHandoff'
 import { fillFlow, flowCommands, flowFields, flowStates, flowViews, type Edition, type FlowPage, type PrivateFlow } from './workTemplates'
 import './forms.css'
 
-const props = defineProps<{actor:string; tenant?:string; inlineOnly?:boolean; seed?:string; disabled?:boolean; limit?:number}>()
-const emit = defineEmits<{use:[text:string]}>()
+const props = defineProps<{actor:string; tenant?:string; inlineOnly?:boolean; recipeOnly?:boolean; seed?:string; disabled?:boolean; limit?:number}>()
+const emit = defineEmits<{use:[text:string]; recipeSaved:[]}>()
 const path = '/my-workflows'
 const open = ref(false), saving = ref(false), loading = ref(false)
 const list = ref<FlowPage>(), page = ref(1), tenant = ref(''), project = ref('')
@@ -81,7 +81,9 @@ function showStandard(id:string) {
 }
 function startRecipe(recipe:{title:string;instructions:string}) {
   if (props.tenant || locked.value || open.value) return
-  show()
+  // Accepted-task drafts need no access to the personal library or other projects.
+  if (props.recipeOnly) open.value=true
+  else show()
   editor.value={id:'',version:0,...recipe}
 }
 defineExpose({ showNotice,showStandard,startRecipe })
@@ -106,7 +108,12 @@ function save() {
   if (!item) return
   void run(()=>write('',path+'/personal',{actor:props.actor,action:'SAVE',id:item.id,version:item.version,
     title:item.title.trim(),instructions:item.instructions.trim(),confirmed:true}),
-    ()=>switchView('MINE','已保存到我的流程，仅自己可见。'))
+    ()=>{
+      if (props.recipeOnly) {
+        open.value=false
+        emit('recipeSaved')
+      } else switchView('MINE','已保存到我的流程，仅自己可见。')
+    })
 }
 function choose(action:keyof typeof flowCommands,item:PrivateFlow|Edition) {
   choice.value={action,item}
@@ -156,7 +163,7 @@ function confirm() {
         <p class="ux-caption">用「【填写：周期】」等标记留空，每次使用时填写。请移除个人信息和敏感内容。{{editor.instructions.length}} / 12000</p>
         <div class="tf-row">
           <button class="tf-btn primary" :disabled="locked || !editor.title.trim() || !editor.instructions.trim() || editor.instructions.length>12000">保存到我的流程</button>
-          <button type="button" class="tf-link" :disabled="locked" @click="blank">取消</button>
+          <button type="button" class="tf-link" :disabled="locked" @click="recipeOnly ? open=false : blank()">取消</button>
         </div>
       </form>
       <form v-else-if="choice" class="tf-stack" @submit.prevent="confirm">

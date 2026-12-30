@@ -214,6 +214,87 @@ def verify_connections(page, employee, base, project):
     return drawer
 
 
+def check_handoff_preview(employee, task, base, criteria, percent):
+    """Previewing a transfer can reveal its source, never submit or grant access."""
+    row, = employee.request.get(base + "/tasks").json()["items"]
+    path = base + "/tasks/" + row["id"]
+    before = employee.request.get(path).json()["task"]
+    assert before["status"] == "IN_PROGRESS" and before["progress"] == percent
+    button(task, "@同事 · 申请转派").click()
+    brief = task.get_by_role("region", name="交接要点", exact=True)
+    expect(brief.locator("p strong")).to_have_text(["进展", "依据", "下一步"])
+    expect(brief).to_contain_text(f"当前自报进度 {percent}%")
+    expect(brief).to_contain_text(criteria)
+    expect(brief).to_contain_text("批准前仍由原负责人跟进")
+    summary = task.get_by_label("交接摘要", exact=True)
+    draft = summary.input_value()
+    assert criteria in draft and f"{percent}%" in draft
+    assert "库存核对" not in draft and "alice-private@example.org" not in draft
+    source = brief.locator("[data-reception-version]").filter(has_text="进展依据")
+    version = source.get_attribute("data-reception-version")
+    assert version and version.isdecimal()
+    source.press("Enter")
+    evidence = task.locator('[data-history-version="' + version + '"]')
+    expect(evidence).to_be_focused()
+    expect(evidence).to_contain_text("第二轮核对完成" if percent == 76 else "待确认两处差异")
+    button(evidence, "返回任务要点").click()
+    expect(source).to_be_focused()
+    expect(summary).to_have_value(draft)
+    fits(employee)
+    button(task.locator(".task-editor"), "返回").click()
+    expect(brief).not_to_be_visible()
+    after = employee.request.get(path).json()["task"]
+    assert after["version"] == before["version"] and after["owner"] == before["owner"] == "alice"
+    assert not after["transferPending"]
+    print("PASS mobile handoff preview, activity evidence, keyboard focus and no reassignment", flush=True)
+
+
+def check_accepted_method(employee, manager, task, panel, tenant, base):
+    """Saving a reusable private recipe must leave both the project and original task untouched."""
+    completed = task.get_by_role("region", name="任务成果", exact=True)
+    expect(completed).to_contain_text("已验收", timeout=12000)
+    expect(completed).to_contain_text("预算已复核，两处差异已解释")
+    expect(completed).to_contain_text("已在会上汇报结果")
+    before, = manager.request.get(base + "/tasks?filter=ACCEPTED").json()["items"]
+    section = task.get_by_role("region", name="复用已验收的做法")
+    lead = panel.get_by_role("region", name="复用已验收的做法")
+    button(lead, "不再提示").click()
+    expect(button(lead, "复用这次做法")).to_have_attribute("aria-expanded", "false")
+    expect(button(section, "整理为项目方法")).to_be_visible()
+    button(section, "存为我的常用流程").click()
+    mine = employee.locator(".tf-drawer:visible .flow")
+    field = mine.get_by_label("流程内容", exact=True)
+    draft = field.input_value()
+    assert all(part in draft for part in ["【填写：目标】", "【填写：验收标准】", "解除条件"])
+    assert not any(value in draft for value in ["预算已复核", "库存核对", "两处差异", "请数据组", "陈静",
+                                               "alice-private@example.org", "已在会上汇报结果", before["id"]])
+    fits(employee)
+    updated = draft + "\n每次复核差异清单。"
+    field.fill(updated)
+    with employee.expect_response(lambda r: r.url.endswith("/api/teamops/my-workflows/personal")
+                                  and r.request.method == "POST") as response:
+        button(mine, "保存到我的流程").click()
+    assert response.value.ok, response.value.status
+    payload = response.value.request.post_data_json
+    assert set(payload) == {"actor", "action", "id", "version", "title", "instructions", "confirmed", "requestId"}
+    assert payload["actor"] == "alice" and payload["instructions"] == updated and payload["confirmed"]
+    expect(mine).not_to_be_visible()
+    expect(section).to_contain_text("已保存到我的流程")
+    for page, actor in [(employee, "alice"), (manager, "organizer")]:
+        query = dict(actor=actor, tenant=tenant, view="MINE", page=1, term="复核差异清单", editionId="", projectId="")
+        reply = page.request.post("/api/teamops/my-workflows/list", data=query)
+        assert reply.ok, reply.status
+        matches = reply.json()["drafts"]
+        if actor == "alice":
+            assert len(matches) == 1 and matches[0]["instructions"] == updated
+        else:
+            assert not matches
+    after = manager.request.get(base + "/tasks/" + before["id"]).json()["task"]
+    assert after["status"] == "ACCEPTED" and after["version"] == before["version"]
+    assert not manager.request.get(base + "/playbooks").json()["items"]
+    print("PASS verified delivery, reusable steps, private save and project isolation", flush=True)
+
+
 def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=None, project_connections=False):
     origin, errors = f"http://127.0.0.1:{port}", []
     base = "/api/teamops/" + tenant
@@ -252,11 +333,14 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     print("PASS host authorized automatic assignment for one project", flush=True)
 
     # Open the mobile personal workspace first. No reload or deep link after the event.
-    with employee.expect_response(lambda r: "/api/teamops/inbox?" in r.url) as initial:
+    with employee.expect_response(lambda r: urlsplit(r.url).path in {
+        "/api/teamops/inbox", "/api/teamops/inbox/focus"} and r.status == 200) as initial:
         employee.goto("/#/")
     assert initial.value.json()["total"] == 0
-    inbox = button(employee.locator(".project-manager-toolbar"), "团队待办")
-    expect(inbox).not_to_be_visible()
+    # Members can manage automatic drafts from the same inbox even before assignment.
+    inbox = employee.locator('.project-topbar .inbox-entry:visible')
+    expect(inbox).to_be_visible()
+    expect(inbox.locator("b")).to_have_count(0)
     source = dict(externalId="meeting-handoff", hostEmployeeId="E1", participantEmployeeIds=["E2"],
                   calendarId="instance-1", title="预算工作会", consent=True,
                   transcript="主持人：陈静跟进预算复核。\n同事：陈静跟进库存核对。",
@@ -264,13 +348,21 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     result = adapter.call("/meetings", source)
     assert result["assignedCount"] == 1 and result["status"] == "DRAFT"
     assert adapter.call("/meetings", source)["replayed"]
+    expect(inbox.locator("b")).to_have_text("1", timeout=15000)
     inbox.click()
     item = employee.locator("button.inbox-task")
     expect(item).to_have_count(1)
     expect(item).to_contain_text("预算复核")
     item.click()
-    task = employee.locator(".tf-drawer:visible").filter(has=employee.locator("h2"))
-    expect(task).to_contain_text(criteria)
+    task = employee.get_by_role("dialog", name="任务详情", exact=True)
+    context = task.get_by_role("region", name="工作目标与依据", exact=True)
+    expect(context).to_contain_text(criteria)
+    expect(context.locator(".task-people")).to_contain_text("负责人")
+    expect(context.locator(".task-people")).to_contain_text("验收人")
+    meeting = context.locator("details").filter(has_text="会议依据")
+    meeting.locator("summary").click()
+    expect(meeting.locator("blockquote")).to_contain_text("预算复核")
+    expect(task.locator(".accepted-method")).to_have_count(0)
     expect(task).not_to_contain_text("库存核对")
     fits(employee)
     assert employee.request.get(base + "/meetings").json()["total"] == 0
@@ -294,7 +386,7 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
                       endsAt=(soon+timedelta(hours=1)).isoformat(), timeZone="Asia/Shanghai", cancelled=False))
     draft.click()
     manager.locator(".meeting-action").get_by_role("button", name="查看任务").click()
-    panel = manager.locator(".tf-drawer:visible")
+    panel = manager.get_by_role("dialog", name="任务详情", exact=True)
     expect(panel).to_contain_text("待认领")
     button(panel, "发布到 WeTask").click()
     expect(manager.locator(".connector-detail")).to_contain_text("OPS-1")
@@ -351,10 +443,12 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
         expect(panel.locator("progress")).to_have_attribute("value", "76", timeout=12000)
         print("PASS one WeTask update reflected in both workbenches, replay ignored", flush=True)
 
+    check_handoff_preview(employee, task, base, criteria, 76 if project_connections else 65)
     button(task, "求助").click()
     task.get_by_label("遇到什么困难，需要谁协助？").fill("缺少字段映射")
     button(task, "确认上报阻塞").click()
-    expect(dashboard.locator(".attention")).to_contain_text("1 项等我协调", timeout=12000)
+    priority = dashboard.locator(".today .headline .priority")
+    expect(priority).to_have_text("等我协调 1", timeout=12000)
     if project_connections:
         notices = manager.context.new_page()
         notices.on("pageerror", lambda error: errors.append(str(error)))
@@ -392,7 +486,12 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     expect(overall).to_contain_text("已验收 0 / 1 项")
     expect(overall.locator(".track i")).to_have_attribute("style", "width: 0%;")
     expect(button(overall, "1 项待验收")).to_be_visible()
-    expect(dashboard.locator(".attention")).to_contain_text("1 项等我验收")
+    expect(priority).to_have_text("等我验收 1", timeout=12000)
+    delivery = panel.get_by_role("region", name="本次交付", exact=True)
+    expect(delivery).to_contain_text("预算已复核，两处差异已解释", timeout=12000)
+    expect(delivery).to_contain_text("已在会上汇报结果")
+    expect(task.locator(".accepted-method")).to_have_count(0)
+    expect(panel.locator(".accepted-method")).to_have_count(0)
     button(panel, "验收通过").click()
     button(panel, "确认验收通过").click()
     expect(task).to_contain_text("已验收", timeout=12000)
@@ -402,6 +501,7 @@ def verify(browser, dist, port, tenant, project, passwords, tokens, on_progress=
     expect(button(overall, "1 项待验收")).not_to_be_visible()
     if project_connections:
         assert manager.request.get(binding_path).json()["editable"]
+    check_accepted_method(employee, manager, task, panel, tenant, base)
     assert not errors, errors
     print("PASS independent acceptance reached the employee's task", flush=True)
 

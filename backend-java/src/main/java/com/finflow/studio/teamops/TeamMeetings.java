@@ -364,6 +364,18 @@ public class TeamMeetings {
                         "CONFIRMED".equals(r.getString(4)) ? "会议记录" : "我的草稿")).list();
     }
 
+    // Use exactly the same host/steward and project checks as the meeting detail.
+    // A future draft is a plan, not minutes awaiting confirmation.
+    List<TeamMorning.Item> pendingMinutes(TeamDirectory.Scope scope, String tenantName, Instant now) {
+        var filter = visibility(scope);
+        return jdbc.sql("select m.id,m.title,m.version,m.held_at from team_meeting m " + filter.where() + """
+                and m.status='DRAFT' and m.held_at<=:now
+                order by m.held_at desc,m.id limit 6
+                """).params(filter.params()).param("now",Timestamp.from(now))
+                .query((r,n)->new TeamMorning.Item("MINUTES",scope.tenant(),tenantName,r.getString(1),r.getString(2),
+                        "DRAFT",r.getTimestamp(4).toInstant(),r.getLong(3),"")).list();
+    }
+
     Optional<String> latestPublished(TeamDirectory.Scope scope,Instant now,String project,String unit,String title) {
         var filter=visibility(scope);
         return jdbc.sql("""

@@ -5,12 +5,12 @@ import type { RunSummary } from '../domain/agentCrewRun'
 
 export type DraftResult = Pick<RunSummary,'id'|'title'|'status'|'createdAt'> &
   { sessionId:string; projectId:string; projectName:string }
-type Attention = { actor:string; results:DraftResult[]; more:boolean; running:boolean }
+type Attention = { actor:string; results:DraftResult[]; active?:DraftResult[]; more:boolean; running:boolean }
 
 // One feed for the signed-in person, including while the team workbench is mounted.
 // Keep work data out of browser storage and lock screen notifications.
 export const useDailyResults = defineStore('daily-results', () => {
-  const actor=ref(''), rows=ref<DraftResult[]>([]), more=ref(false), running=ref(false)
+  const actor=ref(''), rows=ref<DraftResult[]>([]), active=ref<DraftResult[]>([]), more=ref(false), running=ref(false)
   const enabled=ref(false), issue=ref(''), preferenceIssue=ref('')
   const supported=window.isSecureContext && 'Notification' in window
   const count=computed(()=>rows.value.length ? rows.value.length+(more.value?'+':'') : '')
@@ -23,6 +23,7 @@ export const useDailyResults = defineStore('daily-results', () => {
     notice=known=undefined
     actor.value=issue.value=preferenceIssue.value=''
     rows.value=[]
+    active.value=[]
     enabled.value=more.value=running.value=false
   }
   function start(user:string){
@@ -58,6 +59,7 @@ export const useDailyResults = defineStore('daily-results', () => {
       if(data.actor!==actor.value){ stop(); return }
       const arrived=known && data.results.some(r=>!known!.has(r.id))
       rows.value=data.results
+      active.value=data.active ?? []
       running.value=data.running
       more.value=data.more
       known=new Set(data.results.map(r=>r.id))
@@ -69,7 +71,7 @@ export const useDailyResults = defineStore('daily-results', () => {
         } catch { preferenceIssue.value='当前设备无法显示系统通知，请在网页内查看。' }
       }
     } catch {
-      if(id===sequence) { issue.value='跨项目提醒暂未同步，请刷新重试。'; rows.value=[]; more.value=false }
+      if(id===sequence) { issue.value='跨项目提醒暂未同步，请刷新重试。'; rows.value=[]; active.value=[]; more.value=running.value=false }
     } finally {
       if(id===sequence && (enabled.value || !document.hidden))
         timer=window.setTimeout(sync, running.value ? 8000 : 60000+Math.random()*10000)
@@ -86,5 +88,5 @@ export const useDailyResults = defineStore('daily-results', () => {
       }
     } catch { if(user===actor.value) issue.value='提醒未能标记已读，成果仍在。' }
   }
-  return { actor,rows,more,count,running,enabled,supported,issue,preferenceIssue,start,sync,stop,toggle,seen }
+  return { actor,rows,active,more,count,running,enabled,supported,issue,preferenceIssue,start,sync,stop,toggle,seen }
 })

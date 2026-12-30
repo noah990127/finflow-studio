@@ -40,7 +40,7 @@ public class DailyWork {
     // A per-owner feed survives reloads, project changes and a second signed-in browser.
     // Read only routing metadata. Never scan or return evidence, prompts or model output here.
     record Result(String projectId,String projectName,String sessionId,String id,String title,String status,Instant createdAt) {}
-    record Attention(String actor,List<Result> results,boolean more,boolean running) {}
+    record Attention(String actor,List<Result> results,boolean more,boolean running,List<Result> active) {}
     private static final String VISIBLE="""
             from assistant_crew_run r
             join assistant_session s on s.id=r.session_id and s.default_user_id=r.owner_id and s.status='ACTIVE'
@@ -52,14 +52,16 @@ public class DailyWork {
     @GetMapping("/attention")
     public ResponseEntity<Attention> attention() {
         var actor=ActorContext.current();
-        var rows=db.query("select p.id,p.name,r.session_id,r.id,r.title,r.status,r.created_at "+VISIBLE+"""
-                and r.status in ('SUCCEEDED','FAILED') order by r.created_at desc,r.id desc limit 21
-                """,(r,n)->new Result(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
-                        r.getString(5),r.getString(6),r.getTimestamp(7).toInstant()),actor);
-        var running=Boolean.TRUE.equals(db.queryForObject("select exists(select 1 "+VISIBLE+
-                " and r.status in ('WAITING','RUNNING'))",Boolean.class,actor));
+        var select="select p.id,p.name,r.session_id,r.id,r.title,r.status,r.created_at "+VISIBLE;
+        org.springframework.jdbc.core.RowMapper<Result> mapper=(r,n)->new Result(r.getString(1),r.getString(2),
+                r.getString(3),r.getString(4),r.getString(5),AgentCrewRuns.clientStatus(r.getString(6)),
+                r.getTimestamp(7).toInstant());
+        // Read running jobs first. When a job finishes between the reads, the result wins.
+        var active=db.query(select+" and r.status in ('WAITING','RUNNING') order by r.created_at desc,r.id desc limit 20",mapper,actor);
+        var rows=db.query(select+" and r.status in ('SUCCEEDED','FAILED') order by r.created_at desc,r.id desc limit 21",mapper,actor);
+        active.removeIf(job->rows.stream().anyMatch(row->row.id().equals(job.id())));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new Attention(actor,rows.stream().limit(20).toList(),rows.size()>20,running));
+                .body(new Attention(actor,rows.stream().limit(20).toList(),rows.size()>20,!active.isEmpty(),active));
     }
 
     @PostMapping("/{id}/seen")

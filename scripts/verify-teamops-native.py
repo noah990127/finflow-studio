@@ -20,12 +20,43 @@ Client, approved = helper["Client"], helper["approved"]
 button, fits = web["button"], web["fits"]
 
 
-def verify(browser, dist, port, tenant, project, passwords):
+def verify_reuse(a,b,member,tenant,base,task,make_task,change,errors):
+    method = b.call(base + "/playbooks", approved(taskId=task["id"], taskVersion=task["version"], baseVersion=0,
+        publish=False, validDays=30, content=dict(title="核对项目预算", scenario="预算与成本复核", steps="先锁定基线，再核对变动",
+                                              checks="确认差异清单", pitfalls="记录期间")))
+    assert method["state"] == "PENDING" and not b.call(base + "/playbooks")["items"]
+    a.call(base + "/playbooks/" + method["id"] + "/actions", approved(action="APPROVE", version=method["version"]))
+    next_task = change(b, make_task(), "CLAIM")
+    path = base + "/tasks/" + next_task["id"] + "/stages"
+    plan = b.call(path)
+    b.call(path, approved(action="PLAN", taskVersion=next_task["version"], version=0, stages=plan["draft"]))
+    member.goto("/#/personal?tenant=" + tenant + "&task=" + next_task["id"])
+    button(member.locator(".tf-drawer:visible"), "交给个人 Agent").click()
+    draft = member.get_by_label("个人草稿内容", exact=True)
+    expect(draft).not_to_have_value(re.compile("锁定基线"))
+    expect(draft).to_have_value(re.compile("未提交"))
+    button(member, "移除阶段计划 · 已核验 0%").click()
+    expect(draft).not_to_have_value(re.compile("阶段计划"))
+    button(member, "加入阶段计划 · 已核验 0%").click()
+    button(member, "加入相似项目方法 · 核对项目预算").click()
+    expect(draft).to_have_value(re.compile("先锁定基线"))
+    expected = draft.input_value()
+    assert "未提交" in expected and "alice" not in expected and "现场复核明细" not in expected
+    fits(member)
+    button(member, "创建个人草稿").click()
+    expect(member.get_by_label("向 Agent 发送消息", exact=True)).to_have_value(expected, timeout=15000)
+    session = member.get_by_label("历史对话", exact=True).input_value()
+    assert b.call("/api/assistant/sessions/" + session + "/messages") == []
+    assert b.call(base + "/playbooks")["items"][0]["uses"] == 1
+    assert not errors, errors
+    print("PASS project review, personally selected method and plan in an unsent Agent draft", flush=True)
+
+def verify(browser, dist, port, tenant, project, passwords, delivery_reuse=False):
     origin, errors = f"http://127.0.0.1:{port}", []
     lead = web["workbench"](browser, origin, dist, "organizer", passwords[0], 1280, errors)
     member = web["workbench"](browser, origin, dist, "alice", passwords[1], 360, errors)
-    a = Client(port).login("organizer", passwords[0])
-    b = Client(port).login("alice", passwords[1])
+    a = Client(port,auth_timeout=web["test_auth_timeout"]()/1000).login("organizer", passwords[0])
+    b = Client(port,auth_timeout=web["test_auth_timeout"]()/1000).login("alice", passwords[1])
     base = "/api/teamops/" + tenant
     project_url = base + "/projects/" + project
     due = (datetime.now(UTC) + timedelta(days=5)).isoformat()
@@ -42,6 +73,34 @@ def verify(browser, dist, port, tenant, project, passwords):
 
     def open_plan(client, task):
         return client.call(base + "/tasks/" + task["id"] + "/stages")
+
+    if delivery_reuse:
+        current=change(b,make_task(),"CLAIM")
+        old=change(b,current,"SUBMIT",note="第一轮预算",noEvidenceReason="已在线下汇报")
+        returned=change(a,old,"RETURN",reason="需要补充各项依据")
+        latest=change(b,returned,"SUBMIT",note="已补充本轮差异",noEvidenceReason="已在会上复核")
+        lead.goto("/#/personal?tenant="+tenant+"&task="+latest["id"])
+        panel=lead.get_by_role("dialog",name="任务详情",exact=True)
+        versions=panel.get_by_label("切换交付记录",exact=True)
+        expect(versions).to_be_visible()
+        versions.select_option(str(old["version"]))
+        delivery=panel.get_by_role("region",name="本次交付",exact=True)
+        expect(delivery).to_contain_text("第一轮预算")
+        expect(button(panel,"验收通过")).to_be_disabled()
+        button(panel,"交接验收与协作").click()
+        button(panel,"返回").click()
+        expect(versions).to_have_value(str(old["version"]))
+        expect(button(panel,"验收通过")).to_be_disabled()
+        button(delivery,"回到最新记录").click()
+        expect(delivery).to_contain_text("已补充本轮差异")
+        button(panel,"验收通过").click()
+        button(panel,"确认验收通过").click()
+        expect(panel).to_contain_text("已验收")
+        finished=a.call(base+"/tasks/"+latest["id"])["task"]
+        assert finished["status"]=="ACCEPTED" and finished["version"]==latest["version"]+1
+        print("PASS reviewing a historical version remains blocked across handover and cancellation",flush=True)
+        verify_reuse(a,b,member,tenant,base,finished,make_task,change,errors)
+        return
 
     goal = a.call(project_url + "/objectives", approved(name="完成首轮验收", source="ACCEPTED_TASKS",
                   baseline=0, target=1, dueAt=due))
@@ -110,32 +169,7 @@ def verify(browser, dist, port, tenant, project, passwords):
     assert not b.call(base + "/today")["objectives"]["activeCount"]
     print("PASS goal advanced on final acceptance only and is scoped to project managers", flush=True)
 
-    method = b.call(base + "/playbooks", approved(taskId=task["id"], taskVersion=task["version"], baseVersion=0,
-        publish=False, validDays=30, content=dict(title="核对项目预算", scenario="预算与成本复核", steps="先锁定基线，再核对变动",
-                                              checks="确认差异清单", pitfalls="记录期间")))
-    assert method["state"] == "PENDING" and not b.call(base + "/playbooks")["items"]
-    a.call(base + "/playbooks/" + method["id"] + "/actions", approved(action="APPROVE", version=method["version"]))
-    next_task = change(b, make_task(), "CLAIM")
-    path = base + "/tasks/" + next_task["id"] + "/stages"
-    plan = b.call(path)
-    b.call(path, approved(action="PLAN", taskVersion=next_task["version"], version=0, stages=plan["draft"]))
-    member.goto("/#/personal?tenant=" + tenant + "&task=" + next_task["id"])
-    button(member.locator(".tf-drawer:visible"), "交给个人 Agent").click()
-    draft = member.get_by_label("个人草稿内容", exact=True)
-    expect(draft).not_to_have_value(re.compile("锁定基线"))
-    button(member, "加入阶段计划 · 已核验 0%").click()
-    button(member, "加入相似项目方法 · 核对项目预算").click()
-    expect(draft).to_have_value(re.compile("先锁定基线"))
-    expected = draft.input_value()
-    assert "未提交" in expected and "alice" not in expected and "现场复核明细" not in expected
-    fits(member)
-    button(member, "创建个人草稿").click()
-    expect(member.get_by_label("向 Agent 发送消息", exact=True)).to_have_value(expected, timeout=15000)
-    session = member.get_by_label("历史对话", exact=True).input_value()
-    assert b.call("/api/assistant/sessions/" + session + "/messages") == []
-    assert b.call(base + "/playbooks")["items"][0]["uses"] == 1
-    assert not errors, errors
-    print("PASS project review, personally selected method and plan in an unsent Agent draft", flush=True)
+    verify_reuse(a,b,member,tenant,base,task,make_task,change,errors)
 
     # Managers must be able to reach every pending intervention and must not
     # accidentally mark unseen changes as read from the first page.
@@ -176,6 +210,7 @@ def main():
     parser.add_argument("--jar", type=Path, default=helper["DEFAULT_JAR"])
     parser.add_argument("--dist", type=Path, default=HERE.parent / "frontend" / "dist")
     parser.add_argument("--chromium")
+    parser.add_argument("--delivery-reuse",action="store_true",help="Run the two-version handoff and reuse path")
     args = parser.parse_args()
     if not __debug__ or not args.jar.is_file() or not (args.dist / "index.html").is_file():
         parser.error("Build the backend and frontend and run without -O")
@@ -186,7 +221,7 @@ def main():
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(executable_path=args.chromium)
                 try:
-                    verify(browser, args.dist.resolve(), port, tenant, project, passwords)
+                    verify(browser, args.dist.resolve(), port, tenant, project, passwords,args.delivery_reuse)
                 finally:
                     browser.close()
 
