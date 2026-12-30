@@ -4,6 +4,8 @@
 
 适用场景包括 WeTask MCP 适配器回传进度、Outlook 适配器同步日程和有企业授权的会议服务导入转写。WeLink 桌面 CLI 继续在员工电脑上运行，通过原工作台的 `/device/teamops/` 路由通信。浏览器、OAuth 登录回调和桌面客户端都不能使用这个网关。
 
+如启用[员工个人 WeTask 通道](teamops-work-accounts.md)，保留路径 `/internal/teamops/personal/` 仅允许 GET `wetask/ready` 与 POST `wetask/account/claim`、`wetask/account/receipt`、`wetask/todos/claim`、`wetask/todos/receipt`。使用独立凭据。自建网关须先匹配上述路径，再拒绝其余个人请求，最后匹配普通组织规则。验证浏览器会话、组织令牌和个人通道写入均被拒绝。
+
 ## 部署
 
 1. 先按[生产部署](teamops-production.md)配置 Java、数据库和存储，再按[企业连接策略](teamops-policy.md)配置租户和服务凭证。每个企业适配器只获得自己的租户和服务令牌。
