@@ -39,6 +39,7 @@ git merge-base --is-ancestor ac36c61139708e018b17acf5225a8f1e774e235c "$SHA"
 git merge-base --is-ancestor 9ef89999245fd662fe17ea8281b7552fba6e95ca "$SHA"
 git merge-base --is-ancestor 389fcb135141c139f7b5faa8b9f69d17ab1386be "$SHA"
 git merge-base --is-ancestor 2549170bff07f952f4789d135d421b1ab35aca46 "$SHA"
+git merge-base --is-ancestor 5b9ce48e58511e9b5ead676eace38395efff3cc8 "$SHA"
 git cat-file -e "$SHA:frontend/src/teamops/PersonalDay.vue"
 git cat-file -e "$SHA:backend-java/src/main/java/com/finflow/studio/teamops/TeamCrewHandoff.java"
 git cat-file -e "$SHA:scripts/verify-teamops-day.py"
@@ -101,7 +102,15 @@ git status --porcelain
 
 ### 本轮复测重点
 
-从 `ce30b72` 升级到包含 `2549170bff07` 的最新 `codex/teamops`。先读[三种岗位的一天](teamops-day-review.md)，保留仓外 SSO、个人账号绑定、WeTask MCP、员工本机 WeLink、邮件、模型和签名配置。先升级所有 Java 副本，再部署同版本 Web 静态文件，确认网关能路由新的个人首页、草稿反查、私人副本和任务依据接口。避免新 Web 随机落到旧服务。本次没有新增数据库表、桌面安装包或独立模型配置。
+本轮功能基线为 `5b9ce48e58511e9b5ead676eace38395efff3cc8`。先按[十人团队上线复审](teamops-release-acceptance.md)依次复测早会前、临时交办、下班交付。验收单保留执行账号角色、任务版本、变更前后状态、通知数量、去重请求编号以及脱敏后的外部回执。核对以下三项后再给出放行结论。
+
+1. 在升级副本反复初始化，确认 `assistant_crew_delivery` 对存量原件只补登记一次。使用两个在运行的 Java 副本并发提交同版进展，核查单条活动、旧稿处理和下调原因。模拟两个管理者重复催办、停用收件人和离岗改派。站内通知不得当作外部送达回执。
+2. 用正式模型和测试项目核对[模糊委派](teamops-brief-check.md)、[周报冲突](teamops-canvas-conflicts.md)及[交付检查](teamops-delivery-check.md)。对 Word 使用实际原件读回核对，金额正确但夹带写作指令也算失败。含糊工单不启动，不自动认领。用户补充后只能先起草。改错后重新生成，核对任务权限、工单版本、临时授权和附件列表，确认自动授权未复用。
+3. 用企业测试账号在受控 WeTask 项目核对正确与错误两套成果。错配、未核实或旧文件不得从普通附件、自动进度或手动确认旁路流转。让另一名验收人退回，修订提交后再验收。检查重复请求、断线重试、上游回执未知、后台任务恢复和跨团队隔离。员工 WeLink CLI 仅在本人电脑图形登录会话使用。真实外发只在授权范围内进行。
+
+### 保留三角色版本回归
+
+上一轮从 `ce30b72` 升级到包含 `2549170bff07` 的最新 `codex/teamops`。先读[三种岗位的一天](teamops-day-review.md)，保留仓外 SSO、个人账号绑定、WeTask MCP、员工本机 WeLink、邮件、模型和签名配置。先升级所有 Java 副本，再部署同版本 Web 静态文件，确认网关能路由新的个人首页、草稿反查、私人副本和任务依据接口。避免新 Web 随机落到旧服务。该轮未新增数据库表、桌面安装包或独立模型配置。本轮新增交付核验台账，按上面的复测重点执行。
 
 1. **员工第一天。** 使用没有个人项目的真实测试账号，主管从两个项目交办事项。核对「今天先做」、真实 WeTask 工单、已关联项去重、隐藏偏好和全部待办。编辑进展中途由主管发催办，旧版应阻止提交，确认新版后只保留文字，手动核对百分比再发送。在测试工单跟踪一次写回回执。员工登录另一标签页时，核对未发送输入的本地边界。
 2. **主管开会与复用。** 按[主管走查](teamops-manager-day.md)选项目生成周报，不得出现其他项目。构造 AI 帮忙但未提交、已提交、已验收三种状态，验收人和只读主管分别检查。员工从验收记录整理步骤，主管审核前其他人不能从正式库使用。发布后用同项目另一账号复用，撤回后重新核对权限。
