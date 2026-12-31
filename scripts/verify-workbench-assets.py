@@ -45,6 +45,10 @@ def assets(dist):
     css = unique(r'<link\s+rel="stylesheet"[^>]*\bhref="/assets/(index-[\w-]+\.css)"', html)
     entry = (dist / "assets" / js).read_bytes()
     code = entry.decode()
+    # App.vue imports ProjectWorkbench eagerly. Check the entry selected by
+    # index.html, never a leftover chunk from another release in the directory.
+    if not re.search(r"""["']data-testid["']\s*:\s*["']personal-home["']""", code):
+        raise Invalid("镜像中的入口脚本缺少新版个人首页，请检查构建版本")
     team = unique(r'import\("\./(TeamWorkbench-[\w-]+\.js)"\)', code)
     style = unique(r'"assets/(TeamWorkbench-[\w-]+\.css)"', code)
     panel = (dist / "assets" / team).read_bytes()
@@ -85,7 +89,7 @@ def verify(origin, dist):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="核对线上员工入口与运行镜像的工作台静态文件")
+    parser = argparse.ArgumentParser(description="核对线上员工入口与运行镜像的个人首页和团队工作台静态文件")
     parser.add_argument("--origin", required=True, help="员工入口 HTTPS 源，仅回环测试可用 HTTP")
     parser.add_argument("--dist", required=True, type=Path, help="从运行镜像导出的网页根目录")
     args = parser.parse_args()

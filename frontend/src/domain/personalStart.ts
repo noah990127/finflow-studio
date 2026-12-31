@@ -1,6 +1,9 @@
 import type { Project, WorkspaceResource } from '../api/client'
 
-export const firstProjectName = '个人空间'
+// The home page never infers its destination from visit history or the most recently edited project.
+export function personalSpace(projects: Project[]) {
+  return projects.find(project => project.status === 'ACTIVE' && project.personalSpace === true) ?? null
+}
 
 export const suggestions = [
   { label: '写周报', text: '请帮我写一份周报，按本周成果、风险和下周计划整理。先问我缺少的工作记录，不要虚构进度或数字。' },
@@ -39,18 +42,4 @@ export function materialPrompt(resource: WorkspaceResource, draft = '') {
     ? '请核对数据口径，总结主要发现和异常，注明计算依据。'
     : '请整理一页摘要，列出结论、依据和待确认项，注明出处。'
   return '仅使用' + version + '。版本不一致时请先告诉我。' + goal + '只生成草稿，不对外发送。'
-}
-
-// Keep only a navigation hint in this tab. Project membership always comes from the server.
-const key = (account: string) => 'finflow.personal.project.' + encodeURIComponent(account)
-
-export function rememberProject(account: string, projectId: string) {
-  if (!account || !projectId) return
-  try { sessionStorage.setItem(key(account), projectId) } catch { /* Storage is optional. */ }
-}
-
-export function startingProject(account: string, projects: Project[]) {
-  let previous = ''
-  try { if (account) previous = sessionStorage.getItem(key(account)) ?? '' } catch { /* Use the default. */ }
-  return projects.find(project => project.id === previous) ?? projects[0] ?? null
 }

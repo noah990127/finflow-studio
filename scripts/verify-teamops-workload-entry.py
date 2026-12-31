@@ -87,7 +87,10 @@ def verify(browser, port, passwords, args):
             page.screenshot(path=args.screenshots / (name + ".png"), animations="disabled")
 
     lead = fresh("organizer", passwords[0], 1366)
-    lead.goto("/#/team")
+    lead.goto("/#/")
+    expect(lead.get_by_test_id("personal-home")).to_be_visible()
+    button(lead.locator(".project-topbar"), "团队工作台").click()
+    expect(button(lead.locator(".nav-bar"), "今日")).to_have_attribute("aria-current", "page")
     panel = open_board(lead)
     expect(panel.locator("button.person").filter(has_text="陈静")).to_contain_text("未见在手任务")
     expect(panel.get_by_label("查找分工成员")).to_be_visible()
@@ -118,6 +121,11 @@ def verify(browser, port, passwords, args):
     staff.on("request", lambda r: restricted.append(urlsplit(r.url).path)
              if "/workload" in urlsplit(r.url).path and "/api/teamops/" in r.url else None)
     for page, manager in ((lead, True), (staff, False)):
+        page.goto("/#/team")
+        expect(button(page.locator(".nav-bar"), "今日")).to_have_attribute("aria-current", "page")
+        expect(button(page.locator(".nav-bar"), "团队分工")).to_be_in_viewport()
+        page.get_by_role("link", name="个人工作台", exact=True).click()
+        expect(page.get_by_test_id("personal-home")).to_be_visible()
         page.goto(direct)
         for width in (None, 1366, 360):
             if width:

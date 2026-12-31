@@ -59,7 +59,7 @@ def verify(browser, port, passwords, dist, use_model):
     expect(dialog.locator(".work")).to_have_count(count)
     fits(manager)
     print("PASS goal reviewed and delivered once to personal inbox", count, plan["engine"], flush=True)
-    button(person.locator(".project-manager-toolbar"), "团队待办").click()
+    button(person.locator(".project-shell"), "团队待办").click()
     first = person.locator(".inbox-task").filter(has_text=plan["steps"][0]["title"])
     first.first.click()
     panel = person.locator(".tf-drawer:visible").filter(has=person.locator(".task-progress"))

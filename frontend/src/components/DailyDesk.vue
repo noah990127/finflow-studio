@@ -196,8 +196,9 @@ function remember(project=props.project?.id ?? ''){
 }
 function stored(){return projects.daily.has(props.actor,props.project?.id ?? '')}
 watch(()=>props.project?.id,(_,previous)=>{
-  if (!previous) return
-  remember(previous)
+  // Keep the local composition when its own personal space is first provisioned.
+  if (!previous && props.project?.personalSpace) return
+  remember(previous ?? '')
   stop()
   open.value=busy.value=openingResult.value=completed.value=false
   scene.value=5

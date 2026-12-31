@@ -1,7 +1,7 @@
 import { uploadWithProgress } from './upload'
 import type { OntologyBundle, OntologyPublication, PublicationCommand, PublicationPage } from '../domain/ontology'
 import type { TacitState, TacitReply, TacitCommand, TacitReviewPage } from '../domain/tacit'
-export type Project = { id: string; name: string; description: string; status: string; createdAt: string; updatedAt: string }
+export type Project = { personalSpace?: boolean; id: string; name: string; description: string; status: string; createdAt: string; updatedAt: string }
 export type ExecutionReview = { supportStatus?: string; resolution?: string; id: string; kind: 'VERIFICATION' | 'FEEDBACK'; outcome: string; note: string; actor: string; createdAt: string }
 export type AuthUser = { username: string; admin?: boolean; enterprise?: boolean }
 export type UserAccount = { username: string; role: string; enterprise?: boolean; enabled: boolean; createdAt: string }
@@ -166,6 +166,7 @@ export const api = {
   workflowVariables: () => request<Record<string, Array<{ name: string; type: string; label: string }>>>('/api/workflow-node-types/variables'),
   getSystemStatus: () => request<SystemStatus>('/api/system/status'),
   listProjects: () => request<Project[]>('/api/projects'),
+  ensurePersonalSpace: () => request<Project>('/api/projects/personal-space', { method: 'POST', body: '{}' }, 15_000),
   createProject: (name: string, description = '') => request<Project>('/api/projects', { method: 'POST', body: JSON.stringify({ name, description }) }, 15_000),
   updateProject: (id: string, name: string, description = '') => request<Project>(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify({ name, description }) }, 15_000),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }, 15_000),

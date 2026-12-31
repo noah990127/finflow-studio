@@ -44,7 +44,8 @@ CASES = {
 
 # References for the operator. Several require their own fixtures, OS or services.
 SCRIPTS = {
-    "P01": ["scripts/verify-workbench-quickstart.py", "scripts/verify-personal-desktop.py",
+    "P01": ["scripts/verify-workbench-quickstart.py", "scripts/verify-workbench-assets.py",
+            "scripts/verify-personal-desktop.py",
             "scripts/verify-desktop-welcome.py", "scripts/verify-desktop-update-ui.py",
             "scripts/verify-desktop-update.ps1", "scripts/verify-windows-installer.ps1 -ExerciseLocks"],
     "P02": ["scripts/verify-workbench-quickstart.py", "scripts/verify-workbench-daily.py"],
@@ -88,7 +89,8 @@ SCRIPTS = {
     "R02": ["scripts/verify-teamops-cluster.py", "scripts/verify-teamops-device-cluster.py",
             "scripts/verify-teamops-postgres.py --native", "scripts/verify-teamops-postgres.py --workbench",
             "scripts/verify-teamops-postgres.py"],
-    "U01": ["scripts/verify-workbench-quickstart.py", "scripts/verify-teamops-day.py"],
+    "U01": ["scripts/verify-workbench-quickstart.py", "scripts/verify-teamops-day.py",
+            "scripts/verify-workbench-assets.py"],
 }
 
 # Exact paths only. A new class in a familiar package, a lookalike basename
@@ -116,7 +118,17 @@ def _feature(reason: str, cases: str, *, ui="", web="", tests="", team="", assis
             _RULES[path] = (ids, reason)
 
 
-_feature("个人目标、资料暂存与起草", "P02 P03 P04 P05 P06 P07 A04 U01",
+_feature("个人与团队首页、登录和直达链接", "P01 P02 P03 P04 P05 P07 T01 T02 T03 T04 T05 T06 "
+         "M01 M02 M03 A01 A02 A03 A04 K01 K03 S01 S02 S03 R02 U01", web="App.vue")
+_feature("个人空间选择与草稿隔离", "P01 P02 P03 P04 P05 P06 P07 T01 T04 T05 A01 A04 K03 S01 U01",
+         web="stores/projects.ts", files="scripts/verify-teamops-personal.py",
+         java="project/ProjectController project/ProjectService", java_tests="project/ProjectCreationFlowTest")
+_feature("会话输入、项目切换与助手工具", "P01 P02 P03 P04 P05 P06 P07 T04 T05 A01 A02 A03 A04 K01 K02 K03 S01 S02 S03 U01",
+         web="components/AssistantPanel.vue", files="scripts/verify-agent-header-ui.py scripts/verify-agent-panel-ui.py "
+              "scripts/verify-global-agent-input-ui.py scripts/verify-teamops-execution.py")
+_feature("共享工作显式打开与可见范围", "P01 P07 T04 T05 K01 K02 K03 S01 S02 U01",
+         files="scripts/verify-native-work-sharing.py scripts/verify-share-access-ui.py")
+_feature("个人目标、资料暂存与起草", "P01 P02 P03 P04 P05 P06 P07 A04 U01",
          web="components/DailyDesk.vue components/PersonalStart.vue domain/personalStart.ts "
              "domain/dailyIntake.ts domain/dailyCapture.ts domain/dailyDrafts.ts "
              "domain/dailyPreview.ts domain/dailyWork.ts",
@@ -273,7 +285,7 @@ _feature("设备连接、登录和会议检查", "P01 T01 M01 M02 M03 M04 S01 S0
 _feature("成员、执行与画布检查", "A01 A03 P05 P07", files="scripts/verify-agent-crew.py")
 _feature("会议、连接器和升级检查", "P01 M01 M03 M04 M05 A03 S01 S02 S03",
          files="scripts/verify-teamops-meeting-actions.py")
-_feature("网页实际加载的版本核验", "T01 T06 U01",
+_feature("网页实际加载的版本核验", "P01 T01 T06 U01",
          files="scripts/verify-workbench-assets.py scripts/tests/test_workbench_assets.py")
 _feature("首页、协调与分工检查", "P01 P02 T01 T03 T04 T05 T06 M01 M03 U01",
          files="scripts/verify-teamops-workload.py scripts/verify-teamops-workload-entry.py scripts/verify-teamops-day.py")

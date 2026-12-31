@@ -197,7 +197,7 @@ def verify_reviews(page, lead, panel, editor, resource, original):
     expect(reviews).to_contain_text("待评审")
     assert lead.request.get("/api/assistant/canvases/" + resource + "/reviews").status in (400,403,404)
     lead.goto("/#/")
-    button(lead.locator(".project-manager-toolbar"), "团队待办").click()
+    button(lead.locator(".project-shell"), "团队待办").click()
     inbox = lead.get_by_role("region", name="画布评审")
     button(inbox,"画布评审 · 1 项待处理").click()
     inbox.locator(".review-entry").click()

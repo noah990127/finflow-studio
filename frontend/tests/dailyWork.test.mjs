@@ -125,8 +125,18 @@ test('a page without projects keeps its own local draft and never sends it to a 
   assert.equal(drafts.has('alice',''),true)
   assert.equal(dailyDrafts('alice').has('alice',''),false)
   drafts.restrict([{id:'A',status:'ACTIVE'}])
+  assert.equal(drafts.has('alice',''),true)
+  assert.equal(drafts.has('alice','A'),false)
+  const file = new File(['private'],'私人资料.txt')
+  drafts.remember('alice','',{...draft, files:[file]})
+  drafts.restrict([{id:'A',status:'ACTIVE'}, {id:'P',status:'ACTIVE',personalSpace:true}])
   assert.equal(drafts.has('alice',''),false)
   assert.equal(drafts.has('alice','A'),false)
+  assert.equal(drafts.take('alice','P','A',[]),undefined)
+  assert.equal(drafts.take('bob','P','P',[]),undefined)
+  const restored = drafts.take('alice','P','P',[])
+  assert.equal(restored.notes,'草稿')
+  assert.equal(restored.files[0],file)
 })
 
 test('daily formats are optional, pinned in selection order, isolated from later user edits',()=>{

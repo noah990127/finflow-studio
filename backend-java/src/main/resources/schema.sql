@@ -11,6 +11,8 @@ create table if not exists project (
 );
 
 alter table project add column if not exists owner_id varchar(64) not null default 'default';
+-- Existing projects, including user-created namesakes, retain their original scope.
+alter table project add column if not exists personal_space boolean not null default false;
 create index if not exists idx_project_owner on project(owner_id, updated_at);
 
 create table if not exists assistant_session (

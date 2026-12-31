@@ -179,10 +179,17 @@ export const useAssistantStore = defineStore('assistant', {
       await this.activateSession(session, projectId, sequence)
     },
     async createNewSession(projectId: string) {
-      if (this.busy || (this.run && ['QUEUED', 'RUNNING'].includes(this.run.status))) return
-      await this.ensureSession(projectId)
-      if (this.sessionProjectTarget !== projectId || this.canInterrupt) return
+      // A new draft must never activate the session most recently used by another tab.
+      if (!projectId || this.canInterrupt || this.busy) return
+      if (this.sessionProjectId && this.sessionProjectId !== projectId) this.resetForProject(projectId)
+      this.sessionProjectTarget = projectId
       const sequence = ++sessionLoadSequence
+      if (!this.sessionId || this.sessionsProjectId !== projectId) {
+        const sessions = await api.listAssistantSessions()
+        if (sequence !== sessionLoadSequence || this.sessionProjectTarget !== projectId || this.canInterrupt) return
+        this.sessions = sessions.filter(item => item.projectId === projectId)
+        this.sessionsProjectId = projectId
+      }
       const stamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       const session = await api.createSession(projectId, `新对话 ${stamp}`)
       if (sequence !== sessionLoadSequence || this.sessionProjectTarget !== projectId) return

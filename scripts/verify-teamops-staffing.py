@@ -169,7 +169,7 @@ def verify(browser, port, passwords, dist):
                                         note="现场确认", noEvidenceReason="现场复核"))
     lead.bring_to_front()
     lead.goto("/#/")
-    button(lead.locator(".project-manager-toolbar"), "团队待办").click()
+    button(lead.locator(".project-shell"), "团队待办").click()
     row = lead.locator(".inbox-task").filter(has_text="委托验收报告")
     expect(row).to_contain_text("我代理验收")
     row.click()

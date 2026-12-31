@@ -4,7 +4,7 @@ import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.deliverable.DeliverableService;
 import com.finflow.studio.worker.WorkerClient;
-import com.finflow.studio.project.ProjectCreationService;
+import com.finflow.studio.project.ProjectService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -34,12 +34,12 @@ public class AssistantCanvasController {
     private final ExecutionCapacity capacity;
     private final JsonMapper json;
     private final String endpoint;
-    private final ProjectCreationService projects;
+    private final ProjectService projects;
     private final AssistantService sessions;
 
     public AssistantCanvasController(JdbcTemplate db, AgentCrewRuns runs, CrewArtifacts materials,
             DeliverableService outputs, WorkspaceAgentRuntime runtime, WorkerClient worker,
-            ProjectCreationService projects, AssistantService sessions,
+            ProjectService projects, AssistantService sessions,
             ExecutionCapacity capacity, JsonMapper json, @Value("${finflow.crew.model-base-url:}") String pin) {
         this.db=db;
         this.projects=projects;
@@ -150,14 +150,7 @@ public class AssistantCanvasController {
                     select id from project where owner_id=? and id=? and status='ACTIVE' and deleted=false for update
                     """,(r,n)->r.getString(1),actor,target).stream().findFirst().orElseThrow(AssistantCanvasController::denied);
         }
-        // The UI requests an implicit target only for an empty personal workspace.
-        // A second tab may already have created that initial space.
-        var active=db.query("""
-                select id,name from project where owner_id=? and status='ACTIVE' and deleted=false limit 2 for update
-                """,(r,n)->List.of(r.getString(1),r.getString(2)),actor);
-        if (active.isEmpty()) return projects.create("个人空间","").id();
-        if (active.size()==1 && "个人空间".equals(active.getFirst().getLast())) return active.getFirst().getFirst();
-        throw new IllegalStateException("个人项目已变化，请重新打开副本");
+        return projects.ensurePersonalSpace().id();
     }
 
     private Canvas store(String project,String actor,String session,Origin original) {

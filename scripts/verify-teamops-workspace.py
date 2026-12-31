@@ -199,7 +199,7 @@ def verify_browser(args, port, tenant, tokens, passwords):
         with employee.expect_response(lambda r: r.url.endswith("/my-wetask-inbox")) as loaded:
             employee.goto("/#/")
         assert loaded.value.ok and loaded.value.json()["enabled"]
-        button(employee.locator(".project-manager-toolbar"), "我的待办").click()
+        button(employee.locator(".project-shell"), "我的待办").click()
         mine = employee.get_by_role("dialog", name="我的待办", exact=True)
         feed = mine.get_by_role("region", name="WeTask 待办", exact=True)
         item = button(feed, "本人的独立工作")

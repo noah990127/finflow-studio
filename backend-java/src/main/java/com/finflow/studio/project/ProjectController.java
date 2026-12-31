@@ -35,6 +35,11 @@ public class ProjectController {
         return creation.create(request.name(), request.description());
     }
 
+    @PostMapping("/personal-space")
+    Project personalSpace() {
+        return projects.ensurePersonalSpace();
+    }
+
     @PutMapping("/{id}")
     Project update(@PathVariable String id, @Valid @RequestBody CreateProjectRequest request) {
         return projects.update(id, request.name(), request.description());

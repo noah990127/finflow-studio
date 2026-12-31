@@ -303,8 +303,8 @@ public class CrewJobs {
         var current=lookup(tenant,task);
         if (!current.sessionId().isEmpty()) return current;
         // Keep private projects and sessions owned by the human. Opening this window never claims a team task.
-        var personal=projects.list();
-        var project=projectId!=null && !projectId.isBlank() ? projects.get(projectId) : personal.isEmpty() ? projects.create("我的团队工作","个人资料与交付物") : personal.getFirst();
+        var project = projectId != null && !projectId.isBlank()
+                ? projects.get(projectId) : projects.ensurePersonalSpace();
         var session=assistant.createSession(project.id(),"AI 成员委派").id();
         db.update("delete from assistant_crew_task_session where owner_id=? and tenant_id=? and task_id=?",actor,tenant,task);
         db.update("insert into assistant_crew_task_session(owner_id,tenant_id,task_id,session_id) values(?,?,?,?)",

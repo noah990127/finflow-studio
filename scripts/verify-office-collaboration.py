@@ -185,6 +185,10 @@ def authenticate(browser, args, passwords, api, docs):
                      enumerate([("organizer", 1480), ("alice", 360)]))
     rid, original = upload(owner)
     owner.goto("/#/")
+    owner.locator('.day-home[data-testid="personal-home"]').wait_for()
+    button(owner, "我的项目").click()
+    projects = owner.get_by_role("region", name="个人项目", exact=True)
+    projects.locator(".project-card-main").filter(has=owner.get_by_text("我的项目", exact=True)).click()
     # Wait for ONLYOFFICE's read-only document (not merely its iframe) before opening the toolbar.
     owner.evaluate("""docs => window.addEventListener('message', e => {
       if (e.origin !== docs) return

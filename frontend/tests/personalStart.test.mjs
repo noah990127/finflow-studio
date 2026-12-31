@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { availableMaterials, fillGoal, materialPrompt, rememberProject, startingProject, suggestions } from '../src/domain/personalStart.ts'
+import { availableMaterials, fillGoal, materialPrompt, personalSpace, suggestions } from '../src/domain/personalStart.ts'
 
 test('quick starts can replace an untouched suggestion but retain personal notes', () => {
   const [report, plan] = suggestions.map(item => item.text)
@@ -45,24 +45,26 @@ test('a file-based draft contains the reviewed version and quotes the name witho
   assert.doesNotMatch(appended, /一页摘要/)
 })
 
-test('last personal project is a tab-scoped preference, always rechecked against current permissions', t => {
-  const data = new Map()
-  const initial = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+test('a fresh home never selects a business project or falls back to a stale tab', t => {
+  const other = { id: 'business', name: '研发周会', status: 'ACTIVE' }
+  const privateSpace = { id: 'own', name: '我的资料', status: 'ACTIVE', personalSpace: true }
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
-    setItem: (key, value) => data.set(key, value), getItem: key => data.get(key),
+    getItem: () => other.id,
   } })
   t.after(() => {
-    if (initial) Object.defineProperty(globalThis, 'sessionStorage', initial)
+    if (old) Object.defineProperty(globalThis, 'sessionStorage', old)
     else delete globalThis.sessionStorage
   })
-  const [a, b] = [{ id: 'a', name: 'private' }, { id: 'b', name: 'restricted' }]
-  rememberProject('王明', 'b')
-  assert.deepEqual([...data.values()], ['b'])
-  assert.equal(startingProject('王明', [a, b]), b)
-  assert.equal(startingProject('王明', [a]), a)
-  assert.equal(startingProject('王明', []), null)
-  assert.equal(startingProject('另一用户', [a, b]), a)
-  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get() { throw new Error('unavailable') } })
-  assert.doesNotThrow(() => rememberProject('王明', 'a'))
-  assert.equal(startingProject('王明', [a, b]), a)
+  assert.equal(personalSpace([]), null)
+  assert.equal(personalSpace([other]), null)
+  assert.equal(personalSpace([other, privateSpace]), privateSpace)
+  assert.equal(personalSpace([{ ...privateSpace, status: 'DELETED' }, other]), null)
+})
+
+test('a same-name project cannot receive implicit drafts, including after renaming the private space', () => {
+  const custom = { id: 'work', name: '个人空间', status: 'ACTIVE', personalSpace: false }
+  const own = { id: 'own', name: '新名称', status: 'ACTIVE', personalSpace: true }
+  assert.equal(personalSpace([custom]), null)
+  assert.equal(personalSpace([custom, own]), own)
 })

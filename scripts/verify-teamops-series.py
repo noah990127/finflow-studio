@@ -221,7 +221,7 @@ def verify(page, employee, desktop, key, tenant, project):
     assert own["task"]["sourceType"] == "welink_auto" and own["task"]["owner"] == "alice"
     assert own["task"]["status"] == "PENDING_CLAIM" and "预算复核" in own["source"]["text"]
     assert "客户回访" not in str(own)
-    button(employee.locator(".project-manager-toolbar"), "团队待办").click()
+    button(employee.locator(".project-shell"), "团队待办").click()
     expect(employee.locator("button.inbox-task")).to_have_count(1)
     expect(employee.locator("button.inbox-task")).to_contain_text("预算复核")
     expect(controls.locator(".series-result")).to_contain_text("已派发 1 项任务", timeout=20000)

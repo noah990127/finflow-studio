@@ -107,7 +107,7 @@ def expect_finished(desk):
     expect(desk.locator(".crew-final")).to_be_visible()
 
 
-def run_private(page, lead, args, composer, session, members):
+def run_private(page, lead, args, composer, session, members, personal_project):
     root = "assistant/sessions/" + session + "/crew-runs"
     desk = dialog(page, "AI 成员协作")
     expect(desk.get_by_label("协作任务", exact=True)).to_have_value(re.compile("^" + re.escape(GOAL) + r"\s*$"))
@@ -159,6 +159,7 @@ def run_private(page, lead, args, composer, session, members):
             expect(desk).not_to_be_visible()
             expect(composer).to_have_value(re.compile(re.escape(GOAL) + ".*" + re.escape(final), re.S))
             page.reload()
+            personal["reopen_project"](page, personal_project)
             expect(composer).to_have_value(re.compile(re.escape(final)), timeout=15000)
             settings(page, "协作记录")
             desk.locator(".crew-row").first.click()
@@ -254,7 +255,7 @@ def verify(browser, port, passwords, args):
     members = create_members(page, composer, args.screenshots)
     assert get(lead, "assistant/crews") == []
     assert lead.request.get(f"/api/assistant/sessions/{session}/crew-runs").status in {400, 403, 404}
-    run_private(page, lead, args, composer, session, members)
+    run_private(page, lead, args, composer, session, members, personal_project)
     team_handoff(page, admin, "/api/teamops/" + tenant, project, personal_project["id"], session, composer, args)
     assert not any(path.endswith("/messages") for path in writes)
     assert len([path for path in writes if path.endswith("/crew-runs")]) == (2 if args.worker_url else 1)

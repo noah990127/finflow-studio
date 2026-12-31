@@ -14,7 +14,8 @@ import type { Playbook } from '../teamops/playbooks'
 import type { StagePlan } from '../teamops/stages'
 import type { Task, TaskDetail } from '../teamops/types'
 import { desktopManagerKey } from '../teamops/desktopScopes'
-import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+import { useDraft } from '../composables/useDraft'
+import { computed, toRef, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { ArrowLeft, CalendarDays, Check, ListChecks, UsersRound, UserRound } from 'lucide-vue-next'
 import { Braces, ChevronDown, ChevronRight, ClipboardPaste, Database, Eye, EyeOff, File, FileOutput, FileSpreadsheet, FileText, FolderOpen, Globe2, LayoutGrid, LogOut, MoreHorizontal, Pencil, Plus, Search, Server, Trash2, Upload, Workflow as WorkflowIcon, X } from 'lucide-vue-next'
 import ConnectionWorkspace from '../components/ConnectionWorkspace.vue'
@@ -24,7 +25,7 @@ import { readableName, type CatalogEntry } from '../domain/resourceCatalog'
 import AssistantPanel from '../components/AssistantPanel.vue'
 import DailyDesk from '../components/DailyDesk.vue'
 import PersonalStart from '../components/PersonalStart.vue'
-import { availableMaterials, firstProjectName, materialPrompt, rememberProject, type PersonalStartRequest } from '../domain/personalStart'
+import { availableMaterials, materialPrompt, type PersonalStartRequest } from '../domain/personalStart'
 import BrowserLiveView from '../components/BrowserLiveView.vue'
 import AgentWorkOverview from '../components/AgentWorkOverview.vue'
 import { activeAgentWorkContext, workStatus, workStatusLabels } from '../domain/agentWork'
@@ -54,6 +55,8 @@ const works = ref<AgentWork[]>([]), selectedWorkId = ref('')
 const sharedLinks = ref<WorkShareLink[]>([]), sharedState = ref<WorkShareState | null>(null)
 const sharedSelection = ref<string | null>(null), sharedSourceId = ref('')
 const sharedRouteLoading = ref(window.location.hash.startsWith('#/work-share'))
+// A personal space is a storage destination. Only explicit navigation opens the project editor.
+const projectOpen = ref(false)
 const sharedActive = computed(() => !!sharedSelection.value)
 const OfficeCollaboration = defineAsyncComponent(() => import('../components/OfficeCollaboration.vue'))
 const officeRooms = provideOfficeRooms(() => sharedActive.value || sharedRouteLoading.value ? '' : props.account,
@@ -81,6 +84,10 @@ const sharedResources = computed(() => {
 const sharedSource = computed(() => sharedState.value?.resources.find(r => r.id === sharedSourceId.value))
 let sharedRouteGeneration = 0, sharedTimer: ReturnType<typeof setTimeout> | undefined
 function openTeam(destination: string = '/team') {
+  if (openingDraft.value || startingAgentWork.value || uploadingFiles.value) {
+    notice.value = '正在准备工作，请稍后再切换工作台'
+    return
+  }
   if (assistant.canInterrupt) {
     notice.value = '请先完成或中止当前任务，再切换工作台'
     return
@@ -191,6 +198,8 @@ async function startAgentWork() {
   finally { startingAgentWork.value = false }
 }
 const assistant = useAssistantStore()
+// Drafts must follow session changes even while the home page has no AssistantPanel.
+useDraft(() => `assistant:${assistant.sessionProjectId}:${assistant.sessionId}`, toRef(assistant, 'input'))
 const activeAgentWork = computed(() => activeAgentWorkContext(assistant))
 const canvasWorkId = computed(() => {
   const active = activeAgentWork.value
@@ -308,6 +317,7 @@ async function continueWork() {
     if (!current() || props.project?.id!==projectId) return
     if (assistant.sessionId!==sessionId || assistant.sessionProjectId!==projectId)
       throw new Error('原对话暂时不可用，请刷新后再试。')
+    projectOpen.value = true
     selectedWorkId.value=sessionId
     activeTabId.value='home'
     assistant.setWorkbenchContext('project-home',project.name)
@@ -391,14 +401,14 @@ async function prepareWork() {
     if (disposed || handoff.value !== draft || sharedActive.value || assistant.canInterrupt
       || (props.project?.id || '') !== draft.projectId) return
     // An account with no projects can start here directly. The dialog names the new project.
-    const project = props.project ?? await projectStore.create('我的团队工作')
+    const project = props.project ?? await projectStore.ensurePersonalSpace()
     await nextTick()
     if (disposed || props.project?.id !== project.id || sharedActive.value) return
-    const id = draft.projectId ? await assistant.createNewSession(project.id)
-      : await assistant.ensureSession(project.id).then(() => assistant.sessionId)
+    const id = await assistant.createNewSession(project.id)
     if (disposed) return
     if (!id || assistant.sessionId !== id || assistant.sessionProjectId !== project.id || assistant.canInterrupt ||
         props.project?.id !== project.id || assistant.input || sharedActive.value) throw new Error('无法打开空白对话，原内容已保留。请重试。')
+    projectOpen.value = true
     saveTaskReturn({ actor: props.account, projectId: project.id, sessionId: id }, target, draft.version)
     selectedWorkId.value = id
     activeTabId.value = 'home'
@@ -416,7 +426,7 @@ watch(() => props.project?.id, () => { showInternalFiles.value = false })
 watch(showInternalFiles, () => { selectedResources.value = [] })
 const projectManagerOpen = ref(false), projectFormOpen = ref(false), editingProjectId = ref(''), projectName = ref(''), projectDescription = ref(''), savingProject = ref(false)
 const firstGoal = defineModel<string>('personalGoal',{default:''})
-const landing=computed(()=>!props.project && !sharedActive.value && !sharedRouteLoading.value)
+const landing = computed(() => (!projectOpen.value || !props.project) && !sharedActive.value && !sharedRouteLoading.value)
 const tabBar=computed(()=>!sharedActive.value && !landing.value &&
   (tabs.value.length>1 || calendarAvailable.value || inboxVisible.value || !!related.value))
 const fromTeam = ref(takePersonalDraft(props.account))
@@ -433,7 +443,7 @@ async function dailyProject() {
     throw new Error('请先返回个人项目')
   openingDraft.value=true
   try {
-    const target=props.project ?? await projectStore.create(firstProjectName)
+    const target=props.project ?? await projectStore.ensurePersonalSpace()
     await nextTick()
     if (disposed || props.project?.id!==target.id || sharedActive.value) throw new Error('项目已切换，请重新核对')
     projectManagerOpen.value=navigationOpen.value=focusMode.value=false
@@ -452,11 +462,11 @@ async function preparePersonal({ goal, resource, files }: PersonalStartRequest, 
   personalIssue.value = files ? uploadSelectionError(files) : ''
   if (personalIssue.value) return
   openingDraft.value = true
+  const fromHome = landing.value
   const session = assistant.sessionId
   const draft = assistant.input
-  const first = !props.project
   try {
-    const project = props.project ?? await projectStore.create(firstProjectName)
+    const project = props.project ?? await projectStore.ensurePersonalSpace()
     await nextTick()
     const left = () => disposed || sharedActive.value || sharedRouteLoading.value || props.project?.id !== project.id
     if (left()) return
@@ -480,15 +490,18 @@ async function preparePersonal({ goal, resource, files }: PersonalStartRequest, 
       if (text.length > 60000) throw new Error('加入资料后超过了字数限制，请先精简草稿。')
     }
 
-    // Initialize exactly one session for a first project. The panel defers to this action.
-    await assistant.ensureSession(project.id)
     const ready = () => !left() && !assistant.canInterrupt && assistant.sessionProjectId === project.id && !!assistant.sessionId
-    if (!ready() || (!first && session && session !== assistant.sessionId)) throw new Error('对话已切换，请重新核对后再试。')
-    if (text && ((independent && assistant.input) || (!assistant.input && (assistant.history.length || assistant.currentRequest || related.value)))) {
+    const fresh = fromHome || independent
+    if (!fresh) {
+      await assistant.ensureSession(project.id)
+      if (!ready() || (session && session !== assistant.sessionId)) throw new Error('对话已切换，请重新核对后再试。')
+    }
+    if (fresh || (text && !assistant.input && (assistant.history.length || assistant.currentRequest || related.value))) {
       const id = await assistant.createNewSession(project.id)
       if (!id || id !== assistant.sessionId || !ready()) throw new Error('新对话未能打开，请重试。')
     }
     if (text && (resource ? assistant.input !== draft : assistant.input)) throw new Error('草稿有变化，请核对后重试。')
+    projectOpen.value = true
     activeTabId.value = 'home'
     selectedWorkId.value = assistant.sessionId
     if (text) {
@@ -891,24 +904,69 @@ async function moveResource() {
   } finally { movingBusy.value = false }
 }
 async function openProjectManager() {
+  if (projectStore.loading) return
+  if (openingDraft.value || uploadingFiles.value) { notice.value = '正在准备工作，请稍后再打开项目'; return }
   projectManagerOpen.value = true
+  if (landing.value) void projectStore.refresh().catch(() => { notice.value = '无法刷新项目列表，请稍后重试。' })
   try { sharedLinks.value = await workSharing.list() } catch { /* Keep existing project navigation available. */ }
 }
 function newProject() { editingProjectId.value = ''; projectName.value = ''; projectDescription.value = ''; projectFormOpen.value = true }
 function editProject(project: Project) { editingProjectId.value = project.id; projectName.value = project.name; projectDescription.value = project.description; projectFormOpen.value = true }
 async function deleteProject(project: Project) {
   if (!await confirmAction(`删除项目“${project.name}”？项目将从个人空间移除。`)) return
-  try { await projectStore.delete(project.id); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
+  const deletingCurrent = props.project?.id === project.id
+  if (deletingCurrent && assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再删除项目'; return }
+  try {
+    await projectStore.delete(project.id)
+    if (deletingCurrent && !sharedActive.value) returnHome()
+    projectManagerOpen.value = false
+  }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有删除' }
 }
 async function saveProject() {
   if (!projectName.value.trim()) { notice.value = '请填写项目名称'; return }
   if (!editingProjectId.value && activeAgentWork.value) { notice.value = '当前 Agent 正在执行，请先完成或停止后再新建项目'; return }
   savingProject.value = true
-  try { if (editingProjectId.value) await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value); else { await projectStore.create(projectName.value, projectDescription.value); leaveSharedWork() } projectFormOpen.value = false; projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
+  try {
+    if (editingProjectId.value) {
+      await projectStore.update(editingProjectId.value, projectName.value, projectDescription.value)
+      if (landing.value) projectStore.home()
+    } else {
+      const created = await projectStore.create(projectName.value, projectDescription.value)
+      selectProject(created)
+    }
+    projectFormOpen.value = projectManagerOpen.value = false
+  }
   catch (reason) { notice.value = reason instanceof Error ? reason.message : '项目没有保存' } finally { savingProject.value = false }
 }
-function selectProject(project: Project) { if (activeAgentWork.value && activeAgentWork.value.projectId !== project.id) { notice.value = '当前 Agent 正在执行其他项目的任务，请先完成或停止后再切换项目'; return }; leaveSharedWork(); projectStore.select(project); projectManagerOpen.value = false; tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]; activeTabId.value = 'home' }
+function selectProject(project: Project) {
+  if (openingDraft.value || uploadingFiles.value) { notice.value = '资料正在准备中，请稍后再切换项目'; return }
+  if (activeAgentWork.value && activeAgentWork.value.projectId !== project.id) {
+    notice.value = '当前 Agent 正在执行其他项目的任务，请先完成或停止后再切换项目'
+    return
+  }
+  if (sharedActive.value || sharedRouteLoading.value) leaveSharedWork()
+  projectStore.select(project)
+  projectOpen.value = true
+  projectManagerOpen.value = navigationOpen.value = focusMode.value = false
+  tabs.value = [{ id: 'home', title: '我的工作', kind: 'home' }]
+  activeTabId.value = 'home'
+  assistant.open = assistant.canInterrupt || window.innerWidth > 980
+}
+function returnHome() {
+  if (assistant.canInterrupt) { notice.value = '请先完成或中止当前任务，再返回个人首页'; return }
+  if (openingDraft.value || startingAgentWork.value || uploadingFiles.value) {
+    notice.value = '正在准备工作，请稍后再返回个人首页'
+    return
+  }
+  if (sharedActive.value || sharedRouteLoading.value) leaveSharedWork()
+  assistantActionSequence++
+  projectStore.home()
+  projectOpen.value = assistant.open = navigationOpen.value = focusMode.value = projectManagerOpen.value = false
+  activeTabId.value = 'home'
+  notice.value = personalIssue.value = ''
+  void nextTick(() => document.querySelector<HTMLTextAreaElement>('.day-home textarea')?.focus({ preventScroll: true }))
+}
 function openBrowserView(taskId: string) {
   if (sharedActive.value || !props.project || !taskId) return
   const id = 'browser-' + taskId
@@ -1025,6 +1083,7 @@ async function applyAssistantAction(detail: AssistantWorkbenchAction) {
     if (projectStore.current?.id !== detail.projectId) await projectStore.refresh(detail.projectId)
     await nextTick()
     if (sequence !== assistantActionSequence || props.project?.id !== detail.projectId) return
+    projectOpen.value = true
     if (detail.refreshWorkspace) await loadWorkspace(detail.projectId)
     notice.value = 'Agent 已创建并打开新项目'
     return
@@ -1061,7 +1120,7 @@ onMounted(() => {
   void workSharing.list().then(items => { sharedLinks.value = items }).catch(() => {})
   void syncSharedRoute()
   restoreSidebarWidth()
-  assistant.open = assistant.canInterrupt || !!props.project && window.innerWidth > 980
+  assistant.open = assistant.canInterrupt || (!landing.value && window.innerWidth > 980)
   window.addEventListener('resize', restoreSidebarWidth)
   window.addEventListener('dragend', resetSourceDropState, true)
   window.addEventListener('drop', resetSourceDropState, true)
@@ -1086,7 +1145,6 @@ watch(activeTab, tab => {
 }, { immediate: true })
 watch(() => props.project?.id, (id, previousId) => {
   if (id !== previousId) {
-    if (id) rememberProject(props.account, id)
     if (!openingDraft.value) {
       personalIssue.value = ''
       if (previousId !== undefined || !id) firstGoal.value = ''
@@ -1112,6 +1170,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
       else void assistant.synchronizeAgentProject({ type: 'OPEN_PROJECT', projectId, refreshWorkspace: true })
       return
     }
+    projectOpen.value = true
     selectedWorkId.value = sessionId
   }, { immediate: true })
 </script>
@@ -1141,7 +1200,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
         <button type="button" class="team-btn primary" :disabled="startingAgentWork || assistant.canInterrupt || loading" @click="continueWork">继续上次工作</button>
       </div>
       <p v-else-if="handoff.looking" class="ux-caption" role="status">正在查找你上次的工作…</p>
-      <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「我的团队工作」。' }}会保存返回原任务的关联。仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
+      <p>{{ project ? '在「' + project.name + '」新建独立对话。' : '将创建个人项目「个人空间」。' }}会保存返回原任务的关联。仅复制下方文字，可先修改。草稿由你发送后才会交给已配置的模型。</p>
       <div v-if="handoff.plan || handoff.method" class="draft-sources">
         <button v-if="handoff.plan" class="team-link" :disabled="startingAgentWork" @click="addReference('plan')">
           {{ handoff.includePlan ? '移除' : '加入' }}阶段计划 · 已核验 {{ handoff.plan.verifiedProgress }}%
@@ -1205,10 +1264,13 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
     <main class="project-main" :class="{ 'single-tab': !tabBar && !sharedActive, 'has-notice': !!notice, 'shared-work-mode': sharedActive }">
       <header class="project-topbar" :class="{ 'source-preview-topbar': sharedActive && sharedSource }">
         <button v-if="!landing" class="icon-button navigation-toggle" title="项目导航" aria-label="项目导航" @click="navigationOpen = !navigationOpen"><FolderOpen :size="18"/></button>
+        <button v-if="!landing && !sharedSource" class="home-entry back-home" type="button" aria-label="返回个人首页" title="返回个人首页" @click="returnHome">
+          <ArrowLeft :size="16"/><span>个人首页</span>
+        </button>
         <button v-if="sharedActive && sharedSource" class="icon-button source-preview-back" type="button" title="返回工作" aria-label="返回工作" @click="sharedSourceId = ''"><ArrowLeft :size="18"/></button>
         <template v-if="landing">
           <div class="welcome-brand"><span aria-hidden="true">N</span><strong>个人工作台</strong></div>
-          <button class="home-entry" type="button" aria-haspopup="dialog" @click="openProjectManager"><FolderOpen :size="16"/>我的项目</button>
+          <button class="home-entry" type="button" aria-haspopup="dialog" :disabled="loading || openingDraft || uploadingFiles" @click="openProjectManager"><FolderOpen :size="16"/>我的项目</button>
           <button v-if="calendarAvailable" class="home-entry" type="button" aria-haspopup="dialog" @click="inbox?.agenda()"><CalendarDays :size="16"/>我的会议</button>
           <button v-if="inboxVisible" class="home-entry inbox-entry" type="button" :aria-label="inboxLabel"
             aria-haspopup="dialog" :title="inboxDescription" :aria-description="inboxDescription" @click="inbox?.show()">
@@ -1247,15 +1309,15 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
           <ResourceWorkbench v-if="sharedSource" :key="`${sharedSource.id}-${sharedSource.currentVersion}`" :resource="sharedSource" :share-id="sharedState.id" />
           <AgentWorkOverview v-else :key="sharedState.id" :project="sharedState.project" :resources="sharedState.resources" :shared="sharedState" :work-id="sharedState.work.sessionId" @open-resource="showSharedSource" @resources-changed="refreshSharedState" />
         </template>
-        <div v-else-if="sharedRouteLoading || loading || (loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
+        <div v-else-if="sharedRouteLoading || loading || (!landing && loadingWorkspace && !workspace)" class="resource-state">正在整理项目空间</div>
         <div v-else-if="error" class="resource-state error" role="alert">{{ error }}
           <button class="text-button" type="button" @click="projectStore.initialize(account)">重新加载</button>
         </div>
-        <div v-else-if="!project" class="day-home">
+        <div v-else-if="landing" class="day-home ux-surface" data-testid="personal-home">
           <PersonalDay v-if="inbox" :day="inbox.day" @closing="inbox?.closeDay()"
             @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           <PersonalStart v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)"
-            :busy="openingDraft" :problem="personalIssue" @start="preparePersonal"/>
+            :busy="openingDraft || uploadingFiles" :problem="personalIssue" @start="preparePersonal"/>
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
           <template #today="{compact}">
@@ -1263,7 +1325,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
               @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           </template>
           <template #start>
-            <PersonalStart v-model="firstGoal" :first="(!assistant.open || !!firstGoal) && !hasPersonalDraft" project-created :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
+            <PersonalStart v-model="firstGoal" :first="(!assistant.open || !!firstGoal) && !hasPersonalDraft" :key="project.id" :actor="account" :seed="assistant.input" @daily="daily?.prepare($event)" :busy="openingDraft || uploadingFiles" :problem="personalIssue"
               :has-draft="hasPersonalDraft" :materials="starterMaterials" @start="preparePersonal" @refresh="loadWorkspace()"/>
           </template>
         </AgentWorkOverview>
@@ -1272,12 +1334,12 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
         <BrowserLiveView v-else-if="activeTab?.kind === 'browser' && activeTab.taskId" :key="activeTab.taskId" :task-id="activeTab.taskId" @ended="browserViewEnded" />
         <DataView v-else-if="activeTab?.kind === 'data'" :project="project" />
         <ResourceWorkbench v-else-if="activeTab?.resource && activeTab.resource.resourceType !== 'WEB_URL'" :key="`${activeTab.resource.id}-${activeTab.resource.currentVersion}`" :resource="activeTab.resource" :location="resourceLocator(activeTab.resource)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
-        <ResourceWorkbench v-for="tab in openWebTabs" v-show="!loading && !loadingWorkspace && !error && activeTabId === tab.id" :key="tab.id" :resource="tab.resource!" :location="resourceLocator(tab.resource!)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
+        <ResourceWorkbench v-for="tab in landing ? [] : openWebTabs" v-show="!loading && !loadingWorkspace && !error && activeTabId === tab.id" :key="tab.id" :resource="tab.resource!" :location="resourceLocator(tab.resource!)" @use-as-input="useAsInput" @manage-data="openData" @delete-resource="deleteResource" @open-source="openCitationSource" @resources-changed="loadWorkspace" />
       </section>
     </main>
 
     <aside v-if="activeTab?.resource" class="context-sidebar"><header><strong>当前内容</strong></header><template v-if="activeTab?.resource"><component :is="iconFor(activeTab.resource)" :size="26"/><h3>{{ activeTab.resource.name }}</h3><dl><dt>位置</dt><dd>{{ resourcePath(activeTab.resource) }}</dd><dt>状态</dt><dd>{{ resourceStatus(activeTab.resource) }}</dd><dt>版本</dt><dd>第 {{ activeTab.resource.currentVersion }} 版</dd><template v-if="duplicateResourceName(activeTab.resource)"><dt>文件编号</dt><dd>{{ shortResourceId(activeTab.resource.id) }}</dd></template></dl><button class="primary-button" type="button" @click="useAsInput(activeTab.resource)"><Plus :size="15"/>用于当前工作</button></template><template v-else><WorkflowIcon :size="26"/><h3>项目空间</h3><p>选中文件或数据后，这里会显示版本与状态。</p></template></aside>
-    <AssistantPanel :account="account" v-if="project || sharedActive || sharedRouteLoading" :combined-inbox="weTaskInbox" :defer-session="openingDraft" :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
+    <AssistantPanel :account="account" v-if="!landing" :combined-inbox="weTaskInbox" :defer-session="openingDraft || startingAgentWork" :project="sharedActive || sharedRouteLoading ? null : project" :shared="sharedActive || sharedRouteLoading" :shared-title="sharedState?.work.title" :share-state="sharedState ?? undefined" @shared-updated="refreshSharedState" @open-shared-artifact="showSharedSource" @open-browser-view="openBrowserView" @browser-view-ended="browserViewEnded" @work-created="selectedWorkId = $event; activeTabId = 'home'" @work-selected="selectedWorkId = $event; activeTabId = 'home'">
       <template #team-actions>
         <div v-if="!projectManagerOpen && !sharedActive && !sharedRouteLoading" class="mobile-inbox">
           <button type="button" aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
@@ -1341,7 +1403,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
          <p v-if="error" role="alert">{{ error }} <button type="button" class="text-button" @click="projectStore.initialize(account)">重试</button></p>
          <p v-else-if="!projectStore.projects.length" class="project-group-empty">还没有个人项目</p>
          <div v-else class="project-list">
-          <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.description || '还没有填写项目说明' }}</small><i>{{ item.id === project?.id && !sharedActive ? '当前项目' : '打开项目' }}</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>
+          <article v-for="item in projectStore.projects" :key="item.id" :class="{ active: !landing && item.id === (sharedActive ? sharedState?.project.id : project?.id) }"><button class="project-card-main" type="button" @click="selectProject(item)"><span class="project-card-icon"><FolderOpen :size="20"/></span><span><strong>{{ item.name }}</strong><small>{{ item.personalSpace ? '首页起草与团队委派的个人空间' : item.description }}</small><i>{{ !landing && item.id === project?.id && !sharedActive ? '当前项目' : '打开项目' }}</i></span></button><div class="project-card-actions"><button class="icon-button" type="button" title="编辑项目" @click="editProject(item)"><Pencil :size="15"/></button><button class="icon-button danger" type="button" title="删除项目" @click="deleteProject(item)"><Trash2 :size="15"/></button></div></article>
          </div></section>
          <section v-if="receivedProjects.length" aria-label="共享给我"><h3><UsersRound :size="14"/>共享给我<span>{{receivedProjects.length}}</span></h3>
           <div class="project-list">
@@ -1512,6 +1574,11 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
 .home-entry { min-height:36px; cursor:pointer; border:0; background:none; padding:6px 9px; border-radius:7px; color:#304e72; font-size:var(--font-control); }
 .home-entry:hover { background:var(--surface-hover); }
 .home-entry:focus-visible { outline:2px solid var(--el-color-primary,#215fc8); }
+.back-home { flex:none; white-space:nowrap; }
+@container (max-width: 680px) {
+  .back-home { width:36px; justify-content:center; }
+  .back-home span { display:none; }
+}
 .home-entry.identity span { max-width:12ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .is-landing .project-topbar .desktop-entry { margin-inline:0; }
 .is-landing .project-topbar :deep(.daily-button) { margin-left:auto; }

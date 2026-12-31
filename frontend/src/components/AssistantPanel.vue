@@ -3,8 +3,6 @@ import { personalRoute } from '../teamops/teamAgent'
 import PersonalAnswer from '../teamops/PersonalAnswer.vue'
 import { meetingLookup, workFollowup } from '../teamops/assistantQuery'
 import RunTokenUsage from "./RunTokenUsage.vue"
-import { useDraft } from '../composables/useDraft'
-import { toRef } from 'vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Activity, AlertCircle, Bot, BrainCircuit, CheckCircle2,
@@ -78,7 +76,6 @@ async function stopShared() {
 }
 function focusShared() { void nextTick(() => composer.value?.focus()) }
 const assistant = useAssistantStore()
-useDraft(() => `assistant:${assistant.sessionProjectId}:${assistant.sessionId}`, toRef(assistant, 'input'))
 const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
 
 const crewDesk = ref<InstanceType<typeof AgentCrewDesk>>()

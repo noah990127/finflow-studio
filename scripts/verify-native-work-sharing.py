@@ -112,8 +112,10 @@ async def main():
             await leader.screenshot(path=str(ROOT/'.run/native-share-mobile.png'))
             # Creator manages native sharing from the original work overview, not another app.
             await secretary.goto(BASE)
-            await secretary.locator('.project-switcher').click()
-            await secretary.locator('.project-card-main').filter(has_text='客服系统上线例会 · 原生工序分享').click()
+            await secretary.locator('.day-home[data-testid="personal-home"]').wait_for()
+            await secretary.get_by_role('button',name='我的项目',exact=True).click()
+            projects=secretary.get_by_role('region',name='个人项目',exact=True)
+            await projects.locator('.project-card-main').filter(has=secretary.get_by_text('客服系统上线例会 · 原生工序分享',exact=True)).click()
             await secretary.get_by_role('combobox',name='选择工作流').select_option(label='会前议题登记')
             await secretary.get_by_role('button',name='分享工作流',exact=True).click()
             await secretary.get_by_role('dialog',name='分享工作流').wait_for()

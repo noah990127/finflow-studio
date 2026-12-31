@@ -9,11 +9,13 @@ import unittest
 
 
 CHECK = Path(__file__).resolve().parents[1] / "verify-workbench-assets.py"
+ENTRY = "/assets/index-x.js"
 TEAM = "/assets/TeamWorkbench-a_b.js"
+OLD_ENTRY = b'["assets/TeamWorkbench-z.css"];import("./TeamWorkbench-a_b.js")'
 ENTRIES = {
     "/": b'<script type="module" crossorigin src="/assets/index-x.js"></script>'
          b'<link rel="stylesheet" crossorigin href="/assets/index-y.css">',
-    "/assets/index-x.js": b'["assets/TeamWorkbench-z.css"];import("./TeamWorkbench-a_b.js")',
+    ENTRY: OLD_ENTRY + b';const props={"data-testid":"personal-home"}',
     "/assets/index-y.css": b'body{}',
     TEAM: "当前没有部门或项目管理权限".encode(),
     "/assets/TeamWorkbench-z.css": b'.workload{}',
@@ -76,6 +78,22 @@ class AssetTest(unittest.TestCase):
     def test_matches_exact_assets_including_gzip(self):
         self.assertEqual(self.check(0).count("PASS"), 5)
         self.assertEqual(self.calls, list(ENTRIES))
+
+    def test_old_personal_home_rejected_even_with_current_team_and_matching_site(self):
+        # An unreferenced new bundle or a class name in the old entry cannot
+        # establish that the employee actually loads the new home.
+        (self.root / "assets/index-new.js").write_bytes(ENTRIES[ENTRY])
+        self.routes[ENTRY] = OLD_ENTRY + b';const props={class:"personal-home"}'
+        (self.root / ENTRY[1:]).write_bytes(self.routes[ENTRY])
+        self.assertIn("缺少新版个人首页", self.check())
+        self.assertFalse(self.calls)
+
+    def test_mixed_personal_home_assets(self):
+        self.routes[ENTRY] = OLD_ENTRY
+        self.assertIn("入口脚本内容不一致", self.check())
+        self.routes[ENTRY] = ENTRIES[ENTRY]
+        self.routes["/assets/index-y.css"] = b".old{}"
+        self.assertIn("入口样式内容不一致", self.check())
 
     def test_mixed_releases_login_page_and_missing_chunk(self):
         self.routes[TEAM] = ENTRIES[TEAM] + b"stale"

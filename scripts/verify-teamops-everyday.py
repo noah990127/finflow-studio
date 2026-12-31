@@ -137,7 +137,7 @@ def verify(browser, port, passwords, dist):
         fits(lead)
         button(lead, "收起筛选").click()
     def inbox(page):
-        return button(page.locator(".project-manager-toolbar"), "团队待办")
+        return button(page.locator(".project-shell"), "团队待办")
 
     claim = measure(member, "member-claim-from-home", 3)
     inbox(member).click()

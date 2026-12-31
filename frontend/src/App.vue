@@ -27,6 +27,9 @@ syncTeamRoute()
 const invitation = ref(window.location.hash.startsWith('#/join?'))
 const projects = useProjectsStore()
 const assistant = useAssistantStore()
+watch(teamRoute, (route, previous) => {
+  if (previous && !route && !assistant.canInterrupt) projects.home()
+}, { flush: 'sync' })
 const user = ref<AuthUser | null>(null)
 // An unsent personal goal can survive an in-tab visit to a team. Never put
 // personal text in a team prop, a URL or persistent browser storage.

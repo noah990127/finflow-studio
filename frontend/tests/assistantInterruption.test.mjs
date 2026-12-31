@@ -113,6 +113,28 @@ test('switching projects restores a project-scoped conversation without reusing 
   assert.deepEqual(state.sessions.map(item => item.id), ['session-b'])
 })
 
+test('a new home draft creates exactly one session without opening another tab’s history', async () => {
+  localValues.clear()
+  localValues.set('finflow.assistant.session.personal', 'other-tab')
+  const state = createStore()
+  const reads = []
+  const created = []
+  api.listAssistantSessions = async () => [
+    { id: 'other-tab', projectId: 'personal' },
+    { id: 'private', projectId: 'business' },
+  ]
+  api.listAssistantMessages = async id => { reads.push(id); return [] }
+  api.listAssistantEvents = async () => []
+  api.createSession = async projectId => {
+    created.push(projectId)
+    return { id: 'my-draft', projectId, status: 'ACTIVE' }
+  }
+  assert.equal(await state.createNewSession('personal'), 'my-draft')
+  assert.deepEqual(created, ['personal'])
+  assert.deepEqual(reads, ['my-draft'])
+  assert.deepEqual(state.sessions.map(s => s.id), ['my-draft', 'other-tab'])
+})
+
 test('a project can create multiple independent work conversations and preserve the previous one', async () => {
   localValues.clear()
   localValues.set('finflow.assistant.session.project-a', 'session-old')

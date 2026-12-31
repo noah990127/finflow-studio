@@ -59,14 +59,14 @@ def first_personal_project(lead, peer, tenant, suffix, mobile):
     button(detail, "认领任务").click()
     detail.get_by_role("link", name="在个人工作台处理").click()
     button(detail, "交给个人 Agent").click()
-    expect(mobile.locator(".personal-draft")).to_contain_text("将创建个人项目「我的团队工作」")
+    expect(mobile.locator(".personal-draft")).to_contain_text("将创建个人项目「个人空间」")
     assert get(peer, "projects") == []
     button(mobile, "创建个人草稿").click()
     composer = mobile.get_by_label("向 Agent 发送消息", exact=True)
     expect(composer).to_have_value(re.compile(re.escape(title)), timeout=15000)
     expect(composer).to_be_visible()
     project, = get(peer, "projects")
-    assert project["name"] == "我的团队工作"
+    assert project["name"] == "个人空间"
     session = mobile.get_by_label("历史对话", exact=True).input_value()
     assert get(peer, f"assistant/sessions/{session}")["projectId"] == project["id"]
     assert get(peer, f"assistant/sessions/{session}/messages") == []
@@ -131,6 +131,10 @@ def verify(browser, origin):
     mobile.on("request", observe)
     first_personal_project(lead, unrelated, tenant, suffix, mobile)
     employee.goto("/#/", wait_until="domcontentloaded")
+    employee.locator('.day-home[data-testid="personal-home"]').wait_for()
+    button(employee, "我的项目").click()
+    projects = employee.get_by_role("region", name="个人项目", exact=True)
+    projects.locator(".project-card-main").filter(has=employee.get_by_text("个人工作 " + suffix, exact=True)).click()
     history = employee.get_by_label("历史对话", exact=True)
     composer = employee.get_by_label("向 Agent 发送消息", exact=True)
     expect(history).to_have_value(re.compile(".+"), timeout=30000)

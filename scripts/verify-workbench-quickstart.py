@@ -1,4 +1,4 @@
-"""Check first login, personal drafts and switching between personal and team work.
+"""Check personal home on first and returning logins, drafts and team navigation.
 
 Run after building the Spring Boot JAR and frontend with Java 21 and Playwright Chromium.
 Only the disposable loopback app and H2 database are used. No model or vendor is required.
@@ -36,6 +36,36 @@ def get(page, path):
     resp = page.request.get("/api/" + path)
     assert resp.ok, (path, resp.status)
     return resp.json()
+
+
+def personal_home(page, goal_text=""):
+    # Wait for the goal field, which is rendered only after the project list resolves.
+    start = page.locator(".project-shell.is-landing")
+    goal = start.get_by_test_id("personal-home").get_by_label("个人工作目标", exact=True)
+    expect(goal).to_be_visible(timeout=30000)
+    expect(goal).to_be_enabled()
+    expect(goal).to_have_value(goal_text)
+    expect(button(start, "我的项目")).to_be_visible()
+    expect(button(start, "继续项目")).to_have_count(0)
+    expect(start.locator(".project-switcher, .assistant-launcher")).to_have_count(0)
+    expect(start.locator(".materials")).to_have_count(0)
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator(".resource-sidebar:visible, .assistant-drawer:visible, "
+                        ".project-form-backdrop:visible, .daily:visible, "
+                        "aside[aria-label='连接本机桌面助手']:visible")).to_have_count(0)
+    return start
+
+
+def reopen_project(page, project, screenshot=None, shots=None):
+    start = personal_home(page)
+    if screenshot:
+        layout(page, screenshot, shots)
+    button(start, "我的项目").click()
+    chooser = page.get_by_role("dialog", name="我的项目", exact=True)
+    card = chooser.get_by_role("region", name="个人项目", exact=True).locator(".project-card-main")
+    card.filter(has=page.get_by_text(project["name"], exact=True)).click()
+    expect(chooser).to_be_hidden()
+    expect(page.locator(".project-shell:not(.is-landing)")).to_be_visible()
 
 
 def unsent(page, project_id):
@@ -157,20 +187,27 @@ def capture_inputs(page, goal, shots):
     expect(pasted).not_to_be_visible()
     assert not get(page, "projects")
     print("PASS mobile private clips, editable sources, duplicate warning, long paste and incremental capture without upload", flush=True)
-    page.set_viewport_size({"width":1360,"height":920})
+    page.set_viewport_size({"width":1366,"height":920})
+
+
+def sign_in(page, account, password, path):
+    # The shared loader normally authenticates through the API. Cover the real login screen too.
+    page.context.clear_cookies()
+    page.goto(path)
+    page.get_by_placeholder("请输入账号").fill(account)
+    page.get_by_placeholder("请输入密码").fill(password)
+    with page.expect_response(lambda r: r.request.method == "POST" and
+                              urlsplit(r.url).path == "/api/auth/login",
+                              timeout=web["test_auth_timeout"]()) as response:
+        button(page, "登录").click()
+    assert response.value.ok, ("login", response.value.status)
 
 
 def first_personal(page, password, shots):
-    # The shared loader normally authenticates through the API. Cover the real login screen too.
-    page.context.clear_cookies()
-    page.goto("/#/")
-    page.get_by_placeholder("请输入账号").fill("organizer")
-    page.get_by_placeholder("请输入密码").fill(password)
-    button(page, "登录").click()
-    start = page.locator(".project-shell.is-landing")
+    sign_in(page, "organizer", password, "/#/")
+    start = personal_home(page)
     goal = start.get_by_label("个人工作目标", exact=True)
     prepare = button(start, "准备草稿")
-    expect(goal).to_be_visible(timeout=15000)
     expect(prepare).to_be_disabled()
     expect(button(start, "团队待办")).not_to_be_visible()
     assert get(page, "teamops/tenants") == [] and get(page, "projects") == []
@@ -202,16 +239,19 @@ def first_personal(page, password, shots):
     expect(composer).to_have_value(draft, timeout=15000)
     expect(composer).to_be_visible()
     project, = get(page, "projects")
+    assert project["personalSpace"] is True
     session = unsent(page, project["id"])
     expect(button(page, "业务知识建模")).not_to_be_visible()
     layout(page, "private-draft", shots)
     print("PASS login, free text plus template, one project and an editable unsent draft", flush=True)
 
-    # A project created elsewhere should not displace the work selected in this tab.
+    # With multiple projects only the user's explicit selection should open a workspace.
     other = page.request.post("/api/projects", data=dict(name="稍后再看的项目", description=""))
-    assert other.ok
+    assert other.ok and other.json()["personalSpace"] is False
     page.reload()
+    reopen_project(page, project, "personal-returning-1366", shots)
     expect(composer).to_have_value(draft, timeout=15000)
+    assert unsent(page, project["id"]) == session
     # The scene dialog has a separate, in-memory draft. Navigation must never start a job.
     desk = page.locator(".daily")
     scene_text = "只留在本人起草窗口 " + MARKER
@@ -247,18 +287,25 @@ def first_personal(page, password, shots):
     try:
         page.get_by_role("link", name="个人工作台", exact=True).click()
         page.wait_for_function("() => window.workspaceCheck.started")
-        launch = page.locator(".daily-button")
+        launch = start.locator(".daily-button")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(page.locator(".assistant-drawer")).not_to_be_visible()
         launch.click()
         expect(launch).to_have_attribute("aria-busy","true")
         expect(desk).not_to_be_visible()
     finally:
         page.evaluate("() => window.workspaceCheck.finish()")
-    expect(composer).to_have_value(draft, timeout=15000)
     expect(desk.get_by_label("本次工作内容", exact=True)).to_have_value(scene_text)
     expect(desk).to_contain_text("仅在浏览器.txt")
     expect(desk.get_by_label("独立核查并修订初稿")).not_to_be_checked()
     assert not get(page, "assistant/daily?projectId="+project["id"])
+    page.keyboard.press("Escape")
+    expect(desk).not_to_be_visible()
+    reopen_project(page, project)
+    expect(composer).to_have_value(draft, timeout=15000)
+    assert unsent(page, project["id"]) == session
     page.reload()
+    reopen_project(page, project)
     expect(composer).to_have_value(draft, timeout=15000)
     page.locator(".daily-button").click()
     expect(desk.get_by_label("本次工作内容", exact=True)).to_have_value("")
@@ -267,6 +314,8 @@ def first_personal(page, password, shots):
     expect(desk).not_to_be_visible()
     print("PASS private unsent scene and file survive navigation only, no model job", flush=True)
     assert unsent(page, project["id"]) == session
+    if not composer.is_visible():
+        button(page, "继续草稿").click()
     composer.fill("")
     button(page, "整理会议").click()
     expect(desk.locator('button[aria-pressed="true"]')).to_have_text("整理会议")
@@ -287,7 +336,10 @@ def first_personal(page, password, shots):
     first = upload(page.context, project["id"], title, b"category,amount\nhardware,42\n")
     upload(page.context, other.json()["id"], "另一项目的材料", b"category,amount\nsoftware,43\n")
     composer.fill("")
+    button(page, "返回个人首页").click()
+    expect(personal_home(page)).not_to_contain_text(title)
     page.reload()
+    reopen_project(page, project)
     materials = page.locator(".personal-start .materials")
     expect(materials).to_contain_text(title, timeout=15000)
     expect(materials).not_to_contain_text("另一项目的材料")
@@ -312,8 +364,7 @@ def first_personal(page, password, shots):
 def mobile_member(page, lead, tenant, project, shots):
     base = "/api/teamops/" + tenant
     page.goto("/#/")
-    start = page.locator(".project-shell.is-landing")
-    expect(start.get_by_label("个人工作目标", exact=True)).to_be_visible(timeout=15000)
+    start = personal_home(page)
     entry = button(start, "团队待办")
     expect(entry).to_be_visible()
     entry.click()
@@ -375,6 +426,7 @@ def mobile_member(page, lead, tenant, project, shots):
     composer = page.get_by_label("向 Agent 发送消息", exact=True)
     expect(composer).to_have_value(prompt + "\n" + MARKER, timeout=15000)
     personal, = get(page, "projects")
+    assert personal["personalSpace"] is True
     session = unsent(page, personal["id"])
     expect(button(page, "回到团队任务")).to_be_visible()
     layout(page, "mobile-private", shots)
@@ -384,12 +436,12 @@ def mobile_member(page, lead, tenant, project, shots):
     expect(detail).to_contain_text(low["title"])
     assert lead.call(base + "/tasks/" + low["id"])["task"]["status"] == "IN_PROGRESS"
     print("PASS member reviewed a private draft and returned to the original team task without a model call", flush=True)
-    return session, personal["id"], low
+    return session, personal, low
 
 
 def mobile_upload(page, shots):
     page.goto("/#/")
-    start = page.locator(".project-shell.is-landing")
+    start = personal_home(page)
     goal = start.get_by_label("个人工作目标", exact=True)
     text = "统计采购计划 " + MARKER
     goal.fill(text)
@@ -408,6 +460,7 @@ def mobile_upload(page, shots):
         picker.value.set_files(sample)
     assert sent.value.status == 202
     project, = get(page, "projects")
+    assert project["personalSpace"] is True
     files = get(page, f"projects/{project['id']}/files")
     assert len(files) == 1 and files[0]["id"] == sent.value.json()["id"]
     resume = button(page, "继续草稿")
@@ -416,9 +469,39 @@ def mobile_upload(page, shots):
     expect(tile).to_contain_text(re.compile("刷新状态|重试解析|加入草稿"))
     layout(page, "mobile-upload", shots)
     resume.click()
-    expect(page.get_by_label("向 Agent 发送消息", exact=True)).to_have_value(text)
-    unsent(page, project["id"])
+    composer = page.get_by_label("向 Agent 发送消息", exact=True)
+    expect(composer).to_have_value(text)
+    session = unsent(page, project["id"])
     print("PASS mobile file picker, oversized batch refused, one private upload and draft retained", flush=True)
+
+    page.reload()
+    reopen_project(page, project, "personal-returning-360", shots)
+    expect(composer).to_have_value(text)
+    assert unsent(page, project["id"]) == session
+
+    # Keep the first draft untouched. Start another in the same space from a fresh home.
+    page.reload()
+    expect(personal_home(page)).not_to_contain_text(sample["name"])
+    another = "核对下一季度的采购计划 " + MARKER
+    goal.fill(another)
+    button(start, "团队工作台").click()
+    back = page.get_by_role("link", name="个人工作台", exact=True)
+    expect(back).to_be_visible()
+    expect(page.locator("body")).not_to_contain_text(MARKER)
+    back.click()
+    personal_home(page, another)
+    button(start, "准备草稿").click()
+    expect(composer).to_have_value(another)
+    assert [p["id"] for p in get(page, "projects")] == [project["id"]]
+    new_session = unsent(page, project["id"])
+    assert new_session != session
+    history = page.get_by_label("历史对话", exact=True)
+    history.select_option(value=session)
+    expect(composer).to_have_value(text)
+    assert unsent(page, project["id"]) == session
+    history.select_option(value=new_session)
+    expect(composer).to_have_value(another)
+    print("PASS 360px refresh and team return open home, both drafts survive in a single project", flush=True)
 
 
 def verify(browser, args, port, passwords):
@@ -438,7 +521,7 @@ def verify(browser, args, port, passwords):
 
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
-    organizer = open_page("organizer", passwords[0], 1360)
+    organizer = open_page("organizer", passwords[0], 1366)
     if args.capture_only:
         organizer.goto("/#/")
         goal = organizer.get_by_label("个人工作目标", exact=True)
@@ -453,13 +536,15 @@ def verify(browser, args, port, passwords):
     tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=auth_timeout)
     lead = helper["Client"](port, auth_timeout=auth_timeout).login("organizer", passwords[0])
     employee = open_page("alice", passwords[1], 360)
-    session, personal_id, task = mobile_member(employee, lead, tenant, project, args.screenshots)
+    session, personal, task = mobile_member(employee, lead, tenant, project, args.screenshots)
     employee.context.close()
     # A fresh browser context shares neither storage nor cookies with the employee's previous device.
-    recovered = open_page("alice", passwords[1], 1360)
-    recovered.goto("/#/")
+    recovered = open_page("alice", passwords[1], 1366)
+    sign_in(recovered, "alice", passwords[1], "/")
+    reopen_project(recovered, personal, "personal-fresh-browser-1366", args.screenshots)
+    assert [p["id"] for p in get(recovered, "projects")] == [personal["id"]]
     expect(recovered.get_by_label("历史对话", exact=True)).to_have_value(session, timeout=15000)
-    assert unsent(recovered, personal_id) == session
+    assert unsent(recovered, personal["id"]) == session
     expect(recovered.get_by_label("向 Agent 发送消息", exact=True)).to_have_value("")
     shortcut = button(recovered, "回到团队任务")
     expect(shortcut).to_be_visible()

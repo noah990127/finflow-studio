@@ -14,6 +14,7 @@ import com.finflow.studio.assistant.CrewJobs;
 import com.finflow.studio.auth.AccessDeniedException;
 import com.finflow.studio.auth.ActorContext;
 import com.finflow.studio.auth.FixedAccountService;
+import com.finflow.studio.project.Project;
 import com.finflow.studio.project.ProjectService;
 import com.finflow.studio.worker.WorkerClient;
 
@@ -98,6 +99,29 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void newDelegationsWithoutATargetUseOnlyTheDedicatedPersonalSpace() {
+        try (var admin = ActorContext.bind("default")) {
+            String owner = accounts.accept(accounts.invite("u"+key(), false).token(),key());
+            String tenant = org.create(new TeamOrgService.CreateTenant("委派组",key(),true)).id();
+            org.member(tenant,new TeamOrgService.EditMember(owner,"小周","MEMBER","","",List.of(),"",true,List.of(),0,key(),true));
+            String spaceId = null;
+            for (String title : List.of("周报", "月报")) {
+                var task = tasks.create(tenant,new TaskModels.Input(title,"汇总进度","","",null,List.of(),owner,
+                        "default",List.of(),"P2",Instant.now().plusSeconds(86400),"含核对记录",null,null,key(),true)).task();
+                try (var actor = ActorContext.bind(owner)) {
+                    var manual = projects.create(spaceId == null ? "个人空间" : "最近的业务项目", "");
+                    var opened = jobs.open(tenant,task.id,task.version,spaceId == null ? null : " ");
+                    var project = projects.get(assistant.getSession(opened.sessionId()).projectId());
+                    assertThat(project.personalSpace()).isTrue();
+                    if (spaceId == null) spaceId = project.id();
+                    assertThat(project.id()).isEqualTo(spaceId);
+                    assertThat(projects.list()).filteredOn(Project::personalSpace).containsExactly(project);
+                    assertThat(jobs.open(tenant,task.id,task.version,manual.id())).isEqualTo(opened);
+                }
+            }
+        }
+    }
+
     @Test void delegatedSessionIsPrivateBoundToOneTaskAndDoesNotClaimOnOfflineWorker() {
         try (var admin = ActorContext.bind("default")) {
             String owner = accounts.accept(accounts.invite("u"+key(), false).token(),key());
@@ -114,6 +138,8 @@ class TeamAgentCrewRunTest extends TeamDatabaseTest {
                 assertThat(jobs.lookup(tenant,task.id).sessionId()).isEmpty();
                 assertThatThrownBy(() -> jobs.open(tenant,task.id,task.version,foreign)).isInstanceOf(IllegalArgumentException.class);
                 var opened = jobs.open(tenant,task.id,task.version,project);
+                assertThat(assistant.getSession(opened.sessionId()).projectId()).isEqualTo(project);
+                assertThat(projects.list()).noneMatch(Project::personalSpace);
                 assertThat(jobs.open(tenant,task.id,task.version,null)).isEqualTo(opened);
                 assertThat(assistant.listSessions()).extracting("id").contains(privateSession).doesNotContain(opened.sessionId());
                 var target = new TeamCrewTasks.Target(tenant,task.id,task.version,"REVIEW");

@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { PanelsTopLeft, X } from 'lucide-vue-next'
 import { api, request } from '../api/client'
-import { startingProject } from '../domain/personalStart'
+import { personalSpace } from '../domain/personalStart'
 import type { TeamCopy } from '../teamops/teamCanvas'
 import NativeDocument from './NativeDocument.vue'
 
@@ -59,7 +59,7 @@ async function open(resume=false,text=''){
       const content=compose()
       const projects=(await api.listProjects()).filter(p=>p.status==='ACTIVE')
       if (mine!==seq) return
-      const target=projectId?projects.find(p=>p.id===projectId):startingProject(actor,projects)
+      const target=projectId?projects.find(p=>p.id===projectId):personalSpace(projects)
       if (projectId && !target) throw new Error('个人项目已变化，请刷新后重试。')
       destination.value=target?.name || '个人空间'
       result=await request<Canvas>('/api/assistant/canvases/personal-copy',{method:'POST',

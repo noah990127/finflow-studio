@@ -16,9 +16,15 @@ export function dailyDrafts(owner: string) {
   const allowed = (actor:string, project:string) => !!owner && owner===actor && projects.has(project)
   return {
     uploads: new WeakMap<File, FileResource>(),
-    restrict(list: Pick<Project,'id'|'status'>[]) {
+    restrict(list: Pick<Project,'id'|'status'|'personalSpace'>[]) {
       projects = new Set(list.filter(p=>p.status==='ACTIVE').map(p=>p.id))
-      if (!list.length) projects.add('') // Before creation of the first personal project.
+      const home = list.find(p => p.personalSpace && p.status === 'ACTIVE')
+      // A newly allocated home may adopt its local clips. A regular project never can.
+      if (!home) projects.add('')
+      else {
+        const pending = saved.get('')
+        if (pending && !saved.has(home.id)) saved.set(home.id, { ...pending, selected: [], pending: undefined })
+      }
       for (const key of saved.keys()) if (!projects.has(key)) saved.delete(key)
     },
     remember(actor:string, project:string, draft:Draft) {

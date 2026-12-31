@@ -28,8 +28,7 @@ def browser(port, password, args, approve):
         with page.expect_response(lambda r:r.url.endswith(inbox)) as loaded:
             page.goto("/#/")
         assert loaded.value.ok and loaded.value.json()["enabled"]
-        entry = page.locator(".inbox-entry:visible").or_(button(page.locator(".project-manager-toolbar"), "我的待办"))
-        entry.first.click()
+        button(page.locator(".project-shell"), "我的待办").click()
         mine = page.get_by_role("dialog", name="我的待办", exact=True)
         feed = mine.get_by_role("region", name="WeTask 待办", exact=True)
         if approve:

@@ -165,10 +165,14 @@ class AssistantCanvasTest extends TeamDatabaseTest {
         try(var ignored=ActorContext.bind(user)) {
             assertThatThrownBy(()->canvas.personalCopy(new PersonalCopy(user,tenant,project,"ANSWER_COPY","正文",true)))
                     .isInstanceOf(AccessDeniedException.class);
+            var namesake = projects.create("个人空间", "手动项目");
             var result=canvas.personalCopy(copy);
             id=result.resourceId();
+            assertThat(result.projectId()).isNotEqualTo(namesake.id());
+            assertThat(projects.ensurePersonalSpace().id()).isEqualTo(result.projectId());
             assertThat(canvas.personalCopy(copy).resourceId()).isEqualTo(id);
-            assertThat(projects.list()).extracting(com.finflow.studio.project.Project::id).containsExactly(result.projectId());
+            assertThat(projects.list()).extracting(com.finflow.studio.project.Project::id)
+                    .containsExactlyInAnyOrder(result.projectId(), namesake.id());
             db.update("update team_member set enabled=false where tenant_id=? and username=?",tenant,user);
             assertThatThrownBy(()->canvas.personalCopy(copy)).isInstanceOf(AccessDeniedException.class);
         }

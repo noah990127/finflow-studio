@@ -20,8 +20,17 @@ async def main():
             await page.get_by_placeholder('请输入账号').fill('test1')
             await page.get_by_placeholder('请输入密码').fill(accounts['test1'])
             await page.get_by_role('button', name='登录', exact=True).click()
-            await page.locator('.project-shell').wait_for()
-            await page.wait_for_function("document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('assistant')?.sessionId")
+            await page.locator('.day-home[data-testid="personal-home"]').wait_for()
+            response = await page.request.get(BASE.rstrip('/') + '/api/projects')
+            assert response.ok
+            title = (await response.json())[0]['name']
+            await page.get_by_role('button', name='我的项目', exact=True).click()
+            projects = page.get_by_role('region', name='个人项目', exact=True)
+            await projects.locator('.project-card-main').filter(has=page.get_by_text(title, exact=True)).click()
+            await page.wait_for_function("""() => {
+              const s = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('assistant')
+              return s?.sessionId && s.historySessionId === s.sessionId
+            }""")
             await page.evaluate(r"""() => {
               const s = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('assistant');
               s.open = true; s.history = [

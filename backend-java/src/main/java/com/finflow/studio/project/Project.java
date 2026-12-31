@@ -8,7 +8,8 @@ public record Project(
         String description,
         String status,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        boolean personalSpace
 ) {
 }
 

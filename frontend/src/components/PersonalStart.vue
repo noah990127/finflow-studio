@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { ArrowRight, ChartColumn, ClipboardList, FileText, MessageSquare, Paperclip, ScrollText } from 'lucide-vue-next'
-import { fillGoal, firstProjectName, suggestions, tabular, type PersonalStartRequest } from '../domain/personalStart'
+import { fillGoal, suggestions, tabular, type PersonalStartRequest } from '../domain/personalStart'
 import { request, type FileResource, type WorkspaceResource } from '../api/client'
 
 import { personalRoute } from '../teamops/teamAgent'
@@ -15,7 +15,7 @@ import { teamInvite, workFollowup } from '../teamops/assistantQuery'
 const PersonalAnswer = defineAsyncComponent(() => import('../teamops/PersonalAnswer.vue'))
 const props = defineProps<{
   actor?: string; seed?: string
-  first?: boolean; projectCreated?: boolean; busy?: boolean; problem?: string
+  first?: boolean; busy?: boolean; problem?: string
   hasDraft?: boolean; materials?: WorkspaceResource[]
 }>()
 const goal = defineModel<string>({ default: '' })
@@ -152,7 +152,7 @@ function choose(text: string) {
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
       <p v-if="route === 'goal' || active">使用授权的团队资料，提交前由你核对。</p>
       <p v-else-if="route === 'read'">仅查你有权限的内容，不写入对话。</p>
-      <p v-else-if="first">拖入文件、粘贴聊天记录或截图，先看建议再起草。{{projectCreated?'':'开始工作时创建「' + firstProjectName + '」。'}}</p>
+      <p v-else-if="first">拖入文件、粘贴聊天记录或截图，先看建议再起草。</p>
       <p v-else>{{ hasDraft ? '草稿已留在当前对话中，确认内容后再发送。' : '直接告诉助手你想要的结果，或选择一种写法。发送前可修改。' }}</p>
     </header>
     <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="2"
