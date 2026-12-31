@@ -1179,7 +1179,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
   <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
     :home="activeTabId==='home' && !projectManagerOpen"
-    :outputs="personalOutputs" @result="daily?.openResult($event)" @closing="daily?.captureToday($event)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
+    :outputs="personalOutputs" @result="daily?.openResult($event)" @closing="(text,purpose) => daily?.captureToday(text,purpose)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
     width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
     :close-on-press-escape="!openingDraft" @close="draftReview = false; fromTeam = ''">
@@ -1314,9 +1314,9 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
           <button class="text-button" type="button" @click="projectStore.initialize(account)">重新加载</button>
         </div>
         <div v-else-if="landing" class="day-home ux-surface" data-testid="personal-home">
-          <PersonalDay v-if="inbox" :day="inbox.day" @closing="inbox?.closeDay()"
+          <PersonalDay v-if="inbox" home :day="inbox.day" @closing="inbox?.closeDay($event)"
             @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
-          <PersonalStart v-model="firstGoal" first :actor="account" @daily="daily?.prepare($event)"
+          <PersonalStart data-testid="personal-focus" v-model="firstGoal" home first :actor="account" @daily="daily?.prepare($event)"
             :busy="openingDraft || uploadingFiles" :problem="personalIssue" @start="preparePersonal"/>
         </div>
         <AgentWorkOverview v-else-if="activeTab?.kind === 'home' && project" :project="project" :internal="internalFiles" :resources="workspace?.resources ?? []" :work-id="canvasWorkId" @works="works = $event" @started="selectedWorkId = $event" @open-resource="openWorkflowResource" @open-browser-view="openBrowserView" @add-input="openSourceAdd" @resources-changed="loadWorkspace" @open-source="openCitationSource" @manage-data="openData" @use-as-input="useAsInput" @delete-resource="deleteResource">
@@ -1582,9 +1582,25 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
 .home-entry.identity span { max-width:12ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .is-landing .project-topbar .desktop-entry { margin-inline:0; }
 .is-landing .project-topbar :deep(.daily-button) { margin-left:auto; }
-.day-home { width:min(880px,100%); padding:clamp(16px,4vh,48px) 16px 48px; box-sizing:border-box; margin-inline:auto; }
-.day-home :deep(.personal-start) { background:white; padding:20px; border:1px solid var(--el-border-color-light,#dfe6ee); border-radius:12px; box-shadow:0 4px 14px #2b4e7b08; }
-.day-home :deep(.personal-start:only-child) { margin-top:clamp(12px,11vh,132px); }
+.day-home {
+  width:min(1264px,100%); padding:clamp(20px,4vh,48px) 24px 48px; margin-inline:auto;
+  display:grid; align-items:start; gap:20px; grid-template-columns:minmax(0,1fr); box-sizing:border-box;
+}
+.day-home :deep(.personal-start), .day-home :deep(.personal-day) {
+  width:100%; margin:0; min-width:0; padding:24px; border:1px solid #dde5f0; border-radius:16px;
+  box-sizing:border-box; box-shadow:0 3px 14px #2b4e7b06;
+}
+.day-home :deep(.personal-start) { background:linear-gradient(150deg,#f1f6ff,white 42%); }
+.day-home :deep(.personal-day) { padding-block:20px 12px; }
+@media(min-width:1060px) {
+  .day-home:has(.personal-day article) { grid-template-columns:minmax(0,1fr) minmax(0,1.08fr); }
+  .day-home:has(.personal-start .personal-answer) { grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr); }
+  .day-home:not(:has(.personal-day article, .personal-answer)) { max-width:900px; }
+}
+@media(max-width:1059px) {
+  .day-home { max-width:840px; gap:14px; }
+  .day-home :deep(.personal-day) { padding:12px 16px; }
+}
 @media(max-width:1110px) {
   .is-landing .project-topbar { padding-inline:12px; }
   .is-landing .identity span, .is-landing .desktop-entry span { display:none; }
@@ -1600,7 +1616,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
 @media(max-width:520px) {
   .day-home { padding:10px 10px 32px; }
   .day-home :deep(.personal-start) { padding:14px; }
-  .day-home :deep(.personal-day) { margin-bottom:10px; padding-inline:12px; }
+  .day-home :deep(.personal-day) { padding:10px 12px; }
   .is-landing .project-topbar { padding:4px 8px; gap:2px; }
   .is-landing .welcome-brand { gap:4px; }
   .is-landing .welcome-brand > span { width:25px; height:25px; border-radius:6px; }

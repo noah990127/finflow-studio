@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, Building2, Folder, Link2, Search, UserRound, Zap } from 'lucide-vue-next'
-import { choicesFor, type Choice, type Destination } from './teamShortcuts'
+import { canAssignTasks, choicesFor, type Choice, type Destination } from './teamShortcuts'
 import type { Directory } from './types'
 
 const props = defineProps<{ directory: Directory; admin: boolean; connections: boolean }>()
@@ -44,7 +44,7 @@ function keys(e: KeyboardEvent) {
         <Search :size="17"/>
         <input ref="input" v-model="text" maxlength="200" type="search" autocomplete="off" autofocus
           :aria-label="connections ? '搜索可管理的项目' : '查找团队工作'"
-          :placeholder="connections ? '输入项目名称或负责人' : '搜索任务、人名、项目，或输入「绑定例会」'">
+          :placeholder="connections ? '输入项目名称或负责人' : canAssignTasks(directory) ? '搜索任务、人名、项目，或输入「绑定例会」' : '搜索任务、人名、项目，或输入「我的周报」'">
       </div>
       <div class="caption ux-caption" role="status">
         <span>{{ directory.tenant.name }}</span>

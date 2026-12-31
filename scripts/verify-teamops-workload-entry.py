@@ -1,4 +1,4 @@
-"""Exercise the visible 团队分工 entry and deep link in a production build.
+"""Exercise role-specific Today, the manager-only roster and bookmarks in a production build.
 
 Requires the packaged Java 21 JAR, built Vue app and Playwright Chromium.
 Only the disposable loopback server is used. No external integrations.
@@ -22,22 +22,65 @@ OTHER = "整理采购明细"
 def layout(page):
     web["fits"](page)
     overflow = page.evaluate("""() => [...document.querySelectorAll(
-        '.mast, .nav-bar, .nav-bar nav, .frame, .workload, .listing'
+        '.mast, .nav-bar, .nav-bar nav, .frame, .today, .workload, .listing'
     )].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className || el.tagName)""")
     assert not overflow, (page.viewport_size, overflow)
 
 
-def open_board(page, *, direct=False):
+def open_board(page, *, direct=False, from_today=False):
     nav = page.get_by_role("navigation", name="团队工作台", exact=True)
     entry = button(nav, "团队分工")
     # Clicking alone auto-scrolls hidden tabs into view and would miss the regression.
     expect(entry).to_be_in_viewport(ratio=1)
     if not direct:
         layout(page)
-        entry.click()
+        expect(page.locator("section.workload")).to_have_count(0)
+        if from_today:
+            jump = page.get_by_test_id("today-workload-link")
+            expect(jump).to_have_accessible_name("查看团队分工")
+            jump.focus()
+            expect(jump).to_be_focused()
+            jump.press("Enter")
+        else:
+            entry.click()
     expect(page.get_by_role("heading", level=1, name="团队分工", exact=True)).to_be_visible()
     expect(entry).to_have_attribute("aria-current", "page")
+    expect(page.locator("section.today")).to_have_count(0)
     return page.locator('section.workload[aria-label="团队分工"]')
+
+
+def member_home(page):
+    nav = page.get_by_role("navigation", name="团队工作台", exact=True)
+    expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
+    expect(button(nav, "团队分工")).to_have_count(0)
+    main = page.locator("main.frame")
+    expect(main.locator("h1")).to_have_text("我的任务")
+    expect(main.locator(".listing")).to_contain_text(TITLE)
+    expect(main).to_contain_text("68%")
+    expect(main).not_to_contain_text(OTHER)
+    expect(main).not_to_contain_text("没有部门或项目管理权限")
+    expect(main.locator("section.workload, .scope-help, button.person")).to_have_count(0)
+    expect(page.get_by_test_id("today-workload-link")).to_have_count(0)
+    for action in ("新建任务", "定目标", "催办", "改派", "安排新任务"):
+        expect(button(main, action)).to_have_count(0)
+    layout(page)
+
+
+def weekly(page, *, mine):
+    today = page.locator("section.today")
+    expect(button(today, "团队周报" if mine else "我的周报")).to_have_count(0)
+    with page.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as request:
+        button(today, "我的周报" if mine else "团队周报").click()
+    scope = request.value.post_data_json
+    assert scope["mine"] is mine and not scope.get("owner") and not scope.get("projectId")
+    report = page.locator(".brief .response")
+    expect(report).to_contain_text(TITLE)
+    if mine:
+        expect(report).not_to_contain_text(OTHER)
+    else:
+        expect(report).to_contain_text(OTHER)
+    button(page, "关闭回答").click()
+    expect(report).not_to_be_visible()
 
 
 def check_long_names(page, shots):
@@ -113,6 +156,7 @@ def verify(browser, port, passwords, args):
     admin.call(api + "/tasks", approved(title=OTHER, owner="lin", projectId=second["id"],
                                         criteria="逐项核对", dueAt=due))
     member.call(api + "/workload", expect=403)
+    member.call(api + "/workload/tasks", expect=403)
     assert member.call(api + "/tasks")["total"] == 1
     lead.context.close()
 
@@ -120,75 +164,150 @@ def verify(browser, port, passwords, args):
     staff = fresh("alice", passwords[1], 1366)
     staff.on("request", lambda r: restricted.append(urlsplit(r.url).path)
              if "/workload" in urlsplit(r.url).path and "/api/teamops/" in r.url else None)
-    for page, manager in ((lead, True), (staff, False)):
-        page.goto("/#/team")
-        expect(button(page.locator(".nav-bar"), "今日")).to_have_attribute("aria-current", "page")
-        expect(button(page.locator(".nav-bar"), "团队分工")).to_be_in_viewport()
-        page.get_by_role("link", name="个人工作台", exact=True).click()
-        expect(page.get_by_test_id("personal-home")).to_be_visible()
-        page.goto(direct)
-        for width in (None, 1366, 360):
-            if width:
-                page.set_viewport_size({"width": width, "height": 840})
-                button(page.locator(".nav-bar"), "今日").click()
-                expect(page).to_have_url(origin + "/#/team?tenant=" + tenant)
-            panel = open_board(page, direct=width is None)
-            expect(page).to_have_url(origin + direct)
-            expect(page.locator(".current-role")).to_have_text("组织管理员" if manager else "成员")
-            if manager:
-                expect(panel).to_contain_text(TITLE)
-                expect(panel).to_contain_text(OTHER)
-                expect(panel).to_contain_text("68%")
-                capture(page, f"manager-{width or 'direct'}")
-                person = panel.locator("button.person").filter(has_text="陈静")
-                person.click()
-                expect(person).to_have_attribute("aria-pressed", "true")
-                expect(panel).to_contain_text(TITLE)
-                expect(panel).not_to_contain_text(OTHER)
-                expect(button(panel, "安排新任务")).to_be_visible()
-                if width == 1366:
-                    with page.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as draft:
-                        button(panel, "生成个人日报").click()
-                    assert draft.value.post_data_json["owner"] == "alice"
-                    expect(page.locator(".brief .response")).to_contain_text(TITLE)
-                    button(page, "关闭回答").click()
-            else:
-                expect(panel).to_have_count(0)
-                main = page.locator("main.frame")
-                expect(main).to_contain_text("当前没有部门或项目管理权限")
-                expect(main.locator(".listing")).to_contain_text(TITLE)
-                expect(main).not_to_contain_text(OTHER)
-                capture(page, f"member-{width or 'direct'}")
-                button(main, "组织与成员").click()
-                expect(page.get_by_role("heading", level=1, name="组织与成员", exact=True)).to_be_visible()
-            layout(page)
+    home = origin + "/#/team?tenant=" + tenant
+    lead.goto(direct)
+    for width in (None, 1366, 360):
+        if width:
+            lead.set_viewport_size({"width": width, "height": 840})
+            button(lead.locator(".nav-bar"), "今日").click()
+            expect(lead).to_have_url(home)
+            expect(lead.locator("main.frame h1")).to_have_text("团队进展")
+            expect(lead.locator("section.today")).to_be_visible()
+            expect(lead.get_by_test_id("today-workload-link")).to_be_visible()
+            expect(lead.locator("section.workload, button.person")).to_have_count(0)
+            capture(lead, f"manager-today-{width}")
+            if width == 1366:
+                weekly(lead, mine=False)
+        panel = open_board(lead, direct=width is None, from_today=width == 360)
+        expect(lead).to_have_url(origin + direct)
+        expect(lead.locator(".current-role")).to_have_text("组织管理员")
+        expect(panel).to_contain_text(TITLE)
+        expect(panel).to_contain_text(OTHER)
+        expect(panel).to_contain_text("68%")
+        expect(lead.locator(".listing button.task:visible")).to_have_count(0)
+        capture(lead, f"manager-{width or 'direct'}")
+        person = panel.locator("button.person").filter(has_text="陈静")
+        person.click()
+        expect(person).to_have_attribute("aria-pressed", "true")
+        expect(panel).to_contain_text(TITLE)
+        expect(panel).not_to_contain_text(OTHER)
+        expect(button(panel, "安排新任务")).to_be_visible()
+        if width == 360:
+            queue = panel.get_by_role("region", name="陈静的任务", exact=True)
+            expect(queue).to_be_focused()
+            capture(lead, "manager-person-360")
+            button(queue, "返回团队").click()
+            expect(person).to_be_focused()
+            expect(person).to_have_attribute("aria-pressed", "false")
+        if width == 1366:
+            with lead.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as draft:
+                button(panel, "生成个人日报").click()
+            assert draft.value.post_data_json["owner"] == "alice"
+            expect(lead.locator(".brief .response")).to_contain_text(TITLE)
+            button(lead, "关闭回答").click()
+
+    staff.goto("/#/team")
+    member_home(staff)
+    weekly(staff, mine=True)
+    button(staff, "快速查找").click()
+    staff.get_by_label("查找团队工作").fill("团队分工")
+    expect(staff.locator(".finder .choice strong")).to_have_text(["搜索相关任务"])
+    staff.keyboard.press("Escape")
+    expect(staff.locator(".finder")).not_to_be_visible()
+    for width in (1366, 360):
+        staff.set_viewport_size({"width": width, "height": 840})
+        staff.get_by_role("link", name="个人工作台", exact=True).click()
+        expect(staff.get_by_test_id("personal-home")).to_be_visible()
+        staff.goto(direct)
+        expect(staff).to_have_url(home)
+        member_home(staff)
+        capture(staff, f"member-{width}")
+        in_progress = staff.get_by_role("group", name="按进度查看").get_by_role("button", name="进行中")
+        in_progress.click()
+        state = staff.get_by_label("按任务状态筛选")
+        expect(state).to_be_focused()
+        expect(state).to_have_value("IN_PROGRESS")
+        expect(in_progress).to_have_attribute("aria-pressed", "true")
+        expect(staff.locator(".listing")).to_contain_text(TITLE)
+        in_progress.click()
+        expect(state).to_have_value("OPEN")
+        expect(in_progress).to_have_attribute("aria-pressed", "false")
+        expect(staff.locator(".listing")).to_contain_text(TITLE)
+        button(staff, "查看团队任务").click()
+        expect(staff.locator("main.frame h1")).to_have_text("团队任务")
+        expect(staff.locator(".listing")).to_contain_text(TITLE)
+        expect(staff.locator(".listing")).not_to_contain_text(OTHER)
+        layout(staff)
+        button(staff, "返回今日").click()
+        member_home(staff)
+    # A stale entry must not swallow the authorized task carried by the same bookmark.
+    staff.goto(direct + "&task=" + task["id"])
+    expect(staff).to_have_url(home + "&task=" + task["id"])
+    detail = staff.get_by_role("dialog", name="任务详情", exact=True)
+    expect(detail).to_contain_text(TITLE)
+    staff.keyboard.press("Escape")
+    expect(detail).not_to_be_visible()
+    member_home(staff)
     assert not restricted, restricted
     print("PASS direct link, top navigation, 1366/360, manager drill-down and member isolation", flush=True)
 
     # The tenant role remains MEMBER. Only project ownership changes, on this same page.
-    button(staff.locator(".nav-bar"), "团队分工").click()
-    scope = staff.get_by_role("region", name="分工可见范围", exact=True)
-    expect(scope).to_be_visible()
     refresh = button(staff, "刷新团队数据")
     admin.call(api + "/projects", approved(id=project, name="验收项目", owner="alice",
                                            memberIds=["alice", "organizer"], version=1))
     refresh.click()
-    panel = staff.locator("section.workload")
+    expect(button(staff.locator(".nav-bar"), "团队分工")).to_be_visible()
+    button(staff.locator(".nav-bar"), "今日").click()
+    expect(staff.locator("main.frame h1")).to_have_text("团队进展")
+    panel = open_board(staff, from_today=True)
     expect(panel).to_contain_text(TITLE)
     expect(panel).not_to_contain_text(OTHER)
     expect(panel.locator("button.person")).to_have_count(2)
     expect(panel).not_to_contain_text("李林")
-    expect(staff.locator(".current-role")).to_have_text("成员")
+    expect(staff.locator(".current-role")).to_have_text("项目负责人")
     member.call(api + "/workload?projectId=" + second["id"], expect=403)
+    member.call(api + "/workload/tasks?projectId=" + second["id"], expect=403)
     capture(staff, "project-owner")
+    # The same employee does not inherit the project from a different organization.
+    other = admin.call("/api/teamops/tenants", approved(name="另一团队"))["id"]
+    admin.call("/api/teamops/" + other + "/members", approved(username="alice", displayName="陈静",
+               role="MEMBER", unitId="", enabled=True, version=0))
+    other_home = origin + "/#/team?tenant=" + other
+    staff.goto(other_home + "&entry=workload")
+    expect(staff.locator(".tenant-picker")).to_contain_text("另一团队")
+    expect(staff).to_have_url(other_home)
+    expect(staff.locator("main.frame h1")).to_have_text("我的任务")
+    expect(staff.locator("section.workload")).to_have_count(0)
+    expect(button(staff.locator(".nav-bar"), "团队分工")).to_have_count(0)
+    expect(staff.locator("main.frame")).not_to_contain_text(TITLE)
+    assert not any(path.startswith("/api/teamops/" + other + "/workload") for path in restricted)
+    staff.goto(direct)
+    panel = open_board(staff, direct=True)
+    expect(panel).to_contain_text(TITLE)
+    panel.locator("button.person").filter(has_text="陈静").click()
+    with staff.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as draft:
+        button(panel, "生成个人日报").click()
+    assert draft.value.post_data_json["owner"] == "alice"
+    active_report = staff.locator(".brief .response")
+    expect(active_report).to_contain_text(TITLE)
+    prompt = staff.get_by_label("查询团队进展", exact=True)
+    prompt.fill("生成周报")
+    with staff.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as report_request:
+        prompt.press("Enter")
+    assert report_request.value.post_data_json["owner"] == "alice"
+    expect(active_report).to_contain_text("周报草稿")
+    expect(active_report).to_contain_text(TITLE)
+    # Do not close the management report. Revocation must invalidate it, its filters and its roster.
     admin.call(api + "/projects", approved(id=project, name="验收项目", owner="organizer",
                                            memberIds=["alice"], version=2))
     refresh.click()
-    expect(scope).to_be_visible()
-    expect(panel).to_have_count(0)
-    expect(staff.locator(".listing")).to_contain_text(TITLE)
+    expect(staff).to_have_url(home)
+    member_home(staff)
+    expect(active_report).to_have_count(0)
+    expect(staff.locator("#assistant-scope")).to_have_count(0)
     member.call(api + "/workload", expect=403)
-    print("PASS a MEMBER sees only their managed project and loses the roster on revocation", flush=True)
+    member.call(api + "/workload/tasks", expect=403)
+    print("PASS project-only elevation, tenant switch, revocation and return to the member queue", flush=True)
     check_long_names(lead, args.screenshots)
     assert not errors, errors
 

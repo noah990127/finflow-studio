@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hostedDrafts, explain, meetingAction, todayActions } from '../src/teamops/todayFocus.ts'
+import { hostedDrafts, explain, meetingAction, todayActions, visibleFocus, todayQueues } from '../src/teamops/todayFocus.ts'
 
 const asOf = '2026-06-08T10:00:00.000Z'
 const now = Date.parse(asOf)
@@ -92,4 +92,22 @@ test('local device and enterprise drafts share a host list without requiring cal
   assert.deepEqual(hostedDrafts({desktopDrafts:[a],imports:[]}),[a])
   assert.deepEqual(hostedDrafts({imports:[b]}),[b])
   assert.deepEqual(hostedDrafts(),[])
+})
+
+test('today hides only exact task rows already in the list and keeps decisions and off-page tasks', () => {
+  const focus = [{id:'1',target:'task'}, {id:'1',target:'decision'}, {id:'2',target:'task'}]
+  assert.deepEqual(visibleFocus(focus,[{id:'1'}]), focus.slice(1))
+  assert.deepEqual(visibleFocus(focus,[]), focus)
+  assert.deepEqual(visibleFocus(focus,[{id:'1'}],true), [focus[0]])
+  assert.deepEqual(visibleFocus([],undefined),[])
+})
+
+test('employee shortcuts drill into their own task states, managers see only populated intervention queues', () => {
+  const counts = {PENDING_CLAIM:3,IN_PROGRESS:1,NEEDS_HELP:2,MY_REVIEW:1,OVERDUE:1,TODAY:0,REASSIGN:0}
+  const kinds = list => list.map(row => row.filter)
+  assert.deepEqual(kinds(todayQueues(counts,false)), ['OVERDUE','PENDING_CLAIM','IN_PROGRESS'])
+  assert.deepEqual(kinds(todayQueues(counts,true)), ['NEEDS_HELP','MY_REVIEW','OVERDUE'])
+  assert.deepEqual(kinds(todayQueues(counts,true,{label:'等我协调 2'})), ['MY_REVIEW','OVERDUE'])
+  assert.deepEqual(todayQueues(undefined,false),[])
+  assert.deepEqual(todayQueues({},true),[])
 })

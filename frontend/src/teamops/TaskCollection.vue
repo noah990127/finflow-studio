@@ -3,10 +3,10 @@ import { computed } from 'vue'
 import { CalendarClock, ChevronRight } from 'lucide-vue-next'
 import { board, timeline } from './explorer'
 import { dateTime, namesOf, riskLabels, statusLabels } from './labels'
-import type { TaskIntent } from './workload'
+import { followActions, type TaskIntent } from './workload'
 import type { Directory, Task } from './types'
 
-const props = defineProps<{ directory: Directory; tasks: Task[]; layout: 'list' | 'board' | 'timeline'; mine: boolean }>()
+const props = defineProps<{ directory: Directory; tasks: Task[]; layout: 'list' | 'board' | 'timeline'; mine: boolean; dashboard?:boolean; actor:string }>()
 defineEmits<{ act: [intent:TaskIntent]; open: [id: string] }>()
 const names = computed(() => namesOf(props.directory))
 const sections = computed(() => {
@@ -24,7 +24,7 @@ function nextAction(task: Task) {
   if (task.risks.includes('TEAM_INACTIVE')) return '交接验收与协作'
   if (task.risks.includes('OWNER_INACTIVE')) return '改派负责人'
   if (task.delegatedReview) return '代理验收'
-  if (task.actions.includes('GUIDANCE')) return '给出协调意见'
+  if (task.actions.includes('GUIDANCE')) return props.dashboard ? '' : '给出协调意见'
   if (task.actions.includes('ASSIGN') && ['UNASSIGNED','REJECTED_CLAIM'].includes(task.status)) return '安排负责人'
   if (task.actions.includes('CLAIM')) return '去认领'
   if (task.actions.includes('ACCEPT')) return '去验收'
@@ -70,6 +70,10 @@ function nextAction(task: Task) {
           class="next">{{ nextAction(task) }}</span>
         <ChevronRight :size="15" color="#8497af"/>
       </button>
+      <button v-if="dashboard && followActions(task,actor).includes('GUIDANCE')" type="button" class="team-btn guidance"
+        @click="$emit('act',{id:task.id,version:task.version,action:'GUIDANCE'})">回复求助</button>
+      <button v-else-if="dashboard && task.risks.length && followActions(task,actor).includes('REMIND')" type="button" class="team-link feedback"
+        @click="$emit('act',{id:task.id,version:task.version,action:'REMIND'})">催办</button>
       <button v-if="mine && task.actions.includes('BLOCK')" type="button" class="team-link feedback"
         :aria-label="'反馈困难 · ' + task.title" @click="$emit('act',{id:task.id,version:task.version,action:'BLOCK'})">反馈困难</button>
       </div>
@@ -80,11 +84,18 @@ function nextAction(task: Task) {
 .collection { container-type: inline-size; }
 .task-row { display:flex; align-items:center; flex-wrap:wrap; }
 .task-row .task { flex:1 1 390px; min-width:0; }
-.task-row .feedback { margin:0 12px 6px 18px; min-height:36px; }
-.board .task-row { display:block; }
+.task-row { border-top:1px solid #e9eff6; }
+.task-row:has(.task:hover) { background:#f8faff; }
+.task-row .feedback, .task-row .guidance { margin:0 16px 0 0; min-height:36px; }
+.task-row .guidance { color:#2056a8; background:#f2f7ff; border-color:#cee1ff; }
+@container (max-width:510px) {
+  .task-row .feedback, .task-row .guidance { margin:0 12px 10px auto; }
+}
+.board .task-row { display:block; border:0; }
+.board .task-row :is(.feedback,.guidance) { margin:0 0 10px 8px; }
 .task {
   display: flex; align-items: center; gap: 15px; width: 100%; padding: 17px 20px; background: white;
-  border: 0; border-top: 1px solid #ecf0f5; text-align: left; transition: background .12s;
+  border: 0; text-align: left; transition: background .12s;
 }
 .task:hover { background: #f8faff; }
 .task:focus-visible { outline-offset: -3px; }

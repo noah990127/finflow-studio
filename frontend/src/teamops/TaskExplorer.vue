@@ -19,6 +19,7 @@ const emit = defineEmits<{ act: [intent:TaskIntent]; shortcut: [target: Destinat
 const manager = computed(() => canAssignTasks(props.directory))
 const dashboard = props.mode === 'overview'
 const mine = props.mode === 'mine'
+const roster = props.mode === 'workload'
 const layouts = {
   list: { name: '列表', icon: List }, board: { name: '看板', icon: LayoutDashboard }, timeline: { name: '时间线', icon: Workflow },
 }
@@ -39,6 +40,10 @@ const people = computed(() => [
   ...memberOptions(props.directory.members).map(({ value, label }) => ({ value, label })),
 ])
 const filtered = computed(() => !!(search.value || scope.value.unitId || scope.value.owner || scope.value.projectId))
+// Workload owns the member list. Only an explicit drill-down or scoped report
+// needs a second list. Keep the task explorer available for those actions.
+const drillDown = ref(false)
+const showDetails = computed(() => !roster || drillDown.value || filtered.value)
 const assistant = ref<InstanceType<typeof TeamBrief>>()
 const listFilter = ref<HTMLSelectElement>()
 const empty = computed(() => !!result.value && !result.value.counts.ALL && !filtered.value)
@@ -58,7 +63,7 @@ const attention = computed(() => {
   return ['WAITING_REPLY', 'OVERDUE', 'STALE', 'TODAY'].filter(k => counts.value[k]).slice(0, 3)
 })
 const filters = computed(() => Object.keys(filterLabels).filter(k => k in counts.value && !(mine && k === 'MINE')))
-const fetching = computed(() => ({ ...params.value, page: page.value, size, filter: filter.value, q: query.value }))
+const fetching = computed(() => ({ ...params.value, page: page.value, size: showDetails.value ? size : 1, filter: filter.value, q: query.value }))
 watch(search, (text, _, invalidate) => {
   const id = setTimeout(() => { page.value = 1; query.value = text.trim() }, 250)
   invalidate(() => clearTimeout(id))
@@ -107,6 +112,7 @@ function drill(change: TaskScope, status: string) {
   void revealList()
 }
 function fromBrief(status: string, change: TaskScope) {
+  drillDown.value = true
   search.value = query.value = ''
   drill({ unitId: change.unitId, projectId: change.projectId, owner: change.owner }, status)
 }
@@ -114,6 +120,7 @@ function sameScope(a: TaskScope, b: TaskScope) {
   return (a.unitId || '') === (b.unitId || '') && (a.projectId || '') === (b.projectId || '') && (a.owner || '') === (b.owner || '')
 }
 function reset() {
+  drillDown.value = false
   search.value = query.value = ''
   if (!sameScope(scope.value, {})) scope.value = {}
   filterPanel.value = false
@@ -147,22 +154,24 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
 </script>
 
 <template>
-  <div class="explorer ux-surface">
+  <div class="explorer ux-surface" :class="{dashboard: dashboard && !starting}">
     <TeamBrief :actor="actor" :has-tasks="!!result?.counts.ALL" :searching="!!(search.trim() || query)" ref="assistant" :admin="admin" @shortcut="emit('shortcut', $event)" :directory="directory" :scope="params" :can-create="manager" :revision="revision"
       @open="emit('open', $event)" @create="create" @drill="fromBrief" @decisions="emit('decisions')" @changed="emit('changed')"/>
     <div v-if="starting" class="team-box listing">
       <TeamStart :directory="directory" :admin="!!admin" @shortcut="emit('shortcut', $event)"/>
     </div>
-    <slot name="today" :onboarding="starting" :assess="assess" :assessment-label="assistant?.canAssess ? assistant.assessmentLabel : ''" :counts="dailyCounts" :openQueue="openQueue"
+    <slot name="today" :shown-tasks="busy || filtered ? [] : result?.items" :selected-queue="filter" :assess="assess" :assessment-label="assistant?.canAssess ? assistant.assessmentLabel : ''" :counts="dailyCounts" :openQueue="openQueue"
           :analyze="!filtered && assistant?.canAnalyze ? assistant.analyzeDependencies : undefined"/>
     <p v-if="error" role="alert" class="team-alert">{{ error }}<button class="team-link" @click="scope = { ...scope }">重试</button></p>
     <div v-else-if="!result" class="team-box team-empty" role="status">正在读取任务…</div>
-    <template v-if="result && !starting">
+    <template v-if="result && !starting && showDetails">
       <div class="team-box listing" :aria-busy="busy">
         <div v-if="dashboard && !empty" class="overall" aria-live="polite" aria-atomic="true">
-          <b>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</b>
-          <div class="track" aria-hidden="true" title="已通过验收的正式任务占比">
-            <i :style="{ width: (busy || !totals.formal ? 0 : totals.accepted * 100 / totals.formal) + '%' }" />
+          <div class="acceptance" title="已通过验收的正式任务占比">
+            <b>{{ busy ? '正在更新…' : '已验收 ' + totals.accepted + ' / ' + totals.formal + ' 项' }}</b>
+            <div class="track" aria-hidden="true">
+              <i :style="{ width: (busy || !totals.formal ? 0 : totals.accepted * 100 / totals.formal) + '%' }" />
+            </div>
           </div>
           <button v-if="!busy && counts.SUBMITTED" type="button" class="team-btn pending"
             :aria-pressed="filter === 'SUBMITTED'" @click="show(filter === 'SUBMITTED' ? 'ALL' : 'SUBMITTED')">
@@ -174,6 +183,7 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
           </button>
         </div>
         <header v-if="!empty">
+          <button v-if="roster && drillDown && !filtered" class="team-link" type="button" @click="reset">收起任务明细</button>
           <div class="list-title">
             <select ref="listFilter" aria-label="按任务状态筛选" :value="filter" @change="show(($event.target as HTMLSelectElement).value)">
               <option v-for="key in filters" :key="key" :value="key">{{ filterLabels[key] }} · {{ counts[key] }}</option>
@@ -221,7 +231,7 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
           </label>
           <button v-if="filtered" type="button" class="team-link" @click="reset"><RotateCcw :size="14"/>重置</button>
         </div>
-        <p v-if="dashboard && !busy && (filtered || !counts.PRIORITY) && (attention.length || counts.PRIORITY)" class="attention">
+        <p v-if="dashboard && !busy && filtered && (attention.length || counts.PRIORITY)" class="attention">
           <button v-if="counts.PRIORITY" class="team-link first-action" @click="show('PRIORITY')">{{ counts.PRIORITY }} 项需要我处理</button>
           <strong v-else>接下来关注</strong>
           <template v-for="(status, index) in attention" :key="status">
@@ -232,7 +242,7 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
         <p v-if="busy" role="status" class="team-empty">正在更新明细…</p>
         <template v-else-if="result.items.length">
           <p v-if="layout !== 'list'" class="team-muted layout-note">当前页 {{ result.items.length }} 项，按{{ layout === 'board' ? '任务阶段' : '截止时间' }}分组</p>
-          <TaskCollection :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @act="emit('act',$event)" @open="emit('open', $event)"/>
+          <TaskCollection :dashboard="dashboard" :actor="actor" :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @act="emit('act',$event)" @open="emit('open', $event)"/>
           <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
         </template>
         <div v-else-if="empty" class="team-empty">
@@ -263,7 +273,14 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
 
 <style scoped>
 .toggle-filters { margin-right: 12px; min-height: 36px; }
-.explorer { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.explorer { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+@media(min-width:1120px) {
+  .dashboard:has(> .today:not(.expanded)) { grid-template-columns:minmax(306px, 29%) minmax(0, 1fr); align-items:start; }
+  .dashboard > * { grid-column:1/-1; }
+  .dashboard > :deep(.today:not(.expanded)) { grid-column:1; }
+  .dashboard:has(> .today:not(.expanded)) > :is(.listing,.team-empty,.team-alert) { grid-column:2; }
+  .dashboard .filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 .filters { padding: 0 18px 16px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(160px,1.6fr) auto; gap: 10px; align-items: center; }
 .filters :deep(.el-select__wrapper), .search { min-height: 37px; border-radius: 8px; background: white; box-shadow: 0 0 0 1px #dbe2ed inset; }
 .filters :deep(.el-select__wrapper.is-focused), .search:focus-within { box-shadow: 0 0 0 1px #6699ed inset, var(--focus-ring); }
@@ -279,7 +296,8 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
 .overall button { min-height: 36px; }
 .overall button:focus-visible { outline: 2px solid #215fc8; outline-offset: 2px; }
 .overall small { margin-left: auto; color: #536782; font-size: 14px; overflow-wrap: anywhere; }
-.track { flex: 1; height: 6px; border-radius: 6px; background: #e6eef9; }
+.acceptance { display:grid; gap:5px; min-width:140px; }
+.track { height: 5px; border-radius: 6px; background: #e6eef9; }
 .track i { display: block; height: 100%; background: #3674d4; border-radius: inherit; }
 .listing { overflow: hidden; }
 header, .list-title, .layouts, .empty-actions { display: flex; align-items: center; }
@@ -308,7 +326,7 @@ header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14p
   .overall { gap: 10px; padding: 8px 10px 12px; }
   .overall b { font-size: 15px; }
   .overall small { font-size: 12px; }
-  .track { order: 1; flex-basis: 100%; }
+  .acceptance { min-width:116px; }
   header { padding-inline: 10px; }
   .list-title select { font-size: 14px; max-width: 130px; }
   .toggle-filters { margin-right: 0; width: 32px; }

@@ -5,7 +5,12 @@ import { classify, scenes, slash, type DailyInput } from './dailyWork.ts'
 
 // Recognize only locally generated snapshots, never a marker in an arbitrary
 // pasted message or a user-controlled filename.
-const snapshots=new WeakSet<File>()
+export type SnapshotPurpose = 'plan' | 'closing'
+const snapshots=new WeakMap<File, SnapshotPurpose>()
+export function snapshotPurpose(files:File[] = []) {
+  const snapshot=files.find(isSnapshot)
+  return snapshot && snapshots.get(snapshot)
+}
 export function isSnapshot(file:File) { return snapshots.has(file) }
 export function refreshedSources(existing:File[], incoming:File[]) {
   const retained=incoming.some(isSnapshot)?existing.filter(file=>!isSnapshot(file)):existing
@@ -14,11 +19,13 @@ export function refreshedSources(existing:File[], incoming:File[]) {
 
 // Drafts never leave the current tab before the user clicks Start. Keep a goal
 // separate from a quoted transcript, a list of assignments, or a screen capture.
-export function todayIntake(snapshot:string):DailyInput {
-  const notes='整理今日收尾。分开列出已完成且有依据的成果、阻塞与待拍板、明天优先做的三件事。逐条写明下一步、负责人和期限，缺失写待确认。不要把收到的待办当作已完成，不足三件不要凑数。'
-  if(!snapshot.trim()) throw new Error('没有可核对的待办，未创建收尾草稿。')
+export function todayIntake(snapshot:string, purpose:SnapshotPurpose='closing'):DailyInput {
+  const notes=purpose==='plan'
+    ? '安排今天的工作。只根据待办快照，先列要立即协调、确认或决定的事，再按期限和依赖排出最重要的三项工作。逐项注明排序依据、第一步、交付物和截止时间。缺少依据写待确认，不足三项不要凑数。不代替他人承诺，不分派、不发送、不改任务。'
+    : '整理今日收尾。分开列出已完成且有依据的成果、阻塞与待拍板、明天优先做的三件事。逐条写明下一步、负责人和期限，缺失写待确认。不要把收到的待办当作已完成，不足三件不要凑数。'
+  if(!snapshot.trim()) throw new Error('没有可核对的待办，未创建草稿。')
   const file=captureFile(snapshot)
-  snapshots.add(file)
+  snapshots.set(file,purpose)
   return {scene:5,notes,files:[file]}
 }
 

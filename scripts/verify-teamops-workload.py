@@ -45,7 +45,7 @@ def capture_method(admin, member, lead, staff, api, project, shots):
         noEvidenceReason="现场核验", version=task["version"]))["task"]
     queue = lead.locator("section.today")
     expect(button(queue,"等我验收 1")).to_be_visible()
-    expect(lead.locator("section.workload [data-kind=AI_REVIEW]")).to_have_count(0)
+    expect(lead.locator("section.workload")).to_have_count(0)
     admin.call(path, approved(action="ACCEPT", version=task["version"]))
     button(staff.locator("section.today"),"从本周验收整理经验").click()
     library = staff.get_by_role("region",name="项目方法库")
@@ -226,6 +226,10 @@ def verify(browser, port, passwords, args):
         view.set_default_navigation_timeout(120000)
     lead.goto(team)
     panel = lead.locator("section.workload")
+    jump = lead.get_by_test_id("today-workload-link")
+    expect(jump).to_be_visible()
+    expect(panel).to_have_count(0)
+    jump.click()
     expect(panel).to_contain_text(title)
     expect(panel).to_contain_text("68%")
     expect(panel).to_contain_text("未见在手任务")
@@ -289,14 +293,13 @@ def verify(browser, port, passwords, args):
     # Return from the dedicated roster to the daily coordination queue.
     button(lead.get_by_role("navigation",name="团队工作台"),"今日").click()
     expect(lead.locator("section.today")).to_be_visible()
-    person.click()
-    expect(person).to_have_attribute("aria-pressed","true")
+    expect(panel).to_have_count(0)
     today = lead.locator("section.today")
     button(today,"等我协调 1").click()
     expect(lead.get_by_label("按任务状态筛选")).to_have_value("PRIORITY")
     expect(lead.locator("button.task")).to_contain_text(title)
     expect(lead.get_by_label("按任务状态筛选")).to_be_focused()
-    expect(person).to_have_attribute("aria-pressed","true")
+    expect(jump).to_be_visible()
     lead.set_viewport_size({"width":360,"height":840})
     fit(lead,today,args.screenshots,"today-mobile")
     lead.set_viewport_size({"width":1340,"height":930})
@@ -304,7 +307,7 @@ def verify(browser, port, passwords, args):
     assert current["status"] == "BLOCKED" and "GUIDANCE" in current["actions"]
     # Let the responsive layout settle after returning from the mobile check.
     lead.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))")
-    respond = button(panel,"回复求助")
+    respond = lead.locator(".listing .task-row").filter(has_text=title).get_by_role("button", name="回复求助")
     expect(respond).to_be_enabled()
     respond.focus()
     expect(respond).to_be_focused()
@@ -325,11 +328,15 @@ def verify(browser, port, passwords, args):
     latest = member.call(path)
     assert latest["task"]["status"] == "BLOCKED"
     assert any(h["action"]=="GUIDANCE" and "共同核对" in h["note"] for h in latest["history"])
+    jump.click()
+    expect(panel).to_contain_text(title)
     member.call(path + "/actions", approved(action="RESUME",version=latest["task"]["version"]))
     expect(panel.locator(".metrics [data-kind=NEEDS_HELP] strong")).to_have_text("0")
     expect(panel).to_contain_text("已解除阻塞，继续执行。")
     expect(panel).not_to_contain_text("华南分区缺少财务复核人")
     print("PASS manual reminder confirmation, staff issue, live update, guidance and owner-only recovery",flush=True)
+    button(lead.get_by_role("navigation",name="团队工作台"),"今日").click()
+    expect(lead.locator("section.today")).to_be_visible()
     capture_method(admin,member,lead,staff,api,project,args.screenshots)
     # Reuse the approved guide on an assignment which existed before publication.
     # The employee receives the current method without creating another task.
@@ -344,7 +351,12 @@ def verify(browser, port, passwords, args):
     expect(guide).to_contain_text("按地区核对合计")
     expect(guide).not_to_contain_text("secret.invalid")
     check=guide.get_by_role("checkbox",name="检查异常清单")
+    # Expanding a guide can recheck its published version. A disabled input
+    # cannot receive a keyboard event while that permission check is pending.
+    expect(guide).to_have_attribute("aria-busy","false")
+    expect(check).to_be_enabled()
     check.focus()
+    expect(check).to_be_focused()
     check.press("Space")
     expect(check).to_be_checked()
     web["fits"](staff)

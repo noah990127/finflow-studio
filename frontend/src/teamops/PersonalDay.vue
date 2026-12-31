@@ -1,33 +1,41 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ArrowUpRight, ChevronDown, Sparkles } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowUpRight, CalendarCheck, ChevronDown, ListChecks, Sparkles } from 'lucide-vue-next'
 import { groups, groupOf, type Group } from './morning'
+import type { SnapshotPurpose } from '../domain/dailyIntake'
 import { dateTime } from './labels'
 import type { DayAction, DayChoice, DayRow } from './dayFocus'
 
 const props = defineProps<{
   day:{rows:DayRow[]; hidden:boolean; pending:boolean; closing:boolean; issue:string; count:number; more:boolean; hasDrafts:boolean; canClose:boolean; hasTeams:boolean}
-  compact?:boolean
+  compact?:boolean; home?:boolean
 }>()
-const emit = defineEmits<{ choose:[item:DayChoice]; toggle:[]; all:[]; closing:[]; retry:[]; team:[] }>()
+const emit = defineEmits<{ choose:[item:DayChoice]; toggle:[]; all:[]; closing:[purpose?:SnapshotPurpose]; retry:[]; team:[] }>()
 const expanded=ref(false)
 const collapsible=computed(()=>props.compact && !props.day.hidden && props.day.rows.length>1)
 watch(collapsible, value=>{if(!value) expanded.value=false})
 const selected=ref<Group>()
-const limit=ref(3)
+// Use available height for real work. Never prefetch more than the authorized preview.
+const broad = props.home ? window.matchMedia('(min-width:1060px) and (min-height:810px)') : undefined
+const baseLimit=ref(broad?.matches ? 5 : 3)
+const extra=ref(0)
+const limit=computed(()=>baseLimit.value+extra.value)
+const resize=()=>{baseLimit.value=broad?.matches ? 5 : 3}
+broad?.addEventListener('change',resize)
+onBeforeUnmount(()=>broad?.removeEventListener('change',resize))
 const buckets=computed(()=>(Object.keys(groups) as Group[]).filter(key=>props.day.rows.some(row=>groupOf(row)===key)))
 const filtered=computed(()=>selected.value ? props.day.rows.filter(row=>groupOf(row)===selected.value) : props.day.rows)
 const folded=computed(()=>collapsible.value && !expanded.value)
 const visible=computed(()=>filtered.value.slice(0,folded.value?1:limit.value))
 watch([folded,buckets],()=>{
-  if(folded.value || buckets.value.length<2 || selected.value && !buckets.value.includes(selected.value)){
+  if(folded.value || selected.value && (buckets.value.length<2 || !buckets.value.includes(selected.value))){
     selected.value=undefined
-    limit.value=3
+    extra.value=0
   }
 })
 function pick(group:Group){
   selected.value=selected.value===group?undefined:group
-  limit.value=3
+  extra.value=0
 }
 function choose(row:DayRow,action:DayAction='open') {
   emit('choose',{key:row.key,version:row.version,action})
@@ -36,16 +44,20 @@ function choose(row:DayRow,action:DayAction='open') {
 
 <template>
   <section v-if="day.hidden ? day.hasDrafts || day.hasTeams || day.count || day.issue : day.rows.length || day.issue || day.count"
-      class="personal-day ux-surface" :class="{compact}" aria-label="今天先做" :aria-busy="day.pending">
+      class="personal-day ux-surface" :class="{compact,home}" aria-label="今天先做" :aria-busy="day.pending">
     <div class="day-head">
       <h2 class="ux-section-title">
         <button v-if="collapsible" class="fold" type="button" :aria-expanded="expanded"
           :title="expanded?'收起其他待办':'展开优先待办'" @click="expanded=!expanded">
           今天先做<ChevronDown :size="15" aria-hidden="true"/>
         </button>
-        <template v-else>今天先做</template>
+        <template v-else><ListChecks v-if="home" :size="20" aria-hidden="true"/>今天先做</template>
       </h2>
-      <button v-if="!day.hidden && day.canClose" type="button" class="link finish" :disabled="day.pending"
+      <button v-if="home && !day.hidden && day.canClose && day.rows.length" type="button" class="link finish"
+        :disabled="day.pending" title="核对最新待办，生成个人计划草稿，不会派单" @click="emit('closing','plan')">
+        <CalendarCheck :size="15" aria-hidden="true"/>用待办排计划
+      </button>
+      <button v-if="!day.hidden && day.canClose && day.rows.length" type="button" class="link finish" :disabled="day.pending"
         title="核对团队待办、可用工单、纪要和协调事项，仅整理到个人草稿" @click="emit('closing')">
         <Sparkles :size="15" aria-hidden="true"/>{{day.closing?'核对中…':'AI 帮我收尾'}}
       </button>
@@ -58,14 +70,18 @@ function choose(row:DayRow,action:DayAction='open') {
         <button v-for="group in buckets" :key="group" type="button" :aria-pressed="group===selected"
           @click="pick(group)">{{groups[group]}}<span>{{day.rows.filter(row=>groupOf(row)===group).length}}</span></button>
       </div>
-      <article v-for="(row,index) in visible" :key="row.key">
+      <article v-for="(row,index) in visible" :key="row.key" :class="{urgent:row.overdue || row.rank===0}">
+        <div v-if="home" class="status-line ux-caption">
+          <b>{{ row.why }}</b>
+          <span v-if="row.due" :class="{urgent:row.overdue}">{{row.overdue?'已逾期':'截止'}} {{dateTime(row.due)}}</span>
+        </div>
         <button type="button" class="subject" :disabled="day.pending" @click="choose(row)">
           <strong>{{row.title}}</strong>
           <span class="meta ux-caption">
             <span class="source">{{row.source}}</span>
-            <b :class="{ urgent:row.overdue || row.rank===0 }">{{row.why}}</b>
-            <span v-if="row.due" :class="{urgent:row.overdue}">{{row.overdue?'已逾期':'截止'}} {{dateTime(row.due)}}</span>
-            <span v-if="row.progress!=null && row.progress>0">{{ row.progress }}%</span>
+            <b v-if="!home" :class="{ urgent:row.overdue || row.rank===0 }">{{row.why}}</b>
+            <span v-if="!home && row.due" :class="{urgent:row.overdue}">{{row.overdue?'已逾期':'截止'}} {{dateTime(row.due)}}</span>
+            <span v-if="row.progress!=null && row.progress>0" class="progress"><progress v-if="home" max="100" :value="row.progress" aria-label="任务进度"/>{{ row.progress }}%</span>
           </span>
         </button>
         <div class="day-actions">
@@ -77,13 +93,13 @@ function choose(row:DayRow,action:DayAction='open') {
             <button type="button" class="link" :disabled="day.pending" @click="choose(row,'assist')">
               <Sparkles :size="15" aria-hidden="true"/>AI 帮我准备
             </button>
-            <button v-if="index===0" type="button" class="quiet" :disabled="day.pending" @click="choose(row,'block')">反馈困难</button>
+            <button v-if="home || index===0" type="button" class="quiet" :disabled="day.pending" @click="choose(row,'block')">反馈困难</button>
           </template>
         </div>
       </article>
-      <div v-if="!folded && (filtered.length>3 || day.more)" class="more">
-        <button v-if="filtered.length>limit" class="link" type="button" @click="limit+=6">再看 {{ Math.min(6,filtered.length-limit) }} 项</button>
-        <button v-if="limit>3" class="quiet" type="button" @click="limit=3">收起</button>
+      <div v-if="!folded && (filtered.length>baseLimit || day.more)" class="more">
+        <button v-if="filtered.length>limit" class="link" type="button" @click="extra+=6">再看 {{ Math.min(6,filtered.length-limit) }} 项</button>
+        <button v-if="extra" class="quiet" type="button" @click="extra=0">收起</button>
         <span v-if="day.more" class="ux-caption">仅列优先项</span>
         <button v-if="day.more && day.hasTeams" class="link" type="button" @click="emit('team')">团队全览</button>
       </div>
@@ -130,6 +146,42 @@ button.primary:not(:disabled):hover{background:#164787}
   article+article .day-actions{flex-direction:column;align-items:end;gap:0}
   article+article .day-actions svg{display:none}
   .day-head h2{flex:1 0 auto}
+}
+/* On the home screen reserve a full line for state and deadline. The
+   project sidebar keeps its compact inline layout. */
+.home .day-head { gap:4px 10px; padding-bottom:8px; }
+.home h2 { display:flex; align-items:center; gap:8px; color:var(--text-strong); }
+.home h2 svg { color:#215fc8; }
+.home .buckets { gap:6px; padding-bottom:12px }
+.home .buckets button { padding-inline:10px; border-radius:8px; background:var(--surface-subtle) }
+.home .buckets button[aria-pressed=true] { background:#e5efff; color:#154eaf; }
+.home .buckets span { color:#215fc8; font-weight:600; }
+.home article { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; align-items:center; padding:16px 0; }
+.home .subject { gap:6px; }
+.home .subject strong { color:var(--text-strong); font-size:var(--font-section); }
+.home .day-actions { gap:4px; justify-content:flex-end; }
+.home .day-actions button { padding-inline:6px; }
+.home button.primary { padding-inline:12px; }
+.home .day-actions:has(button+button) { grid-column:1/-1; flex-direction:row; align-items:center; justify-content:flex-start; }
+.home .day-actions svg { display:block; }
+.status-line { display:flex; gap:4px 10px; flex-wrap:wrap; align-items:center; grid-column:1/-1; }
+.status-line b { font-weight:500; color:#2058ab; background:#eef5ff; border-radius:5px; padding:2px 7px; }
+.urgent .status-line b { background:#fff1e3; color:#a5450c; }
+.status-line .urgent { color:#b63125; }
+.progress { display:inline-flex; align-items:center; gap:6px; color:#215cad; }
+progress { width:64px; height:5px; border:0; border-radius:4px; overflow:hidden; accent-color:#215fc8; }
+progress::-webkit-progress-bar { background:#e7edf6; }
+progress::-webkit-progress-value { background:#3778d9; }
+@container(max-width:465px) {
+  .home .day-head h2 { flex:1 0 100%; }
+  .home .day-head { justify-content:flex-start; gap:0 4px; }
+  .home .day-head .quiet { margin-left:auto; }
+  .home .day-head .all { order:-1; }
+  .home .day-head:has(.all) h2 { order:-2; flex:1 0 56%; }
+  .home article { padding-block:10px; }
+  .home .subject strong { font-size:var(--font-body); }
+  .home .day-actions button { padding-inline:2px; }
+  .home button.primary { padding-inline:8px; }
 }
 @container (max-width:360px){
   .buckets{justify-content:space-between}

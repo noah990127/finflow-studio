@@ -154,6 +154,27 @@ export function memberQueue(counts?: Record<string,number>) {
   }
 }
 
+// A task already visible in the list has its own action. Keep other kinds
+// of evidence (e.g. a meeting with the same ID) and off-page work reachable.
+export function visibleFocus(items: TodayAction[], shown: Pick<Task,'id'>[] = [], expanded = false) {
+  if (expanded) return items.slice(0, 1)
+  const visible = new Set(shown.map(t => t.id))
+  return items.filter(item => item.target !== 'task' || !visible.has(item.id))
+}
+
+export function todayQueues(counts: Record<string,number> | undefined, lead: boolean, immediate?: {label:string}) {
+  if (!counts) return []
+  // These are drill-downs, not disjoint groups. Never add overlapping totals.
+  const filters = lead
+    ? ['NEEDS_HELP','MY_APPROVAL','MY_REVIEW','STAGE_REVIEW','REASSIGN','OVERDUE','WAITING_REPLY','TODAY']
+    : ['OVERDUE','PENDING_CLAIM','IN_PROGRESS','BLOCKED','SUBMITTED']
+  return filters.filter(key => counts[key] > 0 && immediate?.label !== filterLabels[key] + ' ' + counts[key])
+    .slice(0,4).map(filter => ({
+      filter, count:counts[filter], label:filterLabels[filter],
+      warn:['NEEDS_HELP','OVERDUE','BLOCKED'].includes(filter),
+    }))
+}
+
 // Only omit a duplicate action if the deep link is actually visible. In the
 // expanded briefing just the first card remains, so re-evaluate the target.
 export function needsDraftLink(drafts: Agenda['imports'], cards: TodayAction[]) {

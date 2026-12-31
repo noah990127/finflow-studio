@@ -15,6 +15,7 @@ import { decisionLabel } from './decisions'
 import { dateTime, statusLabels } from './labels'
 import { filters, inboxFilters, inboxKey, inboxStep, nextInboxTask, personalDestination,
   type Filter, type InboxItem, type InboxPage, type TaskRef } from './personal'
+import type { SnapshotPurpose } from '../domain/dailyIntake'
 import { closingSnapshot } from './dayClosing'
 import { inboxBadge, weTaskPageSize, type WeTaskInboxPage } from './weTaskInbox'
 import { usePersonalWeTask } from './usePersonalWeTask'
@@ -36,7 +37,7 @@ const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
 const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean }>()
 const emit = defineEmits<{
   count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
-  result:[row:DraftResult]; closing:[text:string]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
+  result:[row:DraftResult]; closing:[text:string,purpose:SnapshotPurpose]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
 }>()
 const roles = { OWNER: '我负责', REVIEWER: '我验收', DEPUTY: '我代理验收', COLLABORATOR: '我协作', CREATOR: '我的草稿' }
 const result = shallowRef<InboxPage>()
@@ -157,7 +158,7 @@ function toggleDay() {
 }
 // Never build a report from a stale drawer, search results or a previous scope.
 // Reading does not refresh the external system, mutate tasks or start a model.
-async function closeDay() {
+async function closeDay(purpose:SnapshotPurpose='closing') {
   if (!preview.value || day.value.pending || !day.value.rows.length) return
   const revision=scopeRevision
   const active=()=>!disposed && preview.value && scopeRevision===revision
@@ -172,7 +173,7 @@ async function closeDay() {
     ])
     if (!active()) return
     const text=closingSnapshot(page,remote || undefined,Date.now(),props.account,extra)
-    if (text) emit('closing',text)
+    if (text) emit('closing',text,purpose)
     else {
       dayIssue.value='当前没有可核实的待办。可打开全部待办核对，或直接用自己的资料起草。'
       void refresh(true)

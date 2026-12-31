@@ -10,7 +10,7 @@ import { evidenceCoverage, evidenceParts, dailyRecipe, dailyRequest, recipeSetti
 import { draftFormats, draftWriting, resumeWriting, type DraftWriting, type DraftFormat } from '../domain/dailyWork'
 import { formatLabel } from '../domain/deliverableFile'
 import { captureFile, captureRoom, captureText } from '../domain/dailyCapture'
-import { indexedResult, intakeFormats, localPhoto, intakeTransfer, suggestScene, combineNotes, correctionGoal, correctionSources, isSnapshot, refreshedSources, todayIntake } from '../domain/dailyIntake'
+import { indexedResult, intakeFormats, localPhoto, intakeTransfer, suggestScene, combineNotes, correctionGoal, correctionSources, isSnapshot, refreshedSources, todayIntake, snapshotPurpose, type SnapshotPurpose } from '../domain/dailyIntake'
 import { dailyPreview } from '../domain/dailyPreview'
 import { uploadSelectionError } from '../domain/fileUpload'
 import { crewArtifacts, finalOutput, runStatus, stageStatus, type CrewRun, type RunSummary, type WorkSource } from '../domain/agentCrewRun'
@@ -377,7 +377,7 @@ function prepare(initial?:DailyInput, merge=false){
   // A daily roll-up is a separate purpose. A second click can refresh the
   // same snapshot, but never fold unrelated material into it silently.
   mergeOffer.value=undefined
-  if(initial && append && !merge && !!initial.files?.some(isSnapshot)!==files.value.some(isSnapshot)){
+  if(initial && append && !merge && snapshotPurpose(initial.files)!==snapshotPurpose(files.value)){
     mergeOffer.value=initial
   }else if(initial) {
     const preset=recipeSettings(initial.scene,initial.notes??'')
@@ -418,8 +418,8 @@ function prepare(initial?:DailyInput, merge=false){
   void loadPreference(epoch,initial && !append ? undefined : edits)
   void sync()
 }
-function captureToday(text:string){
-  try {prepare(todayIntake(text))}
+function captureToday(text:string,purpose?:SnapshotPurpose){
+  try {prepare(todayIntake(text,purpose))}
   catch(e){emit('notice',describe(e))}
 }
 function openResult(item:DraftResult){
@@ -662,7 +662,7 @@ function command() {
       <p v-if="openingResult" role="status">正在打开成果与最新进度…</p>
       <template v-else-if="!run">
         <div v-if="mergeOffer" class="capture-guard" role="alert">
-          <p>当前还有未完成的草稿。收尾快照和原资料分开保留，合并后会一起用于起草。</p>
+          <p>当前还有未完成的草稿。新旧要求暂时分开。合并会保留原要求和手动资料，新待办快照会替换旧快照。</p>
           <button type="button" @click="mergeOffer=undefined">仅保留原草稿</button>
           <button type="button" @click="prepare(mergeOffer,true)">合并到本次草稿</button>
         </div>

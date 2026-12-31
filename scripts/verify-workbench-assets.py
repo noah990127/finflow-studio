@@ -47,13 +47,14 @@ def assets(dist):
     code = entry.decode()
     # App.vue imports ProjectWorkbench eagerly. Check the entry selected by
     # index.html, never a leftover chunk from another release in the directory.
-    if not re.search(r"""["']data-testid["']\s*:\s*["']personal-home["']""", code):
+    if not all(re.search(rf"""["']data-testid["']\s*:\s*["']{marker}["']""", code)
+               for marker in ("personal-home", "personal-focus")):
         raise Invalid("镜像中的入口脚本缺少新版个人首页，请检查构建版本")
     team = unique(r'import\("\./(TeamWorkbench-[\w-]+\.js)"\)', code)
     style = unique(r'"assets/(TeamWorkbench-[\w-]+\.css)"', code)
     panel = (dist / "assets" / team).read_bytes()
-    marker = "当前没有部门或项目管理权限"
-    if marker.encode() not in panel and marker.encode("unicode_escape") not in panel.lower():
+    # Require the new positive navigation action rather than a member denial message.
+    if not re.search(rb"""["']data-testid["']\s*:\s*["']today-workload-link["']""", panel):
         raise Invalid("镜像中的团队模块缺少新版分工入口，请检查构建版本")
     return [
         ("首页", "/", index, ("text/html",)),

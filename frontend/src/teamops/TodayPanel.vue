@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { ArrowUpRight, CalendarClock, ChevronDown, CircleCheck, History, SunMedium } from 'lucide-vue-next'
+import { ArrowUpRight, CalendarClock, ChevronDown, CircleCheck, History, SunMedium, UsersRound, FileText } from 'lucide-vue-next'
 import { get, write } from './api'
 import { dateTime, namesOf, statusLabels } from './labels'
-import { canLead } from './teamShortcuts'
+import { canAssignTasks, canLead } from './teamShortcuts'
 import { decisionLabel } from './decisions'
 import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
-import type { Directory } from './types'
+import type { Directory, Task } from './types'
 import { pendingMethodLabel, type ReviewHead, type MethodEntry } from './playbooks'
-import { hostedDrafts, mailPriority, memberQueue, needsDraftLink, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
+import { todayQueues, visibleFocus, hostedDrafts, mailPriority, memberQueue, needsDraftLink, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 import DeliveryRisks from './DeliveryRisks.vue'
 import type { TaskIntent } from './workload'
 import ImpactPanel from './ImpactPanel.vue'
 
-const props = defineProps<{ directory: Directory; actor: string; revision: number; analyze?: () => void; counts?: Record<string,number> }>()
-const emit = defineEmits<{ act:[intent:TaskIntent]; open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
+const props = defineProps<{ directory: Directory; actor: string; revision: number; analyze?: () => void; counts?: Record<string,number>; shownTasks?: Task[]; selectedQueue?:string }>()
+const emit = defineEmits<{ workload:[]; weekly:[]; act:[intent:TaskIntent]; open: [id: string]; decision: [id: string]; project: [id: string]; drill: [filter: string]
   methods: [entry: MethodEntry]; decisions: []; meetings: []; meeting: [id: string]; brief: [id: string] }>()
 const tenant = props.directory.tenant.id
 const digest = shallowRef<Digest>()
@@ -80,7 +80,9 @@ const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
   id => id === props.actor ? '我负责' : names.value.person(id), !canLead(props.directory)) : [])
-const cards = computed(() => expanded.value ? focus.value.slice(0, 1) : focus.value)
+const lead = computed(() => canLead(props.directory))
+const cards = computed(() => visibleFocus(focus.value,props.shownTasks,expanded.value))
+const queues = computed(() => todayQueues(props.counts, lead.value, immediate.value))
 const moreDrafts = computed(() => needsDraftLink(drafts.value, cards.value))
 function follow(item: TodayAction) {
   switch (item.target) {
@@ -179,7 +181,7 @@ async function mark() {
 </script>
 
 <template>
-  <section v-if="digest" class="today team-box ux-surface" aria-label="今日重点">
+  <section v-if="digest" class="today team-box ux-surface" :class="{expanded,leadView:lead}" aria-label="今日重点">
     <div class="headline">
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
@@ -192,7 +194,13 @@ async function mark() {
       <button v-if="expanded || (digest.lastReview && digest.changes.total)" class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
-    <div v-if="focus.length" class="priorities">
+    <div v-if="!expanded && queues.length" class="queues" role="group" :aria-label="lead?'按需处理':'按进度查看'">
+      <button v-for="q in queues" :key="q.filter" type="button" :class="{warn:q.warn}"
+        :aria-pressed="q.filter===selectedQueue" @click="emit('drill',q.filter===selectedQueue ? 'OPEN' : q.filter)">
+        <span>{{q.label}}</span><b>{{q.count}}</b><ArrowUpRight :size="15" aria-hidden="true"/>
+      </button>
+    </div>
+    <div v-if="cards.length" class="priorities">
       <button v-for="(item, index) in cards" :key="item.target + ':' + item.id"
         type="button" :class="{ lead: index === 0 }" :title="[item.label, item.title, item.detail].join(' · ')" @click="follow(item)">
         <span class="action"><b>{{ item.label }}</b><span>{{ item.title }}</span></span>
@@ -217,6 +225,14 @@ async function mark() {
       <button v-if="methodsIssue" type="button" class="warn" @click="methodsRetry++">方法审核未同步，重试</button>
       <button v-else-if="pendingMethods" type="button" class="priority" @click="emit('methods','REVIEW')">{{pendingMethods}}</button>
       <button v-if="canCapture" type="button" @click="emit('methods','WEEK')">从本周验收整理经验</button>
+    </div>
+    <div v-if="canAssignTasks(directory) || counts?.ALL" class="daily-actions">
+      <button v-if="canAssignTasks(directory)" data-testid="today-workload-link" class="team-link" type="button" @click="emit('workload')">
+        <UsersRound :size="16" aria-hidden="true"/>查看团队分工
+      </button>
+      <button v-if="counts?.ALL" class="team-link" type="button" @click="emit('weekly')">
+        <FileText :size="16" aria-hidden="true"/>{{lead?'团队周报':'我的周报'}}
+      </button>
     </div>
     <div v-if="expanded" class="briefing">
       <div>
@@ -296,7 +312,35 @@ async function mark() {
 </template>
 
 <style scoped>
-.today { padding: 10px 16px; container-type:inline-size; }
+.today { padding: 12px 18px; container-type:inline-size; }
+.queues, .daily-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.queues { margin-top:8px; }
+.queues button { display:flex; gap:8px; align-items:center; padding:8px 12px; background:var(--surface-subtle);
+  border:1px solid #eaf0f7; border-radius:9px; color:#354f70; }
+.queues button b { color:#215fc8; font-size:var(--font-section); font-variant-numeric:tabular-nums; }
+.queues .warn b { color:#b34d1d; }
+.queues button svg { color:#637c9b; margin-left:auto; }
+.queues button[aria-pressed=true] { color:#184d9e; background:#edf4ff; border-color:#87b4fd; }
+.queues button:hover { background:#f0f6ff; border-color:#bfdaff; }
+.daily-actions { gap:18px; }
+@media(min-width:1120px) {
+  .leadView:not(.expanded) { padding:16px 18px; }
+  .leadView:not(.expanded) .headline { gap:2px 16px; }
+  .leadView:not(.expanded) .headline h2 { flex:1 0 48%; }
+  .leadView:not(.expanded) .headline .priority { margin-left:auto; }
+  .leadView:not(.expanded) .queues { display:grid; grid-template-columns:minmax(0,1fr); margin-block:12px; }
+  .leadView:not(.expanded) .queues button { gap:12px; min-height:50px; }
+  .leadView:not(.expanded) .queues button span { margin-right:auto; }
+  .leadView:not(.expanded) .queues button svg { margin-left:0; }
+  .leadView:not(.expanded) .daily-actions { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
+  .today:not(.leadView,.expanded) .queues { display:inline-flex; }
+  .today:not(.leadView,.expanded) .daily-actions { float:right; margin-top:10px; }
+}
+@container(max-width:480px) {
+  .queues { gap:6px; }
+  .queues button { gap:4px; padding:6px 7px; }
+  .queues button svg { display:none; }
+}
 .today .headline .priority,.today .facts .priority { color:#164f9c; font-weight:600; }
 .today .headline .priority { background:#eef5ff; border-radius:8px; padding:4px 10px; }
 .today :is(button,.headline,.facts,.briefing,.priorities) { min-width:0; max-width:100%; overflow-wrap:anywhere; }
@@ -345,5 +389,11 @@ h2 svg { color: #c47717; }
   .priorities button:not(.lead) small { -webkit-line-clamp:1; }
   .briefing { grid-template-columns: minmax(0, 1fr); }
   .facts { gap: 0 12px; }
+}
+@container(max-width:440px) {
+  .today .headline h2 { flex:1 0 52%; }
+  .headline .priority { margin-left:auto; }
+  .today .headline { gap:0 12px; }
+  .headline .team-link:last-child { margin-left:auto; }
 }
 </style>

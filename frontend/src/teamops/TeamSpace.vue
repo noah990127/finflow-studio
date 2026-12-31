@@ -2,7 +2,7 @@
 import DesktopUpdateBadge from "./DesktopUpdateBadge.vue"
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Folders, Laptop, Mic2, Plus, RefreshCw, Search, SunMedium, UsersRound } from 'lucide-vue-next'
-import { actionsFor, canAssignTasks, canLead, type Destination } from './teamShortcuts'
+import { actionsFor, canAssignTasks, canLead, managementScopeKey, teamLanding, withoutWorkloadEntry, type Destination } from './teamShortcuts'
 import { roleLabels } from './labels'
 import { get } from './api'
 import { pollDelay } from './polling'
@@ -37,6 +37,7 @@ const directory = shallowRef<Directory>()
 const explorer = ref<InstanceType<typeof TaskExplorer>>()
 const manager = computed(() => directory.value && canLead(directory.value))
 const canAssign = computed(() => directory.value && canAssignTasks(directory.value))
+const managementKey = computed(() => directory.value ? managementScopeKey(directory.value) : '')
 const organization = ref<InstanceType<typeof TeamOrganization>>()
 const projects = ref<InstanceType<typeof TeamProjects>>()
 const meetings = ref<InstanceType<typeof MeetingsPanel>>()
@@ -48,7 +49,7 @@ const tab = ref<Tab>('mine')
 const home = computed<Tab>(() => manager.value ? 'overview' : 'mine')
 const topLinks = computed(() => [
   { key: home.value, label: '今日', icon: SunMedium },
-  { key: 'workload', label: '团队分工', icon: UsersRound },
+  ...(canAssign.value ? [{ key: 'workload', label: '团队分工', icon: UsersRound }] as const : []),
   { key: 'projects', label: '项目', icon: Folders },
   { key: 'meetings', label: '会议', icon: Mic2 },
 ] as const)
@@ -60,7 +61,7 @@ const section = computed(() => {
 const related = computed<{ key: Tab; label: string } | undefined>(() => {
   switch (tab.value) {
     case 'workload': case 'overview': return { key: 'mine', label: '查看我的任务' }
-    case 'mine': return { key: manager.value ? 'overview' : 'tasks', label: '查看团队任务' }
+    case 'mine': return manager.value ? { key: 'overview', label: '返回团队进展' } : { key: 'tasks', label: '查看团队任务' }
     case 'projects': return { key: 'library', label: '项目方法库' }
     case 'library': return { key: 'projects', label: '返回项目' }
     case 'decisions': case 'tasks': case 'org': return { key: home.value, label: '返回今日' }
@@ -124,10 +125,17 @@ async function refresh(force = true) {
       const current = await get<Directory>(props.tenant.id, '/directory')
       if (closed) return
       const first = !directory.value
+      const wasAssignable = canAssign.value
       if (JSON.stringify(current) !== JSON.stringify(directory.value)) directory.value = current
-      if (first) tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
-        : captureId.value ? 'library' : meetingId.value || props.entry === 'meetings' ? 'meetings'
-        : props.entry === 'workload' ? 'workload' : home.value
+      if (first) {
+        tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
+          : captureId.value ? 'library' : meetingId.value || props.entry === 'meetings' ? 'meetings'
+          : teamLanding(current, props.entry)
+        if (props.entry === 'workload' && !canAssign.value) {
+          const url = withoutWorkloadEntry(location.hash, current.tenant.id)
+          if (url) history.replaceState(history.state, '', url)
+        }
+      }
       if (first && props.initialProject && current.projects.some(p => p.id === props.initialProject)) {
         tab.value = 'projects'
         projectId.value = props.initialProject
@@ -136,7 +144,15 @@ async function refresh(force = true) {
         tab.value = 'projects'
         objectiveProject.value = projectId.value = props.initialObjective
       }
-      if (!manager.value && tab.value === 'overview') tab.value = 'mine'
+      if (wasAssignable && !canAssign.value) {
+        compose.value = null
+        if (finding.value === 'connections') finding.value = undefined
+      }
+      if ((!manager.value && tab.value === 'overview') || (!canAssign.value && tab.value === 'workload')) {
+        taskIntent.value = undefined
+        taskId.value = ''
+        navigate(home.value)
+      }
       directoryRevision = directoryVersion
       nextRefresh = Date.now() + 60000
     }
@@ -173,6 +189,7 @@ function visibility() {
   if (document.hidden) clearTimeout(timer)
   else void refresh(false)
 }
+watch(() => props.tenant.role, () => { void refresh() })
 
 function shortcutKey(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)
@@ -208,6 +225,7 @@ watch([tab, snapshot], async ([view], _, invalidate) => {
 
 const addingMember = ref(false)
 function navigate(next: Tab, filter: TaskScope = {}, status = '') {
+  if ((next === 'workload' && !canAssign.value) || (next === 'overview' && !manager.value)) next = home.value
   addingMember.value = false
   methodEntry.value = 'LIBRARY'
   objectiveProject.value = ''
@@ -329,7 +347,7 @@ function capture(id: string) {
 }
 function meeting(id: string) {
   taskId.value = ''
-  tab.value = 'meetings'
+  if (tab.value !== 'meetings') navigate('meetings')
   meetingId.value = id
 }
 async function openDraft(id: string) {
@@ -389,7 +407,7 @@ function subtask(parent: Task) {
       <header class="title">
         <div class="heading">
           <h1 class="ux-page-title">{{ tabs[tab] }}</h1>
-          <span v-if="tab === 'workload'" class="current-role">{{ roleLabels[directory.tenant.role] }}</span>
+          <span v-if="tab === 'workload'" class="current-role">{{ directory.tenant.role === 'MEMBER' && directory.managedProjects.length ? '项目负责人' : roleLabels[directory.tenant.role] }}</span>
           <button v-if="related" class="team-link task-switch" type="button" @click="navigate(related.key)">{{ related.label }}</button>
         </div>
         <div class="actions">
@@ -422,22 +440,16 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :initial-entry="methodEntry" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView + ':' + managementKey" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
-        <template #today="{ counts, openQueue, analyze, onboarding, assess, assessmentLabel }">
+        <template #today="{ counts, openQueue, analyze, shownTasks, selectedQueue, assess, assessmentLabel }">
           <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
-            :revision="snapshot" :counts="counts" :analyze="analyze" @act="prepareAction" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
-            @drill="tab === 'overview' || ['MY_NEXT','MY_RESPONSE'].includes($event) ? openQueue($event) : navigate('tasks', {}, $event)"
+            :revision="snapshot" :counts="counts" :shown-tasks="shownTasks" :selected-queue="selectedQueue" :analyze="analyze" @workload="navigate('workload')" @weekly="explorer?.weekly()" @act="prepareAction" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
+            @drill="tab === 'overview' || ['MY_NEXT','MY_RESPONSE','PENDING_CLAIM','IN_PROGRESS','TODAY','SUBMITTED','BLOCKED','OVERDUE','OPEN'].includes($event) ? openQueue($event) : navigate('tasks', {}, $event)"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
-          <TeamWorkload v-if="(tab === 'overview' || tab === 'workload') && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
-            :focused="tab === 'workload'" :onboarding="tab === 'overview' && onboarding" :assessment-label="assessmentLabel" @assess="assess"
+          <TeamWorkload v-if="tab === 'workload' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
+            :assessment-label="assessmentLabel" @assess="assess"
             @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="explorer?.weekly($event)"/>
-          <section v-else-if="tab === 'workload'" class="team-box scope-help ux-surface" aria-label="分工可见范围">
-            <h2 class="ux-section-title">当前没有部门或项目管理权限</h2>
-            <p>你在「{{ directory.tenant.name }}」的角色是{{ roleLabels[directory.tenant.role] }}。下方只列出你能查看的团队任务。</p>
-            <p>要查看成员工作量，请切换到你管理的组织，或请组织管理员核对你的部门和项目负责人设置。</p>
-            <button type="button" class="team-link" @click="navigate('org')">组织与成员</button>
-          </section>
         </template>
       </TaskExplorer>
     </main>
@@ -457,7 +469,7 @@ function subtask(parent: Task) {
 </template>
 
 <style scoped>
-.frame { max-width: 1420px; margin: 0 auto; padding-inline: clamp(16px, 3vw, 40px); }
+.frame { max-width: 1340px; margin: 0 auto; padding-inline: clamp(16px, 3vw, 40px); }
 main.frame { padding-bottom: 60px; }
 .nav-bar, nav, nav button, .title, .heading, .actions, .sync { display: flex; align-items: center; }
 .nav-bar, .title { justify-content: space-between; gap: 12px; }
@@ -468,8 +480,7 @@ nav button[aria-current], nav button:hover { color: #215fc8; }
 nav button[aria-current] { border-color: currentColor; font-weight: 650; }
 nav button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 .current-role { color: #526782; font-size: var(--font-body, 14px); }
-.scope-help { padding: 18px; color: #526782; line-height: 1.6; overflow-wrap: anywhere; }
-.scope-help p { margin: 6px 0; }
+.heading .current-role { background:#eaf1fc; padding:3px 8px; border-radius:6px; color:#255991; }
 .task-switch { min-height:36px; padding: 4px; }
 .title { flex-wrap: wrap; padding-block: 14px; }
 .title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
@@ -492,7 +503,7 @@ nav button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 }
 @container team-navigation (max-width: 415px) {
   .find { padding: 0; }
-  nav { flex: 1; display: grid; grid-template-columns: 1fr 1.65fr 1fr 1fr; gap: 0; }
+  nav { flex: 1; justify-content: space-around; gap: 0; }
   nav button { justify-content: center; height: 38px; }
   .nav-bar { gap: 6px; }
   .nav-bar :deep(.bell span) { display: none; }

@@ -6,6 +6,7 @@ The script requires Playwright Chromium and Java 21.
 import argparse
 from datetime import datetime, UTC, timedelta
 from pathlib import Path
+import re
 import runpy
 import secrets
 import tempfile
@@ -18,6 +19,22 @@ suite = runpy.run_path(str(HERE / "verify-teamops-workload.py"))
 quick = runpy.run_path(str(HERE / "verify-workbench-quickstart.py"))
 web, helper, approved = suite["web"], suite["helper"], suite["approved"]
 fit, button, close = suite["fit"], suite["button"], suite["close"]
+
+
+def home_layout(page, *, stacked):
+    web["fits"](page)
+    home = page.get_by_test_id("personal-home")
+    desk = home.get_by_test_id("personal-focus")
+    expect(desk).to_be_visible()
+    expect(desk.get_by_role("group", name="常用场景").get_by_role("button")).to_have_count(4)
+    fits = home.evaluate("""(home, stacked) => {
+        const a = home.querySelector('.personal-day').getBoundingClientRect()
+        const b = home.querySelector('[data-testid="personal-focus"]').getBoundingClientRect()
+        const clear = stacked ? a.bottom <= b.top : a.right <= b.left && Math.abs(a.top-b.top) < 2
+        return clear && [...home.querySelectorAll('.personal-day, .personal-start, .day-head, .choices')]
+          .every(e => e.scrollWidth <= e.clientWidth + 1)
+    }""", stacked)
+    assert fits, page.viewport_size
 
 
 def verify(browser, port, passwords, args):
@@ -40,6 +57,7 @@ def verify(browser, port, passwords, args):
     staff.goto("/#/")
     day = staff.get_by_role("region", name="今天先做")
     expect(day).to_contain_text(title)
+    home_layout(staff, stacked=True)
     expect(day).to_contain_text("验收项目")
     expect(day).not_to_contain_text("仅在团队任务内")
     assert not quick["get"](staff,"projects")
@@ -72,6 +90,7 @@ def verify(browser, port, passwords, args):
     fit(staff,day,args.screenshots,"home-mobile")
     hide.click()
     expect(button(day,"AI 帮我收尾")).to_have_count(0)
+    expect(button(day,"用待办排计划")).to_have_count(0)
     expect(day).not_to_contain_text(title)
     staff.reload()
     expect(button(day,"显示详情")).to_be_visible()
@@ -132,13 +151,36 @@ def verify(browser, port, passwords, args):
     print("PASS dirty exit, stale version, retained text, numeric checks, correction guard and explicit discard",flush=True)
 
     staff.set_viewport_size({"width":1360,"height":920})
+    home_layout(staff, stacked=False)
     fit(staff,day,args.screenshots,"home-desktop")
+    daily = staff.locator(".daily")
+    plan = daily.get_by_label("本次工作内容", exact=True)
+    preview = daily.locator(".capture pre")
+    with staff.expect_response(lambda r: "/inbox/focus" in r.url and "watch=false" in r.url):
+        button(day, "用待办排计划").click()
+    expect(plan).to_have_value(re.compile("安排今天的工作"))
+    expect(preview).to_have_count(1)
+    expect(preview).to_contain_text(title)
+    expect(preview).to_contain_text("75%")
+    expect(preview).not_to_contain_text("仅在团队任务内")
+    staff.keyboard.press("Escape")
+    expect(daily).not_to_be_visible()
+    button(day, "AI 帮我收尾").click()
+    expect(daily).to_contain_text("当前还有未完成的草稿")
+    expect(button(daily, "开始起草")).to_be_disabled()
+    button(daily, "仅保留原草稿").click()
+    expect(plan).to_have_value(re.compile("安排今天的工作"))
+    expect(preview).to_have_count(1)
+    assert not quick["get"](staff, "projects")
+    assert admin.call(path)["task"]["version"] == saved["version"]
+    # The unsent plan is only kept in this page's memory. Exercise a fresh closing draft.
+    staff.reload()
+    expect(day).to_contain_text("75%")
+    print("PASS side-by-side home, stacked mobile, private plan and explicit separation from closeout", flush=True)
     for attempt in range(2):
         with staff.expect_response(lambda r: "/inbox/focus" in r.url and "watch=false" in r.url):
             button(day, "AI 帮我收尾").click()
-        daily = staff.locator(".daily")
         expect(daily.get_by_label("本次工作内容",exact=True)).to_have_value("整理今日收尾。分开列出已完成且有依据的成果、阻塞与待拍板、明天优先做的三件事。逐条写明下一步、负责人和期限，缺失写待确认。不要把收到的待办当作已完成，不足三件不要凑数。")
-        preview = daily.locator(".capture pre")
         expect(preview).to_have_count(1)
         expect(preview).to_contain_text(title)
         expect(preview).to_contain_text("75%")
@@ -240,6 +282,10 @@ def verify_lead(browser, port, passwords, args, tenant, title, errors):
     lead = web["workbench"](browser,f"http://127.0.0.1:{port}",args.dist.resolve(),"organizer",passwords[0],1366,errors)
     lead.set_default_timeout(50000)
     lead.goto("/#/team?tenant=" + tenant)
+    jump = lead.get_by_test_id("today-workload-link")
+    expect(jump).to_be_visible()
+    expect(lead.locator("section.workload")).to_have_count(0)
+    jump.click()
     lead.locator("section.workload button.person").filter(has_text="alice").click()
     with lead.expect_request(lambda r:r.url.endswith("/brief")) as read:
         button(lead.locator("section.workload"),"生成个人日报").click()

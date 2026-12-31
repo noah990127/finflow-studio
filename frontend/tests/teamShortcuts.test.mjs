@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { actionsFor, canAssignTasks, canLead, choicesFor, landingTenant, shortcutFor } from '../src/teamops/teamShortcuts.ts'
+import { actionsFor, canAssignTasks, canLead, choicesFor, landingTenant, managementScopeKey,
+  shortcutFor, teamLanding, withoutWorkloadEntry } from '../src/teamops/teamShortcuts.ts'
 
 const root = { id: 'org', name: '北区', role: 'ADMIN' }
 const member = { username: 'chen', displayName: '陈静', unitId: 'sales', enabled: true }
@@ -71,4 +72,36 @@ test('a management overview alone cannot grant task or goal creation', () => {
   assert.ok(!actionsFor(viewer, true).some(a => a.action === 'task' || a.action === 'goal'))
   assert.ok(canAssignTasks({ ...viewer, managedUnits: [''] }))
   assert.ok(canAssignTasks({ ...viewer, managedProjects: ['one'] }))
+})
+
+test('navigation, deep links and quick actions require a current team management scope', () => {
+  const plain = { ...directory, tenant: { ...root, role: 'MEMBER' }, managedProjects: [], managedUnits: [] }
+  const owner = { ...plain, managedProjects: ['one'] }
+  const viewer = { ...plain, tenant: { ...root, role: 'LEADER' } }
+  const unitManager = { ...plain, tenant: { ...root, role: 'MANAGER' }, managedUnits: ['sales'] }
+  for (const d of [plain, owner, plain, viewer, unitManager, directory]) {
+    const hasScope = [owner, unitManager, directory].includes(d)
+    assert.equal(teamLanding(d), d === plain ? 'mine' : 'overview')
+    assert.equal(teamLanding(d, 'workload'), hasScope ? 'workload' : teamLanding(d))
+    assert.equal(choicesFor(d, true, '团队分工').some(c => c.target.action === 'workload'), hasScope)
+    assert.equal(shortcutFor('打开团队分工', actionsFor(d, true))?.action, hasScope ? 'workload' : undefined)
+  }
+})
+
+test('fallback keeps the selected tenant and task without rewriting unrelated links', () => {
+  assert.equal(withoutWorkloadEntry('#/team?tenant=t&entry=workload', 't'), '#/team?tenant=t')
+  assert.equal(withoutWorkloadEntry('#/team?entry=workload', 't'), '#/team?tenant=t')
+  assert.equal(withoutWorkloadEntry('#/team?tenant=t&entry=workload&task=a%26b', 't'), '#/team?tenant=t&task=a%26b')
+  for (const hash of ['#/', '#/other?entry=workload', '#/team?tenant=other&entry=workload', '#/team?tenant=t&entry=meetings'])
+    assert.equal(withoutWorkloadEntry(hash, 't'), undefined)
+})
+
+test('reset the management view on a partial revocation, not an unrelated directory update', () => {
+  const full = { ...directory, managedProjects: ['two', 'one'] }
+  const key = managementScopeKey(full)
+  assert.equal(key, managementScopeKey({ ...full, members: [], managedProjects: ['one', 'two'] }))
+  assert.deepEqual(full.managedProjects, ['two', 'one'])
+  assert.notEqual(key, managementScopeKey(directory))
+  assert.notEqual(key, managementScopeKey({ ...full, managedUnits: [] }))
+  assert.notEqual(key, managementScopeKey({ ...full, tenant: { ...root, id: 'elsewhere' } }))
 })

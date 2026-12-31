@@ -12,12 +12,13 @@ CHECK = Path(__file__).resolve().parents[1] / "verify-workbench-assets.py"
 ENTRY = "/assets/index-x.js"
 TEAM = "/assets/TeamWorkbench-a_b.js"
 OLD_ENTRY = b'["assets/TeamWorkbench-z.css"];import("./TeamWorkbench-a_b.js")'
+PREVIOUS_HOME = OLD_ENTRY + b';const props={"data-testid":"personal-home"}'
 ENTRIES = {
     "/": b'<script type="module" crossorigin src="/assets/index-x.js"></script>'
          b'<link rel="stylesheet" crossorigin href="/assets/index-y.css">',
-    ENTRY: OLD_ENTRY + b';const props={"data-testid":"personal-home"}',
+    ENTRY: PREVIOUS_HOME + b';const focus={"data-testid":"personal-focus"}',
     "/assets/index-y.css": b'body{}',
-    TEAM: "当前没有部门或项目管理权限".encode(),
+    TEAM: b'const link={"data-testid":"today-workload-link"}',
     "/assets/TeamWorkbench-z.css": b'.workload{}',
 }
 
@@ -112,9 +113,15 @@ class AssetTest(unittest.TestCase):
         self.assertEqual(self.calls, ["/"])
 
     def test_old_image_not_accepted_even_if_site_matches(self):
-        self.routes[TEAM] = b"older team view"
+        self.routes[TEAM] = "当前没有部门或项目管理权限".encode()
         (self.root / TEAM[1:]).write_bytes(self.routes[TEAM])
         self.assertIn("缺少新版分工入口", self.check())
+        self.assertFalse(self.calls)
+
+    def test_previous_personal_home_without_focus_rejected_even_if_site_matches(self):
+        self.routes[ENTRY] = PREVIOUS_HOME
+        (self.root / ENTRY[1:]).write_bytes(self.routes[ENTRY])
+        self.assertIn("缺少新版个人首页", self.check())
         self.assertFalse(self.calls)
 
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
-import { ArrowRight, ChartColumn, ClipboardList, FileText, MessageSquare, Paperclip, ScrollText } from 'lucide-vue-next'
+import { ArrowRight, ChartColumn, ClipboardList, FileText, MessageSquare, Paperclip, ScrollText, Sparkles } from 'lucide-vue-next'
 import { fillGoal, suggestions, tabular, type PersonalStartRequest } from '../domain/personalStart'
 import { request, type FileResource, type WorkspaceResource } from '../api/client'
 
@@ -14,7 +14,7 @@ import { teamInvite, workFollowup } from '../teamops/assistantQuery'
 
 const PersonalAnswer = defineAsyncComponent(() => import('../teamops/PersonalAnswer.vue'))
 const props = defineProps<{
-  actor?: string; seed?: string
+  actor?: string; seed?: string; home?: boolean
   first?: boolean; busy?: boolean; problem?: string
   hasDraft?: boolean; materials?: WorkspaceResource[]
 }>()
@@ -45,9 +45,21 @@ function materialAction(file: WorkspaceResource) {
   return tabular(file) ? '分析数据' : '提炼摘要'
 }
 const field = ref<HTMLTextAreaElement>()
-const shortcuts = [{scene:0,icon:FileText},{scene:1,icon:MessageSquare},{scene:3,icon:ChartColumn}]
+const shortcuts = [
+  {scene:0,icon:FileText,hint:'成果、风险和下周计划'},
+  {scene:1,icon:MessageSquare,hint:'决议、负责人和期限'},
+  {scene:3,icon:ChartColumn,hint:'核对口径，找出异常'},
+]
 const uploadImmediately=computed(()=>!!(props.hasDraft || goal.value.trim() && !slash(goal.value)))
 const filesInput = ref<HTMLInputElement>()
+const hovering = ref(false)
+function dragOver(event: DragEvent) {
+  hovering.value = !!(props.home && !active.value && !props.busy && !working.value &&
+    event.dataTransfer?.types.includes('Files'))
+}
+function dragLeave(event: DragEvent) {
+  if (!(event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget))) hovering.value=false
+}
 function filesSelected() {
   const files = Array.from(filesInput.value?.files ?? [])
   if (filesInput.value) filesInput.value.value = ''
@@ -146,26 +158,20 @@ function choose(text: string) {
 </script>
 
 <template>
-  <section class="ux-surface personal-start" :class="{ first }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent @drop.prevent.stop="dropped" @paste="dropped">
+  <section class="ux-surface personal-start" :class="{ first, home, hovering }" aria-label="开始个人工作" :aria-busy="busy" @dragover.prevent="dragOver" @dragleave="dragLeave" @dragend="hovering=false" @drop.prevent.stop="hovering=false; dropped($event)" @paste="dropped">
     <header>
-      <h2 v-if="first" class="ux-page-title">想完成什么？</h2>
+      <h1 v-if="home" class="ux-page-title"><Sparkles :size="22" aria-hidden="true"/>想完成什么？</h1>
+      <h2 v-else-if="first" class="ux-page-title">想完成什么？</h2>
       <h1 v-else class="ux-page-title">{{ hasDraft ? '还有一份未发送的草稿' : '开始一项工作' }}</h1>
-      <p v-if="route === 'goal' || active">使用授权的团队资料，提交前由你核对。</p>
+      <p v-if="hovering" role="status">松开文件，先核对资料和起草方式。</p>
+      <p v-else-if="route === 'goal' || active">使用授权的团队资料，提交前由你核对。</p>
       <p v-else-if="route === 'read'">仅查你有权限的内容，不写入对话。</p>
       <p v-else-if="first">拖入文件、粘贴聊天记录或截图，先看建议再起草。</p>
       <p v-else>{{ hasDraft ? '草稿已留在当前对话中，确认内容后再发送。' : '直接告诉助手你想要的结果，或选择一种写法。发送前可修改。' }}</p>
     </header>
-    <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" rows="2"
+    <textarea v-if="first" ref="field" v-model="goal" aria-label="个人工作目标" :maxlength="limit" :rows="home ? 4 : 2"
       @keydown.ctrl.enter.prevent="prepare($event)" @keydown.meta.enter.prevent="prepare($event)" aria-keyshortcuts="Control+Enter Meta+Enter"
       :disabled="busy" :placeholder="active ? '继续补充要求' : '问今天的会议，描述要交付的结果，或拖入文件、粘贴截图…'"/>
-    <div v-if="!hasDraft && !active" class="choices">
-      <button v-for="item in shortcuts" :key="item.scene" type="button" :disabled="busy || working"
-        aria-haspopup="dialog" @click="quick(item.scene)">
-        <component :is="item.icon" :size="16" aria-hidden="true"/>{{scenes[item.scene].title}}
-      </button>
-      <button type="button" :disabled="busy || working || (!!append && (goal.includes(suggestions[1].text) || fillGoal(goal,suggestions[1].text).length>limit))"
-        @click="choose(suggestions[1].text)"><ClipboardList :size="16" aria-hidden="true"/>{{append?'追加':''}}制定计划</button>
-    </div>
     <div class="actions">
       <input ref="filesInput" hidden type="file" multiple :accept="intakeFormats" @change="filesSelected"/>
       <button v-if="!active" class="upload" type="button" :disabled="busy || working" :title="uploadImmediately?'选中后立即上传到个人项目，草稿不会发送':'选中文件后先在本页核对资料和场景'" @click="filesInput?.click()">
@@ -181,6 +187,17 @@ function choose(text: string) {
       </button>
     </div>
     <p v-if="uploadImmediately && !active" class="ux-caption">选文件会立即上传到个人项目。拖放或粘贴可先核对，目标不会自动发送。</p>
+    <div v-if="!hasDraft && !active" class="choices" role="group" aria-label="常用场景">
+      <button v-for="item in shortcuts" :key="item.scene" type="button" :aria-label="scenes[item.scene].title" :disabled="busy || working"
+        aria-haspopup="dialog" @click="quick(item.scene)">
+        <component :is="item.icon" :size="16" aria-hidden="true"/>{{scenes[item.scene].title}}
+        <span v-if="home" class="ux-caption">{{item.hint}}</span>
+      </button>
+      <button type="button" :disabled="busy || working || (!!append && (goal.includes(suggestions[1].text) || fillGoal(goal,suggestions[1].text).length>limit))"
+        @click="choose(suggestions[1].text)" :aria-label="append?'追加制定计划':'制定计划'"><ClipboardList :size="16" aria-hidden="true"/>{{append?'追加':''}}制定计划
+        <span v-if="home" class="ux-caption">拆解目标和验收标准</span>
+      </button>
+    </div>
     <PersonalAnswer v-if="question && actor" ref="panel" :goal="active" @locked="working = $event" :key="turn" :actor="actor" :turn="turn" :preferred="scope"
       :question="question" @selected="scope = $event" @answered="answered" @close="closeRead" />
     <p v-if="problem" role="alert">{{ problem }}</p>
@@ -200,6 +217,40 @@ function choose(text: string) {
 </template>
 
 <style scoped>
+.home { min-width:0; gap:16px; container-type:inline-size; align-content:start; }
+.home h1 { display:flex; align-items:center; gap:10px; }
+.home h1 svg { color:#215fc8; }
+.home.hovering { outline:2px dashed #4785da; outline-offset:-5px; }
+.home.hovering textarea { background:#ecf4ff; }
+.home textarea { field-sizing:content; max-height:42vh; min-height:120px; border-radius:12px; border-color:#bccfe8; padding:14px 16px; background:#fff; }
+.home textarea::placeholder { color:#71829a; }
+.home textarea:focus { border-color:#4785da; box-shadow:var(--focus-ring); outline:0; }
+.home .actions { gap:4px; margin-top:-6px; }
+.home .actions + .ux-caption { margin-top:-6px; }
+.home .choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.home .choices button {
+  display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 10px; align-items:center; text-align:left;
+  padding:14px; background:#fff; border:1px solid #dfe7f2; border-radius:12px; font-weight:600; color:var(--text-strong);
+}
+.home .choices .ux-caption { grid-column:2; font-weight:400; color:#596f88; }
+.home .choices button:hover:not(:disabled) { background:#f7faff; border-color:#94b4df; }
+.home .choices svg { box-sizing:content-box; grid-row:span 2; padding:9px; color:#235dc2; background:#eaf2ff; border-radius:10px; }
+.home .choices button:nth-child(2) svg { color:#7751bc; background:#f2edff; }
+.home .choices button:nth-child(3) svg { color:#087760; background:#e1f7ef; }
+.home .choices button:nth-child(4) svg { color:#9c5815; background:#fff3e3; }
+
+@container(max-width:500px) {
+  .home .actions .go { flex-basis:100%; justify-content:center; }
+  .home .choices button { padding:10px; gap:4px 8px; }
+  .home .choices svg { padding:6px; }
+}
+@container(max-width:410px) {
+  .home .choices { gap:6px; }
+  .home .choices svg { grid-row:auto; }
+  .home .choices .ux-caption { grid-column:1/-1; }
+  .home textarea { min-height:90px; }
+}
+
 .personal-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 800px; margin: 16px auto 24px; }
 .personal-start.first { margin: 0 auto; max-width: none; }
 .choices button { color:#325779; border-color:transparent; background:var(--el-fill-color-light,#f4f7fc); }

@@ -14,11 +14,37 @@ type Shortcut = { action: Action; label: string; detail: string; terms: string[]
 export type Choice = { key: string; label: string; detail: string; target: Destination; type: 'action' | 'project' | 'person' | 'unit' | 'query' }
 
 export function canLead(directory: Directory) {
-  return directory.tenant.role !== 'MEMBER' || directory.managedProjects.length > 0
+  return ['ADMIN', 'LEADER', 'MANAGER'].includes(directory.tenant.role) || canAssignTasks(directory)
 }
 
 export function canAssignTasks(directory: Directory) {
   return directory.managedUnits.length > 0 || directory.managedProjects.length > 0
+}
+
+// Use the server's current management scope. A tenant role alone is not a
+// grant, and a project owner can have the same MEMBER role as their peers.
+export function teamLanding(directory: Directory, entry?: string) {
+  if (entry === 'workload' && canAssignTasks(directory)) return 'workload'
+  return canLead(directory) ? 'overview' : 'mine'
+}
+
+// While the directory loads the user can follow another link. Only normalize
+// this team's stale entry, preserving any authorized task or meeting target.
+export function withoutWorkloadEntry(hash: string, tenant: string) {
+  const prefix = '#/team?'
+  if (!hash.startsWith(prefix)) return
+  const query = new URLSearchParams(hash.slice(prefix.length))
+  if (query.get('entry') !== 'workload' || (query.has('tenant') && query.get('tenant') !== tenant)) return
+  query.delete('entry')
+  query.set('tenant', tenant)
+  return prefix + query
+}
+
+// A change of scope must drop a previously selected employee, report or
+// project. Directory updates and unordered sets alone should not reset work.
+export function managementScopeKey(directory: Directory) {
+  return JSON.stringify([directory.tenant.id, directory.tenant.role,
+    [...directory.managedUnits].sort(), [...directory.managedProjects].sort()])
 }
 
 export function actionsFor(directory: Directory, platformAdmin: boolean) {
