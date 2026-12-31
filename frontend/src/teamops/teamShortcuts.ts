@@ -25,7 +25,23 @@ export function canAssignTasks(directory: Directory) {
 // grant, and a project owner can have the same MEMBER role as their peers.
 export function teamLanding(directory: Directory, entry?: string) {
   if (entry === 'workload' && canAssignTasks(directory)) return 'workload'
-  return canLead(directory) ? 'overview' : 'mine'
+  if (entry === 'tasks' || personalTeamEntry(entry)) return 'tasks'
+  return canLead(directory) ? 'overview' : 'tasks'
+}
+
+// Older bookmarks are filters on this team's task list. Never start a report
+// on page load. A report needs the user's explicit action.
+export function personalTeamEntry(entry?: string) {
+  return entry === 'mine' || entry === 'myWeek'
+}
+
+// Claims and progress are owner-only. A weekly report must also include
+// collaboration, review and stage assignments, with no stale owner filter.
+export function personalTeamFilter(action: 'claim' | 'mine' | 'myWeek', actor: string) {
+  return {
+    scope: action === 'myWeek' ? {} : { owner: actor },
+    status: action === 'claim' ? 'PENDING_CLAIM' : 'OPEN',
+  }
 }
 
 // While the directory loads the user can follow another link. Only normalize

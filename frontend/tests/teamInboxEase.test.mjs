@@ -15,13 +15,21 @@ test('the closed toolbar only sees a count and category, never titles or organiz
 })
 
 test('the drawer keeps the active filter, including when its last item leaves the queue', () => {
-  const full = { ...Object.fromEntries(Object.keys(counts).map(k => [k, 4])), AI_ATTENTION: 0 }
+  const full = { ...Object.fromEntries(Object.keys(counts).map(k => [k, 4])), AI_ATTENTION: 0, RETURNED_FOR_REVISION: 0 }
   assert.deepEqual(inboxFilters(full, 'ALL', false), { visible: ['ALL', 'REVIEW', 'CLAIM'], canExpand: true })
   assert.deepEqual(inboxFilters({ ...full, DRAFT: 0 }, 'DRAFT', false).visible, ['ALL', 'REVIEW', 'CLAIM', 'DRAFT'])
   assert.deepEqual(inboxFilters(counts, 'CLAIM', false), { visible: ['ALL', 'CLAIM'], canExpand: false })
-  assert.deepEqual(new Set(inboxFilters({ ...full, AI_ATTENTION: 1 }, 'ALL', true).visible), new Set(Object.keys(counts)))
+  assert.deepEqual(new Set(inboxFilters({ ...full, AI_ATTENTION: 1, RETURNED_FOR_REVISION: 2 }, 'ALL', true).visible), new Set(Object.keys(counts)))
   assert.deepEqual(inboxFilters({ ...counts, CLAIM: 1, OWNED: 1 }, 'CLAIM', false),
     { visible: ['ALL', 'CLAIM', 'OWNED'], canExpand: false })
+})
+
+test('revisions surface ahead of new claims and never displace an active selection', () => {
+  const mixed = { ...counts, ALL: 9, REVIEW: 1, RETURNED_FOR_REVISION: 2, CLAIM: 4, IN_PROGRESS: 2 }
+  assert.deepEqual(inboxFilters(mixed, 'ALL', false).visible, ['ALL', 'REVIEW', 'RETURNED_FOR_REVISION'])
+  assert.deepEqual(inboxFilters(mixed, 'CLAIM', false).visible, ['ALL', 'REVIEW', 'RETURNED_FOR_REVISION', 'CLAIM'])
+  assert.equal(inboxHint({ counts: { ...mixed, REVIEW: 0 } }), '2 项待修改')
+  assert.deepEqual(inboxFilters(counts, 'RETURNED_FOR_REVISION', false).visible, ['ALL', 'RETURNED_FOR_REVISION'])
 })
 
 test('private AI attention is a subset of existing tasks, independently filterable even once empty', () => {

@@ -6,7 +6,7 @@ import type { Task } from './types'
 export type TaskRef = { tenantId: string; id: string }
 export const filters = {
   ALL: '全部', AI_ATTENTION: 'AI 待处理', TODAY: '今日到期', CLAIM: '待认领', REVIEW: '我验收', OVERDUE: '已逾期', DUE: '临期',
-  IN_PROGRESS: '进行中', BLOCKED: '已阻塞', SUBMITTED: '待验收',
+  IN_PROGRESS: '进行中', BLOCKED: '已阻塞', RETURNED_FOR_REVISION: '待修改', SUBMITTED: '待验收',
   OWNED: '我负责', COLLABORATING: '我协作', DRAFT: '我的草稿',
 }
 export type Filter = keyof typeof filters
@@ -44,6 +44,7 @@ export function inboxHint({ counts, decisions }: Pick<InboxPage, 'counts' | 'dec
   if (decisions?.total) return decisions.total + ' 项决策'
   if (counts.REVIEW) return counts.REVIEW + ' 项待核验'
   if (counts.AI_ATTENTION) return counts.AI_ATTENTION + ' 项 AI 待处理'
+  if (counts.RETURNED_FOR_REVISION) return counts.RETURNED_FOR_REVISION + ' 项待修改'
   if (counts.CLAIM) return counts.CLAIM + ' 项待认领'
   if (counts.OVERDUE) return counts.OVERDUE + ' 项已逾期'
   if (counts.BLOCKED) return counts.BLOCKED + ' 项已阻塞'
@@ -51,7 +52,7 @@ export function inboxHint({ counts, decisions }: Pick<InboxPage, 'counts' | 'dec
   return ''
 }
 
-const filterOrder: Filter[] = ['ALL', 'REVIEW', 'AI_ATTENTION', 'CLAIM', 'OVERDUE', 'TODAY', 'BLOCKED', 'IN_PROGRESS',
+const filterOrder: Filter[] = ['ALL', 'REVIEW', 'AI_ATTENTION', 'RETURNED_FOR_REVISION', 'CLAIM', 'OVERDUE', 'TODAY', 'BLOCKED', 'IN_PROGRESS',
   'DUE', 'SUBMITTED', 'OWNED', 'COLLABORATING', 'DRAFT']
 
 // Keep the selected filter accessible even after its last item has been processed.

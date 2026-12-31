@@ -21,21 +21,31 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
     with sync_playwright() as pw, pw.chromium.launch(executable_path=args.chromium,
             args=["--ignore-certificate-errors-spki-list=" + pin]) as browser:
         for name, width, password, heading in (("organizer", 1280, passwords[0], "团队进展"),
-                                                ("alice", 360, passwords[1], "我的任务")):
+                                                ("alice", 360, passwords[1], "团队任务")):
             page = web["workbench"](browser, origin, args.dist.resolve(), name, password, width, errors)
             page.goto("/#/team?tenant="+tenant)
             nav = page.get_by_role("navigation", name="团队工作台")
             expect(page.locator("main h1")).to_have_text(heading)
-            expect(nav.get_by_role("button")).to_have_count(3)
-            for label in ("今日", "项目", "会议"):
+            manager = name == "organizer"
+            home = "今日" if manager else "团队任务"
+            expect(nav.get_by_role("button")).to_have_count(4 if manager else 3)
+            for label in (home, "项目", "会议"):
                 expect(button(nav, label)).to_be_visible()
-            expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
+            expect(button(nav, home)).to_have_attribute("aria-current", "page")
+            expect(button(nav, "团队分工")).to_have_count(1 if manager else 0)
             assert nav.evaluate("e => e.scrollWidth <= e.clientWidth+1")
             if args.screenshots:
                 page.screenshot(path=args.screenshots / f"menu-{width}.png")
-            button(page, "查看我的任务" if name == "organizer" else "查看团队任务").click()
-            expect(page.locator("main h1")).to_have_text("我的任务" if name == "organizer" else "团队任务")
-            expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
+            expect(button(page, "查看我的任务")).to_have_count(0)
+            expect(button(page, "查看团队任务")).to_have_count(0)
+            if manager:
+                button(nav, "团队分工").click()
+                expect(page.locator("main h1")).to_have_text("团队分工")
+            else:
+                expect(page.get_by_test_id("team-tasks-home")).to_be_visible()
+                button(page, "决策记录").click()
+                expect(page.locator("main h1")).to_have_text("决策记录")
+                expect(button(nav, home)).to_have_attribute("aria-current", "page")
             button(nav, "项目").focus()
             page.keyboard.press("Enter")
             button(page, "项目方法库").click()
@@ -44,10 +54,11 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
             button(page, "切换组织").click()
             page.get_by_role("menuitem", name="组织与成员", exact=True).click()
             expect(page.locator("main h1")).to_have_text("组织与成员")
-            button(page, "返回今日").click()
+            button(page, "返回" + home).click()
+            expect(page.locator("main h1")).to_have_text(heading)
             button(page, "决策记录").click()
             expect(page.locator("main h1")).to_have_text("决策记录")
-            button(nav, "今日").click()
+            button(nav, home).click()
             expect(page.locator("main h1")).to_have_text(heading)
             prompt=page.get_by_label("查询团队进展", exact=True)
             prompt.focus()
@@ -92,7 +103,7 @@ def verify(args, pin, origin, tenant, project, passwords, adapter):
             expect(page.locator("main h1")).to_have_text("项目")
             assert "project="+project in page.url
             expect(page.locator("main")).to_contain_text("验收项目")
-            button(nav,"今日").click()
+            button(nav,home).click()
             prompt.fill("写一段节日寄语")
             prompt.press("Enter")
             button(page, "转到个人 Agent 处理").click()
@@ -138,7 +149,7 @@ def main():
         folder=Path(tmp)
         passwords=[secrets.token_urlsafe(28) for _ in range(2)]
         with support["backend"](args.java,args.jar.resolve(),folder,passwords[0]) as port:
-            tenant,project=support["bootstrap"](port,*passwords)
+            tenant,project=support["bootstrap"](port,*passwords,auth_timeout=web["test_auth_timeout"]()/1000)
         tokens={p:secrets.token_hex(32) for p in support["PROVIDERS"]}
         policy=support["write_policy"](folder,tenant,project,tokens)
         cert,pin=devices["configure"](folder,None)

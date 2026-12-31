@@ -67,7 +67,12 @@ const scoped = computed(() => !!(props.scope.projectId || props.scope.owner || p
 const context = computed(() => scopeSummary(props.scope, names.value))
 const canReport = computed(() => !running.value && !asking.value && (!prompt.value.trim() || !!answer.value && prompt.value === question.value))
 const aiCheck = computed(() => available.value && mode.value !== 'query')
-const check = computed(() => closingCheck(props.scope, aiCheck.value))
+const check = computed(() => {
+  const option = closingCheck(props.scope, aiCheck.value)
+  if (!aiCheck.value || props.canCreate || props.scope.mine === 'true') return option
+  return { ...option, detail: '梳理项目进展、协作卡点和还需向谁确认的事项',
+    question: '请只读核对当前范围内我可见的团队任务，列出今天的进展、协作卡点、需要我配合的事项和接下来该向谁确认。引用任务、负责人、期限和最近记录，区分已提交与已验收。资料缺失标为待核实。只输出草稿，不修改、不发消息。' }
+})
 const showCheck = computed(() => props.hasTasks && !props.searching && mode.value !== 'draft'
   && !prompt.value && !running.value && !asking.value && !answer.value)
 const examples = computed(() => props.hasTasks
@@ -254,7 +259,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
   if (!refresh && asksForMyDecisions(text)) {
     if (props.scope.unitId || props.scope.projectId || props.scope.owner) {
       clear()
-      issue.value = '决策待办按本人汇总。请清除任务筛选，或从「今日」的「决策记录」查看。'
+      issue.value = '决策待办按本人汇总。请清除任务筛选，或打开「决策记录」查看。'
       return
     }
     emit('decisions')
@@ -298,7 +303,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
         </select>
         <input ref="editor" @focus="dismissed = false" @input="rememberInput" v-model="prompt" :aria-label="mode === 'draft' ? '描述任务安排' : '查询团队进展'" :maxlength="(canCreate || available) && mode !== 'query' ? 2000 : 500"
           :aria-describedby="draft ? 'draft-scope' : undefined"
-          :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? (canCreate ? '找出逾期任务，帮我整理跟进建议' : '问我的任务、会议，或让 AI 帮我准备交付') : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或待办'">
+          :placeholder="mode === 'draft' ? '输入工作安排' : available && mode !== 'query' ? (canCreate ? '找出逾期任务，帮我整理跟进建议' : '查项目进展、会议结论，或让 AI 梳理协作卡点') : canCreate && mode === 'auto' ? '查项目、问会议，或直接交办' : '查项目、会议或团队任务'">
         <AgentReceipts v-if="!prompt.length" compact :tenant="directory.tenant.id" :actor="actor"/>
         <button v-if="prompt.length" class="team-icon" type="button" title="清空输入" aria-label="清空输入" @click="prompt = ''; editor?.focus()">
           <X :size="15"/>
@@ -315,7 +320,7 @@ async function run(input: string, query = !draft.value, refresh = false) {
           <ArrowRight :size="17"/>
         </button>
       </form>
-      <p v-if="scoped || searching" id="assistant-scope" class="context ux-caption">
+      <p v-if="scoped || searching || scope.mine === 'true'" id="assistant-scope" class="context ux-caption">
         助手范围 · {{ context || '可见团队任务' }}（不含列表状态和关键词）
       </p>
       <div v-if="meetingAction" class="suggest" role="status">

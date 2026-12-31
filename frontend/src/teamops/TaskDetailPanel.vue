@@ -35,7 +35,7 @@ import { currentNote, reception } from './taskReception'
 import './forms.css'
 
 const props = defineProps<{
-  tenant: string; directory: Directory; actor: string; taskId: string; revision: number; intent?: TaskIntent | {id:string; version:number; action:'PROGRESS'|'BLOCK'}
+  tenant: string; directory: Directory; actor: string; taskId: string; revision: number; intent?: TaskIntent | {id:string; version:number; action:'PROGRESS'|'BLOCK'|'SUBMIT'}
   personalProjectId?: string; personalOutputs?: WorkspaceResource[]
 }>()
 const emit = defineEmits<{
@@ -170,6 +170,7 @@ const editor = ref<HTMLElement>()
 const content = ref<HTMLElement>()
 const personalEvidence = ref(false)
 const output = ref<OutputChoice>()
+const evidencePicker = ref<InstanceType<typeof PersonalEvidenceField>>()
 // Draft only a factual statement about the attachment. The picker never uploads
 // content before confirmation or derives a completion percentage from a filename.
 let attachmentNote = ''
@@ -263,7 +264,7 @@ async function load() {
         prepared = true
         if (intent.version !== result.task.version || !actions.value.includes(intent.action)) {
           intentNotice.value = '任务或权限刚刚变化，请核对最新进展后选择操作。'
-        } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE','PROGRESS'].includes(intent.action)) {
+        } else if (['BLOCK','ASSIGN','REMIND','GUIDANCE','PROGRESS','SUBMIT'].includes(intent.action)) {
           begin(intent.action, 'dependency' in intent && !!intent.dependency)
         }
       }
@@ -357,7 +358,7 @@ function begin(id: string, dependency=false) {
   inspecting.value = undefined
   rechecked.value = false
   attachmentNote = ''
-  personalEvidence.value = draft.personalEvidence && !!props.personalProjectId
+  personalEvidence.value = draft.personalEvidence && props.personalProjectId !== undefined
   output.value = undefined
   comment.value = ''
   form.value = draft.fields
@@ -390,7 +391,7 @@ async function execute() {
   comment.value = ''
   ++epoch
   try {
-    if (personalEvidence.value && (!output.value?.consent || output.value.projectId !== props.personalProjectId)) {
+    if (personalEvidence.value && (props.personalProjectId === undefined || !output.value?.consent || !evidencePicker.value?.authorized(output.value))) {
       throw new Error('请先选择个人成果并确认共享此版本')
     }
     if (id === 'REQUEST_TRANSFER' && transferSummary.value.error) throw new Error(transferSummary.value.error)
@@ -455,7 +456,7 @@ function historyLabel(entry: Activity) {
       </div>
       <template v-if="task">
         <div class="tf-row tf-between">
-          <span class="tf-meta">{{ unitPath(directory, task.unitId) }}<template v-if="task.projectId"> · {{ names.project(task.projectId) }}</template></span>
+          <span class="tf-meta">{{ [...new Set([directory.tenant.name, unitPath(directory, task.unitId)])].join(' · ') }}<template v-if="task.projectId"> · {{ names.project(task.projectId) }}</template></span>
           <slot v-if="!action && !busy && !loading && !failure && !latest && !comment" name="next-item" />
         </div>
         <h2 class="task-title" tabindex="-1">{{ task.title }}</h2>
@@ -752,14 +753,14 @@ function historyLabel(entry: Activity) {
               </label>
             </div>
           </details>
-          <div v-if="personalProjectId && ['PROGRESS', 'SUBMIT'].includes(action)" class="tf-stack">
+          <div v-if="personalProjectId !== undefined && ['PROGRESS', 'SUBMIT'].includes(action)" class="tf-stack">
             <button type="button" class="tf-link source-toggle" :disabled="busy" @click="togglePersonal">
               <Paperclip :size="15" />{{ personalEvidence ? '改用成果链接' : '选择个人成果' }}
             </button>
-            <PersonalEvidenceField v-if="personalEvidence" :key="JSON.stringify([actor,tenant,task.id,personalProjectId, action])" v-model="output" :tenant="tenant" :task-id="task.id"
+            <PersonalEvidenceField v-if="personalEvidence" ref="evidencePicker" :key="JSON.stringify([actor,tenant,task.id,personalProjectId, action])" v-model="output" :tenant="tenant" :task-id="task.id"
               :project-id="personalProjectId" :resources="personalOutputs || []" :disabled="busy || !!latest || !!failure" />
             <WeTaskFilesConsent v-if="action==='SUBMIT' && personalEvidence && output?.consent && connectors?.wetask"
-              ref="fileGrant" :key="output.checksum" :tenant="tenant" :task-id="task.id" :revision="task.version" :count="1" :disabled="busy"/>
+              ref="fileGrant" :key="JSON.stringify([output.projectId,output.resourceId,output.version,output.checksum])" :tenant="tenant" :task-id="task.id" :revision="task.version" :count="1" :disabled="busy"/>
           </div>
           <label v-if="showEvidence && !personalEvidence" class="tf-field"><span>成果链接{{ action === 'SUBMIT' ? '' : '（可选）' }}</span>
             <input v-model="form.evidenceUrl" type="url" maxlength="1800" placeholder="https://" />

@@ -1,14 +1,26 @@
+import { statusLabels } from './labels.ts'
 import { decisionLabel } from './decisions.ts'
-import { inboxKey, inboxStep, type InboxItem, type InboxPage } from './personal.ts'
+import { inboxKey, inboxStep, type Filter, type InboxItem, type InboxPage } from './personal.ts'
 import type { WeTaskInboxPage } from './weTaskInbox'
 import { workKey } from './weTaskWork.ts'
 
-export type DayAction = 'open' | 'progress' | 'assist' | 'block'
+export type DayAction = 'open' | 'progress' | 'assist' | 'block' | 'submit'
+export type WorkQueue = 'FOCUS' | Filter
+export const workPageSize = 6
+
+// These counts come from all memberships, never from the eight-row focus sample.
+// Keep an active filter even when the last matching task has just moved on.
+export function workQueues(counts: InboxPage['counts'] | undefined, current: WorkQueue) {
+  const stages: Filter[] = ['CLAIM','IN_PROGRESS','BLOCKED','RETURNED_FOR_REVISION','SUBMITTED']
+  if (!counts || (!counts.ALL && current==='FOCUS')) return []
+  return (['ALL', ...stages.filter(key=>counts[key] || key===current)] as Filter[])
+    .map(key=>({ key, count:counts[key] }))
+}
 export type DayKey = { key:string; version?:number }
 export type DayRow = DayKey & {
   title:string; source:string; due?:string | null; why:string; overdue:boolean; rank:number
   group?:'review'|'work'|'active'
-  action:string; shortcuts?:boolean; progress?:number
+  action:string; claim?:boolean; revision?:boolean; shortcuts?:boolean; progress?:number; waiting?:boolean
 }
 export type DayChoice = DayKey & { action:DayAction }
 
@@ -35,9 +47,29 @@ function nextStep(row:InboxItem, overdue:boolean): [number,string,string] {
   return [overdue ? 2:5,row.role === 'COLLABORATOR' ? '需要协作' : '进行中','查看任务']
 }
 
+// A handoff stays visible to the person who submitted it until the reviewer
+// accepts it. A reviewer on the same task has a different, actionable row.
+export function workRow(item:InboxItem, now:number):DayRow {
+  const overdue=item.role!=='CREATOR' && !!item.dueAt && Date.parse(item.dueAt)<now
+  const [rank,why,action]=nextStep(item,overdue)
+  const waiting=rank===9
+  const working=item.role==='OWNER' && !item.delegation && !!item.version &&
+    ['IN_PROGRESS','RETURNED_FOR_REVISION'].includes(item.status)
+  return {key:teamKey(item),version:item.version,title:item.title,
+    source:[item.tenantName,item.projectName || item.unitName].filter(Boolean).join(' · '),
+    why:waiting ? statusLabels[item.status] || why : why,
+    action:waiting && item.status==='SUBMITTED' ? '查看提交' : action,
+    rank,overdue,waiting,
+    group:rank===8?'active':(item.role==='DEPUTY' || item.role==='REVIEWER' || !!item.delegation || item.role==='CREATOR')?'review':'work',
+    claim:item.role==='OWNER' && item.status==='PENDING_CLAIM' && rank!==0,
+    revision:working && item.status==='RETURNED_FOR_REVISION',
+    // Use the same delivery indicator as TeamWorkload. Acceptance is still pending.
+    shortcuts:working,due:item.dueAt,progress:item.status==='SUBMITTED'?100:item.progress}
+}
+
 // An advisory shortlist from authorized snapshots, never a grant or an estimate of effort.
 // Rows hold display text and opaque identities only. No prompts, notes, attachments or login data.
-export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | undefined, now:number): DayRow[] {
+export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | undefined, now:number, withWaiting=false): DayRow[] {
   const rows:DayRow[] = []
   const late = (due?:string | null) => !!due && Date.parse(due)<now
   for (const item of page?.decisions?.items ?? []) {
@@ -45,15 +77,8 @@ export function dayRows(page:InboxPage | undefined, remote:WeTaskInboxPage | und
       due:item.dueAt,overdue:late(item.dueAt),rank:0,why:decisionLabel(item),action:'查看决策'})
   }
   for (const item of page?.items ?? []) {
-    const overdue=item.role !== 'CREATOR' && late(item.dueAt)
-    const [rank,why,action]=nextStep(item,overdue)
-    if (rank===9) continue
-    const working=item.role==='OWNER' && !item.delegation && !!item.version &&
-      ['IN_PROGRESS','RETURNED_FOR_REVISION'].includes(item.status)
-    rows.push({key:teamKey(item),version:item.version,title:item.title,source:[item.tenantName,item.projectName || item.unitName].filter(Boolean).join(' · '),
-      why,rank,overdue,action,
-      group:rank===8?'active':(item.role==='DEPUTY' || item.role==='REVIEWER' || !!item.delegation || item.role==='CREATOR')?'review':'work',
-      shortcuts:working,due:item.dueAt,progress:item.progress})
+    const row = workRow(item,now)
+    if (withWaiting || !row.waiting) rows.push(row)
   }
   if (remote?.enabled) for (const item of remote.items) {
     if (!remote.sources.some(s=>s.tenantId===item.tenantId && s.state==='READY')) continue
@@ -85,5 +110,5 @@ export function rankDay(rows:DayRow[], now:number) {
 
 export function currentChoice(rows:DayRow[], choice:DayChoice) {
   return rows.find(row=>row.key===choice.key && row.version===choice.version &&
-    (choice.action==='open' || row.shortcuts && ['progress','block','assist'].includes(choice.action)))
+    (choice.action==='open' || row.shortcuts && ['progress','block','assist','submit'].includes(choice.action)))
 }

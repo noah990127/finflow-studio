@@ -14,11 +14,15 @@ import { canAssignTasks, type Destination } from './teamShortcuts'
 import TeamBrief from './TeamBrief.vue'
 import TeamPager from './TeamPager.vue'
 
-const props = defineProps<{ actor: string; mode: 'overview' | 'mine' | 'tasks' | 'workload'; directory: Directory; revision: number; scope: TaskScope; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
+const props = defineProps<{ actor: string; mode: 'overview' | 'tasks' | 'workload'; directory: Directory; revision: number; scope: TaskScope; initialMine?: boolean; initialFilter?: string; initialSearch?: string; admin?: boolean }>()
 const emit = defineEmits<{ act: [intent:TaskIntent]; shortcut: [target: Destination]; decisions: []; open: [id: string]; create: [input: TaskScope & { seed?: string }]; org: []; project: []; meetings: []; changed: [] }>()
 const manager = computed(() => canAssignTasks(props.directory))
 const dashboard = props.mode === 'overview'
-const mine = props.mode === 'mine'
+const teamTasks = props.mode === 'tasks'
+const mine = ref(teamTasks && !!props.initialMine)
+// The server's task.actions determines whether a given row offers progress or
+// feedback. Keep these controls on the shared list without narrowing the query.
+const showOwnActions = teamTasks
 const roster = props.mode === 'workload'
 const layouts = {
   list: { name: '列表', icon: List }, board: { name: '看板', icon: LayoutDashboard }, timeline: { name: '时间线', icon: Workflow },
@@ -30,8 +34,8 @@ const result = shallowRef<TaskPage>()
 const busy = ref(true)
 const error = ref('')
 const scope = ref<TaskScope>({ ...props.scope })
-const params = computed(() => taskQuery(scope.value, mine))
-const filter = ref(props.initialFilter || (props.mode === 'tasks' ? 'ALL' : 'OPEN'))
+const params = computed(() => taskQuery(scope.value, mine.value))
+const filter = ref(props.initialFilter || 'OPEN')
 const search = ref(props.initialSearch || '')
 const query = ref(props.initialSearch || '')
 const units = computed(() => indexUnits(props.directory.units, []).rows)
@@ -62,7 +66,12 @@ const attention = computed(() => {
   if (focus.length) return focus.slice(0, 3)
   return ['WAITING_REPLY', 'OVERDUE', 'STALE', 'TODAY'].filter(k => counts.value[k]).slice(0, 3)
 })
-const filters = computed(() => Object.keys(filterLabels).filter(k => k in counts.value && !(mine && k === 'MINE')))
+const filters = computed(() => Object.keys(filterLabels).filter(key => {
+  if (!(key in counts.value) || (teamTasks && key === 'MINE')) return false
+  // Don't list empty management queues for employees. Keep the active option
+  // even when the last matching task has just changed state.
+  return manager.value || key === 'ALL' || key === 'OPEN' || key === filter.value || counts.value[key] > 0
+}))
 const fetching = computed(() => ({ ...params.value, page: page.value, size: showDetails.value ? size : 1, filter: filter.value, q: query.value }))
 watch(search, (text, _, invalidate) => {
   const id = setTimeout(() => { page.value = 1; query.value = text.trim() }, 250)
@@ -90,7 +99,15 @@ watch([fetching, () => props.revision], async ([fields], [old], invalidate) => {
 }, { immediate: true })
 
 function show(status: string) {
-  filter.value = status
+  if (teamTasks && status === 'MINE') {
+    mine.value = true
+    filter.value = 'ALL'
+  } else filter.value = status
+  page.value = 1
+}
+function toggleMine() {
+  if (mine.value && scope.value.owner === props.actor) scope.value = { ...scope.value, owner: undefined }
+  mine.value = !mine.value
   page.value = 1
 }
 async function openQueue(status: string) {
@@ -121,6 +138,7 @@ function sameScope(a: TaskScope, b: TaskScope) {
 }
 function reset() {
   drillDown.value = false
+  mine.value = false
   search.value = query.value = ''
   if (!sameScope(scope.value, {})) scope.value = {}
   filterPanel.value = false
@@ -150,7 +168,16 @@ async function weekly(selected?: TaskScope) {
   }
   return assistant.value?.weekly()
 }
-defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.dispatched(seed) })
+async function personalWeekly() {
+  if (!teamTasks || !assistant.value) return
+  if (!assistant.value.canReport) return assistant.value.focusDraft()
+  mine.value = true
+  selectScope({})
+  await nextTick()
+  // A saved draft can reappear when moving to the personal report scope.
+  if (mine.value && !filtered.value) await weekly()
+}
+defineExpose({ create, weekly, personalWeekly, dispatched: (seed: string) => assistant.value?.dispatched(seed) })
 </script>
 
 <template>
@@ -182,7 +209,7 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
             <ChartNoAxesCombined :size="16"/>进展分布
           </button>
         </div>
-        <header v-if="!empty">
+        <header v-if="!empty || mine">
           <button v-if="roster && drillDown && !filtered" class="team-link" type="button" @click="reset">收起任务明细</button>
           <div class="list-title">
             <select ref="listFilter" aria-label="按任务状态筛选" :value="filter" @change="show(($event.target as HTMLSelectElement).value)">
@@ -193,15 +220,17 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
                 <button type="button" class="team-icon" title="统计口径" aria-label="统计口径"><Info :size="15"/></button>
               </template>
               <div class="definition">
-                <p v-if="mine">我的任务包含本人负责、协作或待我验收的事项。</p>
+                <p v-if="teamTasks">「与我相关」包含本人负责、协作、阶段核验或待我验收的事项。</p>
                 <p>指标和分布遵循部门、项目、负责人和文本筛选。状态仅筛选下方明细，优先展示需要我处理和待跟进的任务，再按优先级和期限排序。</p>
                 <p v-if="dashboard">进度条显示已验收占比。任务总进展是可见正式任务的平均执行进度，每项权重相同。待验收和已验收按 100% 计算，其他任务按最近填报值计算。草稿、待确认和已取消的任务不参与统计。</p>
                 <p>未完成指未验收的正式任务，排除草稿、待确认和已取消。风险包括阻塞、临期、逾期、待延期审批、长期未更新、拒领、依赖未完成，每项任务只计一次。</p>
                 <p v-if="dashboard">需要我处理只列出你能直接协调、审批延期、验收和分派的工作。发出协调意见后归入「已协调待反馈」，由负责人确认何时恢复。</p>
-                <p>待跟进包括待我验收的任务，以及管理范围内待分派、逾期、阻塞、拒领和申请延期的任务。需要选择方案的事项在「今日」的「决策记录」单独统计。</p>
+                <p v-if="manager">待跟进包括待我验收的任务，以及管理范围内待分派、逾期、阻塞、拒领和申请延期的任务。需要选择方案的事项在「决策记录」单独统计。</p>
                 <span>统计时间 {{ dateTime(result.asOf) }}</span>
               </div>
             </el-popover>
+            <button v-if="teamTasks" type="button" class="team-link related" :aria-pressed="mine"
+              @click="toggleMine">与我相关</button>
           </div>
           <div class="layouts">
             <button v-if="!filtered" type="button" class="team-link toggle-filters" :aria-expanded="filterPanel" :aria-label="filterPanel ? '收起筛选' : '搜索与筛选'"
@@ -242,7 +271,7 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
         <p v-if="busy" role="status" class="team-empty">正在更新明细…</p>
         <template v-else-if="result.items.length">
           <p v-if="layout !== 'list'" class="team-muted layout-note">当前页 {{ result.items.length }} 项，按{{ layout === 'board' ? '任务阶段' : '截止时间' }}分组</p>
-          <TaskCollection :dashboard="dashboard" :actor="actor" :tasks="result.items" :directory="directory" :layout="layout" :mine="mine" @act="emit('act',$event)" @open="emit('open', $event)"/>
+          <TaskCollection :dashboard="dashboard" :actor="actor" :tasks="result.items" :directory="directory" :layout="layout" :mine="showOwnActions" @act="emit('act',$event)" @open="emit('open', $event)"/>
           <TeamPager :page="page" :total="result.total" :size="size" @change="page = $event"/>
         </template>
         <div v-else-if="empty" class="team-empty">
@@ -257,7 +286,8 @@ defineExpose({ create, weekly, dispatched: (seed: string) => assistant.value?.di
               <button class="team-link" @click="emit('meetings')">记录会议</button>
             </div>
           </template>
-          <p v-else>分给你的工作也会出现在个人工作台的「团队待办」。打开任务即可认领、更新进展、求助和交付。</p>
+          <p v-else-if="mine"><button type="button" class="team-link" @click="toggleMine">查看团队任务</button></p>
+          <p v-else>你参与的项目有任务后会显示在这里。可以先查看项目或会议记录。</p>
         </div>
         <div v-else class="team-empty">
           <p>{{ filtered ? '没有符合筛选条件的任务' : '当前没有「' + filterLabels[filter] + '」的任务' }}</p>
@@ -304,6 +334,10 @@ header, .list-title, .layouts, .empty-actions { display: flex; align-items: cent
 header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14px 18px; }
 .list-title select { font-weight: 630; color: #20354e; border: 0; font-size: 16px; min-height:36px; background: transparent; padding-right: 4px; cursor: pointer; max-width: 180px; }
 .list-title option { font-size: 14px; }
+.list-title { flex-wrap:wrap; }
+.related { min-height:36px; padding:4px 10px; border-radius:8px; color:var(--text-body); }
+.related[aria-pressed=true] { color:#164f9c; background:#eaf2ff; font-weight:600; }
+.related:focus-visible { outline:2px solid #215fc8; outline-offset:2px; }
 .layouts { gap: 2px; }
 .view-switch { display:flex; padding:2px; background:var(--surface-subtle); border-radius:10px; }
 .layouts button[aria-pressed=true] { background: #eaf2ff; color: #215fc8; }
@@ -333,5 +367,6 @@ header { justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 14p
   .toggle-filters span { display: none; }
   .filters { padding-inline: 10px; }
   header .team-icon { width: 32px; }
+  .layouts { margin-left:auto; }
 }
 </style>

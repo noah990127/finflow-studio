@@ -126,6 +126,7 @@ public class TeamInbox {
         DUE("i.relation<>'CREATOR' and t.due_at>=:now and t.due_at<:dueLimit"),
         TODAY("i.relation<>'CREATOR' and t.due_at>=:startToday and t.due_at<:startTomorrow"),
         IN_PROGRESS("t.status='IN_PROGRESS'"),
+        RETURNED_FOR_REVISION("t.status='RETURNED_FOR_REVISION'"),
         BLOCKED("t.status='BLOCKED'"),
         SUBMITTED("t.status='SUBMITTED'"),
         OWNED("i.relation='OWNER'"),

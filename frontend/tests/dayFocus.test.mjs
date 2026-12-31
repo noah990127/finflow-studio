@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentChoice, dayRows, teamKey } from '../src/teamops/dayFocus.ts'
+import { currentChoice, dayRows, teamKey, workQueues, workRow } from '../src/teamops/dayFocus.ts'
 
 const now = Date.parse('2026-03-05T07:00:00Z')
 const task = { id:'14',tenantId:'org',tenantName:'研发',role:'OWNER',version:3,projectName:'订阅',
@@ -32,7 +32,11 @@ test('changing versions, identities and running delegations invalidate quick act
   for(const patch of [{version:4},{tenantId:'other'},{id:'other'},{role:'REVIEWER'},
     {delegation:'RUNNING'},{delegation:'FAILED'},{delegation:'STALE'},{status:'BLOCKED'}])
     assert.equal(currentChoice(rows(patch),choice),undefined)
-  assert.equal(currentChoice(rows({}),{...choice,action:'submit'}),undefined)
+  assert.ok(currentChoice(rows({}),{...choice,action:'submit'}))
+  for(const patch of [{version:4},{tenantId:'other'},{role:'COLLABORATOR'},{status:'BLOCKED'},
+      {status:'SUBMITTED'}, {delegation:'RUNNING'}, {delegation:'REVIEW'}, {version:undefined}])
+    assert.equal(currentChoice(rows(patch),{...choice,action:'submit'}),undefined)
+  assert.equal(currentChoice(rows({}),{...choice,action:'delete'}),undefined)
 })
 test('manager replies and reminders do not count as progress or invite automatic action',()=>{
   const list=dayRows({items:[{...task,id:'late',dueAt:'2026-03-04T03:00:00Z'},
@@ -42,4 +46,32 @@ test('manager replies and reminders do not count as progress or invite automatic
   assert.equal(list[0].action,'查看回复')
   assert.equal(list[1].progress,45)
   assert.equal(list[2].overdue,true)
+})
+
+test('submission remains visible at home without turning it into a new action or a plan source',()=>{
+  const submitted={...task,status:'SUBMITTED',progress:65}
+  const page={items:[submitted, {...task,tenantId:'other',status:'RETURNED_FOR_REVISION'}]}
+  const home=dayRows(page,undefined,now,true)
+  assert.equal(home.length,2)
+  assert.equal(home[0].why,'已退回修改')
+  assert.equal(home[0].revision,true)
+  assert.equal(home[0].action,'看退回意见')
+  assert.equal(home[1].action,'查看提交')
+  assert.equal(home[1].waiting,true)
+  assert.equal(home[1].shortcuts,false)
+  assert.equal(home[1].progress,100)
+  assert.equal(dayRows(page,undefined,now).length,1)
+  assert.equal(workRow({...submitted,role:'REVIEWER'},now).action,'核对成果')
+  assert.equal(workRow({...submitted,role:'DEPUTY'},now).waiting,false)
+  assert.equal(workRow({...task,status:'EXTENSION_REQUESTED'},now).why,'申请延期')
+})
+
+test('home task filters use complete server counts across pages and keep the selected empty queue',()=>{
+  const counts={ALL:47,CLAIM:12,IN_PROGRESS:25,SUBMITTED:10,BLOCKED:0}
+  assert.deepEqual(workQueues(counts,'FOCUS').map(x=>x.count),[47,12,25,10])
+  assert.deepEqual(workQueues(counts,'BLOCKED').map(x=>x.count),[47,12,25,0,10])
+  const returned=workQueues({...counts,ALL:50,RETURNED_FOR_REVISION:3},'FOCUS')
+  assert.deepEqual(returned.find(x=>x.key==='RETURNED_FOR_REVISION'),{key:'RETURNED_FOR_REVISION',count:3})
+  assert.deepEqual(workQueues(undefined,'ALL'),[])
+  assert.deepEqual(workQueues({ALL:0},'FOCUS'),[])
 })

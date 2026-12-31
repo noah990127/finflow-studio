@@ -383,6 +383,53 @@ class TeamInboxTest extends TeamDatabaseTest {
         }
     }
 
+    @Test void returnedWorkIsCountedSeparatelyUntilResubmittedOrAccessEnds() {
+        try (var lead = ActorContext.bind("default")) {
+            var owner = account();
+            var collaborator = account();
+            var team = tenant("修订组");
+            var other = tenant("其他团队");
+            member(team,owner,"","MEMBER",List.of(),0,true);
+            member(team,collaborator,"","MEMBER",List.of(),0,true);
+            member(other,owner,"","MEMBER",List.of(),0,true);
+            var task = create(team,"","",owner,"default",List.of(collaborator),later,true);
+            var work = create(other,"","",owner,"default",List.of(),later,true);
+            String before;
+            try (var staff = ActorContext.bind(owner)) {
+                act(other,work,"CLAIM","");
+                task = act(team,act(team,task,"CLAIM",""),"SUBMIT","");
+                before = inbox.focus(true,"").orElseThrow().revision();
+            }
+            task = act(team,task,"RETURN","");
+            var filter = "RETURNED_FOR_REVISION";
+            // Reviewing a result is not itself a personal responsibility after returning it.
+            assertThat(inbox.list(filter,1,100).items()).extracting(TeamInbox.Item::id).doesNotContain(task.id);
+            try (var peer = ActorContext.bind(collaborator)) {
+                assertThat(inbox.list(filter,1,6).items()).extracting(TeamInbox.Item::role).containsExactly("COLLABORATOR");
+            }
+            member(team,collaborator,"","MEMBER",List.of(),1,false);
+            try (var peer = ActorContext.bind(collaborator)) {
+                assertThat(inbox.list(filter,1,6).total()).isZero();
+                assertThat(all().counts()).containsEntry(filter,0L);
+            }
+            member(team,collaborator,"","MEMBER",List.of(),2,true);
+            try (var staff = ActorContext.bind(owner)) {
+                var focus = inbox.focus(true,before).orElseThrow();
+                assertThat(focus.counts()).containsEntry(filter,1L).containsEntry("IN_PROGRESS",1L)
+                        .containsEntry("SUBMITTED",0L).containsEntry("ALL",2L);
+                var returned = inbox.list(filter,1,6);
+                assertThat(returned.counts()).isEqualTo(focus.counts());
+                assertThat(returned.items()).extracting(TeamInbox.Item::id).containsExactly(task.id);
+                assertThat(returned.items().getFirst().version()).isEqualTo(task.version);
+                assertThat(inbox.search(filter,1,6,0,"","其他团队").orElseThrow().total()).isZero();
+                act(team,task,"SUBMIT","");
+                assertThat(inbox.list(filter,1,6).total()).isZero();
+                assertThat(inbox.focus(true,focus.revision()).orElseThrow().counts())
+                        .containsEntry(filter,0L).containsEntry("SUBMITTED",1L);
+            }
+        }
+    }
+
     @Test void departmentMoveSecondaryAffiliationAndTenantRemovalRefreshTheInbox() {
         try (var ignored = ActorContext.bind("default")) {
             var user = account();

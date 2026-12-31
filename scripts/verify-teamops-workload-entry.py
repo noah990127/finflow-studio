@@ -1,4 +1,4 @@
-"""Exercise role-specific Today, the manager-only roster and bookmarks in a production build.
+"""Exercise member tasks, manager Today, the manager-only roster and bookmarks in a production build.
 
 Requires the packaged Java 21 JAR, built Vue app and Playwright Chromium.
 Only the disposable loopback server is used. No external integrations.
@@ -9,13 +9,14 @@ from pathlib import Path
 import runpy
 import secrets
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 day = runpy.run_path(str(Path(__file__).resolve().with_name("verify-teamops-day.py")))
 web, helper, approved, button = (day[key] for key in ("web", "helper", "approved", "button"))
 TITLE = "按区域核对回款差异和异常名单"
+REVIEW_LATER = "复核区域数据口径"
 OTHER = "整理采购明细"
 
 
@@ -51,23 +52,55 @@ def open_board(page, *, direct=False, from_today=False):
 
 def member_home(page):
     nav = page.get_by_role("navigation", name="团队工作台", exact=True)
-    expect(button(nav, "今日")).to_have_attribute("aria-current", "page")
+    expect(button(nav, "团队任务")).to_have_attribute("aria-current", "page")
+    expect(button(nav, "今日")).to_have_count(0)
     expect(button(nav, "团队分工")).to_have_count(0)
     main = page.locator("main.frame")
-    expect(main.locator("h1")).to_have_text("我的任务")
+    expect(main.locator("h1")).to_have_text("团队任务")
+    expect(main.get_by_test_id("team-tasks-home")).to_have_accessible_name("我的周报")
+    expect(main.get_by_label("按任务状态筛选")).to_have_value("OPEN")
+    expect(button(main, "与我相关")).to_have_attribute("aria-pressed", "false")
     expect(main.locator(".listing")).to_contain_text(TITLE)
+    expect(main.locator(".listing")).to_contain_text(REVIEW_LATER)
     expect(main).to_contain_text("68%")
     expect(main).not_to_contain_text(OTHER)
     expect(main).not_to_contain_text("没有部门或项目管理权限")
-    expect(main.locator("section.workload, .scope-help, button.person")).to_have_count(0)
+    expect(main.locator("section.today, section.workload, .scope-help, button.person")).to_have_count(0)
     expect(page.get_by_test_id("today-workload-link")).to_have_count(0)
-    for action in ("新建任务", "定目标", "催办", "改派", "安排新任务"):
+    for action in ("新建任务", "定目标", "催办", "改派", "安排新任务", "查看我的任务", "查看团队任务", "团队周报"):
         expect(button(main, action)).to_have_count(0)
     layout(page)
 
 
+def toggle_mine(page, api, mine):
+    related = button(page.locator(".listing"), "与我相关")
+
+    def matching_request(request):
+        url = urlsplit(request.url)
+        query = parse_qs(url.query)
+        return (url.path == api + "/tasks" and query.get("filter") == ["OPEN"]
+                and query.get("mine") == (["true"] if mine else None))
+
+    with page.expect_request(matching_request):
+        if mine:
+            related.click()
+        else:
+            related.focus()
+            related.press("Enter")
+    expect(related).to_have_attribute("aria-pressed", str(mine).lower())
+    listing = page.locator(".listing")
+    expect(listing).to_have_attribute("aria-busy", "false")
+    expect(listing).to_contain_text(TITLE)
+    expect(listing).not_to_contain_text(OTHER)
+    if mine:
+        expect(listing).not_to_contain_text(REVIEW_LATER)
+    else:
+        expect(listing).to_contain_text(REVIEW_LATER)
+    layout(page)
+
+
 def weekly(page, *, mine):
-    today = page.locator("section.today")
+    today = page.locator("main.frame > header.title" if mine else "section.today")
     expect(button(today, "团队周报" if mine else "我的周报")).to_have_count(0)
     with page.expect_request(lambda r: r.url.endswith("/brief") and r.method == "POST") as request:
         button(today, "我的周报" if mine else "团队周报").click()
@@ -77,6 +110,9 @@ def weekly(page, *, mine):
     expect(report).to_contain_text(TITLE)
     if mine:
         expect(report).not_to_contain_text(OTHER)
+        expect(report).not_to_contain_text(REVIEW_LATER)
+        expect(button(page, "与我相关")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator(".listing")).not_to_contain_text(REVIEW_LATER)
     else:
         expect(report).to_contain_text(OTHER)
     button(page, "关闭回答").click()
@@ -147,6 +183,10 @@ def verify(browser, port, passwords, args):
     claimed = member.call(path, approved(action="CLAIM", version=task["version"]))["task"]
     member.call(path, approved(action="PROGRESS", version=claimed["version"],
                                note="已完成三地核验，华南数据待确认", progress=68))
+    # Alice can see this as reviewer. It does not require her attention
+    # before submission, so it must be absent from the personal scope.
+    admin.call(api + "/tasks", approved(title=REVIEW_LATER, projectId=project, owner="organizer",
+                                        reviewer="alice", dueAt=due, criteria="核对统计范围"))
     invite = admin.call("/api/auth/invitations", dict(username="lin", reset=False))
     helper["Client"](port, auth_timeout=120).call("/api/auth/accept-invite",
                                                  dict(token=invite["token"], password=secrets.token_urlsafe(32)))
@@ -157,7 +197,8 @@ def verify(browser, port, passwords, args):
                                         criteria="逐项核对", dueAt=due))
     member.call(api + "/workload", expect=403)
     member.call(api + "/workload/tasks", expect=403)
-    assert member.call(api + "/tasks")["total"] == 1
+    assert member.call(api + "/tasks")["total"] == 2
+    assert member.call(api + "/tasks?mine=true")["total"] == 1
     lead.context.close()
 
     lead = fresh("organizer", passwords[0], 1366)
@@ -174,6 +215,8 @@ def verify(browser, port, passwords, args):
             expect(lead.locator("main.frame h1")).to_have_text("团队进展")
             expect(lead.locator("section.today")).to_be_visible()
             expect(lead.get_by_test_id("today-workload-link")).to_be_visible()
+            expect(lead.get_by_test_id("team-tasks-home")).to_have_count(0)
+            expect(button(lead, "查看我的任务")).to_have_count(0)
             expect(lead.locator("section.workload, button.person")).to_have_count(0)
             capture(lead, f"manager-today-{width}")
             if width == 1366:
@@ -191,6 +234,7 @@ def verify(browser, port, passwords, args):
         expect(person).to_have_attribute("aria-pressed", "true")
         expect(panel).to_contain_text(TITLE)
         expect(panel).not_to_contain_text(OTHER)
+        expect(panel).not_to_contain_text(REVIEW_LATER)
         expect(button(panel, "安排新任务")).to_be_visible()
         if width == 360:
             queue = panel.get_by_role("region", name="陈静的任务", exact=True)
@@ -218,27 +262,25 @@ def verify(browser, port, passwords, args):
         staff.set_viewport_size({"width": width, "height": 840})
         staff.get_by_role("link", name="个人工作台", exact=True).click()
         expect(staff.get_by_test_id("personal-home")).to_be_visible()
+        expect(staff.get_by_test_id("personal-work")).to_be_visible()
+        expect(staff.get_by_test_id("personal-focus")).to_be_visible()
         staff.goto(direct)
         expect(staff).to_have_url(home)
         member_home(staff)
         capture(staff, f"member-{width}")
-        in_progress = staff.get_by_role("group", name="按进度查看").get_by_role("button", name="进行中")
-        in_progress.click()
+        toggle_mine(staff, api, True)
+        toggle_mine(staff, api, False)
         state = staff.get_by_label("按任务状态筛选")
-        expect(state).to_be_focused()
+        state.select_option("IN_PROGRESS")
         expect(state).to_have_value("IN_PROGRESS")
-        expect(in_progress).to_have_attribute("aria-pressed", "true")
         expect(staff.locator(".listing")).to_contain_text(TITLE)
-        in_progress.click()
-        expect(state).to_have_value("OPEN")
-        expect(in_progress).to_have_attribute("aria-pressed", "false")
-        expect(staff.locator(".listing")).to_contain_text(TITLE)
-        button(staff, "查看团队任务").click()
-        expect(staff.locator("main.frame h1")).to_have_text("团队任务")
-        expect(staff.locator(".listing")).to_contain_text(TITLE)
-        expect(staff.locator(".listing")).not_to_contain_text(OTHER)
+        expect(staff.locator(".listing")).not_to_contain_text(REVIEW_LATER)
+        state.select_option("OPEN")
+        member_home(staff)
+        button(staff, "决策记录").click()
+        expect(staff.locator("main.frame h1")).to_have_text("决策记录")
         layout(staff)
-        button(staff, "返回今日").click()
+        button(staff, "返回团队任务").click()
         member_home(staff)
     # A stale entry must not swallow the authorized task carried by the same bookmark.
     staff.goto(direct + "&task=" + task["id"])
@@ -276,10 +318,11 @@ def verify(browser, port, passwords, args):
     staff.goto(other_home + "&entry=workload")
     expect(staff.locator(".tenant-picker")).to_contain_text("另一团队")
     expect(staff).to_have_url(other_home)
-    expect(staff.locator("main.frame h1")).to_have_text("我的任务")
+    expect(staff.locator("main.frame h1")).to_have_text("团队任务")
     expect(staff.locator("section.workload")).to_have_count(0)
     expect(button(staff.locator(".nav-bar"), "团队分工")).to_have_count(0)
     expect(staff.locator("main.frame")).not_to_contain_text(TITLE)
+    expect(staff.locator("main.frame")).not_to_contain_text(REVIEW_LATER)
     assert not any(path.startswith("/api/teamops/" + other + "/workload") for path in restricted)
     staff.goto(direct)
     panel = open_board(staff, direct=True)

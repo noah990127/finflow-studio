@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import DesktopUpdateBadge from "./DesktopUpdateBadge.vue"
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Folders, Laptop, Mic2, Plus, RefreshCw, Search, SunMedium, UsersRound } from 'lucide-vue-next'
-import { actionsFor, canAssignTasks, canLead, managementScopeKey, teamLanding, withoutWorkloadEntry, type Destination } from './teamShortcuts'
+import { FileText, Folders, Laptop, ListChecks, Mic2, Plus, RefreshCw, Search, SunMedium, UsersRound } from 'lucide-vue-next'
+import { actionsFor, canAssignTasks, canLead, managementScopeKey, personalTeamEntry, personalTeamFilter,
+  teamLanding, withoutWorkloadEntry, type Destination } from './teamShortcuts'
 import { roleLabels } from './labels'
 import { get } from './api'
 import { pollDelay } from './polling'
@@ -29,7 +30,7 @@ const WeLinkAssistant = defineAsyncComponent(() => import('./WeLinkAssistant.vue
 const props = defineProps<{ tenant: Tenant; account: string; entry?: string; admin: boolean; initialProject?: string; initialObjective: string; initialTask: string; initialMeeting: string; initialDecision: string; decisionTask: string; captureTask: string }>()
 const emit = defineEmits<{ accounts: []; reload: [] }>()
 const tabs = {
-  overview: '团队进展', workload: '团队分工', mine: '我的任务', tasks: '团队任务', decisions: '决策记录',
+  overview: '团队进展', workload: '团队分工', tasks: '团队任务', decisions: '决策记录',
   meetings: '会议', projects: '项目', library: '项目方法库', org: '组织与成员',
 }
 type Tab = keyof typeof tabs
@@ -45,26 +46,26 @@ const plan = ref<InstanceType<typeof ExecutionPlan>>()
 const finding = ref<'menu' | 'connections'>()
 const taskSearch = ref('')
 const taskView = ref(0)
-const tab = ref<Tab>('mine')
-const home = computed<Tab>(() => manager.value ? 'overview' : 'mine')
+const tab = ref<Tab>('tasks')
+const taskMine = ref(false)
+const home = computed<Tab>(() => manager.value ? 'overview' : 'tasks')
 const topLinks = computed(() => [
-  { key: home.value, label: '今日', icon: SunMedium },
+  { key: home.value, label: manager.value ? '今日' : '团队任务', icon: manager.value ? SunMedium : ListChecks },
   ...(canAssign.value ? [{ key: 'workload', label: '团队分工', icon: UsersRound }] as const : []),
   { key: 'projects', label: '项目', icon: Folders },
   { key: 'meetings', label: '会议', icon: Mic2 },
 ] as const)
 const section = computed(() => {
   if (tab.value === 'library') return 'projects'
-  if (['decisions', 'overview', 'mine', 'tasks'].includes(tab.value)) return home.value
+  if (['decisions', 'overview', 'tasks'].includes(tab.value)) return home.value
   return tab.value
 })
 const related = computed<{ key: Tab; label: string } | undefined>(() => {
   switch (tab.value) {
-    case 'workload': case 'overview': return { key: 'mine', label: '查看我的任务' }
-    case 'mine': return manager.value ? { key: 'overview', label: '返回团队进展' } : { key: 'tasks', label: '查看团队任务' }
+    case 'tasks': return manager.value ? { key: 'overview', label: '返回团队进展' } : { key: 'decisions', label: '决策记录' }
     case 'projects': return { key: 'library', label: '项目方法库' }
     case 'library': return { key: 'projects', label: '返回项目' }
-    case 'decisions': case 'tasks': case 'org': return { key: home.value, label: '返回今日' }
+    case 'decisions': case 'org': return { key: home.value, label: manager.value ? '返回今日' : '返回团队任务' }
   }
 })
 const groups = shallowRef<Group[]>()
@@ -131,6 +132,7 @@ async function refresh(force = true) {
         tab.value = decisionId.value || decisionTaskId.value ? 'decisions'
           : captureId.value ? 'library' : meetingId.value || props.entry === 'meetings' ? 'meetings'
           : teamLanding(current, props.entry)
+        taskMine.value = tab.value === 'tasks' && personalTeamEntry(props.entry)
         if (props.entry === 'workload' && !canAssign.value) {
           const url = withoutWorkloadEntry(location.hash, current.tenant.id)
           if (url) history.replaceState(history.state, '', url)
@@ -148,7 +150,8 @@ async function refresh(force = true) {
         compose.value = null
         if (finding.value === 'connections') finding.value = undefined
       }
-      if ((!manager.value && tab.value === 'overview') || (!canAssign.value && tab.value === 'workload')) {
+      if ((!manager.value && tab.value === 'overview') || (!canAssign.value && tab.value === 'workload')
+          || (wasAssignable && !canAssign.value && tab.value === 'tasks')) {
         taskIntent.value = undefined
         taskId.value = ''
         navigate(home.value)
@@ -230,13 +233,16 @@ function navigate(next: Tab, filter: TaskScope = {}, status = '') {
   methodEntry.value = 'LIBRARY'
   objectiveProject.value = ''
   pendingOnly.value = false
-  taskFilter.value = status
+  // A project or team drill-down may include finished work. Only the default
+  // team landing should start with the open queue.
+  taskFilter.value = status || (next === 'tasks' && (filter.owner || filter.unitId || filter.projectId) ? 'ALL' : '')
+  taskMine.value = false
   taskSearch.value = ''
   taskView.value++
   decisionId.value = decisionTaskId.value = captureId.value = ''
   meetingId.value = ''
   projectId.value = ''
-  if (next === 'workload' || tab.value === 'workload') {
+  if (next === 'workload' || tab.value === 'workload' || personalTeamEntry(props.entry)) {
     // Keep a shareable team link without remounting the workbench on hashchange.
     const link = new URLSearchParams({ tenant: props.tenant.id })
     if (next === 'workload') link.set('entry', next)
@@ -318,16 +324,24 @@ async function choose(target: Destination) {
     case 'meetings': navigate('meetings'); break
     case 'decide': decide(); break
     case 'methods': navigate('library'); break
-    case 'myWeek': case 'teamWeek':
-      navigate(action === 'myWeek' ? 'mine' : 'overview')
+    case 'teamWeek':
+      navigate('overview')
       await nextTick()
-      explorer.value?.weekly()
+      if (tab.value === 'overview' && manager.value) void explorer.value?.weekly()
       break
     case 'review': navigate('tasks', {}, 'MY_REVIEW'); break
     case 'risk': navigate('tasks', {}, 'RISK'); break
     case 'help': navigate('tasks', {}, 'NEEDS_HELP'); break
-    case 'claim': navigate('mine', { owner: props.account }, 'PENDING_CLAIM'); break
-    case 'mine': navigate('mine', { owner: props.account }, 'OPEN'); break
+    case 'claim': case 'mine': case 'myWeek': {
+      const {scope, status} = personalTeamFilter(action, props.account)
+      navigate('tasks', scope, status)
+      taskMine.value = true
+      if (action === 'myWeek') {
+        await nextTick()
+        if (tab.value === 'tasks' && taskMine.value) void explorer.value?.weekly()
+      }
+      break
+    }
   }
 }
 function decide(id = '', fromTask = '') {
@@ -411,6 +425,9 @@ function subtask(parent: Task) {
           <button v-if="related" class="team-link task-switch" type="button" @click="navigate(related.key)">{{ related.label }}</button>
         </div>
         <div class="actions">
+          <button v-if="tab === 'tasks' && !manager" type="button" class="team-link task-switch" data-testid="team-tasks-home" @click="explorer?.personalWeekly()">
+            <FileText :size="16" aria-hidden="true"/>我的周报
+          </button>
           <button class="sync" type="button" :title="issue ? '同步中断，点击重试' : '上次同步 ' + asOf + '，点击立即刷新'"
             aria-label="刷新团队数据" :disabled="syncing" @click="refresh()">
             <RefreshCw :size="16"/><span v-if="issue">同步中断</span>
@@ -420,7 +437,7 @@ function subtask(parent: Task) {
             aria-haspopup="dialog" @click="assistant = true">
             <Laptop :size="16"/>从 WeLink 导入
           </button>
-          <button v-if="canAssign && ['overview','mine','tasks','workload'].includes(tab)" type="button" class="team-btn primary" @click="explorer?.create()">
+          <button v-if="canAssign && ['overview','tasks','workload'].includes(tab)" type="button" class="team-btn primary" @click="explorer?.create()">
             <Plus :size="16"/>新建任务
           </button>
         </div>
@@ -440,13 +457,15 @@ function subtask(parent: Task) {
         @open="inspect" @changed="refresh()"/>
       <PlaybookLibrary v-else-if="tab === 'library'" :initial-entry="methodEntry" :directory="directory" :actor="account" :revision="snapshot"
         @open="inspect" @changed="refresh()" @create="compose = $event"/>
-      <TaskExplorer v-else :actor="account" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView + ':' + managementKey" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
+      <TaskExplorer v-else :actor="account" :initial-mine="taskMine" :initial-filter="taskFilter" :initial-search="taskSearch" :admin="admin" ref="explorer" :key="tab + ':' + taskView + ':' + managementKey" @shortcut="choose" @act="prepareAction" :mode="tab" :directory="directory" :revision="snapshot" :scope="scope"
         @open="inspect" @decisions="decide()" @create="compose = $event" @org="navigate('org'); addingMember = true" @project="navigate('projects')" @meetings="navigate('meetings')" @changed="refresh()">
         <template #today="{ counts, openQueue, analyze, shownTasks, selectedQueue, assess, assessmentLabel }">
-          <TodayPanel v-if="tab === 'overview' || (tab === 'mine' && !manager)" :directory="directory" :actor="account"
+          <TodayPanel v-if="tab === 'overview' && manager" :directory="directory" :actor="account"
             :revision="snapshot" :counts="counts" :shown-tasks="shownTasks" :selected-queue="selectedQueue" :analyze="analyze" @workload="navigate('workload')" @weekly="explorer?.weekly()" @act="prepareAction" @methods="methods" @open="inspect" @decision="decide" @decisions="navigate('decisions')"
-            @drill="tab === 'overview' || ['MY_NEXT','MY_RESPONSE','PENDING_CLAIM','IN_PROGRESS','TODAY','SUBMITTED','BLOCKED','OVERDUE','OPEN'].includes($event) ? openQueue($event) : navigate('tasks', {}, $event)"
+            @drill="openQueue"
             @brief="briefProject = $event" @project="navigate('projects'); objectiveProject = projectId = $event" @meetings="navigate('meetings')" @meeting="meeting"/>
+          <button v-if="tab === 'tasks' && !manager && counts?.ACCEPTED_THIS_WEEK && directory.projects.length"
+            type="button" class="team-link capture-week" @click="methods('WEEK')">从本周验收整理经验</button>
           <TeamWorkload v-if="tab === 'workload' && canAssign" ref="workload" :directory="directory" :actor="account" :revision="snapshot"
             :assessment-label="assessmentLabel" @assess="assess"
             @open="inspect" @act="prepareAction" @create="compose = $event" @weekly="explorer?.weekly($event)"/>
@@ -482,6 +501,7 @@ nav button:focus-visible { outline: 2px solid #215fc8; outline-offset: -2px; }
 .current-role { color: #526782; font-size: var(--font-body, 14px); }
 .heading .current-role { background:#eaf1fc; padding:3px 8px; border-radius:6px; color:#255991; }
 .task-switch { min-height:36px; padding: 4px; }
+.capture-week { justify-self:start; min-height:36px; }
 .title { flex-wrap: wrap; padding-block: 14px; }
 .title h1 { font-size: var(--font-page-title, 22px); letter-spacing: -.4px; margin: 0; font-weight: 680; color: var(--text-strong); }
 .heading { gap: 14px; flex-wrap: wrap; }

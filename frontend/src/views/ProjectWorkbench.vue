@@ -1178,7 +1178,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
 <template>
   <OfficeCollaboration v-if="officeTarget" :target="officeTarget" @close="closeOffice"/>
   <PersonalInbox v-if="!sharedActive && !sharedRouteLoading" :key="account" ref="inbox" :account="account" :project-id="project?.id ?? ''"
-    :home="activeTabId==='home' && !projectManagerOpen"
+    :landing="landing" :home="activeTabId==='home' && !projectManagerOpen"
     :outputs="personalOutputs" @result="daily?.openResult($event)" @closing="(text,purpose) => daily?.captureToday(text,purpose)" @count="updateInbox" @assist="suggestWork" @meeting="openTeam" @opened="loadWorkspace()"/>
   <el-dialog v-if="draftReview && !sharedActive && !sharedRouteLoading" :model-value="true" title="转到个人 Agent 处理"
     width="min(500px,94vw)" append-to-body :close-on-click-modal="false" :show-close="!openingDraft"
@@ -1284,7 +1284,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
           aria-label="桌面助手" title="桌面助手 · 安装、连接与授权" aria-haspopup="dialog" @click="openDesktop()">
           <DesktopUpdateBadge :actor="account"/><span>桌面助手</span>
         </button>
-        <button class="team-entry" type="button" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
+        <button class="team-entry" type="button" title="查看团队进展、项目和会议" @click="openTeam()"><UsersRound :size="16"/>团队工作台</button>
         <template v-if="landing">
           <button class="home-entry identity" type="button" aria-label="账号与隐私" title="账号与隐私" @click="accountSettingsOpen=true"><UserRound :size="16"/><span>{{ account }}</span></button>
           <button class="icon-button home-exit" type="button" aria-label="退出登录" title="退出登录" @click="emit('logout')"><LogOut :size="16"/></button>
@@ -1314,7 +1314,8 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
           <button class="text-button" type="button" @click="projectStore.initialize(account)">重新加载</button>
         </div>
         <div v-else-if="landing" class="day-home ux-surface" data-testid="personal-home">
-          <PersonalDay v-if="inbox" home :day="inbox.day" @closing="inbox?.closeDay($event)"
+          <PersonalDay v-if="inbox" data-testid="personal-work" home :day="inbox.day"
+            @queue="(key, page) => inbox?.workQueue(key, page)" @weekly="inbox?.myWeek()" @closing="inbox?.closeDay($event)"
             @choose="inbox?.choose($event)" @retry="inbox?.retryDay()" @team="openTeam('/team')" @toggle="inbox?.toggleDay()" @all="inbox?.show()"/>
           <PersonalStart data-testid="personal-focus" v-model="firstGoal" home first :actor="account" @daily="daily?.prepare($event)"
             :busy="openingDraft || uploadingFiles" :problem="personalIssue" @start="preparePersonal"/>
@@ -1580,6 +1581,7 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
   .back-home span { display:none; }
 }
 .home-entry.identity span { max-width:12ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.is-landing .team-entry:not(:hover) { background:transparent; color:#304e72; font-weight:500; }
 .is-landing .project-topbar .desktop-entry { margin-inline:0; }
 .is-landing .project-topbar :deep(.daily-button) { margin-left:auto; }
 .day-home {
@@ -1593,9 +1595,9 @@ watch(() => [activeAgentWork.value?.projectId, activeAgentWork.value?.sessionId,
 .day-home :deep(.personal-start) { background:linear-gradient(150deg,#f1f6ff,white 42%); }
 .day-home :deep(.personal-day) { padding-block:20px 12px; }
 @media(min-width:1060px) {
-  .day-home:has(.personal-day article) { grid-template-columns:minmax(0,1fr) minmax(0,1.08fr); }
+  .day-home:has(.personal-day article, .personal-day.filtered) { grid-template-columns:minmax(0,1fr) minmax(0,1.08fr); }
   .day-home:has(.personal-start .personal-answer) { grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr); }
-  .day-home:not(:has(.personal-day article, .personal-answer)) { max-width:900px; }
+  .day-home:not(:has(.personal-day article, .personal-day.filtered, .personal-answer)) { max-width:900px; }
 }
 @media(max-width:1059px) {
   .day-home { max-width:840px; gap:14px; }

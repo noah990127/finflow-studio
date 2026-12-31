@@ -9,7 +9,7 @@ import { actionLabels, message } from './formSupport'
 import { objectiveSummary, remaining, states } from './objectives'
 import type { Directory, Task } from './types'
 import { pendingMethodLabel, type ReviewHead, type MethodEntry } from './playbooks'
-import { todayQueues, visibleFocus, hostedDrafts, mailPriority, memberQueue, needsDraftLink, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
+import { todayQueues, visibleFocus, hostedDrafts, mailPriority, needsDraftLink, primaryQueue, mailLabel, explain, meetingAction, todayActions, type Agenda, type Changes, type Digest, type TodayAction } from './todayFocus'
 import TeamPager from './TeamPager.vue'
 import DeliveryRisks from './DeliveryRisks.vue'
 import type { TaskIntent } from './workload'
@@ -57,7 +57,7 @@ const retry = ref(0)
 const names = computed(() => namesOf(props.directory))
 const drafts = computed(() => hostedDrafts(agenda.value))
 const mail = computed(() => mailPriority(agenda.value?.mailChecks))
-const immediate = computed(() => canLead(props.directory) ? primaryQueue(props.counts) : memberQueue(props.counts))
+const immediate = computed(() => primaryQueue(props.counts))
 const canCapture = computed(() => !!props.counts?.ACCEPTED_THIS_WEEK && !!props.directory.projects.length)
 const pendingMethods = ref('')
 const methodsIssue = ref(false)
@@ -79,10 +79,9 @@ watch([() => props.directory, () => props.revision, methodsRetry], async ([dir],
 const calendar = computed(() => digest.value && agenda.value
   ? meetingAction(agenda.value.upcoming, props.directory.managedProjects, Date.parse(digest.value.asOf)) : undefined)
 const focus = computed(() => digest.value ? todayActions(digest.value, calendar.value, drafts.value[0],
-  id => id === props.actor ? '我负责' : names.value.person(id), !canLead(props.directory)) : [])
-const lead = computed(() => canLead(props.directory))
+  id => id === props.actor ? '我负责' : names.value.person(id), false) : [])
 const cards = computed(() => visibleFocus(focus.value,props.shownTasks,expanded.value))
-const queues = computed(() => todayQueues(props.counts, lead.value, immediate.value))
+const queues = computed(() => todayQueues(props.counts, true, immediate.value))
 const moreDrafts = computed(() => needsDraftLink(drafts.value, cards.value))
 function follow(item: TodayAction) {
   switch (item.target) {
@@ -181,7 +180,7 @@ async function mark() {
 </script>
 
 <template>
-  <section v-if="digest" class="today team-box ux-surface" :class="{expanded,leadView:lead}" aria-label="今日重点">
+  <section v-if="digest" class="today team-box ux-surface" :class="{expanded}" aria-label="今日重点">
     <div class="headline">
       <h2 class="ux-section-title"><SunMedium :size="18"/>今日重点</h2>
       <template v-if="!focus.length">
@@ -194,7 +193,7 @@ async function mark() {
       <button v-if="expanded || (digest.lastReview && digest.changes.total)" class="team-link" @click="startReview"><History :size="15"/>{{ digest.lastReview ? '新变化 ' + digest.changes.total : '跟踪变化' }}</button>
       <button class="team-link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看简报' }}<ChevronDown :size="15"/></button>
     </div>
-    <div v-if="!expanded && queues.length" class="queues" role="group" :aria-label="lead?'按需处理':'按进度查看'">
+    <div v-if="!expanded && queues.length" class="queues" role="group" aria-label="按需处理">
       <button v-for="q in queues" :key="q.filter" type="button" :class="{warn:q.warn}"
         :aria-pressed="q.filter===selectedQueue" @click="emit('drill',q.filter===selectedQueue ? 'OPEN' : q.filter)">
         <span>{{q.label}}</span><b>{{q.count}}</b><ArrowUpRight :size="15" aria-hidden="true"/>
@@ -231,7 +230,7 @@ async function mark() {
         <UsersRound :size="16" aria-hidden="true"/>查看团队分工
       </button>
       <button v-if="counts?.ALL" class="team-link" type="button" @click="emit('weekly')">
-        <FileText :size="16" aria-hidden="true"/>{{lead?'团队周报':'我的周报'}}
+        <FileText :size="16" aria-hidden="true"/>团队周报
       </button>
     </div>
     <div v-if="expanded" class="briefing">
@@ -324,17 +323,15 @@ async function mark() {
 .queues button:hover { background:#f0f6ff; border-color:#bfdaff; }
 .daily-actions { gap:18px; }
 @media(min-width:1120px) {
-  .leadView:not(.expanded) { padding:16px 18px; }
-  .leadView:not(.expanded) .headline { gap:2px 16px; }
-  .leadView:not(.expanded) .headline h2 { flex:1 0 48%; }
-  .leadView:not(.expanded) .headline .priority { margin-left:auto; }
-  .leadView:not(.expanded) .queues { display:grid; grid-template-columns:minmax(0,1fr); margin-block:12px; }
-  .leadView:not(.expanded) .queues button { gap:12px; min-height:50px; }
-  .leadView:not(.expanded) .queues button span { margin-right:auto; }
-  .leadView:not(.expanded) .queues button svg { margin-left:0; }
-  .leadView:not(.expanded) .daily-actions { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
-  .today:not(.leadView,.expanded) .queues { display:inline-flex; }
-  .today:not(.leadView,.expanded) .daily-actions { float:right; margin-top:10px; }
+  .today:not(.expanded) { padding:16px 18px; }
+  .today:not(.expanded) .headline { gap:2px 16px; }
+  .today:not(.expanded) .headline h2 { flex:1 0 48%; }
+  .today:not(.expanded) .headline .priority { margin-left:auto; }
+  .today:not(.expanded) .queues { display:grid; grid-template-columns:minmax(0,1fr); margin-block:12px; }
+  .today:not(.expanded) .queues button { gap:12px; min-height:50px; }
+  .today:not(.expanded) .queues button span { margin-right:auto; }
+  .today:not(.expanded) .queues button svg { margin-left:0; }
+  .today:not(.expanded) .daily-actions { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; }
 }
 @container(max-width:480px) {
   .queues { gap:6px; }

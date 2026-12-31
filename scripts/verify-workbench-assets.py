@@ -48,14 +48,17 @@ def assets(dist):
     # App.vue imports ProjectWorkbench eagerly. Check the entry selected by
     # index.html, never a leftover chunk from another release in the directory.
     if not all(re.search(rf"""["']data-testid["']\s*:\s*["']{marker}["']""", code)
-               for marker in ("personal-home", "personal-focus")):
+               for marker in ("personal-home", "personal-focus", "personal-work")):
         raise Invalid("镜像中的入口脚本缺少新版个人首页，请检查构建版本")
     team = unique(r'import\("\./(TeamWorkbench-[\w-]+\.js)"\)', code)
     style = unique(r'"assets/(TeamWorkbench-[\w-]+\.css)"', code)
     panel = (dist / "assets" / team).read_bytes()
-    # Require the new positive navigation action rather than a member denial message.
+    # Check the two roles independently. A manager-only smoke test can miss
+    # a matching but outdated image that still opens a second personal queue.
     if not re.search(rb"""["']data-testid["']\s*:\s*["']today-workload-link["']""", panel):
         raise Invalid("镜像中的团队模块缺少新版分工入口，请检查构建版本")
+    if not re.search(rb"""["']data-testid["']\s*:\s*["']team-tasks-home["']""", panel):
+        raise Invalid("镜像中的团队模块缺少新版团队任务，请检查构建版本")
     return [
         ("首页", "/", index, ("text/html",)),
         ("入口脚本", "/assets/" + js, entry, ("text/javascript", "application/javascript")),

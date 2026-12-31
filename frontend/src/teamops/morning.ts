@@ -16,7 +16,7 @@ type MorningItem = {tenantId:string;tenantName:string;id:string;title:string;ver
   & ({kind:'MINUTES';reason:'DRAFT'}|{kind:'SUPPORT';reason:keyof typeof reasons})
 export type Morning = {actor:string;asOf:string;items:MorningItem[];more:boolean}
 type Sources = {
-  actor:string; now:number; page?:InboxPage; remote?:WeTaskInboxPage; panel?:Morning
+  actor:string; now:number; withWaiting?:boolean; page?:InboxPage; remote?:WeTaskInboxPage; panel?:Morning
   drafts?:{actor:string;rows:DraftResult[];active:DraftResult[]}; rooms?:OfficeRoom[]
 }
 export const groups={review:'待我确认',work:'优先推进',active:'AI 处理中'}
@@ -27,9 +27,9 @@ export const draftKey=(item:DraftResult)=>'draft:'+JSON.stringify([item.projectI
 
 // Use the task's authoritative key even when it arrives in both the manager and participant views.
 // Never infer identity from titles, owner names or a bare upstream ticket number.
-export function morningRows({actor,now,page,remote,panel,drafts,rooms}:Sources):DayRow[] {
+export function morningRows({actor,now,page,remote,panel,drafts,rooms,withWaiting}:Sources):DayRow[] {
   if (!actor) return []
-  const rows=new Map(dayRows(page,remote,now).map(row=>[row.key,row]))
+  const rows=new Map(dayRows(page,remote,now,withWaiting).map(row=>[row.key,row]))
   if (page?.hasTeams && panel?.actor===actor) for(const item of panel.items){
     const key=panelKey(item)
     const current=rows.get(key)

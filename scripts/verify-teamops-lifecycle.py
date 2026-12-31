@@ -12,7 +12,7 @@ def run():
     if urlparse(origin).hostname not in ("localhost", "127.0.0.1", "::1"):
         raise SystemExit("Run only against a disposable local instance")
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.environ.get("STUDIO_TEST_CHROMIUM"))
         lead = browser.new_context(base_url=origin, locale="zh-CN", timezone_id="Asia/Shanghai")
         member = browser.new_context(base_url=origin, locale="zh-CN", timezone_id="Asia/Shanghai",
                                      viewport={"width": 390, "height": 844})
@@ -44,7 +44,8 @@ def run():
             page.get_by_role("button", name=name, exact=True).click()
 
         try:
-            expect(employee.get_by_text("我的任务", exact=True).first).to_be_visible(timeout=30000)
+            expect(employee.get_by_role("heading", level=1)).to_have_text("团队任务", timeout=30000)
+            expect(employee.locator("section.today, section.workload")).to_have_count(0)
             click(manager, "新建任务")
             manager.locator(box + " textarea").first.fill("请夏林明天下午3点前交付报表，验收标准：数据已复核。")
             click(manager, "整理为任务")

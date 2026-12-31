@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowUpRight, CalendarCheck, ChevronDown, ListChecks, Sparkles } from 'lucide-vue-next'
+import { ArrowUpRight, CalendarCheck, ChevronDown, ListChecks, Sparkles, FileText } from 'lucide-vue-next'
 import { groups, groupOf, type Group } from './morning'
 import type { SnapshotPurpose } from '../domain/dailyIntake'
 import { dateTime } from './labels'
-import type { DayAction, DayChoice, DayRow } from './dayFocus'
+import { workPageSize, type WorkQueue, type DayAction, type DayChoice, type DayRow } from './dayFocus'
+import { filters, type Filter } from './personal'
+import TeamPager from './TeamPager.vue'
 
 const props = defineProps<{
-  day:{rows:DayRow[]; hidden:boolean; pending:boolean; closing:boolean; issue:string; count:number; more:boolean; hasDrafts:boolean; canClose:boolean; hasTeams:boolean}
+  day:{queue:WorkQueue; queues:{key:Filter;count:number}[]; page:number; total:number; filtered:boolean; switching:boolean;
+    rows:DayRow[]; hidden:boolean; pending:boolean; closing:boolean; issue:string; count:number; more:boolean; hasDrafts:boolean; canClose:boolean; hasTeams:boolean}
   compact?:boolean; home?:boolean
 }>()
-const emit = defineEmits<{ choose:[item:DayChoice]; toggle:[]; all:[]; closing:[purpose?:SnapshotPurpose]; retry:[]; team:[] }>()
+const emit = defineEmits<{ queue:[key:WorkQueue,page?:number]; weekly:[]; choose:[item:DayChoice]; toggle:[]; all:[]; closing:[purpose?:SnapshotPurpose]; retry:[]; team:[] }>()
 const expanded=ref(false)
 const collapsible=computed(()=>props.compact && !props.day.hidden && props.day.rows.length>1)
 watch(collapsible, value=>{if(!value) expanded.value=false})
@@ -26,7 +29,11 @@ onBeforeUnmount(()=>broad?.removeEventListener('change',resize))
 const buckets=computed(()=>(Object.keys(groups) as Group[]).filter(key=>props.day.rows.some(row=>groupOf(row)===key)))
 const filtered=computed(()=>selected.value ? props.day.rows.filter(row=>groupOf(row)===selected.value) : props.day.rows)
 const folded=computed(()=>collapsible.value && !expanded.value)
-const visible=computed(()=>filtered.value.slice(0,folded.value?1:limit.value))
+const visible=computed(()=>props.day.filtered ? props.day.rows : filtered.value.slice(0,folded.value?1:limit.value))
+function switchQueue(key:Filter) {
+  emit('queue',props.day.queue===key?'FOCUS':key)
+}
+watch(()=>props.day.queue,()=>{extra.value=0;selected.value=undefined})
 watch([folded,buckets],()=>{
   if(folded.value || selected.value && (buckets.value.length<2 || !buckets.value.includes(selected.value))){
     selected.value=undefined
@@ -43,35 +50,49 @@ function choose(row:DayRow,action:DayAction='open') {
 </script>
 
 <template>
-  <section v-if="day.hidden ? day.hasDrafts || day.hasTeams || day.count || day.issue : day.rows.length || day.issue || day.count"
-      class="personal-day ux-surface" :class="{compact,home}" aria-label="今天先做" :aria-busy="day.pending">
+  <section v-if="day.hidden ? day.hasDrafts || day.hasTeams || day.count || day.issue : day.rows.length || day.issue || day.count || home && (day.hasTeams || day.switching)"
+      class="personal-day ux-surface" :class="{compact,home,filtered:day.filtered}" :aria-label="home?'我的工作':'今天先做'" :aria-busy="day.pending">
     <div class="day-head">
       <h2 class="ux-section-title">
         <button v-if="collapsible" class="fold" type="button" :aria-expanded="expanded"
           :title="expanded?'收起其他待办':'展开优先待办'" @click="expanded=!expanded">
           今天先做<ChevronDown :size="15" aria-hidden="true"/>
         </button>
-        <template v-else><ListChecks v-if="home" :size="20" aria-hidden="true"/>今天先做</template>
+        <template v-else><ListChecks v-if="home" :size="20" aria-hidden="true"/>{{home?'我的工作':'今天先做'}}</template>
       </h2>
-      <button v-if="home && !day.hidden && day.canClose && day.rows.length" type="button" class="link finish"
+      <button v-if="home && !day.filtered && !day.hidden && day.canClose && day.rows.length" type="button" class="link finish"
         :disabled="day.pending" title="核对最新待办，生成个人计划草稿，不会派单" @click="emit('closing','plan')">
         <CalendarCheck :size="15" aria-hidden="true"/>用待办排计划
       </button>
-      <button v-if="!day.hidden && day.canClose && day.rows.length" type="button" class="link finish" :disabled="day.pending"
+      <button v-if="!day.filtered && !day.hidden && day.canClose && day.rows.length" type="button" class="link finish" :disabled="day.pending"
         title="核对团队待办、可用工单、纪要和协调事项，仅整理到个人草稿" @click="emit('closing')">
         <Sparkles :size="15" aria-hidden="true"/>{{day.closing?'核对中…':'AI 帮我收尾'}}
       </button>
+      <button v-if="home && !day.hidden && day.hasTeams" type="button" class="link finish" :disabled="day.pending"
+        aria-haspopup="dialog" @click="emit('weekly')"><FileText :size="15" aria-hidden="true"/>我的周报</button>
       <button type="button" class="quiet" :aria-expanded="!day.hidden" @click="emit('toggle')">{{day.hidden?'显示详情':'隐藏详情'}}</button>
-      <button v-if="day.issue || day.count>visible.length" type="button" class="link all" @click="emit('all')">全部待办<ArrowUpRight :size="15" aria-hidden="true"/></button>
+      <button v-if="!home && (day.issue || day.count>visible.length)" type="button" class="link all" @click="emit('all')">全部待办<ArrowUpRight :size="15" aria-hidden="true"/></button>
     </div>
     <template v-if="!day.hidden">
       <p v-if="day.issue" role="status">{{day.issue}} <button type="button" class="link" @click="emit('retry')">重试</button></p>
-      <div v-if="!folded && buckets.length>1" role="group" aria-label="筛选今天的重点，再点一次看全部" class="buckets">
+      <div v-if="home && day.queues.length" class="buckets queues" role="group" aria-label="按团队任务状态筛选">
+        <button v-if="day.filtered" class="link" type="button" :disabled="day.pending" @click="emit('queue','FOCUS')">返回重点</button>
+        <button v-for="item in day.queues" :key="item.key" type="button" :disabled="day.pending"
+          :title="item.key==='ALL'?'跨团队查看与我相关的全部任务':undefined" :aria-pressed="day.queue===item.key" @click="switchQueue(item.key)">
+          {{ item.key==='ALL'?'本人任务':filters[item.key] }}<span>{{item.count}}</span>
+        </button>
+      </div>
+      <p v-if="home && day.switching" class="state" role="status">正在读取任务…</p>
+      <p v-else-if="home && !day.issue && !day.rows.length" class="state" role="status">
+        {{day.filtered?'这组任务已处理完。':day.count?'其余事项可在顶部待办中查看。':'暂时没有需要你处理的工作。'}}
+        <button v-if="day.filtered" class="link" type="button" @click="emit('queue','FOCUS')">回到我的工作</button>
+      </p>
+      <div v-if="!home && !folded && buckets.length>1" role="group" aria-label="筛选今天的重点，再点一次看全部" class="buckets">
         <button v-for="group in buckets" :key="group" type="button" :aria-pressed="group===selected"
           @click="pick(group)">{{groups[group]}}<span>{{day.rows.filter(row=>groupOf(row)===group).length}}</span></button>
       </div>
       <article v-for="(row,index) in visible" :key="row.key" :class="{urgent:row.overdue || row.rank===0}">
-        <div v-if="home" class="status-line ux-caption">
+        <div v-if="home" class="status-line ux-caption" :class="{waiting:row.waiting}">
           <b>{{ row.why }}</b>
           <span v-if="row.due" :class="{urgent:row.overdue}">{{row.overdue?'已逾期':'截止'}} {{dateTime(row.due)}}</span>
         </div>
@@ -86,10 +107,12 @@ function choose(row:DayRow,action:DayAction='open') {
         </button>
         <div class="day-actions">
           <button type="button" :class="index===0?'primary':'link'" :disabled="day.pending"
-              @click="choose(row,row.shortcuts && row.rank!==0 ? 'progress':'open')">
-            {{row.shortcuts && row.rank!==0?'更新进展':row.action}}
+              @click="choose(row,row.shortcuts && row.rank!==0 && !row.revision ? 'progress':'open')">
+            {{row.shortcuts && row.rank!==0 && !row.revision?'更新进展':home && row.claim?'查看并认领':row.action}}
           </button>
           <template v-if="row.shortcuts && row.rank!==0">
+            <button v-if="home && row.revision" type="button" class="link" :disabled="day.pending" @click="choose(row,'progress')">更新进展</button>
+            <button v-if="home" type="button" class="link submit" :disabled="day.pending" @click="choose(row,'submit')">提交验收</button>
             <button type="button" class="link" :disabled="day.pending" @click="choose(row,'assist')">
               <Sparkles :size="15" aria-hidden="true"/>AI 帮我准备
             </button>
@@ -97,7 +120,8 @@ function choose(row:DayRow,action:DayAction='open') {
           </template>
         </div>
       </article>
-      <div v-if="!folded && (filtered.length>baseLimit || day.more)" class="more">
+      <TeamPager v-if="day.filtered && !day.switching" :page="day.page" :size="workPageSize" :total="day.total" @change="emit('queue',day.queue,$event)"/>
+      <div v-if="!day.filtered && !folded && (filtered.length>baseLimit || day.more)" class="more">
         <button v-if="filtered.length>limit" class="link" type="button" @click="extra+=6">再看 {{ Math.min(6,filtered.length-limit) }} 项</button>
         <button v-if="extra" class="quiet" type="button" @click="extra=0">收起</button>
         <span v-if="day.more" class="ux-caption">仅列优先项</span>
@@ -149,7 +173,16 @@ button.primary:not(:disabled):hover{background:#164787}
 }
 /* On the home screen reserve a full line for state and deadline. The
    project sidebar keeps its compact inline layout. */
-.home .day-head { gap:4px 10px; padding-bottom:8px; }
+.home .day-head { gap:4px 6px; padding-bottom:8px; }
+.home .day-head button { padding-inline:3px; }
+.home .day-head .quiet { color:#596d86; }
+.home .state { color:#5e7088; padding:8px 0; }
+.home .status-line.waiting b { color:#556680; background:#f1f4f7; }
+.home .buckets.queues { justify-content:flex-start; gap:4px; }
+.home .queues button { min-height:34px; }
+.home .queues button:first-child.link { background:transparent; color:#2055aa; }
+.home .queues button:first-child.link:hover { background:#eef5ff; }
+.home .day-actions .submit { font-weight:600; }
 .home h2 { display:flex; align-items:center; gap:8px; color:var(--text-strong); }
 .home h2 svg { color:#215fc8; }
 .home .buckets { gap:6px; padding-bottom:12px }
@@ -172,12 +205,16 @@ button.primary:not(:disabled):hover{background:#164787}
 progress { width:64px; height:5px; border:0; border-radius:4px; overflow:hidden; accent-color:#215fc8; }
 progress::-webkit-progress-bar { background:#e7edf6; }
 progress::-webkit-progress-value { background:#3778d9; }
-@container(max-width:465px) {
+@container(max-width:510px) {
   .home .day-head h2 { flex:1 0 100%; }
   .home .day-head { justify-content:flex-start; gap:0 4px; }
   .home .day-head .quiet { margin-left:auto; }
   .home .day-head .all { order:-1; }
   .home .day-head:has(.all) h2 { order:-2; flex:1 0 56%; }
+  .home .day-head .quiet { order:-1; }
+  .home .day-head h2 { order:-2; flex:1 0 56%; }
+  .home .day-head .finish { gap:3px; }
+  .home .buckets.queues button { padding-inline:5px; }
   .home article { padding-block:10px; }
   .home .subject strong { font-size:var(--font-body); }
   .home .day-actions button { padding-inline:2px; }
@@ -191,5 +228,12 @@ progress::-webkit-progress-value { background:#3778d9; }
   .day-head button{padding-inline:1px}
   .day-head .finish{gap:2px}
   article{padding-block:8px}
+}
+@container(max-width:385px) {
+  .home .day-actions:has(.submit) { display:grid; grid-template-columns:max-content max-content; column-gap:14px; }
+  .home .day-actions button { justify-content:flex-start; }
+  .home .day-actions button.primary { justify-content:center; }
+  .home .day-head .finish { padding-inline:1px; }
+  .home .day-head .finish svg { display:none; }
 }
 </style>

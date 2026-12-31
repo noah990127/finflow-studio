@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { actionsFor, canAssignTasks, canLead, choicesFor, landingTenant, managementScopeKey,
+import { actionsFor, canAssignTasks, canLead, choicesFor, landingTenant, managementScopeKey, personalTeamEntry, personalTeamFilter,
   shortcutFor, teamLanding, withoutWorkloadEntry } from '../src/teamops/teamShortcuts.ts'
+import { taskQuery } from '../src/teamops/explorer.ts'
 
 const root = { id: 'org', name: '北区', role: 'ADMIN' }
 const member = { username: 'chen', displayName: '陈静', unitId: 'sales', enabled: true }
@@ -81,10 +82,36 @@ test('navigation, deep links and quick actions require a current team management
   const unitManager = { ...plain, tenant: { ...root, role: 'MANAGER' }, managedUnits: ['sales'] }
   for (const d of [plain, owner, plain, viewer, unitManager, directory]) {
     const hasScope = [owner, unitManager, directory].includes(d)
-    assert.equal(teamLanding(d), d === plain ? 'mine' : 'overview')
+    assert.equal(teamLanding(d), d === plain ? 'tasks' : 'overview')
     assert.equal(teamLanding(d, 'workload'), hasScope ? 'workload' : teamLanding(d))
     assert.equal(choicesFor(d, true, '团队分工').some(c => c.target.action === 'workload'), hasScope)
     assert.equal(shortcutFor('打开团队分工', actionsFor(d, true))?.action, hasScope ? 'workload' : undefined)
+  }
+})
+
+test('team tasks are the employee home and personal bookmarks are filters for both roles', () => {
+  const staff = { ...directory, tenant: { ...root, role: 'MEMBER' }, managedProjects: [], managedUnits: [] }
+  for (const d of [staff, directory]) {
+    for (const entry of ['mine', 'myWeek']) {
+      assert.equal(teamLanding(d, entry), 'tasks')
+      assert.equal(personalTeamEntry(entry), true)
+    }
+    for (const entry of [undefined, 'tasks', 'workload', 'meetings', 'unknown']) {
+      assert.equal(personalTeamEntry(entry), false)
+    }
+    assert.equal(teamLanding(d, 'tasks'), 'tasks')
+  }
+  assert.equal(teamLanding(staff, 'workload'), 'tasks')
+  assert.deepEqual(taskQuery({}, false), {})
+  assert.deepEqual(taskQuery({ projectId: 'p' }, true), { projectId: 'p', mine: 'true' })
+})
+
+test('my weekly report includes collaboration while progress and claim shortcuts stay owner-only', () => {
+  const actor = 'chen'
+  for (const action of ['claim', 'mine', 'myWeek']) {
+    const { scope, status } = personalTeamFilter(action, actor)
+    assert.equal(status, action === 'claim' ? 'PENDING_CLAIM' : 'OPEN')
+    assert.deepEqual(taskQuery(scope, true), action === 'myWeek' ? { mine: 'true' } : { mine: 'true', owner: actor })
   }
 })
 

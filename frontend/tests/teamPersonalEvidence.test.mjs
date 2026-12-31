@@ -59,6 +59,20 @@ test('sharing requires fresh consent and sends only the immutable selection for 
   assert.throws(() => actionBody('ACCEPT', task, fields, { ...candidate, consent: true }), /进展或提交/)
 })
 
+test('home picker cannot reuse an output from another project with a matching file name and version', () => {
+  const another = { ...resource, projectId:'second' }
+  const sameName = { ...candidate, projectId:'second', projectName:candidate.projectName }
+  assert.deepEqual(eligibleOutputs('', [resource, another], [candidate, sameName]), [])
+  assert.deepEqual(eligibleOutputs('second', [resource], [sameName]), [])
+  assert.deepEqual(eligibleOutputs('second', [another], [candidate]), [])
+  assert.deepEqual(eligibleOutputs('second', [resource, another], [candidate, sameName]), [sameName])
+  const fields = { ...newAction(80), note:'已核对选中的版本' }
+  assert.throws(() => actionBody('SUBMIT', task, fields, sameName), /确认共享/)
+  const selected = actionBody('SUBMIT', task, fields, { ...sameName, consent:true })
+  assert.equal(selected.output.projectId, 'second')
+  assert.equal('projectName' in selected.output, false)
+})
+
 test('download points to the authorized task activity and never a private resource URL', () => {
   assert.equal(evidencePath('org', 'task-1', 12), '/api/teamops/org/tasks/task-1/evidence/12')
   assert.equal(evidencePath('org', 'task-1', -1), '')

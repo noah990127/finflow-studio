@@ -13,12 +13,14 @@ ENTRY = "/assets/index-x.js"
 TEAM = "/assets/TeamWorkbench-a_b.js"
 OLD_ENTRY = b'["assets/TeamWorkbench-z.css"];import("./TeamWorkbench-a_b.js")'
 PREVIOUS_HOME = OLD_ENTRY + b';const props={"data-testid":"personal-home"}'
+PREVIOUS_FOCUS = PREVIOUS_HOME + b';const focus={"data-testid":"personal-focus"}'
+PREVIOUS_TEAM = b'const link={"data-testid":"today-workload-link"}'
 ENTRIES = {
     "/": b'<script type="module" crossorigin src="/assets/index-x.js"></script>'
          b'<link rel="stylesheet" crossorigin href="/assets/index-y.css">',
-    ENTRY: PREVIOUS_HOME + b';const focus={"data-testid":"personal-focus"}',
+    ENTRY: PREVIOUS_FOCUS + b';const work={"data-testid":"personal-work"}',
     "/assets/index-y.css": b'body{}',
-    TEAM: b'const link={"data-testid":"today-workload-link"}',
+    TEAM: PREVIOUS_TEAM + b';const tasks={"data-testid":"team-tasks-home"}',
     "/assets/TeamWorkbench-z.css": b'.workload{}',
 }
 
@@ -122,6 +124,24 @@ class AssetTest(unittest.TestCase):
         self.routes[ENTRY] = PREVIOUS_HOME
         (self.root / ENTRY[1:]).write_bytes(self.routes[ENTRY])
         self.assertIn("缺少新版个人首页", self.check())
+        self.assertFalse(self.calls)
+
+    def test_previous_focus_without_personal_work_rejected_even_if_site_matches(self):
+        self.routes[ENTRY] = PREVIOUS_FOCUS
+        (self.root / ENTRY[1:]).write_bytes(self.routes[ENTRY])
+        self.assertIn("缺少新版个人首页", self.check())
+        self.assertFalse(self.calls)
+
+    def test_manager_link_without_member_tasks_rejected_even_if_site_matches(self):
+        self.routes[TEAM] = PREVIOUS_TEAM
+        (self.root / TEAM[1:]).write_bytes(self.routes[TEAM])
+        self.assertIn("缺少新版团队任务", self.check())
+        self.assertFalse(self.calls)
+
+    def test_member_tasks_without_manager_link_rejected_even_if_site_matches(self):
+        self.routes[TEAM] = b'const tasks={"data-testid":"team-tasks-home"}'
+        (self.root / TEAM[1:]).write_bytes(self.routes[TEAM])
+        self.assertIn("缺少新版分工入口", self.check())
         self.assertFalse(self.calls)
 
 

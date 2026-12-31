@@ -5,7 +5,7 @@ import { useOfficeRooms } from '../stores/officeRooms'
 import type { WorkspaceResource } from '../api/client'
 import { useDailyResults, type DraftResult } from '../stores/dailyResults'
 import { draftKey, morningRows, panelKey, type Morning } from './morning'
-import { currentChoice, dayRows, teamKey, type DayChoice } from './dayFocus'
+import { currentChoice, dayRows, teamKey, workRow, workQueues, workPageSize, type WorkQueue, type DayChoice } from './dayFocus'
 import { workKey } from './weTaskWork'
 import { canAssist } from './personalEvidence'
 import type { TaskDetail } from './types'
@@ -28,13 +28,15 @@ import './team.css'
 import './forms.css'
 
 const PersonalAgenda = defineAsyncComponent(() => import('./PersonalAgenda.vue'))
+const PersonalWeekly = defineAsyncComponent(() => import('./PersonalWeekly.vue'))
 const calendar = ref(false)
+const weekly = ref(false)
 const CanvasReviews = defineAsyncComponent(() => import('../components/CanvasReviews.vue'))
 const InboxDecision = defineAsyncComponent(() => import('./InboxDecision.vue'))
 const WeTaskDetail = defineAsyncComponent(() => import('./WeTaskDetail.vue'))
 const TaskDetailPanel = defineAsyncComponent(() => import('./TaskDetailPanel.vue'))
 const TaskComposer = defineAsyncComponent(() => import('./TaskComposer.vue'))
-const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean }>()
+const props = defineProps<{ account: string; projectId: string; outputs: WorkspaceResource[]; home?:boolean; landing?:boolean }>()
 const emit = defineEmits<{
   count: [value: number | null, hint: string, weTask: boolean, hasTeams: boolean]
   result:[row:DraftResult]; closing:[text:string,purpose:SnapshotPurpose]; assist: [target: TaskRef, task: Task]; meeting: [destination: string]; opened: []
@@ -47,7 +49,7 @@ const loadedFilter = ref<Filter>('ALL')
 const open = ref(false), issue = ref(''), loading = ref(false)
 const searchText = ref(''), keyword = ref('')
 const target = shallowRef<TaskRef>(), directory = shallowRef<Directory>(), parent = shallowRef<Task>()
-const directIntent = ref<{id:string; version:number; action:'PROGRESS'|'BLOCK'|'GUIDANCE'}>()
+const directIntent = ref<{id:string; version:number; action:'PROGRESS'|'BLOCK'|'GUIDANCE'|'SUBMIT'}>()
 const privacyKey = 'finflow.home.hideDetails.' + props.account
 function hiddenByPreference() {
   try { return localStorage.getItem(privacyKey)==='yes' } catch { return false }
@@ -55,6 +57,30 @@ function hiddenByPreference() {
 const hidden = ref(hiddenByPreference())
 const preview = computed(()=>!!props.home && !open.value && !hidden.value)
 const loadedPreview = ref(false)
+const queue = ref<WorkQueue>('FOCUS')
+const queuePage = ref(1)
+const filtering = computed(()=>preview.value && props.landing && queue.value!=='FOCUS')
+const switching = ref(false)
+// Search and the full inbox keep their own cursors. A filtered task page is
+// never reused as an unfiltered snapshot for planning, AI or the next account.
+function resetQueue(){
+  queue.value='FOCUS'
+  queuePage.value=1
+  switching.value=false
+}
+function workQueue(key:WorkQueue, number=1) {
+  if(!props.landing || !preview.value || choicePending.value || closing.value) return
+  queue.value=key
+  queuePage.value=number
+  switching.value=true
+  dayIssue.value=''
+  handled.value.clear()
+  ++scopeRevision
+  void refresh(true)
+}
+function myWeek(){
+  if (props.landing && preview.value && result.value?.hasTeams) weekly.value=true
+}
 const choicePending = ref(false)
 const closing = ref(false)
 let scopeRevision = 0
@@ -110,7 +136,7 @@ function clearPanel(){
 }
 watch(preview, clearPanel, {flush:'sync'})
 async function readPanel(){
-  if (disposed || document.hidden || !preview.value || !result.value?.hasTeams || issue.value) return
+  if (disposed || document.hidden || !preview.value || filtering.value || !result.value?.hasTeams || issue.value) return
   const seq=++morningSeq
   nextRead=Date.now()+90000+Math.random()*30000
   try{
@@ -140,12 +166,16 @@ const day = computed(()=>{
       '部分 WeTask 待办暂不可用，请在全部待办核对连接。' : ''
   const now=Date.now()
   const mine=drafts.actor===props.account ? drafts : undefined
-  const rows=preview.value ? morningRows({actor:props.account,now,page,remote,panel:panel.value,
-    drafts:mine,rooms:office.invitations.value}) : []
+  const rows=!preview.value || switching.value ? [] : filtering.value
+    ? (page?.items ?? []).map(item=>workRow(item,now))
+    : morningRows({actor:props.account,now,page,remote,panel:panel.value,withWaiting:props.landing,
+      drafts:mine,rooms:office.invitations.value})
   return {
-    rows, hidden:hidden.value, more:!!panel.value?.more,
+    rows, hidden:hidden.value, more:!filtering.value && !!panel.value?.more,
+    queue:queue.value, queues:workQueues(page?.counts,queue.value), page:queuePage.value, total:page?.total ?? 0,
+    switching:switching.value, filtered:!!filtering.value,
     canClose:!!dayRows(page,remote,now).length || !!panel.value?.items.length,
-    closing:closing.value,pending:choicePending.value || closing.value,
+    closing:closing.value,pending:choicePending.value || closing.value || switching.value,
     issue:dayIssue.value || problem || panelIssue.value || mine?.issue || '',
     count:pending.value + (weTask.value?.allTotal ?? weTask.value?.total ?? 0) + (result.value?.canvasReviews??0),
     hasDrafts:!!(mine?.rows.length || mine?.active.length),
@@ -159,7 +189,7 @@ function toggleDay() {
 // Never build a report from a stale drawer, search results or a previous scope.
 // Reading does not refresh the external system, mutate tasks or start a model.
 async function closeDay(purpose:SnapshotPurpose='closing') {
-  if (!preview.value || day.value.pending || !day.value.rows.length) return
+  if (!preview.value || filtering.value || day.value.pending || !day.value.rows.length) return
   const revision=scopeRevision
   const active=()=>!disposed && preview.value && scopeRevision===revision
   dayIssue.value=''
@@ -197,7 +227,7 @@ async function choose(row:DayChoice) {
     return
   }
   const extra=panel.value?.items.find(r=>panelKey(r)===row.key && r.version===row.version)
-  if (extra && row.action==='open' && panel.value?.actor===props.account) {
+  if (!filtering.value && extra && row.action==='open' && panel.value?.actor===props.account) {
     if(extra.kind==='MINUTES') emit('meeting','/team?'+new URLSearchParams({tenant:extra.tenantId,meeting:extra.id}))
     else {
       inspect(extra)
@@ -238,18 +268,19 @@ async function choose(row:DayChoice) {
     return
   }
   inspect(item)
-  if (row.version && (row.action==='progress' || row.action==='block')) {
-    directIntent.value={id:item.id,version:row.version,action:row.action==='progress'?'PROGRESS':'BLOCK'}
+  if (row.version && (row.action==='progress' || row.action==='block' || row.action==='submit')) {
+    directIntent.value={id:item.id,version:row.version,action:row.action==='progress'?'PROGRESS':row.action==='submit'?'SUBMIT':'BLOCK'}
   }
 }
 const expanded = ref(false)
 const options = computed(() => result.value && inboxFilters(result.value.counts, filter.value, expanded.value))
-// Drawer-local only. Never auto-open or perform an action on the next task.
+// Offer a next task only after a fresh read, and never claim it on navigation.
 const handled = ref(new Set<string>())
 const waitingForSave = ref(false)
-const suggested = computed(() => open.value && result.value && loadedFilter.value === filter.value && !issue.value && !waitingForSave.value
+const suggested = computed(() => result.value && !issue.value && !waitingForSave.value && !switching.value &&
+  ((open.value && loadedFilter.value === filter.value) || (props.landing && preview.value && loadedPreview.value))
   ? nextInboxTask(result.value.items, handled.value) : undefined)
-const next = computed(() => target.value && handled.value.has(inboxKey(target.value)) ? suggested.value : undefined)
+const next = computed(() => !weekly.value && target.value && handled.value.has(inboxKey(target.value)) ? suggested.value : undefined)
 function overdue(item: InboxItem) {
   return item.role !== 'CREATOR' && !!item.dueAt && !!result.value && Date.parse(item.dueAt) < Date.parse(result.value.asOf)
 }
@@ -264,27 +295,36 @@ async function refresh(force = false) {
     // Read and compare inside one server snapshot. Task and decision details have wider
     // dependencies than the list. A change to the selected view always fetches its own page.
     const focus=preview.value
-    const selected = open.value ? filter.value : 'ALL'
+    const scoped = filtering.value
+    const selected = open.value ? filter.value : scoped ? queue.value : 'ALL'
     const since = force || issue.value || detailIssue.value || waitingForSave.value ? '' : previous ?? ''
-    const view = { page: page.value, size, filter: selected, decisionPage: decisionPage.value }
+    const view = scoped ? {page:queuePage.value,size:workPageSize,filter:selected,decisionPage:0}
+      : {page:page.value,size,filter:selected,decisionPage:decisionPage.value}
     const data = open.value && keyword.value
       ? await post<InboxPage | undefined>('', '/inbox/search', { ...view, keyword:keyword.value, since })
-      : await get<InboxPage | undefined>('', focus ? '/inbox/focus' : '/inbox', {
-        ...(open.value ? view : focus ? {} : { countsOnly: 'true' }),
+      : await get<InboxPage | undefined>('', focus && !scoped ? '/inbox/focus' : '/inbox', {
+        ...(open.value || scoped ? view : focus ? {} : { countsOnly: 'true' }),
         watch: target.value || decision.value ? 'false' : 'true', since,
       })
     if (round !== generation) return
     if (!data) {
-      if (focus && Date.now()>=nextRead) void readPanel()
+      if (focus && !scoped && Date.now()>=nextRead) void readPanel()
       return
+    }
+    if (scoped && !data.items.length && (queuePage.value>1 || !data.hasTeams || waitingForSave.value || !data.total)) {
+      // Processing the last task of a status should not leave an empty page.
+      if (!data.total || !data.hasTeams) resetQueue()
+      else queuePage.value=Math.max(1,Math.ceil(data.total / workPageSize))
+      switching.value=true
+      return void refresh(true)
     }
     loadedPreview.value = focus
     result.value = data
-    loadedFilter.value = selected
+    loadedFilter.value = open.value ? filter.value : 'ALL'
     waitingForSave.value = false
     failures = 0
     issue.value = ''
-    if (!focus || !data.hasTeams) clearPanel()
+    if (!focus || scoped || !data.hasTeams) clearPanel()
     else if (force || previous!==data.revision || Date.now()>=nextRead) {
       if (previous!==data.revision) clearPanel()
       void readPanel()
@@ -313,7 +353,7 @@ async function refresh(force = false) {
     }
   } finally {
     if (!disposed && round === generation) {
-      loading.value = false
+      loading.value = switching.value = false
       if (!document.hidden) timer = setTimeout(refresh, pollDelay(failures, open.value || !!target.value, document.hasFocus()))
     }
   }
@@ -345,7 +385,10 @@ function search(value: string) {
   changePage(1)
   void loadWeTask(1, false, false, keyword.value)
 }
-watch(preview,()=>{
+watch([preview,()=>props.landing],()=>{
+  resetQueue()
+  weekly.value=false
+  handled.value.clear()
   loadedPreview.value=false
   if (!open.value) void refresh(true)
 })
@@ -399,7 +442,7 @@ function inspect(item: TaskRef) {
 }
 function saved(id: string) {
   if (!target.value) return
-  if (open.value && target.value.id === id) {
+  if ((open.value || props.landing && preview.value) && target.value.id === id) {
     handled.value.add(inboxKey(target.value))
     waitingForSave.value = true
   }
@@ -441,10 +484,11 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', visibility)
   window.removeEventListener('hashchange', route)
 })
-defineExpose({ day, retryDay, closeDay, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
+defineExpose({ day, workQueue, myWeek, retryDay, closeDay, choose, toggleDay, show, inspect, agenda() { calendar.value = true }, close() { weekly.value = calendar.value = false; dismiss(); decision.value = undefined; open.value = false } })
 </script>
 
 <template>
+  <PersonalWeekly v-if="weekly" :actor="account" :revision="result?.revision" @open="inspect" @close="weekly=false"/>
   <WeTaskDetail v-if="ticket && currentTicket" :key="ticket" :item="currentTicket" :source="ticketSource"
     :project-id="projectId" :loading="weTaskLoading" :refreshed-at="ticketSource?.asOf"
     @close="ticket=''" @refresh="loadWeTask(1,true)" @recheck="loadWeTask()"/>
@@ -561,7 +605,7 @@ defineExpose({ day, retryDay, closeDay, choose, toggleDay, show, inspect, agenda
       @create="parent = $event" @assist="emit('assist', target, $event)" @delegation-changed="refresh(true)">
       <template #next-item>
         <button v-if="next" type="button" class="tf-link" :title="'下一项 · ' + next.tenantName + ' · ' + next.title"
-          :aria-description="next.tenantName + ' · ' + next.title" @click="inspect(next)">下一项<ChevronRight :size="15"/></button>
+          :aria-description="next.tenantName + ' · ' + next.title" @click="inspect(next)">下一项<template v-if="next.tenantId !== target.tenantId"> · {{ next.tenantName }}</template><ChevronRight :size="15"/></button>
       </template>
     </TaskDetailPanel>
   </template>

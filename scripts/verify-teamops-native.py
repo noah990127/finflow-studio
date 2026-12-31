@@ -122,12 +122,15 @@ def verify(browser, dist, port, tenant, project, passwords, delivery_reuse=False
     button(today, "跟踪变化").click()
     button(lead, "开始跟踪").click()
     expect(button(today, "新变化 0")).to_be_visible()
-    more = member.locator("section.today")
-    button(more, "查看简报").click()
-    expect(more).to_contain_text("请认领")
+    heading = member.get_by_role("heading", name="团队任务", level=1, exact=True)
+    expect(heading).to_be_visible()
+    expect(member.locator("section.today")).to_have_count(0)
+    row = member.locator(".listing button.task").filter(has_text=title)
+    expect(row).to_contain_text("待认领")
+    expect(row).to_contain_text("去认领")
     fits(member)
-    assert more.locator("h2").evaluate("e => getComputedStyle(e).fontSize") == "16px"
-    more.locator(".lead").click()
+    assert heading.evaluate("e => parseFloat(getComputedStyle(e).fontSize) >= 16")
+    row.click()
     panel = member.locator(".tf-drawer:visible")
     button(panel, "认领任务").click()
     button(panel, "更新进展").click()
@@ -217,7 +220,7 @@ def main():
     passwords = [secrets.token_urlsafe(32) for _ in range(2)]
     with tempfile.TemporaryDirectory(prefix="teamops-review-") as tmp:
         with helper["backend"](args.java, args.jar.resolve(), Path(tmp), passwords[0]) as port:
-            tenant, project = helper["bootstrap"](port, *passwords)
+            tenant, project = helper["bootstrap"](port, *passwords, auth_timeout=web["test_auth_timeout"]()/1000)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(executable_path=args.chromium)
                 try:

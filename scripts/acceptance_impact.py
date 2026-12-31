@@ -57,15 +57,16 @@ SCRIPTS = {
             "scripts/verify-workbench-daily.py --files 3 --formats docx xlsx pptx pdf"],
     "T01": ["scripts/verify-teamops-sso.py", "scripts/verify-teamops-hierarchy.py",
             "scripts/verify-teamops-workload-entry.py", "scripts/verify-workbench-assets.py"],
-    "T02": ["scripts/verify-teamops-workspace.py"],
-    "T03": ["scripts/verify-teamops-goals.py", "scripts/verify-teamops-handoff.py"],
+    "T02": ["scripts/verify-teamops-workspace.py", "scripts/verify-teamops-project-questions.py"],
+    "T03": ["scripts/verify-teamops-goals.py", "scripts/verify-teamops-handoff.py",
+            "scripts/verify-teamops-lifecycle.py"],
     "T04": ["scripts/verify-teamops-day.py", "scripts/verify-teamops-inbox-search.py",
             "scripts/verify-personal-wetask.py", "scripts/verify-teamops-native.py --delivery-reuse"],
     "T05": ["scripts/verify-teamops-handoff.py", "scripts/verify-teamops-staffing.py",
             "scripts/verify-teamops-ai-handoff.py", "scripts/verify-office-loopback.py",
             "scripts/verify-office-collaboration.py", "scripts/verify-teamops-native.py --delivery-reuse"],
     "T06": ["scripts/verify-teamops-workload.py", "scripts/verify-teamops-coordination.py",
-            "scripts/verify-teamops-workload-entry.py"],
+            "scripts/verify-teamops-workload-entry.py", "scripts/verify-teamops-shortcuts.py"],
     "M01": ["scripts/verify-teamops-meeting-actions.py", "scripts/verify-teamops-meeting.py"],
     "M02": ["scripts/verify-teamops-series.py"],
     "M03": ["scripts/verify-teamops-series.py", "scripts/verify-teamops-meeting-review.py",
@@ -159,8 +160,8 @@ _feature("共编邀请、原件保存与回调", "P07 T05 K03 S01 S02 S03 R02 U0
          java_tests="office/OfficeCollaborationTest office/OfficeSessionServiceTest")
 
 _feature("个人首页、收尾草稿与团队待办", "P01 P02 P03 P04 P07 T01 T02 T03 T04 T05 T06 M01 M03 A02 U01",
-         ui="PersonalDay.vue PersonalInbox.vue morning.ts dayFocus.ts dayClosing.ts personal.ts taskReturn.ts",
-         tests="morning dayFocus dayClosing teamPersonal teamDayActions teamTaskReturn")
+         ui="PersonalDay.vue PersonalInbox.vue PersonalWeekly.vue personalWeekly.ts morning.ts dayFocus.ts dayClosing.ts personal.ts taskReturn.ts",
+         tests="morning dayFocus dayClosing personalWeekly teamPersonal teamInboxEase teamDayActions teamTaskReturn")
 _feature("跨组织待办、主管协调与纪要草稿", "P01 P02 T01 T02 T03 T04 T05 T06 M01 M02 M03 S01 U01",
          team="TeamMorning TeamInbox TeamInboxController", java_tests="teamops/TeamInboxTest")
 _feature("任务交办、认领、转派与验收", "T01 T02 T03 T04 T05 T06 M03 A02 K02 S01 S02 S03 R01 R02",
@@ -289,6 +290,12 @@ _feature("网页实际加载的版本核验", "P01 T01 T06 U01",
          files="scripts/verify-workbench-assets.py scripts/tests/test_workbench_assets.py")
 _feature("首页、协调与分工检查", "P01 P02 T01 T03 T04 T05 T06 M01 M03 U01",
          files="scripts/verify-teamops-workload.py scripts/verify-teamops-workload-entry.py scripts/verify-teamops-day.py")
+_feature("角色入口、项目查询与个人接续", "P01 P02 T01 T02 T06 A04 S01 U01",
+         files="scripts/verify-teamops-project-questions.py")
+_feature("团队任务认领、更新和验收", "T01 T03 T04 T06 S02 U01",
+         files="scripts/verify-teamops-lifecycle.py")
+_feature("团队快捷查找、范围切换与周报", "T01 T02 T03 T04 T06 M02 A04 U01",
+         files="scripts/verify-teamops-shortcuts.py")
 
 # Include every scenario referencing the script, regardless of invocation variant.
 for _case, _commands in SCRIPTS.items():

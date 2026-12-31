@@ -28,10 +28,11 @@ def fits(page):
 
 def verify(browser, dist, port, passwords, screenshots):
     origin, errors = f"http://127.0.0.1:{port}", []
-    admin = Client(port).login("organizer", passwords[0])
+    auth_timeout = web["test_auth_timeout"]() / 1000
+    admin = Client(port, auth_timeout=auth_timeout).login("organizer", passwords[0])
     for name, password in zip(["alice", "lin"], passwords[1:]):
         ticket = admin.call("/api/auth/invitations", dict(username=name, reset=False))
-        Client(port).call("/api/auth/accept-invite", dict(token=ticket["token"], password=password))
+        Client(port, auth_timeout=auth_timeout).call("/api/auth/accept-invite", dict(token=ticket["token"], password=password))
     lead = web["workbench"](browser, origin, dist, "organizer", passwords[0], 360, errors)
     lead.goto("/#/team")
     button(lead, "新建组织").click()
@@ -71,6 +72,9 @@ def verify(browser, dist, port, passwords, screenshots):
 
     prompt = lead.get_by_label("查询团队进展")
     prompt.fill("绑定例会")
+    expect(button(lead, "核对会议操作")).to_be_visible()
+    expect(lead.locator(".brief .suggest[role=status]")).to_contain_text("确认后才会更改绑定")
+    prompt.fill("绑定 WeTask")
     button(lead, "打开项目连接").click()
     project = lead.get_by_role("dialog", name="新建项目", exact=True)
     expect(project).to_contain_text("保存后将打开")
@@ -134,14 +138,18 @@ def verify(browser, dist, port, passwords, screenshots):
 
     member = web["workbench"](browser, origin, dist, "lin", passwords[2], 360, errors)
     member.goto("/#/team")
+    expect(member.locator("main h1")).to_have_text("团队任务")
+    expect(button(member, "与我相关")).to_have_attribute("aria-pressed", "false")
     plain = find("批量添加成员", member)
     expect(member.locator(".choice")).to_have_count(1)
     expect(member.locator(".choice")).to_contain_text("搜索相关任务")
     plain.fill("认领任务")
     plain.press("Enter")
     expect(member.locator("button.task")).to_contain_text("整理采购需求")
+    expect(button(member, "与我相关")).to_have_attribute("aria-pressed", "true")
     fits(member)
-    assert Client(port).login("lin", passwords[2]).call(root + "/tasks/" + task["id"])["task"]["status"] == "PENDING_CLAIM"
+    worker = Client(port, auth_timeout=auth_timeout).login("lin", passwords[2])
+    assert worker.call(root + "/tasks/" + task["id"])["task"]["status"] == "PENDING_CLAIM"
     print("PASS member sees no administrator actions, quick navigation does not claim or modify work", flush=True)
 
     for page, name, personal in [(member, "我的周报", True), (lead, "我的周报", True), (lead, "团队周报", False)]:
@@ -152,6 +160,9 @@ def verify(browser, dist, port, passwords, screenshots):
         response = page.locator(".brief .response")
         expect(response).to_contain_text("周报草稿")
         expect(response).to_contain_text("与我相关的任务" if personal else "我可见的团队任务")
+        expect(page.locator("main h1")).to_have_text("团队任务" if personal else "团队进展")
+        if personal:
+            expect(button(page, "与我相关")).to_have_attribute("aria-pressed", "true")
         if not personal or page == member:
             expect(response).to_contain_text("整理采购需求")
         fits(page)
